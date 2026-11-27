@@ -845,6 +845,8 @@ def connect():
 def init_schema() -> None:
     """Apply schema. Idempotent — safe to call on every startup."""
     with connect() as con:
+        # WAL: readers never block the one writer (persistent on the file).
+        con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
         # is_admin was added in v0.40 for marketplace review. ALTER TABLE
         # is wrapped in try/except so the SCHEMA above stays declarative
@@ -1478,6 +1480,8 @@ def consume_credit(*, n: int = 1,
     val = company_id or user_id
     consumed = 0
     with connect() as con:
+        # Write lock before the read: two spends can't both read the same remaining.
+        con.execute("BEGIN IMMEDIATE")
         # Oldest-expiring first (FIFO on expiry) among live grants.
         rows = con.execute(
             f"SELECT id, remaining FROM credit_grants"
@@ -1552,6 +1556,8 @@ def consume_code(code: str, code_verifier: str) -> Optional[str]:
        accepted ONLY because no challenge was ever issued for this code.
     """
     with connect() as con:
+        # Write lock before the read: one code is redeemed once, even by two racing exchanges.
+        con.execute("BEGIN IMMEDIATE")
         r = con.execute(
             "SELECT user_id, code_challenge, expires_at FROM codes"
             " WHERE code = ?",

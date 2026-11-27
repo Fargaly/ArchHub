@@ -28,6 +28,7 @@ import sqlite3
 import threading
 import time
 import urllib.request  # also loads urllib.parse and urllib.error
+import zlib
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -45,6 +46,9 @@ _ENTRY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _USER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _DEVICE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _MAX_BYTES = 8 * 1024 * 1024
+# Every displaced version stays (conflict recovery reads it) and nothing archives old blobs,
+# so one account's store is capped: past this, new versions are refused, none are deleted.
+_MAX_ACCOUNT_BYTES = 512 * 1024 * 1024
 _CONNECTIONS = "connections/"
 _CONNECTION_FIELDS = {"format", "provider", "account_id", "token", "account_binding", "display_name"}
 _REFRESHABLE = frozenset({"x", "tiktok", "linkedin"})
@@ -148,6 +152,12 @@ def _write_blob(root: Path, logical_path: str, sha: str, content: bytes) -> None
     temporary.replace(path)
 
 
+def _stored_bytes(root: Path) -> int:
+    # shortcut: walks the blob tree per new blob; keep a running total if accounts reach ~10k blobs.
+    folder = root / "blobs"
+    return sum(p.stat().st_size for p in folder.rglob("*") if p.is_file()) if folder.is_dir() else 0
+
+
 def _read_blob(root: Path, logical_path: str, sha: str) -> bytes | None:
     path = _blob_path(root, sha)
     if not path.is_file():
@@ -199,6 +209,8 @@ def write_item(user_id: str, logical_path: str, content: bytes | None, *, base_s
         raise HTTPException(status_code=400, detail="account_sync_invalid_path")
     sha = hashlib.sha256(content).hexdigest() if content is not None else ""
     if content is not None:
+        if not _blob_path(root, sha).exists() and _stored_bytes(root) > _MAX_ACCOUNT_BYTES:
+            raise HTTPException(status_code=413, detail="account_sync_storage_full")
         _write_blob(root, logical_path, sha, content)
     with _manifest(root) as con:
         con.execute("BEGIN IMMEDIATE")
@@ -370,9 +382,16 @@ def put_item(body: dict, authorization: str | None = Header(None)) -> dict:
     content = None
     if body.get("deleted") is not True:
         try:
-            content = gzip.decompress(base64.b64decode(str(body.get("content_b64") or ""), validate=True))
-        except (ValueError, OSError, EOFError):
+            # Bounded inflate: a small gzip bomb never expands past the item limit in memory.
+            inflater = zlib.decompressobj(31)
+            content = inflater.decompress(
+                base64.b64decode(str(body.get("content_b64") or ""), validate=True), _MAX_BYTES + 1)
+            if (not inflater.eof and len(content) <= _MAX_BYTES) or inflater.unused_data:
+                raise ValueError("truncated or multi-member gzip")
+        except (ValueError, OSError, EOFError, zlib.error):
             raise HTTPException(status_code=400, detail="account_sync_invalid_content") from None
+        if len(content) > _MAX_BYTES:
+            raise HTTPException(status_code=413, detail="account_sync_item_too_large")
     try:
         answer = write_item(user["id"], path, content, base_sha256=base, device_id=device)
         if content is None and path.startswith(_CONNECTIONS):

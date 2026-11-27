@@ -1107,6 +1107,7 @@
   }
 
   window.UI.Docs = Docs;
+  window.UI.officeRules = normalizeBaboomRules;
   window.UI.TutorialOverlay = TutorialOverlay;
 
   // WIRE-projects: each rendered callback is registered with its executable owner.

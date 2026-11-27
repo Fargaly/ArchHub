@@ -69,14 +69,13 @@ export default async function (ctx) {
     const ok = kept && !got.banner && got.drafts === 0 && got.hold?.server?.unsaved === false;
     return { pass: ok, why: ok ? '' : 'after reload ' + JSON.stringify(got), got };
   });
-  await step('Home opens at a readable zoom', async () => {
+  await step('Home opens with readable session rows', async () => {
     const went = await clickText('Home');
-    await until(() => js(`document.querySelectorAll('[data-design="home.card"]').length`), n => n > 0);
-    const got = await js(`(() => { const v = document.querySelector('.home-map-canvas .react-flow__viewport'); const m = v && /scale\\(([\\d.]+)\\)/.exec(v.style.transform);
-      const c = document.querySelector('[data-design="home.card"]')?.getBoundingClientRect();
-      return JSON.stringify({zoom: m ? Number(m[1]) : null, cardWidth: c ? Math.round(c.width) : null, cards: document.querySelectorAll('[data-design="home.card"]').length}); })()`).then(JSON.parse);
+    await until(() => js(`document.querySelectorAll('[data-hbrow]').length`), n => n > 0);
+    const got = await js(`(() => { const n = document.querySelector('[data-hbrow] .hbname'), c = document.querySelector('[data-hbrow]')?.getBoundingClientRect();
+      return JSON.stringify({nameSize: n ? parseFloat(getComputedStyle(n).fontSize) : null, rowWidth: c ? Math.round(c.width) : null, rows: document.querySelectorAll('[data-hbrow]').length}); })()`).then(JSON.parse);
     got.went = went;
-    const ok = got.cards > 0 && got.zoom !== null && got.zoom >= .62;
-    return { pass: ok, why: ok ? '' : 'Home map ' + JSON.stringify(got), got };
+    const ok = got.rows > 0 && got.nameSize >= 12;
+    return { pass: ok, why: ok ? '' : 'Home rows ' + JSON.stringify(got), got };
   });
 }

@@ -336,7 +336,7 @@ COMPANION_BRIDGE = """
   if (screen === "canvas" || screen === "task-file") {
    return document.querySelector(".v22g-canvas:not([hidden]), .dock.left:not(.empty):not(.col), .dcenter") || document.querySelector(".screen-with-composer");
   }
-  if (screen === "home") return document.querySelector(".home-map-stage, .dx-home") || document.querySelector(".screen-with-composer");
+  if (screen === "home") return document.querySelector(".hbgrid") || document.querySelector(".screen-with-composer");
   return document.querySelector(".screen-with-composer") || document.documentElement;
  };
  const scanPatch = (busy, composer, x0, x1, y0, y1) => {

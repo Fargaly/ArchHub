@@ -7,17 +7,17 @@ const returns = ['Home rail', 'header breadcrumb', 'Escape'];
 export const steps = [
   'Home displays the saved QA task in the work area',
   ...returns.map(via => 'Home restores the saved task and visible map via ' + via),
-  'Home Inspector opens the selected task Canvas and returns to its map',
+  'Home row opened in place opens the selected task Canvas and returns to the board',
 ];
 
 export function mapReadback(id) {
   const root = document.querySelector('[data-home-page]');
-  const map = root?.querySelector('[data-home-map]');
+  const map = root?.querySelector('[data-home-board]');
   const bounds = map?.getBoundingClientRect();
   const viewport = map?.querySelector('.react-flow__viewport');
   const cards = [...(map?.querySelectorAll('[data-home-task]') || [])];
   const reachable = card => {
-    const heading = card.querySelector('.home-card-head b') || card;
+    const heading = card.querySelector('.hbname') || card;
     const box = heading.getBoundingClientRect();
     const x = box.left + box.width / 2, y = box.top + box.height / 2;
     return !!bounds && box.width > 0 && box.height > 0 && x > Math.max(0, bounds.left)
@@ -27,7 +27,7 @@ export function mapReadback(id) {
   return {home: !!root, map: !!bounds, area: bounds && [Math.round(bounds.width),Math.round(bounds.height)],
     transform:viewport?window.getComputedStyle(viewport).transform:null,
     loading:!!root&&/Loading sessions|جار.{0,8}تحميل/.test(root.innerText),
-    allSelected:root?.querySelector('[data-home-kind="all"]')?.getAttribute('aria-pressed')==='true',
+    allSelected:!root?.querySelector('.hbfchip'),
     ownerTasks:(window.ArchHubAPI?.getSnapshot()?.tasks||[]).length,
     taskInOwner: (window.ArchHubAPI?.getSnapshot()?.tasks || []).some(t => t.id === id),
     taskInDom: cards.some(c => c.getAttribute('data-home-task') === id),
@@ -77,7 +77,7 @@ export default async function run(ctx) {
     await goHome();
     if (inspector) {
       await press(card);
-      await press('[data-design="home1.open"]');
+      await press('[data-home-board] [data-home-task="' + task.id + '"] [data-hbcanvas]');
     } else {
       await press(card, true);
     }
@@ -95,15 +95,14 @@ export default async function run(ctx) {
     task = await read(saveTaskFile, title);
     const file = JSON.parse(readFileSync(task.file, 'utf8'));
     assert.ok(file.id === task.document && file.nodes.some(n => n.id === task.node), 'Saved task file readback differs');
-    card = '[data-home-map] [data-home-task="' + task.id + '"] .home-card-head b';
+    card = '[data-home-board] [data-home-task="' + task.id + '"] .hbname';
     await goHome();
-    for (const filter of ['[data-home-history][aria-pressed="true"]', '[data-home-filter][aria-pressed="true"]',
-      '[data-home-kind="all"][aria-pressed="false"]']) if (await active(filter)) await press(filter);
+    while (await active('[data-home-board] .hbfchip')) await press('[data-home-board] .hbfchip');
     const before = await until(map, v => v.taskVisible, 28, 160);
     assert.ok(before.taskVisible, 'Seeded task is missing from the visible Home map: ' + JSON.stringify(before));
     return {pass:true,got:{...before, savedFile:path.basename(task.file), savedNode:true}};
   });
-  for (const [index,via] of [...returns, 'Inspector and Home rail'].entries()) {
+  for (const [index,via] of [...returns, 'row opened in place and Home rail'].entries()) {
     await step(steps[index+1], async () => {
       const inspector = index === returns.length;
       const opened = await open(inspector);

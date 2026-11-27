@@ -68,7 +68,7 @@ def test_reopening_keeps_a_maximised_window_maximised():
 
 
 def test_home_look_rendered(tmp_path, monkeypatch):
-    """1009, 1440 and 1920: Home is the map of the work between the docks; its values are parameters; the header acts."""
+    """1920x1032 and 1366x768: Home is the approved board of parametric blocks, empty and seeded; the header agrees; every control acts."""
     browser_cache = os.environ.get('PLAYWRIGHT_BROWSERS_PATH', '')
     if not browser_cache:
         browser_cache = subprocess.check_output(['node', '-p', "require('node:path').join(require('node:os').userInfo().homedir,'AppData/Local/ms-playwright')"], text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).strip()
@@ -83,6 +83,16 @@ def test_home_look_rendered(tmp_path, monkeypatch):
     server = NoGraphServer(state).start()
     client = _Studio(server)
     try:
+        def board(mode, echo='', echo_task=''):
+            result = subprocess.run(
+                ['node', '02.TESTS/tests_js/home_look.cjs'],
+                input=json.dumps({'url': server.public_url, 'cookie': server._cookie_token, 'browserCache': browser_cache, 'mode': mode,
+                                  'echo': echo, 'echoTask': echo_task, 'other': 'Sheet index check', 'shots': os.environ.get('ARCHHUB_HOME_SHOTS', '')}),
+                cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding='utf-8', timeout=300,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            print(result.stdout)
+            assert result.returncode == 0, result.stdout + result.stderr
+        board('empty')
         echo = 'Check the model against the office standard'
         echo_task = client.workshop('createTask', echo)['taskId']
         waiting_task = client.workshop('createTask', 'Export issue package')['taskId']
@@ -107,21 +117,13 @@ def test_home_look_rendered(tmp_path, monkeypatch):
                              {'id': 'start', 'type': 'approval.gate', 'params': {}, 'position': {'x': 300, 'y': 0}}]
         client.files('save', path=view['path'], document=document)
         assert client.files('run', path=view['path'], document=document)['approvalId']
-        # The Home owner's record selects the echo session at every width (the list folds to avatars below 1100).
         status, body = _post(client.connection, '/api/universal/settings-action', {'function': 'setHomeLayout', 'args': [
             {'width': 300, 'collapsed': False, 'resume': echo_task, 'order': [], 'hidden': []}]}, client.headers)
         assert status == 200 and body['ok'], body
-        result = subprocess.run(
-            ['node', '02.TESTS/tests_js/home_look.cjs'],
-            input=json.dumps({'url': server.public_url, 'cookie': server._cookie_token, 'browserCache': browser_cache,
-                              'echo': echo, 'echoTask': echo_task, 'other': 'Sheet index check', 'shots': os.environ.get('ARCHHUB_HOME_SHOTS', '')}),
-            cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding='utf-8', timeout=240,
-            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        print(result.stdout)
-        assert result.returncode == 0, result.stdout + result.stderr
-        # The map's parameters were written through the Home owner into the one settings file.
+        board('normal', echo, echo_task)
+        # The board's parameters were written through the Home owner into the one settings file.
         saved = json.loads((state / 'settings' / 'settings.json').read_text(encoding='utf8'))
-        assert set(saved['homeLayout']['map']) <= {'group', 'order', 'card', 'density', 'done', 'filter', 'collapsed'} and saved['homeLayout']['map']
+        assert [b['type'] for b in saved['homeLayout']['board']['blocks']] == ['sessions', 'projects', 'brain', 'community', 'news', 'account']
     finally:
         client.close()
         server.close()

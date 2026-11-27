@@ -82,11 +82,17 @@ async function court() {
       for (const clickCount of [1, 2]) { await mouse('mousePressed', x, y, {button: 'left', buttons: 1, clickCount}); await mouse('mouseReleased', x, y, {button: 'left', buttons: 0, clickCount}); } };
     const nextPaint = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
+    // This isolated Studio server has no cloud account: the account check is stood in for, as in the Home court.
+    await page.route('**/api/universal/desktop-access', route => route.fulfill({json: {ok: true, admitted: true, state: 'admitted', subject: 'perf-test', email: 'perf@example.test'}}));
     await page.goto(input.url);
-    const open = page.getByRole('button', {name: 'Open its Canvas', exact: true});
-    await open.waitFor({timeout: 60000});
+    // Home's board lists the session; selecting its row opens it in place with Open canvas.
+    const row = page.locator('[data-home-board] [data-hbrow]').filter({has: page.locator('.hbname', {hasText: 'Perf session 00'})}).first();  // the session with the seeded canvas
+    await row.waitFor({timeout: 60000});
     await page.waitForTimeout(3000);  // Home's first reads settle before the click is timed
-    out.homeMapBoxes = await page.evaluate(() => document.querySelectorAll('.mmap .mn').length);  // Home's map draws its cards
+    out.homeBoardRows = await page.evaluate(() => document.querySelectorAll('[data-home-board] [data-hbrow]').length);  // Home's board lists the sessions
+    await row.locator('.hbname').click();
+    const open = row.locator('[data-hbcanvas]');
+    await open.waitFor({timeout: 10000});
     const flow = page.getByLabel('Workflow canvas', {exact: true});
     await longTasks();
     const t0 = Date.now();
@@ -275,8 +281,9 @@ async function court() {
     out.dropKept = [await drop(cards, false, true)];
     await page.reload();
     // A reload lands on Home again, as the first visit did: open the canvas the same way.
-    await open.waitFor({timeout: 60000});
+    await row.waitFor({timeout: 60000});
     await page.waitForTimeout(3000);
+    if (!await open.isVisible()) await row.locator('.hbname').click();  // the row opens in place once; a second click would close it
     await open.click();
     await flow.locator('.react-flow__node[data-id="n0"]').waitFor({timeout: 30000});
     await page.waitForTimeout(1500);

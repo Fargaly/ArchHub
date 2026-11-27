@@ -326,7 +326,7 @@ def test_home_reads_stay_bounded_and_keep_tasks_under_canvas_save_and_sqlite_wri
                 st_l, res_l, ms_l = pair["layout"]
                 st_s, res_s, ms_s = pair["sessions"]
                 assert st_l == 200 and res_l.get("ok") is True
-                assert "homeLayout" in res_l["result"] and "homeMap" in res_l["result"]
+                assert "homeLayout" in res_l["result"]
                 assert st_s == 200 and res_s.get("ok") is True
                 flat = [s for g in res_s["groups"] for s in g["sessions"]]
                 assert len(flat) == 25

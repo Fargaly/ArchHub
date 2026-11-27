@@ -92,15 +92,15 @@ export async function verifyHistory(ctx, {press, visible}, files) {
   const history = '[data-home-history]';
   if (await visible(history + '[aria-pressed="true"]')) await press(history);
   await press(history + '[aria-pressed="false"]');
-  const older = '[data-home-map] [data-design="group.node"] button[aria-label="Expand Older / archived"]';
-  const card = filename => '[data-home-map] [data-home-session-path=' + JSON.stringify(filename) + ']';
+  const older = '[data-home-board] [data-design="group.node"] button[aria-label="Expand Older / archived"]';
+  const card = filename => '[data-home-board] [data-home-session-path=' + JSON.stringify(filename) + ']';
   assert.ok(await ctx.until(() => visible(older), Boolean), 'History did not start with Older collapsed');
   assert.equal(await visible(card(files.edited)), false);
   const expandPointer = await clickMovingTarget(ctx, older);
   assert.ok(await ctx.until(() => visible(card(files.edited)), Boolean), 'Edited original missing after expand');
   assert.equal(await ctx.js('document.querySelectorAll(' + JSON.stringify(card(files.untouched)) + ').length'), 0);
   assert.notEqual(await ctx.js('ArchHubAPI.getSessionPath()'), files.edited);
-  const pointer = await clickMovingTarget(ctx, card(files.edited) + ' .home-card-head b', true);
+  const pointer = await clickMovingTarget(ctx, card(files.edited) + ' .hbname', true);
   const reopened = await ctx.until(() => ctx.js(`ArchHubAPI.getSessionPath() === ${JSON.stringify(files.edited)}
     && !!document.querySelector('[data-screen="canvas"]')`), Boolean);
   assert.ok(reopened, 'Edited original did not reopen');

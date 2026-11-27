@@ -69,10 +69,10 @@
   // once and replaces it when the fresh reads answer, so Home is never blank while a read is slow, and a read that never answers
   // ends as a Retry after a bound instead of leaving "Loading sessions" up.
   // It belongs to the signed-in account: another account (or none) starts from nothing.
-  const homeHeld = {who: null, homeLayout: null, homeMap: null, listing: null};
+  const homeHeld = {who: null, homeLayout: null, listing: null};
   const heldHome = () => {
     const snap = api.getSnapshot(), who = [snap.profile?.id || '', snap.desktopAccess?.subject || ''].join('|');
-    if (homeHeld.who !== who) Object.assign(homeHeld, {who, homeLayout: null, homeMap: null, listing: null});
+    if (homeHeld.who !== who) Object.assign(homeHeld, {who, homeLayout: null, listing: null});
     return homeHeld;
   };
   // Keeps a read's answer only while the account that asked is still the one signed in.
@@ -236,10 +236,6 @@
       projectLabel, needsYou: sessionRows.filter(row => !registration(row) && needs(row)).length,
       running: sessionRows.filter(row => !registration(row) && working(row)).length};
   };
-  // Home shows actionable work. Session history is an explicit view of the same saved files and task rows.
-  const MAP_STATES = ['Needs you', 'Failed', 'Running', 'Working', 'Armed', 'Paused', 'Planned', 'Idle'];
-  const openHistoryView = () => ({map: {filter: 'All', done: 'Show', collapsed: []}, kind: 'all', olderOpen: false});
-  const stepTitle = step => typeof step === 'object' && step ? step.title || step.text || step.name || step.what || describe(step) : String(step);
   const isWorkflowStep = (node, row) => {
     if (!node || node.fixed || node.kind === 'Session') return false;
     if (['fixed-agent', 'fixed-you', 'fixed-workshop', 'start'].includes(node.id)) return false;
@@ -248,154 +244,6 @@
     if (t === 'note' || t === 'group' || /^thing\.(session|you|agent|setting|workshop)$/.test(t) || t.startsWith('trigger.')) return false;
     if (t.startsWith('param.')) return Boolean((row?.activity || []).some(item => item && item.id === node.id && item.status));
     return true;
-  };
-  // room: the map's own width over height when known; a narrow room stacks cards and wraps groups so names stay readable.
-  // kind: All / Agent sessions / Workflows (the list's filter); olderOpen: the Older section unfolded; order: his own arrangement (task ids).
-  const homeMap = ({listed, rows, params, workflowActivity, hidden = [], titleOf, room = null, kind = 'all', olderOpen = false, order = [], focus = '', focusPath = '', history = false, projectScope = ''}) => {
-    const p = {...params, collapsed: params.collapsed || []};
-    // What a card says comes from the session's own row: its steps and their states, its held run or its failed step.
-    const facts = (row, filePlan, members = row?.members || []) => {
-      const work = (row?.workflow || []).filter(node => isWorkflowStep(node, row));
-      const plan = row && Array.isArray(row.plan) && !row.planInferred ? row.plan : filePlan || [];
-      const ran = id => String((row?.activity || []).find(item => item.id === id)?.status || '');
-      const steps = work.length ? work.map(node => ({title: node.title || node.id, kind: /running/i.test(ran(node.id)) ? 'working' : stepOf(node, {[node.id]: ran(node.id)}).kind}))
-        : plan.map(step => ({title: stepTitle(step), kind: stepOf(step, row?.progress).kind}));
-      const held = row ? rows.heldOf(row) : null;
-      const failed = steps.find(step => step.kind === 'error') ||
-        (row && (['FAILED','ERROR'].includes(row.status) || ['failed','error'].includes(row.outcome)) ? {title: 'Session'} : null);
-      const at = steps.findIndex(step => ['working', 'awaiting', 'error'].includes(step.kind)), done = steps.filter(step => step.kind === 'done').length;
-      // The lead is the card's agent; everyone else on this piece of work is a small avatar on the same card, never a second card.
-      const isLive = m => m && (typeof m === 'object' ? (m.live === true || (m.live !== false && !m.left && !m.stale)) : Boolean(m));
-      const memberName = m => typeof m === 'object' && m ? m.name : String(m || '');
-      const liveList = members.filter(isLive);
-      const cardLead = liveList[0] || null;
-      const pastNames = !cardLead && history ? members.filter(m => !isLive(m)).map(memberName).map(humanLabel).filter(Boolean) : [];
-      const pastAgent = pastNames.length ? 'Previously: ' + pastNames[0] + (pastNames.length > 1 ? ' +' + (pastNames.length - 1) : '') : '';
-      const cardMembers = liveList.slice(1).map(memberName).filter(Boolean);
-      return {steps, done, finished: steps.length > 0 && done === steps.length,
-        now: at >= 0 ? 'Step ' + (at + 1) + ' of ' + steps.length + ' · ' + steps[at].title : steps.length ? done + ' of ' + steps.length + ' steps done'
-          : row && window.UI.taskRowReason?.(row) ? 'Stopped: ' + window.UI.taskRowReason(row) : 'No steps yet',
-        // Work that lost its agent (F337) stays open with Continue: any agent picks it up on the same graph and thread.
-        need: held ? {text: (held.title || 'A run') + ' needs your approval', approval: held.id} : failed ? {text: failed.title + ' failed', failed: true}
-          : row && rows.interruptedWork(row) ? {text: 'Interrupted · waiting for an agent', resume: true} : null,
-        agent: humanLabel(memberName(cardLead) || ''),
-        pastAgent,
-        members: cardMembers,
-        state: held ? 'Needs you' : row && rows.working(row) ? 'Working' : failed ? 'Failed' : row && rows.sectionOf(row) === 'Paused' ? 'Paused' :
-          row && rows.needs(row) ? 'Needs you' : row?.status === 'PLANNED' ? 'Planned' : 'Idle'};
-    };
-    // A card is a piece of work (founder 2026-11-19): agents are members of it, never cards. A session whose task row is
-    // archived (the one-time retire of declare-made sessions, or his own archive) is no card; its file stays where it is.
-    const activityByPath = new Map(Object.entries(workflowActivity || {}).map(([path, activity]) => [api.sessionPathKey(path), activity]));
-    const files = (listed?.groups || []).flatMap(group => group.sessions).map(session => {
-      const row = rows.sessionRows.find(item => session.task ? item.id === session.task : sameHomePath(item.sessionPath, session.path));
-      const archived = session.state === 'archived' || row?.status === 'ARCHIVED';
-      const fact = facts(row, session.context?.plan, Array.isArray(row?.members) ? row.members : session.members || []);
-      const declared = registration(row || {id:session.task});
-      const triggers = session.automation || [];
-      const activity = activityByPath.get(api.sessionPathKey(session.path));
-      const armed = activity?.armed || (workflowActivity ? 0 : triggers.filter(trigger => trigger.live).length);
-      const paused = activity?.paused || 0;
-      const running = !!activity?.running || fact.state === 'Working';
-      let state = fact.state;
-      if (!fact.need && activity?.running) state = 'Running';
-      else if (state === 'Idle' || state === 'Planned') {
-        if (armed) state = 'Armed';
-        else if (paused) state = 'Paused';
-      }
-      return {id: session.id, path: session.path, task: archived || declared ? '' : session.task || row?.id || '',
-        taskIdentity: session.task || row?.id || '', archived, registration: declared, authoredRegistration: session.authoredRegistration === true,
-        parent: row?.parent || '', title: session.title,
-        project: rows.projectLabel(session.project?.id, session.project?.label),
-        kind: declared && session.authoredRegistration ? 'workflow' : row?.kind || session.kind || 'agent-session', older: archived || (!!row && rows.sectionOf(row) === 'Older / archived'),
-        inProgress: Boolean(row && row.status === 'WIP' && !declared && !archived),
-        pinned: !!session.pinned, ...fact, state, running, armed, paused,
-        finished: fact.finished || session.state === 'done' || row?.status === 'DONE', links: session.inputLinks || []};
-    });
-    const filed = new Set(files.map(card => card.taskIdentity).filter(Boolean));
-    const loose = rows.sessionRows.filter(row => !registration(row) && !filed.has(row.id) &&
-      !files.some(card => (row.fileOnly || !card.taskIdentity) && sameHomePath(card.path, row.sessionPath || row.path)) &&
-      (row.status !== 'ARCHIVED' || row.sessionPath)).map(row => ({id: row.approval ? row.id : 'row:' + row.id, path: row.sessionPath || '',
-      task: row.fileOnly || row.approval || row.status === 'ARCHIVED' ? '' : row.id,
-      taskIdentity: row.id, archived: row.status === 'ARCHIVED', parent: row.parent || '', title: row.approval ? row.title : titleOf(row),
-      project: rows.projectLabel(row.workspace, row.project),
-      pinned: !!row.homePinned, ...facts(row, null, row.approval && row.who ? [{name: row.who}] : row.members || []), armed: 0, links: [],
-      kind: row.kind || 'agent-session', older: !row.approval && rows.sectionOf(row) === 'Older / archived',
-      inProgress: row.status === 'WIP',
-      ...(row.approval ? {state: 'Needs you', need: {text: row.title + ' needs your approval', approval: row.approval}} : {}), ...(row.status === 'DONE' ? {finished: true} : {})}));
-    const every = [...files.filter(card => !card.registration || history && card.authoredRegistration), ...loose];
-    // Projects > tasks > subtasks (one task owner, parent_id): a subtask sits in its top task's group, wired from its parent,
-    // one column to the right; a parent folded with 'task:<id>' hides every subtask under it.
-    const byTask = new Map(every.filter(card => card.task).map(card => [card.task, card]));
-    const above = card => card.parent && card.parent !== card.task ? byTask.get(card.parent) || null : null;
-    const chainUp = card => { const chain = []; for (let up = above(card); up && !chain.includes(up) && chain.length < 32; up = above(up)) chain.push(up); return chain; };
-    const rootOf = card => chainUp(card).at(-1) || card;
-    for (const card of every) { card.subtasks = every.filter(other => above(other) === card).length; card.subtasksFolded = card.subtasks > 0 && p.collapsed.includes('task:' + card.task); }
-    const selected = card => focus && card.task ? card.task === focus : sameHomePath(card.path, focusPath);
-    const active = every.filter(card => !hidden.includes(card.taskIdentity) &&
-      (card.need?.approval || (!card.archived && (card.pinned || card.armed || card.running || selected(card) ||
-        ['Failed','Working','Needs you','Paused'].includes(card.state) || ((card.state === 'Planned' || (card.inProgress && !card.older)) && !card.finished)))));
-    const available = (history ? every : active).filter(card => !chainUp(card).some(up => up.subtasksFolded));
-    const matches = card =>
-      (p.done === 'Show' || !card.finished || card.pinned || card.running || card.armed || card.need?.approval) &&
-      (p.filter === 'All' || (p.filter === 'Running' ? card.running || card.state === 'Working' : card.state === 'Needs you')) &&
-      (kind === 'all' || card.kind === kind);
-    const cards = available.filter(matches);
-    // Old runs keep their own section, folded until he opens it (the list's Older / archived), whatever the grouping.
-    const ownKey = card => history && card.older ? 'Older / archived' :
-      p.group === 'Agent' ? card.agent || 'No agent yet' : p.group === 'State' ? card.state :
-        card.project || (history ? 'Unassigned' : 'Work without a project');
-    const keyOf = card => ownKey(rootOf(card));
-    const scopedCards = projectScope ? cards.filter(card => keyOf(card) === projectScope) : cards;
-    const rank = card => { const at = order.indexOf(card.task || card.id); return at < 0 ? order.length : at; };  // his drag order, then the rest
-    scopedCards.sort((a, b) => (p.order === 'Name' ? 0 : MAP_STATES.indexOf(a.state) - MAP_STATES.indexOf(b.state)) || (p.order === 'Name' ? 0 : rank(a) - rank(b)) || a.title.localeCompare(b.title));
-    const keys = [...new Set(scopedCards.map(keyOf))].sort((a, b) => Number(a === 'Older / archived') - Number(b === 'Older / archived') || (p.group === 'State' ? MAP_STATES.indexOf(a) - MAP_STATES.indexOf(b) : a.localeCompare(b)));
-    const folded = key => key === 'Older / archived' ? !olderOpen : p.collapsed.includes(key);
-    // An input link is one wire, card edge to card edge: this session feeds that one. The session model holds no socket type
-    // for a link, so the wire shows the design's default (files, a list); its hover says what the link really carries.
-    const links = scopedCards.flatMap(card => card.links.map((link, index) => ({id: card.id + ':' + index, from: link.source.id, to: card.id, fromPort: 'out', toPort: 'in',
-      type: 'file', list: true, label: link.output + ' → ' + link.input, output: link.output, input: link.input, linkIndex: index,
-      state: link.state || 'ready', passesOn: link.passesOn || 'Only when the source check passed', sourcePath: link.source?.path || '', targetPath: card.path || ''})))
-      .concat(scopedCards.filter(above).map(card => ({id: 'subtask:' + card.id, from: above(card).id, to: card.id, fromPort: 'out', toPort: 'in', type: 'text', list: false, label: 'Subtask', subtask: true})))
-      .filter(wire => scopedCards.some(card => card.id === wire.from));
-    const wide = 300, plain = p.card === 'State only', gapX = p.density === 'Compact' ? 36 : 56, gapY = p.density === 'Compact' ? 14 : 24;
-    const nodes = [], groups = [], inside = new Map();
-    let x = 0, y = 0, band = 0;
-    const laid = keys.map(key => {
-      const members = scopedCards.filter(card => keyOf(card) === key), ids = new Set(members.map(card => card.id)), level = new Map();
-      const depth = (id, trail = []) => level.has(id) ? level.get(id) : trail.includes(id) ? 0 : (level.set(id, Math.max(0, ...links.filter(wire => wire.to === id && ids.has(wire.from)).map(wire => depth(wire.from, [...trail, id]) + 1))), level.get(id));
-      const linked = members.filter(card => links.some(wire => ids.has(wire.from) && ids.has(wire.to) && (wire.from === card.id || wire.to === card.id))).sort((a, b) => depth(a.id) - depth(b.id));
-      const rest = members.filter(card => !linked.includes(card)), chain = linked.length ? Math.max(...linked.map(card => depth(card.id))) + 1 : 0, narrow = !!room && room < 1, side = Math.min(narrow ? 1 : 2, rest.length), used = {};
-      const cells = [...linked.map(card => { const column = depth(card.id); used[column] = (used[column] || 0) + 1; return {card, column, row: used[column] - 1}; }),
-        // A narrow room puts the unlinked sessions under the chain, not beside it.
-        ...rest.map((card, index) => ({card, column: (narrow ? 0 : chain) + index % Math.max(1, side), row: (narrow ? Math.max(0, ...Object.values(used)) : 0) + Math.floor(index / Math.max(1, side))}))];
-      const tall = 58 + (plain ? 0 : 46) + (members.some(card => card.need) ? 40 : 0) + (members.some(card => card.subtasks) ? 28 : 0), columns = narrow ? Math.max(chain, side) : chain + side, lines = Math.max(1, ...cells.map(cell => cell.row + 1));
-      return {key, members, cells, tall, collapsed: folded(key), w: folded(key) ? wide : 48 + columns * wide + (columns - 1) * gapX, h: folded(key) ? 64 : 58 + lines * (tall + gapY)};
-    });
-    const limit = Math.max(room ? wide + 48 : 1200, Math.sqrt(laid.reduce((sum, group) => sum + group.w * group.h, 0) * (room || 1.6)) * 1.05);
-    for (const group of laid) {
-      const id = 'group:' + group.key;
-      if (room && x > 0 && x + group.w > limit) { x = 0; y += band + 40; band = 0; }  // in a measured room a group that would cross the edge starts the next row
-      const counted = (history ? every : active).filter(card => matches(card) && keyOf(card) === group.key);
-      const canvases = new Set(counted.map(card => api.sessionPathKey(card.path)).filter(Boolean)).size;
-      const work = counted.filter(card => !card.registration && (card.task || card.archived && card.taskIdentity));
-      const children = work.filter(card => card.parent).length;
-      const counts = [[canvases, 'canvas', 'canvases'], [work.length-children, 'task', 'tasks'], [children, 'subtask', 'subtasks']];
-      const countText = counts.filter(([count])=>count).map(([count,one,many])=>count+' '+(count===1?one:many)).join(' · ')
-        || (counted.length === 1 ? '1 item' : counted.length+' items');
-      groups.push({key: group.key, count: group.members.length, countText, collapsed: group.collapsed});
-      for (const card of group.members) inside.set(card.id, group.collapsed ? id : card.id);
-      nodes.push({id, group: true, collapsed: group.collapsed, title: group.key, count: group.members.length, countText, x, y, w: group.w, h: group.h});
-      if (!group.collapsed) for (const {card, column, row} of group.cells) nodes.push({...card, x: x + 24 + column * (wide + gapX), y: y + 46 + row * (group.tall + gapY), w: wide, h: group.tall});
-      x += group.w + 40; band = Math.max(band, group.h);
-      if (x > limit) { x = 0; y += band + 40; band = 0; }
-    }
-    // A collapsed group stands in for its members on every wire that crosses its edge.
-    const wires = links.map(wire => ({...wire, from: inside.get(wire.from), to: inside.get(wire.to)})).filter(wire => wire.from !== wire.to);
-    const layout = JSON.stringify(nodes.map(node => [node.id, node.x, node.y, node.w, node.h]));
-    return {params: p, nodes, wires, groups, total: every.length, available: available.length, armed: every.reduce((sum, card) => sum + card.armed, 0),
-      paused: every.reduce((sum, card) => sum + (card.paused || 0), 0), running: active.filter(card => card.running || card.state === 'Working').length, layout,
-      signature: layout + JSON.stringify([nodes.map(node => [node.title, node.countText, node.state, node.agent, node.pastAgent, node.members, node.now, node.steps, node.need, node.subtasks, node.subtasksFolded]), wires, p.card])};
   };
   // Inspector › This task › Session (design sessTabHTML): Done when, who works on it (read only each), inputs from other
   // sessions, run budget. Done when and input links are the session model's (POST /api/session-model); read-only agents and
@@ -610,44 +458,9 @@
       read();
       return()=>{live=false;};
     },[beside,s.tasks]);
-    const [homeLayout, setHomeLayout] = React.useState(() => !fileWorkspace && heldHome().homeLayout || {width:300,collapsed:false,resume:'',order:[],hidden:[]});
-    const homeRef = React.useRef(homeLayout), homeWrites = React.useRef(Promise.resolve());
-    // The map: the sessions read from their owner, the picked card, and the Home changes Undo and Redo step through.
-    const [listing, setListing] = React.useState(() => !fileWorkspace && heldHome().listing || {status: 'waiting', groups: null, error: ''}), [attempt, setAttempt] = React.useState(0), [mapChoices, setMapChoices] = React.useState(() => fileWorkspace ? null : heldHome().homeMap);
-    const [history, setHistory] = React.useState(null);
-    const [projectScope, setProjectScope] = React.useState('');
-    const [riverMode, setRiverMode] = React.useState('Off');
-    const [floorOpen, setFloorOpen] = React.useState(false);
-    const [customiseOpen, setCustomiseOpen] = React.useState(false);
-    const [pickedWireId, setPickedWireId] = React.useState('');
-    const [hoveredHomeId, setHoveredHomeId] = React.useState('');
-    const [wireRuleOverrides, setWireRuleOverrides] = React.useState({});
     const [layoutMenuOpen, setLayoutMenuOpen] = React.useState(false);
     const [saveLayoutPrompt, setSaveLayoutPrompt] = React.useState(false);
     const [saveLayoutName, setSaveLayoutName] = React.useState('');
-    const [homeTextScale, setHomeTextScale] = React.useState('Default');
-    const [homeAccent, setHomeAccent] = React.useState('#d97757');
-    const [room, setRoom] = React.useState(null);  // the map's aspect in quarter steps (view state, never saved)
-    const [picked, setPicked] = React.useState(''), [pauseBusy, setPauseBusy] = React.useState(false), [, redraw] = React.useState(0), mapHistory = React.useRef({past: [], future: []});
-    const saveHome = patch => {
-      const value = {...homeRef.current,...patch};
-      homeRef.current = value; setHomeLayout(value);
-      if (!fileWorkspace) keepHome(heldHome().who, {homeLayout: value});
-      const write = homeWrites.current.then(()=>api.setHomeLayout(value));
-      homeWrites.current = write.catch(error=>u.setToast(error.message));
-      return write;
-    };
-    React.useEffect(()=>{
-      if(fileWorkspace)return undefined;
-      let active=true;
-      const read=()=>{
-        const who=heldHome().who;
-        if(!homeHeld.homeMap)setRequest('waiting');  // a held map stays drawn while the fresh read runs
-        return bounded(api.readHomeLayout(),'The Home layout').then(result=>{keepHome(who,{homeLayout:result.homeLayout,homeMap:result.homeMap});if(active){homeRef.current=result.homeLayout;setHomeLayout(result.homeLayout);setMapChoices(result.homeMap);setFailure('');setRequest(api.getSnapshot().tasks?.length?'loaded':'empty');}}).catch(error=>{if(active){setFailure(error.message);setRequest('error');retrySave.current=read;}});
-      };
-      read();
-      return()=>{active=false;};
-    },[fileWorkspace]);
     const [sending, setSending] = React.useState(false);
     const sendingRef = React.useRef(false);
     const [to, setTo] = React.useState(null);
@@ -731,19 +544,8 @@
     React.useEffect(() => {
       if (!fileWorkspace) {u.setSelectedNodeId(null);inspect({nodeId:null,wireId:null});}
     }, [fileWorkspace]);
-    const rows = homeRows(s, homeLayout), {tasks, resumed} = rows;
-    const vendorLabel=/^[^/\n]{1,40} \/ [^/\n]+ \/ /;
-    // What a live session declared it is doing (its Workshop declaration), else the first line of what it last said.
-    const liveDoing=agent=>agent?people.whoIs(agent.name).detail||agent.message?.text||'':'';
-    // The row names the work; an agent label is never the title. With nothing said yet it is the agent and its project folder.
-    const workTitle=t=>{
-      const title=String(t.title||'');
-      if(title&&!vendorLabel.test(title)&&!vendorLabel.test(String(t.description||'')))return title;
-      const text=[t.scope,(t.declarations||[])[0]?.task,...taskMessages(t).map(message=>message.text),liveDoing(t.runtimeAgent)].map(value=>String(value||'').split('\n')[0].trim()).find(value=>value&&!vendorLabel.test(value));
-      return text?(text.length>60?text.slice(0,59).trimEnd()+'\u2026':text):humanLabel(t.runtimeAgent?.name||title)||'Untitled session';
-    };
-    const focus = u.task || homeLayout.resume || listing.recentTask || '';  // the session he came up from (its card is selected) before Home's saved selection
-    const task = fileWorkspace ? tasks.find(t => t.id === u.task) : resumed(focus);
+    const rows = homeRows(s, s.homeLayout || {order: [], hidden: []}), {tasks} = rows;
+    const task = tasks.find(t => t.id === u.task);
     React.useEffect(() => {
       if (!fileWorkspace || !layoutReady || !dockRef.current || !u.homeInspector) return;
       if (task?.id === u.homeInspector.id) {
@@ -752,10 +554,6 @@
       }
       u.setHomeInspector(null);
     }, [fileWorkspace,layoutReady,task?.id,u.homeInspector]);
-    const taskMembers = rows.sessionRows.find(row => row.id === task?.id)?.members || task?.members || [];
-    React.useEffect(()=>{
-      if(!fileWorkspace&&request!=='waiting'&&request!=='error')setRequest(tasks.length?'loaded':'empty');
-    },[fileWorkspace,tasks.length,request]);
     const people = window.UI.workshopPeople ? window.UI.workshopPeople(s) : {people: [], choices: [], whoIs: label => ({name: label || 'Agent'})};
     const ownerOf = t => {
       if (!t) return '';
@@ -872,9 +670,7 @@
         return {ok: false, error: error instanceof Error ? error.message : String(error)};
       });
     };
-    const projectChoices = (s.workspaces || []).map(w => ({key: w.id, value: w.id, name: w.name || w.id})).filter(c => c.value);
     const agentChoices = (s.liveAgents || []).map(agent => ({key: agent.handle || agent.agent, handle: agent.handle ? agent.agent : undefined, name: agent.name && agent.name !== agent.agent ? agent.name : agent.agent, gate: agent.gate, breaches: agent.breaches}));
-    const openTask = t => u.openTaskFile(t.id);
     // Meeting notes (moved from the Workshop page): pasted notes go to this thread through the same send as the composer.
     const [notesOpen, setNotesOpen] = React.useState(false), [notes, setNotes] = React.useState('');
     // The composer's + > Meeting notes (design meetbox) opens the box in this session's thread.
@@ -1079,10 +875,6 @@
     });
     const heldIndex=approvalSteps.find(row=>row.index>=0)?.index??-1;
     const currentStep=heldIndex>=0?heldIndex:Math.max(0,resumeSteps.findIndex(step=>step.state.kind!=='done'));
-    // A step named like the session says nothing its title does not: the title shows once, with the session's state under it.
-    const heading=String(task?.sessionTitle||task?.title||'').trim().toLowerCase();
-    const repeats=step=>String(step.title||'').trim().toLowerCase()===heading;
-    const stepLine=resumeSteps.length?resumeSteps.every(step=>step.state.kind==='done')?'All '+resumeSteps.length+' steps done':(repeats(resumeSteps[currentStep])?statusText(task?.status):'Step '+(currentStep+1)+' of '+resumeSteps.length+': '+resumeSteps[currentStep].title)+(heldIndex>=0?', waits for you':approvalSteps.length?', session waits for you':''):statusText(task?.status);
     const hasActiveAutomation = s.graph.nodes.some(row => row.type?.startsWith('trigger.') && row.params?.armed !== false) ||
       (s.schedules || []).some(row => row.enabled !== false && row.taskId === task?.id);
     const hasUnapprovedEffects = approvalSteps.length > 0 ||
@@ -1108,66 +900,6 @@
       </div>}
       <div className="shared-properties-selection" hidden={propertyTab !== 'Selection'}>{inspectedWire ? <window.UI.WireInspector embedded wire={inspectedWire} s={s} u={u} onClose={clearInspection} /> : inspectedNode ? <>{(s.approvals||[]).filter(card=>card.status==='pending'&&card.nodeId===inspectedNode.id&&(!card.path||card.path===api.getSessionPath?.())).slice(0,1).map(card=><window.UI.ApprovalCard key={card.id} id={card.id} compact/>)}<window.UI.NodeInspector embedded n={inspectedNode} s={s} u={u}>{inspectedNode.fixed && inspectedNode.type === 'thing.workshop' && <ItemList label="Rules" icon="shield" items={rules} onCommit={next => saveSession({rules: next})} />}</window.UI.NodeInspector></> : task ? <>{taskParameters}<window.UI.GraphProperties g={s.graph} s={s} u={u}/></> : <p>Select a node or wire.</p>}</div>
     </aside>;
-    // The sessions are read from their owner when Home opens and when the set of sessions or a state changes: never on a timer.
-    const sessionsStamp = fileWorkspace ? '' : (s.tasks || []).map(t => t.id + ':' + t.status + ':' + (t.sessionPath || '')).join('|') + '#' + (s.graphs || []).length
-      + '#' + JSON.stringify(Object.keys(s.desktop?.workflowActivity || {}).sort());
-    React.useEffect(() => {
-      if (fileWorkspace) return undefined;
-      let live = true;
-      const who = heldHome().who;
-      bounded(api.listSessionModel(), 'The session list').then(result => { const value = {status: 'loaded', groups: result.groups, recentTask: result.recentTask, error: ''}; keepHome(who, {listing: value}); if (live) setListing(value); })
-        .catch(error => { if (live) setListing(current => ({...current, status: 'error', error: error.message})); });
-      return () => { live = false; };
-    }, [fileWorkspace, attempt, sessionsStamp]);
-    // Every map value is a parameter in the Home owner record (settings_owner.home_layout); its choices and defaults come from that owner.
-    // A change made elsewhere (the header's counts set the filter) reaches this open Home through the owner's published record.
-    const published = fileWorkspace || !Array.isArray(s.homeLayout?.hidden) ? '' : JSON.stringify(s.homeLayout);
-    React.useEffect(() => {
-      if (published && published !== JSON.stringify(homeRef.current)) { homeRef.current = JSON.parse(published); setHomeLayout(homeRef.current); }
-    }, [published]);
-    const heldMap = homeLayout.map || {};
-    // The map holds work only (design app.js:345): no "Agent sessions" filter; an agent's own chat is under Agents on this PC.
-    const sessionKind = history?.kind || (s.sessionListFilters?.home === 'workflow' ? 'workflow' : 'all');
-    const olderOpen = history?.olderOpen ?? !(homeLayout.sections || ['Older / archived']).includes('Older / archived');
-    const chart = homeMap({listed: listing, workflowActivity: s.desktop?.workflowActivity, rows, hidden: homeLayout.hidden, room, kind: sessionKind, olderOpen, order: homeLayout.order, titleOf: workTitle, focus, focusPath: api.getSessionPath?.() || '', history: !!history, projectScope,
-      params: {...Object.fromEntries(Object.entries(mapChoices || {}).map(([key, options]) => [key, options[0]])), ...heldMap, ...history?.map}});
-    const writeMap = (next, from, to) => {
-      const held = mapHistory.current;
-      mapHistory.current = from ? {...held, [from]: held[from].slice(0, -1), [to]: [...held[to], heldMap]} : {past: [...held.past, heldMap], future: []};
-      redraw(count => count + 1);
-      return saveHome({map: next});
-    };
-    const changeMap = patch => {
-      if (!history) return writeMap(patch ? {...heldMap, ...patch} : {}, '', '');
-      setHistory({...history, map: {...history.map, ...patch}});
-      return true;
-    };
-    const changeKind = kind => {
-      if (!history) return u.act(() => api.setSessionListFilter('home', kind));
-      setHistory({...history, kind});
-      return true;
-    };
-    const stepMap = (from, to) => mapHistory.current[from].length ? writeMap(mapHistory.current[from].at(-1), from, to) : undefined;
-    // The Older section's fold is the list's own record (homeLayout.sections); every other group's is a map parameter.
-    const toggleGroup = key => {
-      if (key !== 'Older / archived') return changeMap({collapsed: chart.params.collapsed.includes(key)
-        ? chart.params.collapsed.filter(item => item !== key) : [...chart.params.collapsed, key]});
-      if (!history) return saveHome({sections: olderOpen ? [...(homeLayout.sections || []), key]
-        : (homeLayout.sections || ['Older / archived']).filter(item => item !== key)});
-      setHistory({...history, olderOpen: !olderOpen});
-      return true;
-    };
-    // A card's session: its task, else the task whose session file it is (one file, however its path is spelled).
-    const cardTask = card => card && !card.archived && !card.registration ? (card.task ? tasks.find(t => t.id === card.task) : tasks.find(t => sameHomePath(t.sessionPath, card.path))) || null : null;
-    // Selection belongs to the Home owner (its resume record and the open session); the layout is never touched by it.
-    // Only a card with no task (a live agent, a held run) is held here; 'none' is an explicit empty pick (the pane).
-    const pick = card => {
-      const id = card ? card.task || cardTask(card)?.id : '';
-      setPicked(card ? (id ? '' : card.id) : 'none');
-      if (card && !id) return undefined;
-      u.setTask(id);
-      return saveHome({resume: id});
-    };
     const continuing = React.useRef(new Set());
     const continueCard = card => u.act(async () => {
       if (continuing.current.has(card.task)) return;
@@ -1186,173 +918,9 @@
         continuing.current.delete(card.task);
       }
     });
-    const openCard = card => {
-      // The card's own task id opens it: never the current selection, and never waiting for the task list to catch up with the map.
-      const id = card.task || cardTask(card)?.id;
-      if (card.need?.approval && !id && !card.path) return u.show('Approve', {id: card.need.approval});
-      if (id) return u.openTaskFile(id);
-      if (card.path) return u.openSavedSession(card.path);
-      return u.go('settings/Agents');
-    };
-    // The Library on Home: a node starts a new session named after it, with that node as its first step; never added into the last open session.
-    const startSessionWith = item => u.act(async () => {
-      const title = item.title || item.name || item.id, created = await api.createTask(title);
-      await api.openTaskGraph(created.taskId);
-      await api.addNode(item.id);
-      await api.listTasks?.();
-      setPicked(''); u.setTask(created.taskId);
-      u.setToast('New session ' + title + '. Double-click it to work inside.');
-      return created;
-    });
-    const paused = s.desktop?.automationsPaused;
-    // Coming up from a session (the path's Home, Esc or the rail) its card is the selected one: the same owner record.
-    const pickedCard = picked === 'none' ? null : chart.nodes.find(node => !node.group && (picked ? node.id === picked : !!node.task && node.task === focus)) || null, pickedTask = pickedCard && task && task.id === pickedCard.task;
-    React.useEffect(() => { if (!fileWorkspace) homeShown = cardTask(pickedCard)?.id || ''; }, [fileWorkspace, pickedCard?.id]);  // what the rail's Canvas opens from Home
-    const resumeView = task ? <section className="resume-task" aria-label="Resumed session"><header data-design="home1.head" className="resume-heading"><div><h1 dir="auto" title={task.sessionTitle||task.title}>{task.sessionTitle||task.title}</h1><p>{stepLine}</p><VerifiedWork task={task}/></div><div className="resume-people">{agents.map(name=><button type="button" key={name} aria-label={'Open agent '+name} title={name} onClick={()=>executeAction('ui.select',()=>openOwner(task))}><window.UI.Av id={name} size={28}/></button>)}</div><Btn data-design="home1.open" p sm onClick={()=>executeAction('ui.select',()=>openTask(task))}>Open its Canvas</Btn></header>
-                {!resumeSteps.length&&<section className="resume-summary" aria-label="Session activity"><p>{statusText(task.status)}{ownerOf(task)?' · '+ownerOf(task):''}</p>{outputs.map((output,index)=><pre className="resume-preview" key={index}>{useLabel(output.name||output.excerpt)}</pre>)}{!messages.length&&!outputs.length&&<p>{reasonOf(task)||'No messages yet.'}</p>}</section>}<div className="resume-steps">{resumeSteps.map((step,index)=>repeats(step)&&!step.output&&!approvalSteps.some(row=>row.index===index)?null:<article key={step.id} data-resume-step={step.id} data-state={step.state.kind} data-made={step.output?'':undefined} data-design="home1.step" className="resume-step"><header><span className="resume-step-tile"><Icon name={step.state.kind==='done'?'check':'canvas'} size={14}/></span><b>{step.title}</b></header><p>{step.state.label}{step.output?' · '+step.output:''}</p>{step.output&&<div className="v48-step-preview resume-made"><window.UI.ResultPreview value={step.value??step.preview}/></div>}{approvalSteps.filter(row=>row.index===index).map(({card})=><window.UI.ApprovalCard key={card.id} id={card.id} compact/>)}</article>)}</div>
-                {approvalSteps.filter(row=>row.index<0).map(({card})=><window.UI.ApprovalCard key={card.id} id={card.id} compact/>)}
-                {messages.length>0&&<section data-design="home1.thread" className="resume-thread" aria-label="Last thread lines"><h2>In the thread</h2>{messages.slice(-3).map(message=><button type="button" key={message.id} onClick={()=>executeAction('ui.select',()=>u.openTaskFile(task.id,'split'))}><window.UI.Av id={message.who||'Agent'} size={24}/><span><b>{message.who}</b> {describe(message.text)}</span></button>)}</section>}
-              </section> : null;
-    // No session yet: three starts for the composer.
-    const zeroState = homeLayout.hidden.length ? <section className="resume-zero">
-      <h1>No sessions shown on Home</h1><button type="button" onClick={event => executeAction('ui.select', () => saveHome({hidden: []}), event)}>Show hidden sessions</button>
-    </section> : request === 'empty' ? <section className="resume-zero"><h1>What do you need?</h1>{['Review a drawing set','Check a model against the standard','Collect files for an issue'].map(prompt=><button type="button" key={prompt} onClick={()=>executeAction('ui.select',()=>{const key=JSON.stringify(['home','']);u.setComposerDraft(current=>({...current,[key]:{text:prompt,revision:(current[key]?.revision||0)+1}}));document.querySelector('.global-composer textarea')?.focus();})}><Icon name="brain" size={18}/>{prompt}</button>)}</section>
-      : <section className="resume-zero"><h1>No sessions shown on Home</h1><button type="button" onClick={event => executeAction('ui.select', () => u.act(async () => {
-        const opened = await api.openSession();
-        if (opened && !opened.cancelled) await u.go('canvas', api.getSessionPath?.());
-      }), event)}>Open a canvas…</button></section>;
-    // Hiding and Reset Home are one step each that Undo (the toast's button) takes back exactly.
-    const undoable = (text, patch) => { const before = homeRef.current; u.setToast({text, label: 'Undo', open: () => saveHome(before)}); return saveHome(patch); };
-    const hideFromHome = t => { setPicked('none'); return undoable((t.sessionTitle || t.title) + ' is hidden from Home. It is still in its file.', {hidden: [...homeLayout.hidden, t.id], resume: ''}); };
-    const resetHome = () => { mapHistory.current = {past: [...mapHistory.current.past, heldMap], future: []}; return undoable('Home is back as it was first.', {map: {}, hidden: [], order: [], sections: ['Older / archived'], resume: ''}); };
-    // A card dragged on the map: the cards in their dropped order (top to bottom, left to right) are his order of the work.
-    const arrange = placed => saveHome({order: [...new Set(placed.map(card => card.task || card.id).filter(id => /^[A-Za-z0-9_-]{1,128}$/.test(id)))]});  // the owner keeps ids only
-    const fieldLabels = {group: 'Group by', order: 'Order', card: 'Card', density: 'Density', done: 'Finished sessions', filter: 'Show'};
-    const queuedCount = (s.tasks || []).reduce((sum, t) => sum + ((t.queuedMessages || []).length || (t.queued ? 1 : 0)), 0);
-    const pickedWire = pickedWireId ? chart.wires.find(w => w.id === pickedWireId) || null : null;
-    const wireFromCard = pickedWire ? chart.nodes.find(n => n.id === pickedWire.from) : null;
-    const wireToCard = pickedWire ? chart.nodes.find(n => n.id === pickedWire.to) : null;
-    React.useEffect(() => {
-      if (fileWorkspace) return;
-      const stage = shellRef.current?.querySelector('.home-map-stage');
-      if (!stage) return;
-      const activeWireIds = new Set();
-      if (pickedWireId) activeWireIds.add(pickedWireId);
-      if (hoveredHomeId) for (const w of chart.wires) if (w.from === hoveredHomeId || w.to === hoveredHomeId) activeWireIds.add(w.id);
-      for (const edge of stage.querySelectorAll('.react-flow__edge')) {
-        const id = edge.dataset?.id || edge.querySelector('[data-graph-wire]')?.dataset?.graphWire || '';
-        edge.classList.toggle('home-wire-lit', activeWireIds.has(id));
-      }
-    }, [fileWorkspace, pickedWireId, hoveredHomeId, chart.signature]);
-    const applyHomeTextScale = label => {
-      setHomeTextScale(label);
-      const factor = label === 'Small' ? '0.92' : label === 'Large' ? '1.08' : '1';
-      window.document?.documentElement?.style.setProperty('--text-scale', factor);
-    };
-    const applyHomeAccent = hex => {
-      setHomeAccent(hex);
-      window.document?.documentElement?.style.setProperty('--color-accent', hex);
-    };
-    const updateWirePassesOn = (wire, mode) => {
-      setWireRuleOverrides(prev => ({...prev, [wire.id]: mode}));
-      u.setToast('Connection set to: ' + mode + '.');
-    };
-    const removeHomeWire = wire => u.act(async () => {
-      if (wire.targetPath && api.readSessionModel && api.setSessionModel) {
-        const row = await api.readSessionModel(wire.targetPath).catch(() => null);
-        if (row && Array.isArray(row.inputLinks)) {
-          const nextLinks = row.inputLinks.filter((_, idx) => idx !== wire.linkIndex);
-          await api.setSessionModel(wire.targetPath, {inputLinks: nextLinks});
-        }
-      }
-      setPickedWireId('');
-      setAttempt(c => c + 1);
-      u.setToast('Connection removed.');
-    });
-    const mapInspector = <aside className="shared-properties" data-properties-pane="" data-home-inspector="" aria-label="Properties">
-      {pickedWire ? <>
-        <header className="shared-properties-head"><span className="properties-eyebrow">CONNECTION</span><h2>{pickedWire.label}</h2><p className="muted">{(wireFromCard?.title || pickedWire.from) + ' → ' + (wireToCard?.title || pickedWire.to)}</p></header>
-        <div className="shared-properties-task" data-home-wire-inspector="">
-          <div className="pgroup">
-            <div className="dx-fact"><span>From</span><b>{wireFromCard?.title || pickedWire.from}</b></div>
-            <div className="dx-fact"><span>What flows</span><b>{pickedWire.output ? pickedWire.output + ' → ' + pickedWire.input : pickedWire.label}</b></div>
-            <div className="dx-fact"><span>Delivery</span><b>{pickedWire.state === 'waiting' ? 'Waiting' : 'Delivered'}</b></div>
-            <label className="dx-fact"><span>Passes on</span><select aria-label="Passes on" value={wireRuleOverrides[pickedWire.id] || pickedWire.passesOn || 'Only when the source check passed'} onChange={event => { const val = event.target.value; return executeAction('ui.select', () => updateWirePassesOn(pickedWire, val)); }}>{['Only when the source check passed', 'Every time', 'Never (paused)'].map(opt => <option key={opt} value={opt}>{opt}</option>)}</select></label>
-          </div>
-          <div className="home-insp-actions">
-            {wireFromCard && <button type="button" className="btn sm" onClick={event => executeAction('ui.select', () => openCard(wireFromCard), event)}>Open the source</button>}
-            {!pickedWire.subtask && <button type="button" className="btn sm" onClick={event => executeAction('ui.select', () => removeHomeWire(pickedWire), event)}>Remove this connection</button>}
-            <button type="button" className="btn sm" onClick={event => executeAction('ui.select', () => setPickedWireId(''), event)}>Done</button>
-          </div>
-        </div>
-      </> : pickedCard ? <>
-        <header className="shared-properties-head"><span className="properties-eyebrow">SESSION</span><h2>{pickedCard.title}</h2><p className="muted">{[pickedCard.state, pickedCard.project, pickedCard.agent || pickedCard.pastAgent || 'No agent yet'].filter(Boolean).join(' · ')}</p></header>
-        <div className="shared-properties-task">{pickedTask ? resumeView : <Btn sm p onClick={event => executeAction('ui.select', () => openCard(pickedCard), event)}>Open</Btn>}
-          <section className="v48-made pgroup" data-home-outputs="" aria-label="What came out"><h3>What came out</h3>
-            {pickedTask && (outputs.length > 0 || resumeSteps.some(st => st.output)) ? <>
-              {outputs.map((out, idx) => <div className="dx-fact" key={'out-' + idx}><span>{useLabel(out.name || 'Output ' + (idx + 1))}</span><b>{useLabel(out.excerpt || out.name)}</b></div>)}
-              {!outputs.length && resumeSteps.filter(st => st.output).map(st => <div className="dx-fact" key={st.id}><span>{st.title}</span><b>{st.output}</b></div>)}
-            </> : <p className="muted">Nothing produced yet.</p>}
-          </section>
-          {pickedTask && <div className="pgroup">
-            <details className="dx-fact dx-edit-field"><summary><span>Project</span><span className="dx-edit-label">Edit</span><b>{task?.project || ''}</b></summary><select aria-label="Project" key={(task?.id || '') + ':project:' + (task?.workspace || '')} defaultValue={task?.workspace || ''} onChange={e => { if (e.target.value === task?.workspace) return false; return saveSession({project: e.target.value}); }}><option value="">No project</option>{projectChoices.map(c => <option key={c.key} value={c.value}>{c.name}</option>)}</select></details>
-            <div className="dx-fact" aria-label="Task participants"><span>Participants</span><b>{taskMembers.length ? taskMembers.map(member => humanLabel(member.name)).join(' · ') : 'No agent yet'}</b></div>
-            <div className="home-insp-actions">
-              <button type="button" className="btn sm" aria-pressed={!!task.homePinned} onClick={event => executeAction('ui.select', () => u.act(() => api.setTaskSession(task.id, {homePinned: !task.homePinned})), event)}>{task.homePinned ? 'Unpin' : 'Pin to Home'}</button>
-              <button type="button" className="btn sm" onClick={event => executeAction('ui.select', () => hideFromHome(task), event)}>Hide from Home</button>
-            </div>
-          </div>}
-          {/* Create work on this selected canvas; a subtask also names this task as its parent. */}
-          {pickedTask && <form className="pgroup home-subtask-form" data-home-subtask-form="" onSubmit={event => { event.preventDefault(); const form = event.currentTarget, sibling = event.nativeEvent.submitter?.value === 'task', title = String(new FormData(form).get('subtask') || '').trim();
-            return title && executeAction('ui.select', () => u.act(async () => { const made = await api.createTask(title, '', task.workspace || '', sibling ? '' : task.id, task.id); form.reset(); u.setToast('Added to ' + (task.sessionTitle || task.title) + '.'); return made; }), event); }}>
-            <span className="eyebrow">Subtasks</span>
-            <input name="subtask" className="field sm" aria-label="New subtask" placeholder="New subtask" maxLength={2000} />
-            <div className="home-insp-actions"><button type="submit" value="subtask" className="btn sm">Add subtask</button><button type="submit" value="task" className="btn sm">Add task on canvas</button></div></form>}</div>
-      </> : <>
-        <header className="shared-properties-head"><span className="properties-eyebrow">HOME</span><h2>Map of the work</h2><p className="muted">Every value here is a parameter of Home. Change one and the map re-arranges. Select a session for its own properties.</p></header>
-        <div className="shared-properties-task">
-          <div className="pgroup">
-            {Object.entries(mapChoices || {}).map(([key, options]) => <label className="dx-fact" key={key}><span>{fieldLabels[key] || key}</span><select aria-label={fieldLabels[key] || key} value={chart.params[key]} onChange={event => { const value = event.target.value; return executeAction('ui.select', () => changeMap({[key]: value})); }}>{options.map(option => <option key={option}>{option}</option>)}</select></label>)}
-          </div>
-          <div className="pgroup">
-            <h3>{chart.params.group === 'Agent' ? 'Agents' : chart.params.group === 'State' ? 'States' : 'Projects'}</h3>
-            {chart.groups.map(group => <div className="dx-fact" key={group.key}><span>{group.key} · {group.countText}</span><span className="flex">{chart.params.group !== 'Agent' && chart.params.group !== 'State' && projectScope !== group.key && <button type="button" className="dx-link" aria-label={'Open project ' + group.key} onClick={event => executeAction('ui.select', () => setProjectScope(group.key), event)}>Open</button>}<button type="button" className="dx-link" aria-label={(group.collapsed ? 'Expand ' : 'Collapse ') + group.key} onClick={event => executeAction('ui.select', () => toggleGroup(group.key), event)}>{group.collapsed ? 'Expand' : 'Collapse'}</button></span></div>)}
-          </div>
-          {chart.wires.length > 0 && <div className="pgroup"><h3>Connections</h3>{chart.wires.map(w => <div className="dx-fact" key={w.id}><span>{w.label}</span><button type="button" className="dx-link" onClick={event => executeAction('ui.select', () => setPickedWireId(w.id), event)}>Inspect</button></div>)}</div>}
-          <div className="home-insp-actions">
-            {!history && !!homeLayout.hidden.length && <button type="button" className="btn sm" onClick={event => executeAction('ui.select', () => saveHome({hidden: []}), event)}>Show {homeLayout.hidden.length} hidden</button>}
-            {!history && <button type="button" data-design="home1.reset" className="btn sm" onClick={event => executeAction('ui.select', () => resetHome(), event)}>Reset Home</button>}
-          </div>
-        </div>
-      </>}
-    </aside>;
     if (!Array.isArray(s.tasks)) return <div className="dx-home-root dx-loading-layout" data-home-loading="" aria-busy="true" aria-label="Loading tasks"><div>{[0,1,2].map(row=><div className="dx-skeleton" key={row} />)}</div><aside>{[0,1,2].map(row=><div className="dx-skeleton" key={row} />)}</aside></div>;
     const handleHomeKeys = event => {
-      if (event.key === 'Escape') {
-        if (inspection.nodeId || inspection.wireId) { event.preventDefault(); event.stopPropagation(); clearInspection(); return; }
-        if (!fileWorkspace && pickedWireId) { event.preventDefault(); event.stopPropagation(); setPickedWireId(''); return; }
-        if (!fileWorkspace && projectScope) { event.preventDefault(); event.stopPropagation(); setProjectScope(''); return; }
-        if (!fileWorkspace && customiseOpen) { event.preventDefault(); event.stopPropagation(); setCustomiseOpen(false); return; }
-      }
-      const tag = event.target?.tagName;
-      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable;
-      if (!fileWorkspace && !typing && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        const homeCards = chart.nodes.filter(n => !n.group);
-        if (['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(event.key) && homeCards.length && !event.target?.closest?.('[role="tablist"], [role="menu"], .dock')) {
-          event.preventDefault();
-          const curIdx = homeCards.findIndex(n => n.id === pickedCard?.id);
-          const dir = (event.key === 'ArrowRight' || event.key === 'ArrowDown') ? 1 : -1;
-          const nextIdx = curIdx < 0 ? 0 : (curIdx + dir + homeCards.length) % homeCards.length;
-          setPickedWireId('');
-          pick(homeCards[nextIdx]);
-          return;
-        }
-        if (event.key === 'Enter' && pickedCard && tag !== 'BUTTON' && tag !== 'SUMMARY' && tag !== 'A' && !event.target?.closest?.('.dock, .home-map-bar, .home-customise, .home-river, .home-floor')) {
-          event.preventDefault();
-          openCard(pickedCard);
-          return;
-        }
-      }
+      if (event.key === 'Escape' && (inspection.nodeId || inspection.wireId)) { event.preventDefault(); event.stopPropagation(); clearInspection(); return; }
       fileKeys(event);
     };
     // The thread of this session: its own dock panel (dock.jsx 'thread').
@@ -1410,92 +978,8 @@
       {request === 'waiting' ? <p role="status">{fileWorkspace?'Saving':'Loading sessions…'}</p> : null}
       {request === 'error' ? <p role="alert">{failure} <button type="button" onClick={() => executeAction('ui.select', () => retrySave.current())}>Retry</button></p> : null}
       {request === 'loaded' ? <span data-home-ready="" /> : null}
+      {request === 'empty' ? <p role="status">This session has no task yet.</p> : null}
       <div className="dx-home">
-        {!fileWorkspace ? <div className="dx-workspace home-map" data-dx="workspace" data-home-map="" data-task-face="canvas">
-            <div className="v22g-strip"><div className="v22g-toolbar v48-toolbar home-map-bar" role="toolbar" aria-label="Map of the work">
-              {projectScope && <span className="home-crumb" data-home-crumb=""><button type="button" className="dx-link" onClick={event => executeAction('ui.select', () => setProjectScope(''), event)}>All projects</button><span aria-hidden="true">›</span><b>{projectScope}</b><kbd>Esc</kbd></span>}
-              {[['Running', chart.running, 'running', 'run'], ['Needs you', rows.needsYou, 'need you', 'wait']].map(([value, count, word, dot]) => <button type="button" className="dx-quiet" key={value} data-home-filter={value} aria-pressed={chart.params.filter === value} title={chart.params.filter === value ? 'Show every session' : 'Show only these sessions'} onClick={event => executeAction('ui.select', () => changeMap({filter: chart.params.filter === value ? 'All' : value}), event)}><i className={'hm-dot ' + dot} aria-hidden="true" /><b>{count}</b> {word}</button>)}
-              <span className="home-bar-stat" data-home-queued=""><b>{queuedCount}</b> queued</span>
-              {(chart.armed > 0 || paused) && <button type="button" className="dx-quiet" data-home-pause="" disabled={typeof paused !== 'boolean' || pauseBusy} onClick={event => executeAction('projects.automations.togglePause', {api, u, paused, setBusy: setPauseBusy}, event)}><i className="hm-dot arm" aria-hidden="true" />{paused ? 'Resume all' : 'Pause all'} · {paused ? chart.paused : chart.armed} automation{(paused ? chart.paused : chart.armed) === 1 ? '' : 's'} {paused ? 'paused' : 'armed'}</button>}
-              {(s.watching?.watching || []).length > 0 && <button type="button" className="dx-quiet" data-home-watching="" title="Sessions other people share with you, read-only" onClick={event => executeAction('ui.select', () => u.go('settings/Access'), event)}><b>{s.watching.watching.length}</b> shared with you</button>}
-              <button type="button" className="dx-quiet" data-home-river-toggle="" aria-pressed={riverMode !== 'Off'} onClick={event => executeAction('ui.select', () => setRiverMode(m => m === 'Off' ? 'Recent' : m === 'Recent' ? 'Live' : 'Off'), event)}>River: {riverMode}</button>
-              <button type="button" className="dx-quiet" data-home-floor-toggle="" aria-pressed={floorOpen} onClick={event => executeAction('ui.select', () => setFloorOpen(v => !v), event)}>This PC</button>
-              <button type="button" className="dx-quiet" data-home-customise-btn="" aria-pressed={customiseOpen} onClick={event => executeAction('ui.select', () => setCustomiseOpen(v => !v), event)}>Customise Home</button>
-              <span className="fill" />
-              <button type="button" className="dx-quiet" data-home-history="" aria-pressed={!!history}
-                onClick={event => executeAction('ui.select', () => setHistory(current => current ? null : openHistoryView()), event)}>Session history</button>
-              <div className="home-map-kind" role="group" aria-label="Saved document filter">{[['all', 'All'], ...(history ? [['agent-session', 'Agent sessions']] : []), ['workflow', 'Workflows']].map(([value, label]) => <button type="button" className="dx-quiet" key={value} data-home-kind={value} aria-pressed={sessionKind === value} onClick={event => executeAction('ui.select', () => changeKind(value), event)}>{label}</button>)}</div>
-              {!history && [['Undo', 'undo', 'past', 'future'], ['Redo', 'redo', 'future', 'past']].map(([label, icon, from, to]) => <button key={label} type="button" className="dx-quiet" aria-label={label} title={label + ' the last Home change'} disabled={!mapHistory.current[from].length} onClick={event => executeAction('ui.select', () => stepMap(from, to), event)}><Icon name={icon} size={14} /></button>)}
-            </div></div>
-            {customiseOpen && <div className="home-customise" data-home-customise="" role="region" aria-label="Customise Home">
-              <span>Density</span><div className="seg2" role="group" aria-label="Home density">{['Comfortable', 'Compact'].map(d => <button key={d} type="button" aria-pressed={chart.params.density === d} onClick={event => executeAction('ui.select', () => changeMap({density: d}), event)}>{d}</button>)}</div>
-              <span>Show as</span><div className="seg2" role="group" aria-label="Card display">{[['Steps and state', 'Show as cards'], ['State only', 'Show as compact']].map(([val, label]) => <button key={val} type="button" aria-pressed={chart.params.card === val} onClick={event => executeAction('ui.select', () => changeMap({card: val}), event)}>{label}</button>)}</div>
-              <span>Text size</span><div className="seg2" role="group" aria-label="Text size">{['Small', 'Default', 'Large'].map(sz => <button key={sz} type="button" aria-pressed={homeTextScale === sz} onClick={event => executeAction('ui.select', () => applyHomeTextScale(sz), event)}>{sz}</button>)}</div>
-              <span>Accent</span><div className="hsw" role="group" aria-label="Accent colour">{[['Copper', '#d97757'], ['Emerald', '#3ea76a'], ['Cobalt', '#4c8bf5'], ['Amber', '#d99b26']].map(([label, hex]) => <button key={label} type="button" aria-label={'Accent ' + label} aria-pressed={homeAccent === hex} style={{'--sw': hex}} onClick={event => executeAction('ui.select', () => applyHomeAccent(hex), event)} />)}</div>
-              <span className="fill" />
-              <button type="button" className="dx-quiet" onClick={event => executeAction('ui.select', () => dockRef.current?.showAll?.(), event)}>Add panel</button>
-              <button type="button" className="dx-quiet" onClick={event => executeAction('ui.select', () => resetHome(), event)}>Reset</button>
-              <button type="button" className="dx-quiet" onClick={event => executeAction('ui.select', () => setCustomiseOpen(false), event)}>Done</button>
-            </div>}
-            {riverMode !== 'Off' && <div className="home-river" data-home-river={riverMode} role="region" aria-label="Time river">
-              <span className="eyebrow">Last 24 hours</span>
-              <div className="home-river-track">
-                <span>{riverMode === 'Live' ? 'Live activity' : 'Recent runs'} · {(s.tasks || []).filter(t => t.status !== 'ARCHIVED').length} sessions</span>
-                <span className="home-river-now">Now · {chart.running} running</span>
-                {rows.needsYou > 0 && <span>{rows.needsYou} waiting</span>}
-                <span>Next runs · {chart.armed} armed</span>
-              </div>
-              <div className="home-map-kind" role="group" aria-label="River mode">{['Recent', 'Live', 'Off'].map(m => <button key={m} type="button" className="dx-quiet" aria-pressed={riverMode === m} onClick={event => executeAction('ui.select', () => setRiverMode(m), event)}>{m}</button>)}</div>
-            </div>}
-            {floorOpen && <div className="home-floor" data-home-floor="" role="region" aria-label="This PC">
-              <span className="eyebrow">Agents on this PC</span>
-              {((s.agents || []).length ? s.agents : (s.providers || []).slice(0, 4)).map(ag => <span className="home-floor-chip" key={ag.id || ag.name}><i aria-hidden="true" />{ag.name || ag.id}</span>)}
-              <span className="eyebrow">Programs on this PC</span>
-              {(s.hosts || []).length ? (s.hosts || []).map(h => <span className="home-floor-chip" key={h.id || h.name}><i aria-hidden="true" />{h.name || h.id}</span>) : <span className="muted">No host programs connected</span>}
-              <span className="fill" />
-              <button type="button" className="dx-link" onClick={event => executeAction('ui.select', () => u.go('settings/Agents'), event)}>Install what it needs</button>
-              <button type="button" className="dx-link" onClick={event => executeAction('ui.select', () => { if (task) openTask(task); else u.go('settings/System graph'); }, event)}>Show those steps</button>
-            </div>}
-            <window.UI.Dock rightWidth={inspectorWidth} onRightWidth={persistWidth} onSave={saveDock} onLayout={syncDock} controls={dockRef} onMapHost={setMapHost}
-              panels={{workshop: <window.UI.DockWorkshop onShow={showWork} />, library: <window.UI.LibraryShelf onClose={() => u.setLibraryOpen(false)} onAdd={startSessionWith} />, insp: mapInspector, onShowWork: showWork}}>
-              <div className={'dx-col dx-task-column home-map-stage' + ((pickedWireId || hoveredHomeId) ? ' home-wire-focus home-map-focus' : '')}
-                onPointerOver={event => {
-                  const cardEl = event.target?.closest?.('[data-graph-node]');
-                  const nodeId = cardEl?.dataset?.graphNode || '';
-                  const hasWire = nodeId && chart.wires.some(w => w.from === nodeId || w.to === nodeId);
-                  setHoveredHomeId(hasWire ? nodeId : '');
-                }}
-                onPointerLeave={() => setHoveredHomeId('')}
-                onClickCapture={event => {
-                  const wireEl = event.target?.closest?.('[data-graph-wire], .react-flow__edge');
-                  if (wireEl) {
-                    const wid = wireEl.dataset?.graphWire || wireEl.dataset?.id || wireEl.querySelector?.('[data-graph-wire]')?.dataset?.graphWire || '';
-                    if (wid && chart.wires.some(w => w.id === wid)) {
-                      event.stopPropagation();
-                      setPickedWireId(wid);
-                      dockRef.current?.show('insp');
-                    }
-                  } else if (pickedWireId && event.target?.classList?.contains?.('react-flow__pane')) {
-                    setPickedWireId('');
-                  }
-                }}>
-                {listing.status === 'error' ? <p role="alert">{listing.error} <button type="button" onClick={() => executeAction('ui.select', () => setAttempt(attempt + 1))}>Retry</button></p> : null}
-                {mapChoices && chart.nodes.length ? <window.UI.HomeMap onArrange={arrange} onRoom={(w, h) => setRoom(Math.max(.25, Math.round(w / Math.max(1, h) * 4) / 4))} chart={chart} picked={pickedCard?.id || ""} onPick={card => { setPickedWireId(''); return pick(card); }} onOpen={openCard} onOpenProject={name => { if (chart.params.group !== 'Agent' && chart.params.group !== 'State' && projectScope !== name) { setProjectScope(name); return null; } const card = chart.nodes.find(n => !n.group && (n.project === name || n.agent === name || n.state === name)); return card ? openCard(card) : null; }} onContinue={continueCard} onReview={card => u.show('Approve', {id: card.need.approval})} onCollapse={toggleGroup} mapHost={mapHost} />
-                  : mapChoices && listing.status === 'loaded' && (request === 'empty' || request === 'loaded') ? <main className="resume-main">{chart.total ? <section className="resume-zero">
-                    <h1>{chart.params.filter === 'Running' ? '0 running' : chart.params.filter === 'Needs you' ? '0 need you' : 'No sessions match your filters'}</h1>
-                    {!history && chart.available ? <button type="button" onClick={event => executeAction('ui.select', () => u.act(async () => {
-                      if (sessionKind !== 'all') await api.setSessionListFilter('home', 'all');
-                      if (chart.params.filter !== 'All' || chart.params.done !== 'Show') await changeMap({filter: 'All', done: 'Show'});
-                    }), event)}>Show all ({chart.available})</button> : <button type="button" onClick={event => executeAction('ui.select', () => setHistory(openHistoryView()), event)}>
-                      {history ? 'Clear history filters' : 'Open session history'}
-                    </button>}
-                  </section> : zeroState}</main> : null}
-                {/* The composer belongs to the map's own column: between the docks at every width, never over them. */}
-                {/* The picked card's session is the composer's recipient (design v61 C1-C3, the Composer's homeSession); none picked: a new session. */}
-                <div className="global-composer"><window.UI.Composer compact homeSession={cardTask(pickedCard) || undefined} key={cardTask(pickedCard)?.id || ''} /></div>
-              </div>
-            </window.UI.Dock>
-          </div> :
           <div className="dx-workspace" data-dx="workspace" data-task-face={face}>
             <div className="v22g-strip">
               <div ref={tabsRef} className="v22g-tabs" role="tablist" aria-label="Open tasks" onKeyDown={event => {
@@ -1531,12 +1015,222 @@
               </div>
             </window.UI.Dock>
           </div>
-        }
       </div>
       {fileWorkspace && composer}
     </div>;
   }
+  // ===== Home (approved 11-27, design archhub-directions app.js 1c0f3198): a board of parametric blocks on a 4-column grid that
+  // fills the window. Each block has its own parameters, saved per user in the Home owner record (homeLayout.board), and can be
+  // added, removed, duplicated, moved and resized. Session = task = thread: Sessions lists sessions with subsessions nested; a row
+  // opens in place with its small canvas and latest words. Every value comes from its owner: tasks and held runs (homeRows),
+  // projects (the workspace register), Brain memories and suggestions, Community groups, the update owner and the account.
+  const HB_T = {sessions: ['Sessions', 'tray'], projects: ['Projects', 'folder'], brain: ['Brain', 'brain'], community: ['Community', 'users'], news: ['New features', 'update'], account: ['Account', 'user']};
+  const HB_DEF = () => ({v: 3, blocks: [{id: 'b1', type: 'sessions', w: 2, h: 4, p: {}}, {id: 'b2', type: 'projects', w: 1, h: 2, p: {}}, {id: 'b3', type: 'brain', w: 1, h: 2, p: {}},
+    {id: 'b4', type: 'community', w: 1, h: 2, p: {}}, {id: 'b5', type: 'news', w: 1, h: 1, p: {}}, {id: 'b6', type: 'account', w: 1, h: 1, p: {}}]});
+  const HB_ST = [['need', 'Needs you', 'warn', 'bell'], ['run', 'Running', 'accent', 'play'], ['plan', 'Planned', 'ink-soft', 'clock'], ['done', 'Done', 'ok', 'check']];
+  const HB_SK = {'Needs you': 'need', Running: 'run', Planned: 'plan', Done: 'done'}, HB_O = {need: 0, run: 1, plan: 2, done: 3};
+  const boardOf = layout => layout?.board?.v === 3 && Array.isArray(layout.board.blocks) ? layout.board : HB_DEF();
+  function HomeBoard() {
+    const s = useData(), u = useApp();
+    const [layout, setLayout] = React.useState(() => heldHome().homeLayout || s.homeLayout || null);
+    const [listing, setListing] = React.useState(() => heldHome().listing || {groups: null});
+    const [sel, setSel] = React.useState(''), [cfg, setCfg] = React.useState(''), [cust, setCust] = React.useState(false), [menu, setMenu] = React.useState(null);
+    const [preview, setPreview] = React.useState(null), gridRef = React.useRef(null), [rowH, setRowH] = React.useState(180);
+    const writes = React.useRef(Promise.resolve());
+    const [commItem, setCommItem] = React.useState(null);
+    // Home reads its layout, the session files and the Community catalogue from their owners; each read shows its own state.
+    const layoutRead = window.UI.useAction(), listRead = window.UI.useAction(), commRead = window.UI.useAction();
+    const readHome = () => { const who = heldHome().who;
+      layoutRead.run(() => bounded(api.readHomeLayout(), 'The Home layout').then(r => { keepHome(who, {homeLayout: r.homeLayout}); setLayout(r.homeLayout); return r; }));
+      listRead.run(() => bounded(api.listSessionModel(), 'The session list').then(r => { const v = {groups: r.groups, recentTask: r.recentTask}; keepHome(who, {listing: v}); setListing(v); return r; }));
+      commRead.run(() => api.refreshCommunity()); };
+    React.useEffect(() => { readHome(); }, []);
+    // A change made elsewhere (a header count sets the Sessions filter) arrives through the owner's published record.
+    const published = Array.isArray(s.homeLayout?.hidden) ? JSON.stringify(s.homeLayout) : '';
+    React.useEffect(() => { if (published) setLayout(JSON.parse(published)); }, [published]);
+    const board = boardOf(layout);
+    const save = next => { const value = {...(layout || {width: 300, collapsed: false, resume: '', order: [], hidden: []}), board: next};
+      setLayout(value); keepHome(heldHome().who, {homeLayout: value});
+      writes.current = writes.current.then(() => api.setHomeLayout(value)).catch(e => u.setToast(e.message)); };
+    const edit = fn => { const next = JSON.parse(JSON.stringify(board)); fn(next); save(next); };
+    // Four rows fill the window; more rows scroll.
+    React.useLayoutEffect(() => { const g = gridRef.current; if (!g) return undefined;
+      const o = new window.ResizeObserver(() => setRowH(Math.max(120, (g.clientHeight - 36) / 4))); o.observe(g); return () => o.disconnect(); }, []);
+    // --- data, from the owners ---
+    const rows = homeRows(s, layout || s.homeLayout || {order: [], hidden: []});
+    const all = rows.sessionRows.filter(r => !registration(r) && r.status !== 'ARCHIVED' && !r.stale);
+    const byId = new Map(all.map(r => [r.id, r]));
+    const stateOf = r => { const sec = rows.sectionOf(r); return sec === 'Needs you' || sec === 'Failed' ? 'need' : sec === 'Working now' ? 'run' : r.status === 'DONE' ? 'done' : 'plan'; };
+    const failedOf = r => rows.sectionOf(r) === 'Failed';
+    const failedStep = r => { const a = (r.activity || []).find(x => /fail|error/i.test(String(x?.status || ''))); return a ? {id: a.id, title: ((r.workflow || []).find(n => n.id === a.id) || {}).title || a.id} : null; };
+    const reasonOf = r => describe(r.reason || r.error || r.detail || r.result || '');
+    const projOf = r => rows.projectLabel(r.workspace, r.project) || r.project || 'No project';
+    const live = m => m && typeof m === 'object' ? m.live === true || (m.live !== false && !m.left && !m.stale) : Boolean(m);
+    const agentOf = r => humanLabel(((r.members || []).find(live) || (r.members || [])[0] || {}).name || r.who || r.owner || '');
+    const titleOf = r => String(r.sessionTitle || r.title || '') || 'Untitled session';
+    const files = new Map((listing.groups || []).flatMap(g => g.sessions).filter(f => f.task).map(f => [f.task, f]));
+    const stepsOf = r => { const f = files.get(r.id), plan = Array.isArray(r.plan) && !r.planInferred ? r.plan : f?.context?.plan || [];
+      return plan.map(step => stepOf(step, r.progress).kind); };
+    const kidsOf = r => all.filter(x => x.parent === r.id);
+    const projects = [...new Set(all.map(projOf))];
+    const agents = [...new Set(all.map(agentOf).filter(Boolean))];
+    const pending = (s.approvals || []).filter(c => c.status === 'pending');
+    const proposals = (s.suggestions || []).filter(x => x && (x.text || x.title));
+    const P = {
+      sessions: [['title', 'Title', 'text', 'Sessions'], ['project', 'Project', ['All', ...projects], 'All'], ['state', 'State', ['All', 'Needs you', 'Running', 'Planned', 'Done'], 'All'], ['agent', 'Agent', ['All', ...agents], 'All'],
+        ['group', 'Group by', ['State', 'Project', 'Agent', 'None'], 'State'], ['sort', 'Sort', ['Needs you first', 'Recent', 'Name'], 'Needs you first'], ['subs', 'Subsessions', ['Nested', 'Hidden'], 'Nested'],
+        ['density', 'Density', ['Comfortable', 'Compact'], 'Comfortable'], ['show', 'Columns', ['Agent', 'Project', 'Progress', 'Time'], ['Agent', 'Project', 'Progress', 'Time'], 'multi']],
+      projects: [['title', 'Title', 'text', 'Projects'], ['sort', 'Sort', ['Needs you first', 'Name'], 'Needs you first'], ['show', 'Show', ['Counts', 'Team', 'Canvases'], ['Counts', 'Team', 'Canvases'], 'multi']],
+      brain: [['title', 'Title', 'text', 'Brain'], ['rows', 'Rules shown', ['0', '1', '3', '5'], '3']],
+      community: [['title', 'Title', 'text', 'Community'], ['rows', 'Items', ['2', '3', '5'], '3']],
+      news: [['title', 'Title', 'text', 'New features'], ['rows', 'Items', ['1', '2', '3'], '2']],
+      account: [['title', 'Title', 'text', 'Account'], ['show', 'Show', ['Plan', 'Agents', 'Devices'], ['Plan', 'Agents'], 'multi']]};
+    const pv = (b, k) => { const d = (P[b.type] || []).find(x => x[0] === k); return b.p[k] !== undefined ? b.p[k] : d ? d[3] : undefined; };
+    const setP = (b, k, v) => edit(n => { const x = n.blocks.find(y => y.id === b.id); if (v === undefined) delete x.p[k]; else x.p[k] = v; });
+    const sessBlock = board.blocks.find(b => b.type === 'sessions');
+    const whenOf = r => String(r.updated_at || r.updatedAt || r.modified || '');
+    const ago = r => { const t = Date.parse(whenOf(r)); if (!t) return ''; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? m + ' min' : m < 1440 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' d'; };
+    const open = r => r.approval && !String(r.id).startsWith('approval:') ? u.openTaskFile(r.id) : String(r.id).startsWith('approval:') ? u.show('Approve', {id: r.approval}) : r.fileOnly ? u.openSavedSession(r.sessionPath) : u.openTaskFile(r.id);
+    const approve = id => u.act(() => api.approve(id)), reject = id => u.act(() => api.decline(id));
+    const retry = r => { const f = failedStep(r); return f ? u.act(async () => { await u.openTaskFile(r.id); return api.runNode(f.id, true); }) : open(r); };
+    const pick = id => { setSel(id === sel ? '' : id); setPreview(null); };
+    React.useEffect(() => { homeShown = sel && byId.get(sel) && !String(sel).startsWith('approval:') ? sel : '';
+      if (!sel || !byId.get(sel)?.sessionPath) return undefined; let ok = true;
+      api.readTaskPreview(sel).then(g => { if (ok) setPreview(g); }).catch(() => {}); return () => { ok = false; }; }, [sel]);
+    const ctx = (e, items) => { e.preventDefault(); e.stopPropagation(); setMenu({x: e.clientX, y: e.clientY, items}); };
+    // --- the Sessions block ---
+    const Row = ({r, b, kid}) => { const st = stateOf(r), held = rows.heldOf(r), fl = failedOf(r), who = agentOf(r) || 'No agent', show = pv(b, 'show'), on = sel === r.id, steps = stepsOf(r), nk = kidsOf(r).length;
+      const sub = held ? <><b>{held.who || who}</b> asks to <b>{String(held.payload?.what || held.title || 'run a step').toLowerCase()}</b></> : fl ? <><b>{(failedStep(r) || {}).title || 'A step'}</b> failed</> :
+        st === 'run' ? who + ': working' + (steps.length ? ', step ' + (steps.filter(k => k === 'done').length + 1) + ' of ' + steps.length : '') : st === 'done' ? who + ': all ' + steps.length + ' steps done' : who + ': ' + steps.length + ' step' + (steps.length === 1 ? '' : 's') + ' planned, not started';
+      const why = held ? held.summary || held.why || '' : fl ? reasonOf(r) : '';
+      const acts = held ? <span className="hbacts"><Btn p sm plain data-hbok={held.id} onClick={ev => executeAction('ui.select', () => approve(held.id), ev)}><Icon name="check" size={13} /> Approve</Btn><Btn sm plain data-hbno={held.id} onClick={ev => executeAction('ui.select', () => reject(held.id), ev)}>Reject</Btn></span>
+        : fl ? <span className="hbacts"><Btn p sm plain onClick={ev => executeAction('ui.select', () => retry(r), ev)}><Icon name="refresh" size={13} /> Retry</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => open(r), ev)}>Open canvas</Btn></span> : null;
+      const tag = show.includes('Project') && !kid && pv(b, 'project') === 'All' && pv(b, 'group') !== 'Project' ? <span className="hbtag">{projOf(r)}</span> : null;
+      const bar = show.includes('Progress') && st !== 'need' && steps.some(k => k !== 'unreported' && k !== 'next') ? <span className="hbbar" aria-label={steps.filter(k => k === 'done').length + ' of ' + steps.length + ' steps done'}>{steps.map((k, i) => <i key={i} className={'k-' + (k === 'working' ? 'running' : k === 'error' ? 'failed' : k === 'awaiting' ? 'approval' : k)} />)}</span> : null;
+      const more = !kid && nk && pv(b, 'subs') === 'Hidden' ? <span className="hbtag">{nk} subsession{nk === 1 ? '' : 's'}</span> : null, low = acts || bar;
+      return <div key={r.id} className={'hbrow s-' + st + (kid ? ' kid' : '') + (on ? ' on' : '') + (show.includes('Agent') ? '' : ' noav')} data-hbrow={r.id} data-home-task={String(r.id).startsWith('approval:') ? undefined : r.id} data-home-session-path={r.sessionPath || undefined} data-home-state={HB_ST.find(x => x[0] === st)[1]} role="treeitem" aria-level={kid ? 2 : 1} aria-expanded={on} tabIndex={0}
+        onClick={ev => { if (!ev.target.closest('button,.hbpeek')) executeAction('ui.select', () => pick(r.id), ev); }}
+        onDoubleClick={ev => { if (!ev.target.closest('button,.hbpeek')) executeAction('ui.select', () => open(r), ev); }}
+        onKeyDown={ev => { if (ev.target !== ev.currentTarget) return; if (ev.key === 'Enter') open(r); else if (ev.key === ' ') { ev.preventDefault(); pick(r.id); } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); const all2 = [...ev.currentTarget.closest('[data-hbb]').querySelectorAll('[data-hbrow]')], j = all2.indexOf(ev.currentTarget); all2[j + (ev.key === 'ArrowDown' ? 1 : -1)]?.focus(); } }}
+        onContextMenu={ev => ctx(ev, [[on ? 'Close it here' : 'Open it here', () => pick(r.id)], ['Open canvas', () => open(r)], ...(held ? [['-'], ['Approve: ' + (held.payload?.what || held.title || 'this step'), () => approve(held.id)], ['Reject', () => reject(held.id)]] : []), ...(fl ? [['-'], ['Retry', () => retry(r)]] : []), ['-'],
+          ...(sessBlock ? [['Show only ' + projOf(r), () => setP(sessBlock, 'project', projOf(r))], ...(agentOf(r) ? [['Show only ' + agentOf(r), () => setP(sessBlock, 'agent', agentOf(r))]] : [])] : []), ['Message its agents', () => { setSel(r.id); window.requestAnimationFrame(() => document.querySelector('.hb-composer textarea')?.focus()); }]])}>
+        {show.includes('Agent') ? <window.UI.Av id={who} size={kid ? 22 : 26} /> : null}
+        <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{titleOf(r)}</b>{low ? null : <>{tag}{more}</>}{show.includes('Time') ? <span className="hbtime">{ago(r)}</span> : null}</div>
+          <div className="hbr2">{sub}</div>{why ? <div className="hbr3">{describe(why)}</div> : null}{low ? <div className="hbr4">{acts}{bar}<span className="fill" />{tag}{more}</div> : null}{on ? Peek({r}) : null}</div></div>; };
+    const Peek = ({r}) => { const ms = taskMessages(r), m = [...ms].reverse().find(x => x.who !== 'You') || ms[ms.length - 1];
+      return <div className="hbpeek">{preview && preview.nodes?.length ? Mini({g: preview, r}) : null}
+        {m ? <div className="hbm"><window.UI.Av id={m.who || 'Agent'} size={26} /><div><div className="hbm1"><b>{m.who || 'Agent'}</b><span className="fill" /><em>{ms.length} message{ms.length === 1 ? '' : 's'} in its thread</em></div><p dir="auto">{describe(m.text)}</p></div></div> : <p className="hbr3">No messages yet.</p>}
+        <div className="hbacts"><Btn p sm plain data-hbcanvas={r.id} onClick={ev => executeAction('ui.select', () => open(r), ev)}><Icon name="canvas" size={13} /> Open canvas</Btn><Btn sm plain data-hbmsg={r.id} onClick={ev => executeAction('ui.select', () => document.querySelector('.hb-composer textarea')?.focus(), ev)}><Icon name="workshop" size={13} /> Message its agents</Btn></div></div>; };
+    // The small canvas: the session's real nodes at their real places, scaled to fit; wires are its real wires.
+    const Mini = ({g, r}) => { const ns = (g.nodes || []).filter(n => !n.group && Number.isFinite(n.x) && Number.isFinite(n.y)).slice(0, 40); if (!ns.length) return null;
+      const NW = 250, x0 = Math.min(...ns.map(n => n.x)), y0 = Math.min(...ns.map(n => n.y)), bw = Math.max(...ns.map(n => n.x)) - x0 + NW, bh = Math.max(...ns.map(n => n.y)) - y0 + 96;
+      const kx = Math.max(.4, Math.min(560 / bw, .62)), ky = Math.min(kx, 104 / Math.max(1, bh - 96)), w = NW * kx, h = 50, pos = {};
+      ns.forEach(n => { pos[n.id] = {x: 12 + (n.x - x0) * kx, y: 12 + (n.y - y0) * ky}; });
+      const H = Math.round(Math.max(...ns.map(n => pos[n.id].y)) + h + 12), IW = Math.round(Math.max(...ns.map(n => pos[n.id].x)) + w + 12);
+      const wires = (g.wires || []).filter(x => pos[x.from] && pos[x.to]).map(x => { const a = pos[x.from], c = pos[x.to], ax = a.x + w, ay = a.y + h / 2, bx = c.x, by = c.y + h / 2, d = Math.max(18, (bx - ax) / 2); return <path key={x.id} d={`M${ax} ${ay} C${ax + d} ${ay} ${bx - d} ${by} ${bx} ${by}`} />; });
+      return <div className="hbmini" title="Double-click to open the canvas" onDoubleClick={() => open(r)}><div className="hbmin" style={{width: IW, height: H}}><svg width={IW} height={H} aria-hidden="true">{wires}</svg>
+        {ns.map(n => <button type="button" key={n.id} className={'hbnode k-' + (n.status || n.state || 'pending')} style={{left: pos[n.id].x, top: pos[n.id].y, width: w}} title={n.title} onClick={ev => executeAction('ui.select', () => { u.openTaskFile(r.id); window.UI.centreWhenShown = {nodeId: n.id, task: r.id}; u.setSelectedNodeId(n.id); }, ev)}><span className="hbni"><Icon name={n.icon || 'canvas'} size={12} /></span><span className="hbnt">{n.title || n.id}</span></button>)}</div></div>; };
+    const Sessions = ({b}) => { if (!all.length) return Zero();
+      const pr = pv(b, 'project'), stF = HB_SK[pv(b, 'state')], ag = pv(b, 'agent'), grp = pv(b, 'group'), so = pv(b, 'sort'), nest = pv(b, 'subs') === 'Nested';
+      const match = r => (pr === 'All' || projOf(r) === pr) && (ag === 'All' || agentOf(r) === ag) && (!stF || stateOf(r) === stF);
+      const kids = r => nest ? kidsOf(r).filter(match) : [], roll = r => Math.min(HB_O[stateOf(r)], ...kids(r).map(k => HB_O[stateOf(k)] <= 1 ? HB_O[stateOf(k)] : 9));
+      const cmp = (a, c) => so === 'Name' ? titleOf(a).localeCompare(titleOf(c)) : so === 'Recent' ? whenOf(c).localeCompare(whenOf(a)) : roll(a) - roll(c) || whenOf(c).localeCompare(whenOf(a));
+      const top = all.filter(r => !r.parent || !byId.has(r.parent)).filter(r => match(r) || kids(r).length).sort(cmp);
+      if (!top.length) return <div className="hbempty sm"><Icon name="search" size={18} /><b>Nothing matches</b><p>No session fits this block's filters.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => edit(n => { const x = n.blocks.find(y => y.id === b.id); ['project', 'state', 'agent'].forEach(k => delete x.p[k]); }), ev)}>Clear filters</Btn></div>;
+      const item = r => <React.Fragment key={r.id}>{Row({r, b})}{kids(r).length ? <div className="hbkids" role="group">{kids(r).sort(cmp).map(k => Row({r: k, b, kid: true}))}</div> : null}</React.Fragment>;
+      const groups = grp === 'None' ? [[null, '', null, null, top]] : grp === 'Project' ? projects.map(p => [p, p, null, 'folder', top.filter(r => projOf(r) === p)]) : grp === 'Agent' ? agents.map(a => [a, a, null, 'user', top.filter(r => agentOf(r) === a)])
+        : HB_ST.map(([k, l, c, ic]) => [k, l, c, ic, top.filter(r => ['need', 'run', 'plan', 'done'][roll(r)] === k)]);
+      return <div role="tree" aria-label={pv(b, 'title')}>{groups.map(([k, l, c, ic, rs]) => k === null ? rs.map(item) : rs.length || (k === 'need' && !stF) ? <section className="hbgrp" key={k} data-hbgrp={k}><h3 className="hbgh" style={c ? {'--k': 'var(--color-' + c + ')'} : undefined}><Icon name={ic} size={13} /><span>{l}</span><em>{rs.length}</em></h3>{rs.length ? rs.map(item) : <p className="hbnone"><Icon name="check" size={13} /> Nothing waits for you.</p>}</section> : null)}</div>; };
+    const Zero = () => <div className="hbzero"><span className="hbzi"><Icon name="canvas" size={26} /></span><h2>What do you need?</h2><p>Say it in the box below. ArchHub starts a session with its own canvas and thread, and lists it here.</p></div>;
+    // --- the side blocks ---
+    const Projects = ({b}) => { if (!projects.length) return <div className="hbempty sm"><Icon name="folder" size={20} /><b>No projects yet</b><p>A project appears when its first session starts.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => u.go('settings/Projects'), ev)}>Add a project folder</Btn></div>;
+      const show = pv(b, 'show'), need = p => all.filter(r => projOf(r) === p && stateOf(r) === 'need').length;
+      return projects.slice().sort((a, c) => pv(b, 'sort') === 'Name' ? a.localeCompare(c) : need(c) - need(a)).map(p => { const ts = all.filter(r => projOf(r) === p), cnt = k => ts.filter(r => stateOf(r) === k).length, team = [...new Set(ts.map(agentOf).filter(Boolean))], on = !!sessBlock && pv(sessBlock, 'project') === p;
+        const scope = () => sessBlock ? setP(sessBlock, 'project', on ? undefined : p) : u.setToast('Add a Sessions block to filter by project.');
+        return <article className={'hbpj' + (on ? ' on' : '')} key={p} data-hbproj={p} onContextMenu={ev => ctx(ev, [[on ? 'Show every project in Sessions' : 'Show only ' + p + ' in Sessions', scope], ['Open its canvases', () => ts[0] && open(ts[0])], ['Project settings', () => u.go('settings/Projects')]])}>
+          <div className="hbpjh"><span className="hbpji"><Icon name="folder" size={14} /></span><span className="hbpjt"><button type="button" className="hbpjn" aria-pressed={on} onClick={ev => executeAction('ui.select', scope, ev)}>{p}</button>{show.includes('Canvases') ? <span className="hbpjf"><span className="hbfile">{ts.length} canvas{ts.length === 1 ? '' : 'es'}</span></span> : null}</span>
+            {show.includes('Team') ? <span className="hbavs"><window.UI.Av id={s.profile?.name || 'You'} size={22} />{team.map(x => <window.UI.Av key={x} id={x} size={22} />)}</span> : null}</div>
+          {show.includes('Counts') ? <div className="hbpjb">{[['plan', 'Planned', 'ink-soft'], ['run', 'Running', 'accent'], ['need', 'Needs you', 'warn'], ['done', 'Done', 'ok']].map(([k, l, c]) => <button type="button" key={k} className={'hbpc' + (cnt(k) ? '' : ' z')} style={{'--k': 'var(--color-' + c + ')'}} title={'Show ' + l.toLowerCase() + ' in ' + p}
+            onClick={ev => executeAction('ui.select', () => sessBlock && edit(n => { const x = n.blocks.find(y => y.id === sessBlock.id); x.p.project = p; x.p.state = l; }), ev)}><b>{cnt(k)}</b><span>{l}</span></button>)}</div> : null}</article>; }); };
+    const Brain = ({b}) => { const n = +pv(b, 'rows'), mem = window.UI.officeRules ? window.UI.officeRules(s) : [];
+      return <>{proposals.slice(0, 1).map(x => <div className="hbask" key={x.id}><div className="hbask1"><window.UI.Av id={x.who || 'BABOOM'} size={22} /><span><b>{x.who || 'BABOOM'}</b> proposes a rule</span><span className="fill" /><span className="hbacts">
+        <Btn p sm plain onClick={ev => executeAction('ui.select', () => u.act(async () => { await api.remember(x.text || x.title); return api.dismissSuggestion(x.id); }), ev)}><Icon name="check" size={13} /> Add</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => u.act(() => api.dismissSuggestion(x.id)), ev)}>Reject</Btn></span></div><p className="hbdiff" dir="auto">{x.text || x.title}</p></div>)}
+        <div className="hbl">{mem.slice(0, n).map(r => <button type="button" className="hbli" key={r.code} onClick={ev => executeAction('ui.select', () => u.go('docs'), ev)} onContextMenu={ev => ctx(ev, [['Read the rule', () => u.go('docs')], ['Open the Brain', () => u.go('settings/Brain')]])}><span className="hbtile"><Icon name="shield" size={13} /></span><span className="hblx"><b dir="auto">{String(r.summary || r.title).split(':')[0]}</b><em>{r.code}{String(r.summary).includes(':') ? ': ' + String(r.summary).split(':').slice(1).join(':').trim() : ''}</em></span></button>)}</div>
+        {mem.length ? <button type="button" className="hbmore" onClick={ev => executeAction('ui.select', () => u.go('settings/Brain'), ev)}>All {mem.length} office rules <Icon name="arrow" size={11} /></button> : <div className="hbempty sm"><b>No office rules yet</b><p>Set the office standard folder in Settings, Projects.</p></div>}</>; };
+    const Community = ({b}) => { const cs = (window.UI.communityWorkflows ? window.UI.communityWorkflows(s) : []).slice().sort((a, c) => !!c.update - !!a.update || (c.uses || 0) - (a.uses || 0)).slice(0, +pv(b, 'rows'));
+      return <><div className="hbl">{cs.map(c => <div className="hbli" key={c.id} data-hbcomm={c.id} onClick={ev => { if (!ev.target.closest('button')) executeAction('ui.select', () => setCommItem(c), ev); }} onContextMenu={ev => ctx(ev, [['Preview', () => setCommItem(c)], ['Open Community', () => u.go('canvas')]])}><span className="hbtile"><Icon name={c.update ? 'update' : 'canvas'} size={13} /></span><span className="hblx"><b>{c.name}</b><em>{c.by}{c.update ? ' · new version' : c.uses != null ? ' · ' + c.uses + ' installs' : ''}</em></span><Btn sm plain onClick={ev => executeAction('ui.select', () => setCommItem(c), ev)}>{c.update ? 'Update' : 'Preview'}</Btn></div>)}</div>
+        {commRead.state === 'loaded' && !cs.length ? <div className="hbempty sm"><b>Nothing shared with you yet</b><p>Workflows from your office and the people you follow appear here.</p></div> : null}<button type="button" className="hbmore" onClick={ev => executeAction('ui.select', () => { window.UI.openLibraryCommunity = true; window.dispatchEvent(new Event('archhub:library-community')); return u.go('canvas'); }, ev)}>Browse Community <Icon name="arrow" size={11} /></button></>; };
+    const news = () => { const up = s.update || {}, ready = !!up.available;
+      return [['update', ready ? 'Update ready' : 'ArchHub is up to date', ready ? (up.next || up.detail || 'Installs when no agent runs') : (up.installed ? 'Build ' + up.installed : up.detail || ''), ready ? 'Install' : '', () => u.act(() => api.installUpdate())],
+        ...(s.docs?.whatsNew || []).map(x => ['docs', x.title || x, x.summary || '', 'Open', () => u.go('docs')])]; };
+    const News = ({b}) => <div className="hbl">{news().slice(0, +pv(b, 'rows')).map(([ic, l, t, bt, fn], i) => <div className="hbli" key={i}><span className="hbtile"><Icon name={ic} size={13} /></span><span className="hblx"><b>{l}</b><em>{t}</em></span>{bt ? <Btn sm plain onClick={ev => executeAction('ui.select', fn, ev)}>{bt}</Btn> : null}</div>)}</div>;
+    const Account = ({b}) => { const show = pv(b, 'show'), pr = s.profile || {}, ags = [...new Set((s.providers || []).filter(x => x.enabled !== false && x.installed !== false).map(x => x.name))];
+      return <><div className="hbacc"><window.UI.Av id={pr.name || 'You'} size={32} /><span className="hblx"><b>{pr.name || 'You'}</b><em>{pr.email || (pr.signedIn ? 'Signed in' : 'Not signed in')}</em></span>{show.includes('Plan') && (s.billing?.plan || pr.plan) ? <span className="hbplan">{s.billing?.plan || pr.plan}</span> : null}</div>
+        {show.includes('Agents') ? <div className="hbkv"><span>Agents on this PC</span><b>{ags.join(', ') || 'None found'}</b></div> : null}{show.includes('Devices') ? <div className="hbkv"><span>Signed in on</span><b>{(s.devices || []).map(d => d.name || d).join(', ') || 'This PC'}</b></div> : null}
+        <div className="hbacts pad"><Btn sm plain onClick={ev => executeAction('ui.select', () => u.go('settings/You'), ev)}>Profile</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => u.go('settings/Connections'), ev)}>Connections</Btn></div></>; };
+    const BODY = {sessions: Sessions, projects: Projects, brain: Brain, community: Community, news: News, account: Account};
+    const count = {sessions: b => { const n = all.filter(r => (pv(b, 'project') === 'All' || projOf(r) === pv(b, 'project')) && stateOf(r) === 'need').length; return n ? n + ' need you' : ''; },
+      projects: () => projects.length || '', brain: () => { const n = window.UI.officeRules ? window.UI.officeRules(s).length : 0; return n ? n + ' rules' : ''; }, community: () => '', news: () => s.update?.available ? '1 ready' : '', account: () => ''};
+    // --- block chrome, parameters and menus ---
+    const addMenu = () => Object.keys(HB_T).map(k => ['Add ' + HB_T[k][0], () => { const id = 'b' + Date.now(); edit(n => n.blocks.push({id, type: k, w: k === 'sessions' ? 2 : 1, h: 2, p: {}})); setCfg(id); }]);
+    const move = (id, d, before) => edit(n => { const i = n.blocks.findIndex(x => x.id === id), [x] = n.blocks.splice(i, 1); if (before) n.blocks.splice(n.blocks.findIndex(y => y.id === before), 0, x); else n.blocks.splice(Math.max(0, Math.min(n.blocks.length, i + d)), 0, x); });
+    const blockMenu = b => { const i = board.blocks.findIndex(x => x.id === b.id), t = pv(b, 'title'), size = (k, d) => edit(n => { n.blocks[i][k] += d; });
+      return [['Parameters', () => setCfg(b.id)], ...(b.type === 'sessions' ? [['Group by state', () => setP(b, 'group', 'State')], ['Group by project', () => setP(b, 'group', 'Project')], [pv(b, 'density') === 'Compact' ? 'Comfortable rows' : 'Compact rows', () => setP(b, 'density', pv(b, 'density') === 'Compact' ? 'Comfortable' : 'Compact')]] : []), ['-'],
+        ...(b.w < 4 ? [['Wider', () => size('w', 1)]] : []), ...(b.w > 1 ? [['Narrower', () => size('w', -1)]] : []), ...(b.h < 4 ? [['Taller', () => size('h', 1)]] : []), ...(b.h > 1 ? [['Shorter', () => size('h', -1)]] : []),
+        ...(i > 0 ? [['Move earlier', () => move(b.id, -1, '')]] : []), ...(i < board.blocks.length - 1 ? [['Move later', () => move(b.id, 1, '')]] : []), ['-'],
+        ['Duplicate', () => edit(n => { const c = JSON.parse(JSON.stringify(b)); c.id = 'b' + Date.now(); c.p.title = t + ' (copy)'; n.blocks.splice(i + 1, 0, c); })],
+        ['Remove block', () => { edit(n => n.blocks.splice(i, 1)); u.setToast(t + ' removed from Home.'); }], ['-'], ...addMenu()]; };
+    const Cfg = ({b}) => <div className="hbcfg" role="group" aria-label={pv(b, 'title') + ' parameters'}>{P[b.type].map(([k, l, o, , m]) => { const v = pv(b, k);
+      return <div className="hbcr" key={k}><span className="hbcrl">{l}</span>{o === 'text' ? <input className="hbfield" aria-label={l} defaultValue={v} onBlur={ev => { const x = ev.target.value.trim(); if (x !== v) setP(b, k, x || HB_T[b.type][0]); }} onKeyDown={ev => { if (ev.key === 'Enter') ev.target.blur(); }} />
+        : m === 'multi' ? <span className="hbsw">{o.map(x => <button type="button" key={x} className={v.includes(x) ? 'on' : ''} aria-pressed={v.includes(x)} onClick={ev => executeAction('ui.select', () => setP(b, k, v.includes(x) ? v.filter(y => y !== x) : [...v, x]), ev)}>{x}</button>)}</span>
+        : o.length <= 4 ? <span className="hbseg">{o.map(x => <button type="button" key={x} className={v === x ? 'on' : ''} aria-pressed={v === x} onClick={ev => executeAction('ui.select', () => setP(b, k, x), ev)}>{x}</button>)}</span>
+        : <select className="hbfield" aria-label={l} value={v} onChange={ev => setP(b, k, ev.target.value)}>{o.map(x => <option key={x}>{x}</option>)}</select>}</div>; })}
+      {[['w', 'Width', 'columns'], ['h', 'Height', 'rows']].map(([k, l, x]) => <div className="hbcr" key={k}><span className="hbcrl">{l}</span><span className="hbseg" aria-label={l}>{[1, 2, 3, 4].map(n => <button type="button" key={n} className={b[k] === n ? 'on' : ''} aria-pressed={b[k] === n} onClick={ev => executeAction('ui.select', () => edit(nn => { nn.blocks.find(y => y.id === b.id)[k] = n; }), ev)}>{n}</button>)}</span><span className="hbcrx">{x}</span></div>)}
+      <div className="hbcr end"><Btn sm plain onClick={ev => executeAction('ui.select', () => edit(n => { n.blocks.find(y => y.id === b.id).p = {}; }), ev)}>Reset block</Btn><Btn p sm plain onClick={ev => executeAction('ui.select', () => setCfg(''), ev)}>Done</Btn></div></div>;
+    const resize = (ev, b) => { ev.preventDefault(); const sec = ev.currentTarget.closest('[data-hbb]'), g = gridRef.current.getBoundingClientRect(), cw = (g.width - 36) / 4 + 12, rh = rowH + 12, x0 = ev.clientX, y0 = ev.clientY, w0 = b.w, h0 = b.h; let w = w0, h = h0;
+      ev.currentTarget.setPointerCapture(ev.pointerId); sec.classList.add('sizing');
+      ev.currentTarget.onpointermove = m => { w = Math.max(1, Math.min(4, w0 + Math.round((m.clientX - x0) / cw))); h = Math.max(1, Math.min(4, h0 + Math.round((m.clientY - y0) / rh))); sec.style.gridColumn = 'span ' + w; sec.style.gridRow = 'span ' + h; };
+      ev.currentTarget.onpointerup = e2 => { e2.currentTarget.onpointermove = e2.currentTarget.onpointerup = null; sec.classList.remove('sizing'); edit(n => { const x = n.blocks.find(y => y.id === b.id); x.w = w; x.h = h; }); }; };
+    const Block = ({b}) => { const B = BODY[b.type], c = count[b.type](b), t = pv(b, 'title'), chips = b.type !== 'sessions' ? [] : ['project', 'state', 'agent'].filter(k => pv(b, k) !== 'All');
+      return <section key={b.id} className={'hbb hbb-' + b.type + (pv(b, 'density') === 'Compact' ? ' compact' : '')} data-hbb={b.id} style={{gridColumn: 'span ' + Math.min(4, b.w), gridRow: 'span ' + b.h}} aria-label={t}
+        onContextMenu={ev => { if (!ev.defaultPrevented && !ev.target.closest('.hbcfg')) ctx(ev, blockMenu(b)); }}
+        onDragOver={cust ? ev => { ev.preventDefault(); ev.currentTarget.classList.add('dropto'); } : undefined} onDragLeave={ev => ev.currentTarget.classList.remove('dropto')}
+        onDrop={cust ? ev => { ev.preventDefault(); ev.currentTarget.classList.remove('dropto'); const id = ev.dataTransfer.getData('text/plain'); if (id && id !== b.id) move(id, 0, b.id); } : undefined}>
+        <header className="hbph" draggable={cust} onDragStart={ev => ev.dataTransfer.setData('text/plain', b.id)} title={cust ? 'Drag to move this block' : undefined}>{cust ? <span className="hbgrip" aria-hidden="true"><Icon name="arrange" size={13} /></span> : <Icon name={HB_T[b.type][1]} size={14} />}<b>{t}</b>{c ? <em>{c}</em> : null}
+          {chips.map(k => <button type="button" key={k} className="hbfchip" title="Clear this filter" onClick={ev => executeAction('ui.select', () => { ev.stopPropagation(); setP(b, k, undefined); }, ev)}>{pv(b, k)} <Icon name="close" size={11} /></button>)}<span className="fill" />
+          <button type="button" className={'hbib' + (cfg === b.id ? ' on' : '')} aria-label={t + ' parameters'} aria-expanded={cfg === b.id} title="Parameters" onClick={ev => executeAction('ui.select', () => { ev.stopPropagation(); setCfg(cfg === b.id ? '' : b.id); }, ev)}><Icon name="settings" size={13} /></button>
+          <button type="button" className="hbib" aria-label={t + ' options'} title="Options" onClick={ev => executeAction('ui.select', () => { ev.stopPropagation(); const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.right - 200, y: r.bottom + 4, items: blockMenu(b)}); }, ev)}><Icon name="more" size={14} /></button></header>
+        {cfg === b.id ? Cfg({b}) : null}<div className="hbpb">{B ? B({b}) : null}</div><span className="hbrz" title="Drag to resize" onPointerDown={ev => resize(ev, b)} /></section>; };
+    // The status line counts what the header counts (homeRows): one number in both places.
+    const hr = new Date().getHours(), pl = (k, w) => k + ' ' + w + (k === 1 ? '' : 's'), nFail = all.filter(failedOf).length, run = rows.running;
+    const sum = !all.length ? 'Nothing is open yet. Start your first session below.' : (rows.needsYou ? rows.needsYou + ' need you (' + [pending.length && pl(pending.length, 'approval'), nFail && pl(nFail, 'failed step'), proposals.length && pl(proposals.length, 'Brain rule')].filter(Boolean).join(', ') + ')' : 'Nothing needs you') + ', ' + run + ' running, ' + pl(projects.length, 'project') + '.';
+    const selTask = sel && !String(sel).startsWith('approval:') ? (s.tasks || []).find(t => t.id === sel) : null;
+    React.useEffect(() => { const esc = ev => { if (ev.key !== 'Escape' || menu || document.querySelector('[role="dialog"]')) return; if (cfg) setCfg(''); else if (sel) setSel(''); else if (cust) setCust(false); };
+      window.addEventListener('keydown', esc); return () => window.removeEventListener('keydown', esc); }, [cfg, sel, cust, menu]);
+    return <div className="dx-home-root" data-screen="home" data-home-page="" data-home-board="">
+      <div className={'hb' + (cust ? ' cust' : '')} onContextMenu={ev => { if (!ev.defaultPrevented && !ev.target.closest('[data-hbb]')) ctx(ev, [['New session', () => { setSel(''); document.querySelector('.hb-composer textarea')?.focus(); }], ...addMenu(), ['-'], [cust ? 'Finish customising' : 'Customise Home', () => setCust(!cust)], ['Reset Home', () => save(HB_DEF())]]); }}>
+        {layoutRead.state === 'waiting' && <p className="hbstate" role="status">Reading Home…</p>}
+        {layoutRead.state === 'error' && <p className="hbstate" role="alert">{layoutRead.error} <button type="button" onClick={ev => executeAction('ui.select', readHome, ev)}>Retry</button></p>}
+        {listRead.state === 'error' && <p className="hbstate" role="alert">{listRead.error} <button type="button" onClick={ev => executeAction('ui.select', readHome, ev)}>Retry</button></p>}
+        {commRead.state === 'error' && <p className="hbstate" role="alert">{commRead.error} <button type="button" onClick={ev => executeAction('ui.select', readHome, ev)}>Retry</button></p>}
+        {layoutRead.state === 'empty' && <span data-home-unread="" hidden />}
+        {layoutRead.state === 'loaded' && <span data-home-ready="" hidden />}
+        <div className="hbtop"><div className="hbhi"><h1>Good {hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening'}, {String(s.profile?.name || 'there').split(' ')[0]}</h1><p data-home-status="">{sum}</p></div><span className="fill" />
+          <Btn sm plain p={cust} id="hbcust" aria-pressed={cust} onClick={ev => executeAction('ui.select', () => setCust(!cust), ev)}><Icon name="arrange" size={13} /> {cust ? 'Done' : 'Customise'}</Btn></div>
+        {cust ? <div className="hbcbar" role="toolbar" aria-label="Customise Home"><b>Customising Home</b><span className="hbcl">Drag a title to move a block, its corner to resize it.</span><span className="fill" />
+          <Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}><Icon name="plus" size={13} /> Add block</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => { const was = board; save(HB_DEF()); setCfg(''); u.setToast('Home is back as it was first.', '', ['Undo', () => save(was)]); }, ev)}>Reset Home</Btn></div> : null}
+        <div className="hbgrid" ref={gridRef} style={{gridAutoRows: rowH + 'px'}}>{board.blocks.length ? board.blocks.map(b => Block({b})) : <div className="hbempty"><Icon name="arrange" size={22} /><b>Home has no blocks</b><p>Add the blocks you want to see here.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}>Add block</Btn></div>}</div>
+      </div>
+      {/* The composer floats over the board; the selected session is its recipient, none selected starts a new session. */}
+      <div className="global-composer hb-composer"><window.UI.Composer compact homeSession={selTask || undefined} key={selTask?.id || ''} /></div>
+      {commItem && window.UI.CommunityPreview ? <window.UI.CommunityPreview item={commItem} onClose={() => setCommItem(null)} /> : null}
+      {menu ? <div className="hbmenu-scrim" onClick={ev => executeAction('ui.select', () => setMenu(null), ev)} onContextMenu={ev => { ev.preventDefault(); setMenu(null); }}><div className="hbmenu" role="menu" style={{left: Math.min(menu.x, window.innerWidth - 230), top: Math.min(menu.y, window.innerHeight - 40 - menu.items.length * 30)}} onClick={ev => executeAction('ui.select', () => ev.stopPropagation(), ev)}>
+        {menu.items.map(([l, fn], i) => l === '-' ? <hr key={i} /> : <button type="button" role="menuitem" key={i} onClick={ev => { setMenu(null); executeAction('ui.select', fn, ev); }}>{l}</button>)}</div></div> : null}
+    </div>;
+  }
   window.UI.Home = Home;
+  window.UI.HomeBoard = HomeBoard;
+  window.UI.homeBoardOf = boardOf;
   window.UI.homeShown = () => homeShown;  // the session Home shows selected now (its own optimistic list), '' if none
   async function continueHomeWork(card, tasks, open, turnFor, send, show, refresh) {
     // Cards sharing a file still identify different work. Only the selected task may receive this turn.
@@ -1553,7 +1247,6 @@
   }
   window.UI.continueHomeWork = continueHomeWork;
   window.UI.homeRows = homeRows;
-  window.UI.homeMap = homeMap;
   window.UI.Sheet = Sheet;
   window.UI.SessionInspector = SessionInspector;
   window.UI.homeListSame = sameList;

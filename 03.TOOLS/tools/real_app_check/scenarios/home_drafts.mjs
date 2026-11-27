@@ -10,7 +10,7 @@ export const steps = Object.freeze([
   'first drafts in C and D at the same revision: exactly one send in each thread',
 ]);
 
-const card = title => `[...document.querySelectorAll('[data-design="home.card"]')].find(n => (n.querySelector('.home-card-head b') || {}).textContent === ${JSON.stringify(title)})`;
+const card = title => `[...document.querySelectorAll('[data-hbrow]')].find(n => (n.querySelector('.hbname') || {}).textContent === ${JSON.stringify(title)})`;
 const box = `document.querySelector('.global-composer textarea[aria-label="Message"]')`;
 const value = ctx => ctx.js(`(${box} || {}).value`);
 // A real pointer click on the drawn map card (xyflow onNodeClick picks it), then wait until the box shows what is expected.

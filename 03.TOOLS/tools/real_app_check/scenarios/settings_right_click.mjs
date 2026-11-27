@@ -68,7 +68,7 @@ export async function rightClicks(ctx, verifyHome = false) {
       return {root,id:task.taskId,path:task.path};})()`);
     assert.ok(made?.root && made.id, 'Disposable Internal project was not created: ' + JSON.stringify(made));
     try {
-      const card = `[data-design="home.card"][data-home-task=${JSON.stringify(made.id)}] .home-card-head b`;
+      const card = `[data-hbrow][data-home-task=${JSON.stringify(made.id)}] .hbname`;
       assert.ok(await until(() => visible(card), Boolean), 'Disposable watch task missing from Home All');
       await press(card, 'right');
       const enabled = await watchButton();
@@ -106,18 +106,13 @@ export async function rightClicks(ctx, verifyHome = false) {
     const {id}=fixture, before=readFileSync(fixture.path);
     assert.ok(JSON.parse(before).nodes.some(node=>node.id===fixture.node));
     assert.equal(await js('window.ArchHubAPI.getSessionDocument().properties.taskContext.task'),fixture.selected);
-    const target = `[data-design="home.card"][data-home-task=${JSON.stringify(id)}] .home-card-head b`;
-    const historyButton = '[data-home-history]';
-    if (await visible(historyButton+'[aria-pressed="true"]')) await press(historyButton);
-    assert.ok(await until(() => visible(historyButton+'[aria-pressed="false"]'), Boolean), 'Ordinary Home must be open');
-    const activeFilter = '[data-home-filter][aria-pressed="true"]';
-    if (await visible(activeFilter)) await press(activeFilter);
-    await press('[data-home-kind="all"]');
-    assert.ok(await until(() => visible('[data-home-kind="all"][aria-pressed="true"]'), Boolean));
-    assert.equal(await visible(activeFilter), false, 'All must include every work state');
+    const target = `[data-hbrow][data-home-task=${JSON.stringify(id)}] .hbname`;
+    const activeFilter = '[data-home-board] .hbfchip';
+    while (await visible(activeFilter)) await press(activeFilter);
+    assert.equal(await visible(activeFilter), false, 'Sessions must include every work state');
     assert.ok(await until(() => visible(target), Boolean), 'Unselected task missing from Home All');
-    const state = target.replace(' .home-card-head b', ' .home-card-state');
-    assert.equal(await js(`document.querySelector(${JSON.stringify(state)}).textContent.trim()`), 'Planned');
+    const state = target.replace(' .hbname', '');
+    assert.equal(await js(`document.querySelector(${JSON.stringify(state)}).dataset.homeState`), 'Planned');
     // Invite to watch follows the cloud: disabled with the owner's reason until the watch routes answer.
     const watchState = await js(`(async()=>{const api=window.ArchHubAPI;
       const w=api.readWatchGrants?await api.readWatchGrants().catch(()=>null):null;
@@ -156,13 +151,11 @@ export async function rightClicks(ctx, verifyHome = false) {
     assert.equal(fork.properties.taskContext.task,copied.id);
     assert.ok(fork.nodes.some(n=>n.id===fixture.node));
     assert.deepEqual(readFileSync(fixture.path),before,'Duplicate changed the original file');
-    const selectedCard = `[data-design="home.card"][data-home-task=${JSON.stringify(fixture.selected)}]`;
+    const selectedCard = `[data-hbrow][data-home-task=${JSON.stringify(fixture.selected)}]`;
     const selectA = async () => {
       if (!await visible('[data-home-page]')) assert.ok(await clickText('Home'), 'Home navigation missing');
-      assert.ok(await until(()=>visible('[data-home-history]'),Boolean));
-      if (await visible('[data-home-history][aria-pressed="false"]')) await press('[data-home-history]');
-      await press(selectedCard+' .home-card-head b');
-      assert.ok(await until(()=>visible(selectedCard+'.sel'),Boolean),'A is not selected on Home');
+      await press(selectedCard+' .hbname');
+      assert.ok(await until(()=>visible(selectedCard+'.on'),Boolean),'A is not selected on Home');
     };
     const chooseB = async command => {
       await press(target,'right');

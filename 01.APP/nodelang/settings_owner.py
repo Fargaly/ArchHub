@@ -746,10 +746,24 @@ def canvas_tabs(function='readCanvasTabs', args=(), settings=None):
     return {'canvasTabs': settings.read().get('canvasTabs', {'tabs': [], 'active': '', 'split': '', 'collapsed': False})}
 
 
-# The parameters of Home's map of the work; the first choice of each is its default.
-HOME_MAP = {'group': ('Project', 'Agent', 'State'), 'order': ('Needs you first', 'Name'),
-            'card': ('Steps and state', 'State only'), 'density': ('Comfortable', 'Compact'),
-            'done': ('Show', 'Hide'), 'filter': ('All', 'Running', 'Needs you')}
+HOME_BLOCKS = ('sessions', 'projects', 'brain', 'community', 'news', 'account')
+
+
+def _validate_home_board(board):
+    """Home's board of blocks: each a type, a size on the 4-column grid and its own parameters (text, or a set of words)."""
+    def word(item, most=120):
+        return type(item) is str and len(item) <= most and not any(ord(c) < 32 for c in item)
+    blocks = board.get('blocks') if type(board) is dict else None
+    if (type(board) is not dict or set(board) != {'v', 'blocks'} or board['v'] != 3 or type(blocks) is not list or len(blocks) > 24
+            or len({b.get('id') for b in blocks if type(b) is dict}) != len(blocks)):
+        raise ValueError('Choose the blocks on Home.')
+    for b in blocks:
+        if (type(b) is not dict or set(b) != {'id', 'type', 'w', 'h', 'p'} or type(b['id']) is not str
+                or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', b['id']) or b['type'] not in HOME_BLOCKS
+                or any(type(b[k]) is not int or not 1 <= b[k] <= 4 for k in ('w', 'h')) or type(b['p']) is not dict or len(b['p']) > 16
+                or any(not word(k, 20) or not (word(v) or type(v) is list and len(v) <= 8 and all(word(x, 40) for x in v))
+                       for k, v in b['p'].items())):
+            raise ValueError('Choose a Home block: its type, a size from 1 to 4 and its parameters.')
 
 
 def home_layout(function='readHomeLayout', args=(), settings=None):
@@ -760,15 +774,8 @@ def home_layout(function='readHomeLayout', args=(), settings=None):
     default = {'width': 300, 'collapsed': False, 'resume': '', 'order': [], 'hidden': []}
     if function == 'setHomeLayout':
         value = args[0] if len(args) == 1 else None
-        if type(value) is not dict or set(value) - {'sections', 'map'} != set(default):
+        if type(value) is not dict or set(value) - {'sections', 'board'} != set(default):
             raise ValueError('Choose the session list and resumed session.')
-        chart = value.get('map', {})
-        folded = chart.get('collapsed', []) if type(chart) is dict else None
-        if (type(chart) is not dict or set(chart) - set(HOME_MAP) - {'collapsed'}
-                or any(chart[key] not in HOME_MAP[key] for key in chart if key != 'collapsed')
-                or type(folded) is not list or len(folded) > 200 or len(set(map(str, folded))) != len(folded)
-                or any(type(item) is not str or not 0 < len(item) <= 128 for item in folded)):
-            raise ValueError('Choose the map of the work: how sessions are grouped, ordered, drawn and filtered.')
         if type(value['width']) is not int or not 240 <= value['width'] <= 440 or type(value['collapsed']) is not bool:
             raise ValueError('Choose a session list width from 240 to 440 pixels.')
         def valid_id(item):
@@ -781,11 +788,12 @@ def home_layout(function='readHomeLayout', args=(), settings=None):
                 raise ValueError('Choose unique sessions for the Home list.')
         if 'sections' in value and (type(value['sections']) is not list or any(item not in ('Needs you', 'Working now', 'Today', 'Earlier this week', 'Older / archived') for item in value['sections'])):
             raise ValueError('Choose Home sections to collapse.')
+        if 'board' in value:
+            _validate_home_board(value['board'])
         settings.update({'homeLayout': value})
     held = settings.read().get('homeLayout', {})
     return {'homeLayout': {**{key: held.get(key, value) for key, value in default.items()},
-                           **{key: held[key] for key in ('sections', 'map') if key in held}},
-            'homeMap': {key: list(choices) for key, choices in HOME_MAP.items()}}  # what each map parameter may be; first is default
+                           **{key: held[key] for key in ('sections', 'board') if key in held}}}
 
 
 DOCK_PANELS = ('workshop', 'library', 'map', 'insp', 'people', 'thread')

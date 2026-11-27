@@ -71,7 +71,7 @@ def test_studio_perf_court(tmp_path, monkeypatch):
             assert abs(drop['file']['x'] - drop['x']) < 1 and abs(drop['file']['y'] - drop['y']) < 1, drop
         if os.environ.get('ARCHHUB_PERF_REPORT_ONLY'):
             return
-        assert metrics['homeMapBoxes'] > 0, "Home's map draws the session cards"
+        assert metrics['homeBoardRows'] > 0, "Home's board lists the sessions"
         assert metrics['arrangedOnOpen'] is False, 'saved positions are shown as saved, not re-arranged on open'
         assert all(row['selectedMs'] is not None for row in metrics['select']), metrics['select']
         assert metrics['rapidSelect'] == ['n3'], metrics['rapidSelect']

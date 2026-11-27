@@ -680,7 +680,7 @@
       document.title = 'ArchHub · ' + ((route.startsWith("settings/") ? "Settings" : route === "task-file" ? (taskFace === "workshop" ? "Workshop" : "Canvas") : routeNames[route]) || route.split('/').at(-1));
     }, [route, taskFace, desktopAccess?.admitted]);
     const rail = [['home', 'Home', 'home'], ['canvas', 'Canvas', 'canvas']];
-    const screen = route === 'home' ? <window.UI.Home key="home" /> : route === 'task-file' ? <window.UI.Home key={task} fileWorkspace /> : route === 'canvas' ? null : route === 'agents' ? <window.UI.AgentsCanvas /> : route === 'docs' ? <window.UI.Docs /> : route.startsWith('settings/') ? <window.UI.Settings key={route} page={route.slice(9)} /> : <window.UI.Settings key={route} page={{
+    const screen = route === 'home' ? <window.UI.HomeBoard key="home" /> : route === 'task-file' ? <window.UI.Home key={task} fileWorkspace /> : route === 'canvas' ? null : route === 'agents' ? <window.UI.AgentsCanvas /> : route === 'docs' ? <window.UI.Docs /> : route.startsWith('settings/') ? <window.UI.Settings key={route} page={route.slice(9)} /> : <window.UI.Settings key={route} page={{
       account: 'Account',
       connections: 'Connections',
       hooks: 'Hooks',
@@ -1832,10 +1832,12 @@
     go,
     filter = 'Needs you'
   }, event) {
-    // A count is a filter of Home's map: the filter is a parameter in the Home owner record, then Home opens.
+    // A count is a filter of Home's Sessions block: its State parameter in the Home owner record, then Home opens.
     const handler = () => act(async () => {
       const {homeLayout} = await api.readHomeLayout();
-      await api.setHomeLayout({...homeLayout, map: {...(homeLayout.map || {}), filter}});
+      const board = window.UI.homeBoardOf(homeLayout), sessions = board.blocks.find(b => b.type === 'sessions');
+      if (sessions) sessions.p = {...sessions.p, state: filter};
+      await api.setHomeLayout({...homeLayout, board});
       go('home');
     });
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;

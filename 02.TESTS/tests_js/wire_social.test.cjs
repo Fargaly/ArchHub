@@ -46,7 +46,6 @@ async function fixture(component,overrides={}){
 test('empty presentation keeps Add slide executable and renders the owner-created slide',async()=>{
  const h=await fixture('Present');await h.click('Add slide');assert.deepEqual(h.calls,['addSlide']);assert.ok(h.input('Slide title'));assert.doesNotMatch(h.text(),/Office 301|Meeting 302/);await h.click('Export');assert.deepEqual(h.calls.at(-1),['download','Presentation']);
 });
-test('model refresh calls the live roster adapter',async()=>{const h=await fixture('ModelAvailability');await h.click('Refresh models');assert.deepEqual(h.calls,['refreshModelRoster']);});
 test('actual adapter sends graph operations and rejects failed writes without optimistic publication',async()=>{
  const posts=[],events=[];
  const canvas={root:'fixture-graph',nodes:[],wires:[],scope:{current:'fixture-graph'},workshop_scope:{workshops:[{root:'fixture-workshop',is_general:true}]}};

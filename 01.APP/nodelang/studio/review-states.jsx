@@ -45,23 +45,6 @@
           courtStatus: e.target.value
         })}>{['Not reviewed', 'Needs review', 'Pass', 'Fail', 'Inconclusive'].map(x => <option key={x}>{x}</option>)}</select></label><Btn sm onClick={() => executeAction('ui.select', () => u.show('App health'))}>Run history</Btn></div>;
   }
-  function IntakeRules() {
-    const s = useData(),
-      u = useApp();
-    return <details className="row"><summary>Document intake · firm dictionary</summary>{s.intakeRules.map(r => <div className="settings-grid" key={r.id}>{['synonym', 'canonical', 'unit', 'shorthand'].map(key => <label className="grid" key={key}>{key}<input aria-label={'Intake ' + key} value={r[key]} onChange={e => executeAction("setIntakeRule", u, r.id, {
-            [key]: e.target.value
-          })} /></label>)}</div>)}<Btn sm onClick={() => executeAction("setIntakeRule", u, null, {})}>Add dictionary row</Btn></details>;
-  }
-  function UncertainLinks() {
-    const s = useData(),
-      u = useApp();
-    return <details className="row"><summary>Founder inbox · uncertain links</summary>{s.uncertainLinks.map(r => <Card key={r.id} style={{
-        padding: 18,
-        marginTop: 12
-      }}><div className="spread"><h3>{r.from} → {r.to}</h3><Chip c={A.warn}>{r.status}</Chip></div><p className="muted">{r.relation} · entropy {r.entropy} · {r.source}</p><div className="flex" style={{
-          marginTop: 14
-        }}><Btn sm onClick={() => executeAction("reviewBrainLink", u, r.id, 'Accepted')}>Accept link</Btn><Btn sm onClick={() => executeAction("reviewBrainLink", u, r.id, 'Rejected')}>Reject link</Btn></div></Card>)}</details>;
-  }
   function OnboardingProfile() {
     const s = useData(),
       u = useApp();
@@ -86,12 +69,6 @@
         })} />}{api.supportsAction?.('correctAnswerSource') !== false && <Btn sm onClick={() => executeAction("correctAnswerSource", u, message.id, i, {
           status: r.status === 'Excluded' ? 'Included' : 'Excluded'
         })}>{r.status === 'Excluded' ? 'Restore source' : 'Exclude source'}</Btn>}</div>)}</details>;
-  }
-  function TranscriptProvenance({
-    turn
-  }) {
-    const u = useApp();
-    return <details><summary className="muted">whisper.cpp + provider pass · {turn.acceptedPass || 'compare'}</summary><p>whisper.cpp: {turn.primary || turn.text}</p><p>Provider pass: {turn.secondary || 'No provider transcript has been received'}</p><div className="flex">{api.supportsAction?.('setTranscriptPass') !== false && <Btn sm onClick={() => executeAction("setTranscriptPass", u, turn.id, 'primary')}>Use whisper.cpp</Btn>}{api.supportsAction?.('setTranscriptPass') !== false && <Btn sm onClick={() => executeAction("setTranscriptPass", u, turn.id, 'secondary')}>Use provider pass</Btn>}</div></details>;
   }
   function ApprovalRubric({
     id
@@ -165,11 +142,8 @@
   Object.assign(window.UI, {
     NodeRunPolicy,
     GraphMetadata,
-    IntakeRules,
-    UncertainLinks,
     OnboardingProfile,
     AnswerSources,
-    TranscriptProvenance,
     ApprovalRubric,
     ResearchReview
   });

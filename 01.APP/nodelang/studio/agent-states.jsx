@@ -224,25 +224,6 @@
           executeAction("ui.go", u, 'canvas');
         }}>{action} node</Btn>)}</div>{api.supportsAction?.('inspectConnectorBundle') !== false && <Btn sm onClick={() => executeAction("ui.show", u, 'Connector bundle')}>Install connector bundle</Btn>}</div> : null;
   }
-  function BrainControls() {
-    const s = useData(),
-      u = useApp();
-    return <Card style={{
-      padding: 20,
-      marginBottom: 22
-    }}><div className="settings-grid">{s.settings.filter(r => r.page === 'Brain' && r.group === 'Recall & storage').map(r => <window.UI.SettingControl key={r.id} row={r} />)}</div>{s.provenance.length > 0 && <><h3 style={{
-          margin: '16px 0'
-        }}>Read and cited sources</h3>{s.provenance.map(r => <div className="row spread" key={r.id}><div><b>{r.source}</b><p className="muted">Read: {r.read ? 'Yes' : 'No'} · Cited: {r.cited ? 'Yes' : 'No'} · {r.trust}</p></div><div className="flex"><Btn sm onClick={() => executeAction("setSourceEvidence", u, r.id, {
-              cited: true
-            })}>Cite</Btn><Btn sm onClick={() => executeAction("setSourceEvidence", u, r.id, {
-              trust: 'Quarantined'
-            })}>Quarantine</Btn><Btn sm onClick={() => executeAction("ui.show", u, 'Correct source', {
-              id: r.id,
-              text: r.source
-            })}>Correct</Btn><Btn sm onClick={() => executeAction("setSourceEvidence", u, r.id, {
-              excluded: !r.excluded
-            })}>{r.excluded ? 'Include' : 'Exclude'}</Btn></div></div>)}</>}</Card>;
-  }
   function ConnectorBundle() {
     const s = useData(),
       u = useApp(),
@@ -261,7 +242,6 @@
     NodeOutput,
     HostSkill,
     ConnectorTools,
-    BrainControls,
     ConnectorBundle
   });
 })();

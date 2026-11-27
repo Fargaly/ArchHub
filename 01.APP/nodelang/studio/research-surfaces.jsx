@@ -10,7 +10,6 @@
   "wire.research.surfaces.7": "wire.act",
   "wire.research.surfaces.8": "wire.act",
   "wire.research.surfaces.9": "wire.act",
-  "wire.research.surfaces.10": "wire.act",
   "wire.research.surfaces.retry": "wire.retry"
 };
 
@@ -107,29 +106,8 @@
                 body: e.target.value
               })))(event))} /></label><Btn sm disabled={slides.length === 1} onClick={event => dispatch("wire.research.surfaces.9", () => (() => wire.call(() => api.removeSlide(slide.id)))(event))}>Remove slide</Btn></Card></div></div></section>;
   }
-  function ModelAvailability() {
-    const wire = window.UI.useWireSocial();
-    function dispatch(id, callback) {
-      if (WIRE_SOCIAL_ACTIONS[id] === 'wire.retry') return callback();
-      if (WIRE_SOCIAL_ACTIONS[id] !== 'wire.act') throw Error('Refresh this screen to reload its action registry.');
-      return wire.act(callback);
-    }
-    const s = useData();
-    return <Card style={{
-      padding: 20,
-      marginTop: 22
-    }}><section aria-label="Action result" aria-live="polite">
-      {wire.status === 'waiting' && <p role="status">Waiting for the owner…</p>}
-      {wire.status === 'empty' && <p>No saved content in this workflow.</p>}
-      {wire.status === 'loaded' && <p role="status">{wire.result?.title || wire.result?.message || wire.result?.status || wire.result?.phase || wire.result?.id || ''}</p>}
-      {wire.status === 'error' && <div role="alert"><p>{wire.message}</p><Btn onClick={() => dispatch("wire.research.surfaces.retry",wire.retry)}>Retry</Btn></div>}
-    </section><div className="spread"><div><h3>Model availability</h3><p className="muted">Check changes without replacing your chosen default.</p></div><Btn sm onClick={event => dispatch("wire.research.surfaces.10", () => (() => wire.call(api.refreshModelRoster))(event))}>Refresh models</Btn></div>{s.modelNotice && <p role="status" style={{
-        marginTop: 14
-      }}>{s.modelNotice}</p>}</Card>;
-  }
   Object.assign(window.UI, {
     PrototypeReview,
-    Present,
-    ModelAvailability
+    Present
   });
 })();

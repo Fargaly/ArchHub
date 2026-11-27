@@ -35,7 +35,6 @@ async function mount(name,props={},server=()=>({ok:true,result:[]})){
  w.AHIcon=()=>null;
  const source={'AgentChannel':'agent-states.jsx','NodeOutput':'agent-states.jsx'}[name];
  w.eval(w.Babel.transform(read(source),{presets:['react']}).code);
- for(const helper of ['UncertainLinks','IntakeRules','BrainControls','BrainSuggestions'])w.UI[helper]??=()=>null;
  const root=w.ReactDOM.createRoot(w.document.getElementById('root'));root.render(R.createElement(w.UI[name],props));
  const until=async predicate=>{for(let i=0;i<200&&!predicate();i++)await pause();assert.ok(predicate(),'render reaches expected state');};
  await until(()=>w.document.querySelector('section,main,div.grid'));

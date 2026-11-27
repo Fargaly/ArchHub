@@ -382,7 +382,7 @@
     workshop:['Thread node','thing.workshop','New Thread nodes start with these rules; each canvas can change its own'],
     models:['Session node › Model','thing.session','The Session node holds the model this session runs on'],
     perm:['Session node › Model','thing.session','The Session node holds what this session may do']};
-  function AreaDesignCards({area,live={},extras={},bodies={},focused}) {
+  function AreaDesignCards({area,live={},extras={},heads={},bodies={},focused}) {
     const s=useData(),u=useApp();
     const openSettingNode=type=>u.act(async()=>{
       const task=u.task||(s.tasks||[]).find(row=>row.status!=='ARCHIVED'&&row.sessionPath)?.id;
@@ -407,6 +407,7 @@
       });
       return <section className={'sheet-pc-card sheet-owner-card'+(card.wide?' sheet-card-wide':'')} data-design-section={card.title} key={card.id}>
         <header className="sheet-card-head"><span className={'sheet-card-icon fam-'+card.family}><window.AHIcon name={card.icon} size={12}/></span><h3>{card.title}</h3>{NODE_LINKS[card.id]&&<button type="button" className="sheet-action secondary" data-design="settings.nodelink" title={NODE_LINKS[card.id][2]} onClick={event=>executeAction('projects.controls.activate',{handler:()=>openSettingNode(NODE_LINKS[card.id][1])},event)}><window.AHIcon name="canvas" size={12}/> {NODE_LINKS[card.id][0]}</button>}</header>
+        {heads[card.id]&&<div className="sheet-card-acts">{heads[card.id]}</div>}
         {bodies[card.id]||<>{visible.map(spec=>{
           const [id,label,description]=spec, owner=owned(label,card.title);
           return <div className="sheet-property-row" data-kind={spec[3]} data-row={id} key={id}>
@@ -461,7 +462,12 @@
 
     // Community groups and invitations (community_owner.py) open as the Groups dialog.
     const extras={community:<div className="sheet-property-row" data-row="groups"><span className="sheet-property-copy">Groups<small>Groups you run or joined, and their invitations</small></span><div className="sheet-property-control">{open('Groups',()=>u.show('Groups'))}</div></div>};
-    return <AreaDesignCards area="Account" live={live} extras={extras} focused={focused}/>;
+    // Design card actions under the card title: Team and Connected devices, Open inbox, Open Brain.
+    const waiting=(s.social?.inbox||[]).filter(m=>m.unread!==false).length;
+    const heads={people:<>{open('Team',()=>u.show('Team'))}{open('Connected devices',()=>u.show('Connected devices'))}</>,
+      social:<><Btn sm p onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.show('Social inbox')},event)}>Open inbox</Btn><span className="hint">{waiting} waiting</span></>,
+      memory:open('Open Brain',()=>u.show('Brain'))};
+    return <AreaDesignCards area="Account" live={live} extras={extras} heads={heads} focused={focused}/>;
   }
   // The Groups dialog: list, create, invite and revoke on the Community owner; joining and leaving
   // answer from the owner (joining needs the cloud join code; leaving has no owner yet).
@@ -1620,6 +1626,98 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
   window.UI.WorkspaceRows = WorkspaceRows;
   window.UI.ProfilingDialog = ProfilingDialog;
   window.UI.GroupsDialog = GroupsDialog;
+  // Design "Connected devices" (Account › Plan & access): every device on the account; sign one or all others out.
+  function DevicesDialog() {
+    const u=useApp(),[load,setLoad]=React.useState({status:'waiting'}),[attempt,setAttempt]=React.useState(0);
+    const shown=result=>({status:(result?.devices||[]).length?'loaded':'empty',devices:result?.devices||[]});
+    React.useEffect(()=>{let live=true;setLoad({status:'waiting'});Promise.resolve().then(()=>api.readDevices()).then(result=>{if(live)setLoad(shown(result));},error=>{if(live)setLoad({status:'error',message:error.message});});return()=>{live=false;};},[attempt]);
+    const signOut=id=>api.signOutDevice(id).then(result=>{setLoad(shown(result));return result;});
+    const others=(load.devices||[]).filter(device=>!device.current);
+    const sub=<p className="cov-dsub">Every PC, phone and browser signed in to your ArchHub account. Signing one out stops its agents and automations at once; unsaved work there is kept for when you sign in again.</p>;
+    const foot=<footer className="cov-foot"><Btn disabled={!others.length} onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>others.reduce((done,device)=>done.then(()=>signOut(device.id)),Promise.resolve()))},event)}>Sign out everywhere else</Btn>
+      <Btn p onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.close()},event)}>Done</Btn></footer>;
+    if(load.status==='waiting')return <div>{sub}<p role="status">Reading your devices…</p></div>;
+    if(load.status==='error')return <div>{sub}<p role="alert">{load.message} <Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>setAttempt(value=>value+1)},event)}>Retry</Btn></p></div>;
+    if(load.status==='empty')return <div>{sub}<p className="cov-empty">Only this PC.</p>{foot}</div>;
+    return load.status==='loaded'&&<div data-devices="">{sub}<div className="cov-list">{load.devices.map(device=><div className="cov-row" key={device.id} data-device={device.id}><span className="slt"><b>{device.name}</b><em>{device.status}</em></span>
+      {device.current?<Chip>This PC</Chip>:<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>signOut(device.id))},event)}>Sign out</Btn>}</div>)}</div>{foot}</div>;
+  }
+  window.UI.DevicesDialog = DevicesDialog;
+  // Design "Brain" (Account › Brain and cloud sync › Open Brain): one Brain for every agent, as a graph by topic,
+  // with Export, Remember and Forget. The topic is the Brain folder each line lives in.
+  function BrainDialog() {
+    const s=useData(),u=useApp(),[load,setLoad]=React.useState({status:'waiting'}),[attempt,setAttempt]=React.useState(0);
+    React.useEffect(()=>{let live=true;setLoad({status:'waiting'});Promise.resolve().then(()=>api.refreshBrain()).then(rows=>{if(live)setLoad({status:(rows||[]).length?'loaded':'empty'});},error=>{if(live)setLoad({status:'error',message:error.message});});return()=>{live=false;};},[s.profile.id,attempt]);
+    const sub=<p className="cov-dsub">One Brain for every agent on this account. Each line came from your work; Forget removes it from every agent at once.</p>;
+    const foot=<footer className="cov-foot"><Btn onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.download('Brain')},event)}>Export</Btn>
+      <Btn onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.show('Remember')},event)}>Remember…</Btn>
+      <Btn p onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.close()},event)}>Done</Btn></footer>;
+    if(load.status==='waiting')return <div className="cov-wide">{sub}<p role="status">Reading your Brain…</p></div>;
+    if(load.status==='error')return <div className="cov-wide">{sub}<p role="alert">{load.message} <Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>setAttempt(value=>value+1)},event)}>Retry</Btn></p></div>;
+    if(load.status==='empty')return <div className="cov-wide">{sub}<p className="cov-empty">Agents have not learned anything yet.</p>{foot}</div>;
+    const rows=s.brain||[],topics=[...new Set(rows.map(row=>row.source||'Brain'))],cx=280,cy=110;
+    const at=topics.map((topic,index)=>({topic,x:cx+Math.cos(index/topics.length*6.283)*150,y:cy+Math.sin(index/topics.length*6.283)*70}));
+    const points=rows.map(row=>{const p=at.find(item=>item.topic===(row.source||'Brain')),k=rows.filter(item=>(item.source||'Brain')===p.topic).indexOf(row);return {row,p,x:p.x+(k-.5)*46,y:p.y+(p.y<cy?-34:34)};});
+    return load.status==='loaded'&&<div className="cov-wide" data-brain="">{sub}
+      <svg className="cov-graph" viewBox="0 0 560 220" role="img" aria-label={'Brain graph: '+rows.length+' memories in '+topics.length+' topics'}>
+        <circle cx={cx} cy={cy} r="16" className="cg-core"/><text x={cx} y={cy+4} textAnchor="middle" className="cg-t">You</text>
+        {at.map(p=><line key={'l'+p.topic} x1={cx} y1={cy} x2={p.x} y2={p.y} className="cg-l"/>)}
+        {points.map(m=><g key={m.row.id}><line x1={m.p.x} y1={m.p.y} x2={m.x} y2={m.y} className="cg-l"/><circle cx={m.x} cy={m.y} r="5" className="cg-m"><title>{m.row.text}</title></circle></g>)}
+        {at.map(p=><g key={'n'+p.topic}><rect x={p.x-38} y={p.y-11} width="76" height="22" rx="6" className="cg-n"/><text x={p.x} y={p.y+4} textAnchor="middle" className="cg-t">{p.topic.length>12?p.topic.slice(0,11)+'…':p.topic}</text></g>)}</svg>
+      <div className="cov-list">{rows.map(row=><div className="cov-row" key={row.id}><span className="slt"><b dir="auto">{row.text}</b><em>{row.source||'Brain'}</em></span>
+        <Btn sm ghost onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.forgetMemory(row.id))},event)}>Forget</Btn></div>)}</div>{foot}</div>;
+  }
+  window.UI.BrainDialog = BrainDialog;
+  // Design "Team" (Account › Plan & access › Team): people in this office, their role, invite. The design's
+  // Admin and Guest are the office owner's Administrator and Viewer (settings_owner.setTeamAccess).
+  const TEAM_ROLES={Administrator:'Admin',Member:'Member',Viewer:'Guest'},TEAM_ACCESS={Admin:'Administrator',Member:'Member',Guest:'Viewer'};
+  function TeamDialog() {
+    const s=useData(),u=useApp(),[load,setLoad]=React.useState({status:'waiting'}),[attempt,setAttempt]=React.useState(0),[email,setEmail]=React.useState(''),[role,setRole]=React.useState('Member');
+    React.useEffect(()=>{let live=true;setLoad({status:'waiting'});Promise.resolve().then(()=>api.refreshSettingsControls()).then(()=>{if(live)setLoad({status:(api.getSnapshot().people||[]).length?'loaded':'empty'});},error=>{if(live)setLoad({status:'error',message:error.message});});return()=>{live=false;};},[attempt]);
+    const sub=<p className="cov-dsub">Who works in this office. Admins manage people and lock settings; members use the office Library; guests see only what you share, until their end date.</p>;
+    const you=<div className="cov-row"><span className="slt"><b>You</b><em>Owner</em></span><Chip>Owner</Chip></div>;
+    // The invite's role is the Role for new invites setting (the same value as its Settings row).
+    const invite=<div className="cov-add"><input type="email" aria-label="Email" placeholder="name@office.com" value={email} onChange={event=>setEmail(event.target.value)}/>
+      <select aria-label="Role" value={role} onChange={event=>setRole(event.target.value)}>{['Admin','Member'].map(name=><option key={name}>{name}</option>)}<option disabled title="The cloud invites members and admins only">Guest</option></select>
+      <Btn disabled={!email.includes('@')} onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.setSetting('Account.Role for new invites',role).then(()=>api.invitePerson(email.trim()))).then(result=>{if(result)setEmail('');return result;})},event)}>Invite</Btn></div>;
+    const foot=<footer className="cov-foot"><Btn p onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.close()},event)}>Done</Btn></footer>;
+    if(load.status==='waiting')return <div className="cov-wide">{sub}<p role="status">Reading your team…</p></div>;
+    if(load.status==='error')return <div className="cov-wide">{sub}<p role="alert">{load.message} <Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>setAttempt(value=>value+1)},event)}>Retry</Btn></p></div>;
+    if(load.status==='empty')return <div className="cov-wide" data-team="">{sub}<div className="cov-list">{you}</div>{invite}{foot}</div>;
+    const people=(s.people||[]).filter(person=>person.accessRole!=='Owner');
+    return load.status==='loaded'&&<div className="cov-wide" data-team="">{sub}<div className="cov-list">{you}{people.map(person=><div className="cov-row" key={person.id}><span className="slt"><b>{person.name||person.email}</b><em>{person.email||''}</em></span>
+      <span className="cov-acts"><select aria-label={'Role for '+(person.name||person.email)} value={TEAM_ROLES[person.accessRole]||'Member'} onChange={event=>u.act(()=>api.setTeamAccess(person.id,{accessRole:TEAM_ACCESS[event.target.value]}))}>{['Admin','Member','Guest'].map(name=><option key={name}>{name}</option>)}</select>
+        <window.UI.Soon label={'Remove '+(person.name||person.email)}><span className="sheet-action secondary" aria-disabled="true">Remove</span></window.UI.Soon></span></div>)}</div>{invite}{foot}</div>;
+  }
+  window.UI.TeamDialog = TeamDialog;
+  // Design "Social inbox" (Account › Social media › Open inbox): messages from connected accounts by tab; a reply
+  // is a draft, and Send hands it to the Social thread in the Workshop, where the Approve card sends it.
+  // Done is a read message (social_surface.read_social_message); the tag is the triage priority.
+  function SocialInboxDialog() {
+    const s=useData(),u=useApp(),[load,setLoad]=React.useState({status:'waiting'}),[attempt,setAttempt]=React.useState(0),[tab,setTab]=React.useState('All'),[texts,setTexts]=React.useState({});
+    React.useEffect(()=>{let live=true;setLoad({status:'waiting'});Promise.resolve().then(()=>api.refreshSocialState()).then(()=>{if(live)setLoad({status:(api.getSnapshot().social?.inbox||[]).length?'loaded':'empty'});},error=>{if(live)setLoad({status:'error',message:error.message});});return()=>{live=false;};},[attempt]);
+    const sub=<p className="cov-dsub">Messages from your connected accounts. BABOOM tags leads and drafts replies; nothing is sent until you approve it.</p>;
+    const foot=<footer className="cov-foot"><Btn onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.go('settings/Account')},event)}>Inbox settings</Btn>
+      <Btn p onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.close()},event)}>Done</Btn></footer>;
+    if(load.status==='waiting')return <div className="cov-wide">{sub}<p role="status">Reading your inbox…</p></div>;
+    if(load.status==='error')return <div className="cov-wide">{sub}<p role="alert">{load.message} <Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>setAttempt(value=>value+1)},event)}>Retry</Btn></p></div>;
+    if(load.status==='empty')return <div className="cov-wide">{sub}<p className="cov-empty">Nothing waiting. New messages land here.</p>{foot}</div>;
+    const social=s.social||{},inbox=social.inbox||[],drafts=(social.drafts||[]).filter(d=>d.status!=='Archived');
+    const draftOf=m=>drafts.find(d=>d.messageId===m.id),done=m=>m.unread===false;
+    const shown=inbox.filter(m=>tab==='All'?!done(m):tab==='Drafts'?Boolean(draftOf(m)):tab==='Done'?done(m):m.priority===tab&&!done(m));
+    const send=(m,draft,text)=>u.confirm('Send to '+m.from+'?',()=>u.act(()=>(draft?api.saveSocialDraft({id:draft.id,platform:draft.platform,kind:'reply',title:'',text,schedule:'',messageId:m.id}):api.replySocialMessage(m.id,text))
+      .then(saved=>api.proposeSocialDraft(saved.id)).then(card=>{if(card?.id){u.setTask(card.id);u.go('workshop');}return card;})),
+      {detail:'On '+m.platform+': "'+text+'". It goes to the Social thread, where your Approve sends it as your account.',confirmLabel:'Approve and send'});
+    return load.status==='loaded'&&<div className="cov-wide" data-inbox="">{sub}
+      <div className="cov-tabs" role="tablist">{['All','Lead','Needs reply','Drafts','Done'].map(name=><button type="button" role="tab" key={name} aria-pressed={tab===name} onClick={event=>executeAction('projects.controls.activate',{handler:()=>setTab(name)},event)}>{name}{name==='All'&&<span className="ct"> {inbox.filter(m=>!done(m)).length}</span>}</button>)}</div>
+      {shown.length?<div className="cov-list">{shown.map(m=>{const draft=draftOf(m),text=texts[m.id]??draft?.text;return <div className="cov-row cov-msg" key={m.id}><Chip>{m.platform}</Chip>
+        <span className="slt"><b>{m.from}</b><em>{m.text}</em>{text!==undefined&&<textarea rows={2} aria-label={'Draft reply to '+m.from} value={text} onChange={event=>setTexts(state=>({...state,[m.id]:event.target.value}))}/>}</span>
+        {!done(m)&&<span className="cov-acts">{text!==undefined?<Btn sm p disabled={!text.trim()} onClick={event=>executeAction('projects.controls.activate',{handler:()=>send(m,draft,text.trim())},event)}>Send…</Btn>
+          :<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>setTexts(state=>({...state,[m.id]:''}))},event)}>Draft reply</Btn>}
+          <Btn sm ghost onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.readSocialMessage(m.id))},event)}>Done</Btn></span>}</div>;})}</div>
+        :<p className="cov-empty">{tab==='Drafts'?'No drafts.':'Nothing waiting. New messages land here.'}</p>}{foot}</div>;
+  }
+  window.UI.SocialInboxDialog = SocialInboxDialog;
   window.UI.requestGroups = requestGroups;
   window.UI.Storage = Storage;
 })();

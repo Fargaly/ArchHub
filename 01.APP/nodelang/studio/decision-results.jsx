@@ -7,7 +7,6 @@
     Btn,
     Card,
     Chip,
-    Heading,
     Table
   } = window.UI;
   function DecisionResult({
@@ -68,39 +67,7 @@
             achieved: Number(e.target.value)
           }))} /></label><Chip c={d.gap ? A.warn : A.ok}>{d.gap}% allocation gap</Chip></div> : <div className="grid"><h3>Before the run</h3>{d.preview ? <Table rows={[d.preview]} columns={['tokens', 'cost', 'latency', 'egress']} /> : <p className="muted">No run estimate yet.</p>}<p className="muted">Paid use stays within your cap. Writes and outgoing data still reach the shared Approve card.</p><Btn sm onClick={(event) => dispatch("decision-results.2", event)}>Routing &amp; limits</Btn></div>}</Card>;
   }
-  function RefineComparison() {
-    const s = useData(),
-      actionState = window.UI.useAction(),
-      r = s.refine;
-    function handleDecisionresultsjsx3() {
-      return actionState.run(api.compareRefine);
-    }
-    function handleDecisionresultsjsx4(row) {
-      return actionState.run(() => api.setRefine({
-        accepted: row.method
-      }));
-    }
-    const ACTIONS = {
-      "decision-results.3": "handleDecisionresultsjsx3",
-      "decision-results.4": "handleDecisionresultsjsx4"
-    };
-    function dispatch(id, ...args) {
-      return window.UI.bindActions(ACTIONS, {
-        handleDecisionresultsjsx3,
-        handleDecisionresultsjsx4
-      })(id, ...args);
-    }
-    return <Card style={{
-      padding: 22,
-      marginTop: 22
-    }}><window.UI.ActionStatus action={actionState} /><Heading title="Refine" sub="Optional. Compare equal-token trials before choosing a result." /><div className="settings-grid">{[['breadth', 'Independent rollouts N'], ['depth', 'Critique rounds D'], ['trials', 'Comparison trials'], ['tokens', 'Tokens per trial']].map(([key, label]) => <label className="grid" key={key}>{label}<input aria-label={label} type="number" min={key === 'trials' ? 3 : 1} value={r[key]} onChange={(e) => actionState.run(() => api.setRefine({
-            [key]: Number(e.target.value)
-          }))} /></label>)}</div><div className="spread row"><span>Default mode stays off</span><Btn p onClick={(event) => dispatch("decision-results.3", event)}>Compare candidates</Btn></div>{r.results.length > 0 && <><Table rows={r.results} columns={['method', 'trials', 'passed', 'tokens', 'cost']} /><div className="flex" style={{
-          marginTop: 16
-        }}>{r.results.map((row) => <Btn sm key={row.method} onClick={(event) => dispatch("decision-results.4", row, event)}>Use {row.method}</Btn>)}</div>{r.accepted && <Chip c={A.ok}>Selected · {r.accepted}</Chip>}</>}</Card>;
-  }
   Object.assign(window.UI, {
-    DecisionResult,
-    RefineComparison
+    DecisionResult
   });
 })();

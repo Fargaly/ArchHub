@@ -1493,7 +1493,7 @@
             api,
             f,
             u
-          }, event)}>Remove</Btn></div></div>)}</>;else if (k === 'Workspaces') body = <window.UI.WorkspaceRows startNew={Boolean(m?.newProject)} />;else if (k === 'Profiling') body = <window.UI.ProfilingDialog />;else if (k === 'Groups') body = <window.UI.GroupsDialog />;else if (k === 'App menu') body = <div className="grid">{Object.entries(routeNames).map(([r, l]) => <Btn key={r} sm ghost onClick={event => executeAction("appShell.Control.42", {
+          }, event)}>Remove</Btn></div></div>)}</>;else if (k === 'Workspaces') body = <window.UI.WorkspaceRows startNew={Boolean(m?.newProject)} />;else if (k === 'Profiling') body = <window.UI.ProfilingDialog />;else if (k === 'Groups') body = <window.UI.GroupsDialog />;else if (k === 'Connected devices') body = <window.UI.DevicesDialog />;else if (k === 'Brain') body = <window.UI.BrainDialog />;else if (k === 'Team') body = <window.UI.TeamDialog />;else if (k === 'Social inbox') body = <window.UI.SocialInboxDialog />;else if (k === 'App menu') body = <div className="grid">{Object.entries(routeNames).map(([r, l]) => <Btn key={r} sm ghost onClick={event => executeAction("appShell.Control.42", {
         r,
         u
       }, event)}>{l}</Btn>)}<Btn sm onClick={event => executeAction("appShell.Settings.43", {
@@ -1708,9 +1708,7 @@
         u
       }, event)}>Open team</Btn></>;else if (k === 'What’s new') body = <><p>One companion, one Workshop, editable nodes and settings, and a clear review before a change.</p><Btn onClick={event => executeAction("appShell.UpdatesAbout.96", {
         u
-      }, event)}>Updates &amp; About</Btn></>;else if (k === 'Ask why') body = <p>The read-only steps find untagged doors and check the prefix before the write step. Approve once runs that proposed change.</p>;else if (k === 'Website') body = <><h2>ArchHub</h2><p>The same catalogue powers the app and its documentation.</p><Btn onClick={event => executeAction("appShell.OpenDocs.97", {
-        u
-      }, event)}>Open docs</Btn></>;else body = <p>{m.text || 'Choose an action from the app.'}</p>;
+      }, event)}>Updates &amp; About</Btn></>;else if (k === 'Ask why') body = <p>The read-only steps find untagged doors and check the prefix before the write step. Approve once runs that proposed change.</p>;else body = <p>{m.text || 'Choose an action from the app.'}</p>;
     if (['Node menu', 'Group menu', 'Wire menu', 'Selection menu', 'Canvas menu', 'App menu', 'Tray', 'Port menu', 'Task tab menu', 'Open tasks', 'Task message menu', 'Canvas attachments', 'Surface menu'].includes(k)) return <window.UI.ContextMenu kind={k} nodeId={m.id} wireId={m.wireId} canvas={m.canvas} message={m.message} taskId={m.taskId} port={m.port} paramKey={m.paramKey} open={m.open} selected={m.selected} group={m.group} remove={m.remove} anchor={m.anchor} surface={m.surface} close={close} />;
     return <div className="overlay" onMouseDown={e => {
       if (e.target === e.currentTarget) close();
@@ -2560,12 +2558,6 @@
     const handler = () => u.go('updates');
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
   }
-  function appShellOpenDocs97({
-    u
-  }, event) {
-    const handler = () => u.go('docs');
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
   function appShellCloseDialog98({
     close
   }, event) {
@@ -2675,7 +2667,6 @@
     "appShell.ReviewChange.94": "appShellReviewChange94",
     "appShell.OpenTeam.95": "appShellOpenTeam95",
     "appShell.UpdatesAbout.96": "appShellUpdatesAbout96",
-    "appShell.OpenDocs.97": "appShellOpenDocs97",
     "appShell.CloseDialog.98": "appShellCloseDialog98",
     "appShell.WindowControl.99": "appShellWindowControl99",
     "appShell.RailOpenTask": "appShellRailOpenTask"
@@ -2777,7 +2768,6 @@
     appShellReviewChange94,
     appShellOpenTeam95,
     appShellUpdatesAbout96,
-    appShellOpenDocs97,
     appShellCloseDialog98,
     appShellWindowControl99
   });

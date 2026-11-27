@@ -8,57 +8,9 @@
       Btn,
       Card,
       Chip,
-      Heading,
       Table
     } = window.UI,
     Icon = window.AHIcon;
-  function XrayLayers() {
-    const s = useData(),
-      u = useApp(),
-      layer = s.learning.layer,
-      values = s.learning.layers[layer];
-    return <Card style={{
-      padding: 22,
-      marginTop: 22
-    }}><Heading title="Six ways to learn" sub="The same workflow can learn from a program, your habits, an intent or a completed session." /><div className="social-tabs">{Object.keys(s.learning.layers).map(l => <button className="tab-button" key={l} aria-pressed={layer === l} onClick={() => executeAction("setLearningLayer", u, l)}>{l}</button>)}</div><div className="settings-grid" style={{
-        marginTop: 18
-      }}>{Object.entries(values).map(([key, value]) => <label className="parameter-row" key={key}><span>{key.replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase())}</span>{typeof value === 'boolean' ? <D.Toggle label={layer + ' ' + key} checked={value} onCheckedChange={v => executeAction("setLearningLayer", u, layer, {
-            [key]: v
-          })} /> : <input aria-label={layer + ' ' + key} type={typeof value === 'number' ? 'number' : 'text'} value={value} onChange={e => executeAction("setLearningLayer", u, layer, {
-            [key]: typeof value === 'number' ? Number(e.target.value) : e.target.value
-          })} />}</label>)}</div></Card>;
-  }
-  function HealthHistory() {
-    const s = useData(),
-      [rows, setRows] = React.useState([]),
-      [error, setError] = React.useState(''),
-      [status, setStatus] = React.useState('waiting'),
-      [attempt, setAttempt] = React.useState(0);
-    React.useEffect(() => {
-      let active = true;
-      setStatus('waiting');
-      api.getHealthHistory().then(value => {
-        if (active) {
-          if (!Array.isArray(value)) throw Error(value?.message || 'History response is invalid. Retry.');
-          setRows(value);
-          setError('');
-          setStatus(value.length ? 'loaded' : 'empty');
-        }
-      }).catch(error => {
-        if (active) {
-          setError(error.message || 'Connection history unavailable');
-          setStatus('error');
-        }
-      });
-      return () => {
-        active = false;
-      };
-    }, [s.revision, attempt]);
-    return <Card style={{
-      padding: 22,
-      marginTop: 22
-    }}><Heading title="Connection history" sub="Checks, errors and the next repair, per program or provider." />{status === 'waiting' && <p role="status">Reading connection history…</p>}{status === 'error' && <div role="alert">{error}<Btn sm onClick={() => executeAction("ui.state", setAttempt, n => n + 1)}>Retry history</Btn></div>}{status === 'loaded' && <Table rows={rows} columns={['source', 'checks', 'errors', 'status']} />}{status === 'empty' && <p className="muted">Check a connection or routing attempt to see its history here.</p>}</Card>;
-  }
   function ScheduleResponsibility({
     id
   }) {
@@ -143,8 +95,6 @@
     return <div className="home-awareness"><div className="spread"><span className="eyebrow">Office awareness</span><button className="icon-button" aria-label="Refresh open items" title="Refresh" onClick={() => executeAction("refreshOfficeAwareness", u)}><Icon name="refresh" size={15} /></button></div><div className="awareness-items">{[...s.officeItems].sort((a, b) => (a.when === 'Overdue' ? -1 : 1) - (b.when === 'Overdue' ? -1 : 1) || String(a.when).localeCompare(String(b.when))).map(r => <button key={r.id} onClick={() => {executeAction("ui.setTask",u,r.id);executeAction("ui.go",u,"workshop");}}><span className={'status-dot ' + (r.when === 'Overdue' ? 'attention' : '')} /><span><b>{r.title}</b><small>{r.when} · {r.owner}</small></span></button>)}</div><div className="spread row"><span className="muted">{s.officeUpdated || 'Office context ready'}</span>{api.supportsAction?.('settleTimesheet') !== false && <Btn sm onClick={() => executeAction("ui.show", u, 'Timesheet')}>Timesheet draft</Btn>}</div></div>;
   }
   Object.assign(window.UI, {
-    XrayLayers,
-    HealthHistory,
     ScheduleResponsibility,
     NodeDetails,
     ReviewDetails,

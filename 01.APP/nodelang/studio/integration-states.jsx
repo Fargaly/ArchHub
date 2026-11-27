@@ -388,15 +388,6 @@
           marginTop: 12
         }}>{m.status === 'Load error' ? <Btn p onClick={event => executeAction("projects.integration-states.Retry.6", {api,m,u}, event)}>Retry</Btn> : m.status === 'Ready for review' ? <Btn p onClick={event => executeAction("projects.integration-states.InstallReviewedMod.7", {api,m,u}, event)}>Install reviewed mod</Btn> : <D.Toggle label={'Enable ' + m.name} checked={m.enabled} onCheckedChange={v => u.act(() => api.setModEnabled(m.id, v))} />}<Btn sm title={m.shared ? 'Stop sharing' : 'Share mod'} aria-label={m.shared ? 'Stop sharing' : 'Share mod'} onClick={event => executeAction("projects.integration-states.UActApiShareModM.8", {api,m,u}, event)}><Icon name="link" size={16} />{m.shared && 'Shared'}</Btn><Btn sm title="Remove mod" aria-label="Remove mod" onClick={event => executeAction("projects.integration-states.RemoveMod.9", {api,m,u}, event)}><Icon name="trash" size={16} /></Btn></div></Card>)}</div>;
   }
-  function BrainSuggestions() {
-    const s = useData(),
-      u = useApp();
-    const rows = s.suggestions.filter(r => r.status === 'Suggested').slice(0, Math.max(0, s.settings.find(r => r.id === 'BABOOM.Suggestions per day')?.value));
-    return rows.length ? <Card style={{
-      padding: 20,
-      marginBottom: 22
-    }}><div className="spread"><h2>At a natural break</h2><Chip>Suggestions</Chip></div>{rows.map(r => <div className="row spread" key={r.id}><div><p>{r.text}</p><small className="muted">{r.source}</small></div><div className="flex"><Btn p sm onClick={event => executeAction("projects.integration-states.ReviewMemory.10", {api,r,u}, event)}>Review memory</Btn><Btn sm title="Dismiss suggestion" aria-label="Dismiss suggestion" onClick={event => executeAction("projects.integration-states.DismissSuggestion.11", {api,r,u}, event)}><Icon name="close" size={16} /></Btn></div></div>)}</Card> : null;
-  }
   Object.assign(window.UI, {
     PKG_RULES,
     scanImportManifest,
@@ -404,8 +395,7 @@
     AddNodePluginDialog,
     ConnectionChecksDialog,
     McpTools,
-    ModManager,
-    BrainSuggestions
+    ModManager
   });
 
 // WIRE-projects: each rendered callback is registered with its executable owner.
@@ -450,17 +440,6 @@ function projectsintegrationstatesjsxRemoveMod9({api,m,u}, event) {
   const handler = () => u.confirm('Remove ' + m.name + '?', () => api.removeMod(m.id));
   return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
 }
-function projectsintegrationstatesjsxReviewMemory10({api,r,u}, event) {
-  const handler = async () => {
-            const c = await u.act(() => api.proposeMemory(r.id));
-            if (c) u.go('workshop');
-          };
-  return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-}
-function projectsintegrationstatesjsxDismissSuggestion11({api,r,u}, event) {
-  const handler = () => u.act(() => api.dismissSuggestion(r.id));
-  return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-}
 function projectsintegrationstatesjsxRetryOwner({action}) { return action.retry(); }
 const PROJECT_ACTIONS = {
   "projects.integration-states.RetryOwner": "projectsintegrationstatesjsxRetryOwner",
@@ -472,9 +451,7 @@ const PROJECT_ACTIONS = {
   "projects.integration-states.Retry.6": "projectsintegrationstatesjsxRetry6",
   "projects.integration-states.InstallReviewedMod.7": "projectsintegrationstatesjsxInstallReviewedMod7",
   "projects.integration-states.UActApiShareModM.8": "projectsintegrationstatesjsxUActApiShareModM8",
-  "projects.integration-states.RemoveMod.9": "projectsintegrationstatesjsxRemoveMod9",
-  "projects.integration-states.ReviewMemory.10": "projectsintegrationstatesjsxReviewMemory10",
-  "projects.integration-states.DismissSuggestion.11": "projectsintegrationstatesjsxDismissSuggestion11"
+  "projects.integration-states.RemoveMod.9": "projectsintegrationstatesjsxRemoveMod9"
 };
-window.registerActions(PROJECT_ACTIONS, {projectsintegrationstatesjsxRetryOwner,projectsintegrationstatesjsxDiscoverTools1,projectsintegrationstatesjsxReconnect2,projectsintegrationstatesjsxAsyncAwaitUActApi3,projectsintegrationstatesjsxChooseFolder4,projectsintegrationstatesjsxPrepareMod5,projectsintegrationstatesjsxRetry6,projectsintegrationstatesjsxInstallReviewedMod7,projectsintegrationstatesjsxUActApiShareModM8,projectsintegrationstatesjsxRemoveMod9,projectsintegrationstatesjsxReviewMemory10,projectsintegrationstatesjsxDismissSuggestion11});
+window.registerActions(PROJECT_ACTIONS, {projectsintegrationstatesjsxRetryOwner,projectsintegrationstatesjsxDiscoverTools1,projectsintegrationstatesjsxReconnect2,projectsintegrationstatesjsxAsyncAwaitUActApi3,projectsintegrationstatesjsxChooseFolder4,projectsintegrationstatesjsxPrepareMod5,projectsintegrationstatesjsxRetry6,projectsintegrationstatesjsxInstallReviewedMod7,projectsintegrationstatesjsxUActApiShareModM8,projectsintegrationstatesjsxRemoveMod9});
 })();

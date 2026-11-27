@@ -633,7 +633,7 @@ async function restScreen(component, api, state, props={}) {
  for(const screenFile of ['answer-widgets.jsx','community-tools.jsx','decision-results.jsx','canvas-states.jsx','watcher-controls.jsx','desktop.jsx','context-menus.jsx',...(component==='NodeDetails'?['workflow-states.jsx']:[])]){
   win.eval(win.Babel.transform(fs.readFileSync(path.join(__dirname,'../../01.APP/nodelang/studio',screenFile),'utf8'),{presets:['react']}).code);
  }
- for(const surfaceName of ['RefineComparison','ModelAvailability','HealthHistory','XrayLayers','Research','GraphMetadata','CapabilitySettings'])if(!win.UI[surfaceName])win.UI[surfaceName]=()=>null;
+ for(const surfaceName of ['Research','GraphMetadata','CapabilitySettings'])if(!win.UI[surfaceName])win.UI[surfaceName]=()=>null;
  const root=win.ReactDOM.createRoot(win.document.getElementById('root'));
  root.render(React.createElement(win.UI[component],props));
  const settle=()=>new Promise(resolve=>globalThis.setTimeout(resolve,20));await settle();
@@ -681,7 +681,7 @@ test('WIRE-rest rendered community preserves rejected drafts and executes its re
 
 test('WIRE-rest rendered owned screens mount against the real empty snapshot and keep navigation usable',async()=>{
  const {api}=await adapter({...signedInAccount});
- for(const component of ['GraphProperties','RefineComparison','WatcherDimensions']){
+ for(const component of ['GraphProperties','WatcherDimensions']){
   const screen=await restScreen(component,api,api.getSnapshot());
   try{assert.ok(screen.win.document.getElementById('root').textContent.length>0,component);}
   finally{screen.close();}

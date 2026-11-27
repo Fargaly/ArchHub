@@ -27,6 +27,8 @@ def _user(email):
 def _office(client, headers):
     r = client.post("/v1/companies", json={"name": "Rows Studio", "plan": "studio"}, headers=headers)
     assert r.status_code == 200, r.text
+    import db
+    db.update_company(r.json()["id"], seat_limit=5)   # paid: the checkout webhook's seats
     return r.json()["id"]
 
 

@@ -26,6 +26,7 @@ DENIED_TABLES = frozenset({
     "tokens", "codes", "refund_confirmations", "company_invites",
     "memory_facts", "memory_fact_index", "memory_op_log", "memory_access_log",
     "training_samples", "collective_memory",
+    "whatsapp_messages", "whatsapp_numbers", "social_oauth_grants", "social_oauth_states",
 })
 _DENIED_COLUMN_WORDS = ("token", "secret", "password", "digest", "code_challenge")
 

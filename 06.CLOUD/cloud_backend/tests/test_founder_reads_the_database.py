@@ -70,6 +70,10 @@ def test_anything_but_one_read_is_refused_and_changes_nothing(client, sql):
     "SELECT * FROM refund_confirmations",
     "SELECT * FROM memory_facts",
     "SELECT * FROM training_samples",
+    "SELECT text FROM whatsapp_messages",
+    "SELECT * FROM whatsapp_numbers",
+    "SELECT provider FROM social_oauth_grants",
+    "SELECT provider FROM social_oauth_states",
     "SELECT u.email FROM users u JOIN tokens t ON t.user_id = u.id",
 ])
 def test_credentials_and_private_content_are_never_read(client, sql):

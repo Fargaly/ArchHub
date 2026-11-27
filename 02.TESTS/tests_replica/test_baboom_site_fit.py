@@ -443,7 +443,7 @@ def test_chat_guide_passages_are_present_at_the_built_public_citation_urls(tmp_p
     assert (output / 'security/index.html').is_file()
     pages = {}
     chunks = list(baboom_standard.public_doc_chunks(ROOT / '01.APP/nodelang/site_export.py'))
-    assert len({chunk['id'] for chunk in chunks}) == 9
+    assert len({chunk['id'] for chunk in chunks}) == 12  # nine guides plus Settings, Library and Community, Cockpit
     for chunk in chunks:
         slug = chunk['id']
         if slug not in pages:

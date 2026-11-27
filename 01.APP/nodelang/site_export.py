@@ -590,7 +590,61 @@ _DOCS_TEMPLATES = MappingProxyType({'getting-started': ('Getting started',
                 '- concurrency: skip (ignore a fire while the last run is still going) or queue (run it after).\n'
                 '- catch_up: skip, or run_once (a schedule missed while ArchHub was closed runs once when it opens).\n'
                 '\n'
-                'Routines run only while ArchHub is open. Triggers from host-program events (Revit and others) are not active yet.\n')})
+                'Routines run only while ArchHub is open. Triggers from host-program events (Revit and others) are not active yet.\n'),
+ 'settings': ('Settings: Everywhere, workspace, session',
+                'One value, three scopes. The narrowest one that sets it wins.',
+                'Documentation for build {build}.\n'
+                '\n'
+                '## Scope\n'
+                '\n'
+                'Choose Scope at the top of Settings: Everywhere, Current workspace or Current session. '
+                'A value set for the current session overrides the workspace, and the workspace overrides Everywhere.\n'
+                '\n'
+                '## Areas\n'
+                '\n'
+                'Projects holds units, office standard, naming and CDE folders. Agents holds models, what agents may do '
+                'and automations. Connections holds programs, accounts and tool servers. Account holds your plan, '
+                'Community and sign-in.\n'
+                '\n'
+                '## Move settings\n'
+                '\n'
+                'Copy, export or import settings for the selected scope. Accounts, sign-ins and permissions stay with their own controls.\n'),
+ 'library': ('Library and Community',
+                'Nodes, tools and skills to place, and workflows people share.',
+                'Documentation for build {build}.\n'
+                '\n'
+                '## Library\n'
+                '\n'
+                'Open the Library panel on the canvas and search nodes, tools and skills. Drag one onto the canvas, '
+                'or press Tab on the canvas to place one.\n'
+                '\n'
+                '## Community\n'
+                '\n'
+                'Library > Community lists the workflows people share. Open one to preview its steps. Install makes '
+                'a copy in its own .archhub file; nothing runs until you press Run, and steps that write outside the '
+                'workflow wait for your Approve.\n'
+                '\n'
+                '## Publish\n'
+                '\n'
+                'Publish opens from the Canvas menu, the Library, or Settings > Account > Community. A privacy check '
+                'looks for keys and local paths before anything is shared.\n'),
+ 'cockpit': ('Cockpit tools for admins',
+                'The admin account reaches the Cockpit from its own agents over MCP.',
+                'Documentation for build {build}.\n'
+                '\n'
+                '## Who\n'
+                '\n'
+                'Only the ArchHub admin account sees or calls these tools. Every other account does not see them.\n'
+                '\n'
+                '## Reads\n'
+                '\n'
+                'Reads run at once: find users, user details, billing overview, system health and metrics, the agent '
+                'queue and the recent audit. Every call is audited.\n'
+                '\n'
+                '## Writes\n'
+                '\n'
+                'A write, such as changing a plan or granting credits, returns its preview and an approval id. '
+                'Nothing changes until the admin approves it in the Cockpit Inbox.\n')})
 
 
 _PRIVATE_PATTERNS = (

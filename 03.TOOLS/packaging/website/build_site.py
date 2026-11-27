@@ -98,24 +98,70 @@ def catalogue():
     return json.loads(CATALOGUE.read_text(encoding="utf-8"))
 
 
-def table(head, rows):
+# Node reference, drawn in code like the canvas node (docs_visuals.py tokens); no tables.
+NODE_ICON = {"trigger": "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 6v6l4 2", "host": "M3 4h6v6H3z M15 4h6v6h-6z M3 15h6v6H3z M15 15h6v6h-6z",
+             "ai": "M12 7V5a3 3 0 0 0-6 0 4 4 0 0 0-3 6 4 4 0 0 0 1 7 4 4 0 0 0 8 2V7", "governance": "m12 2 9 4v6c0 6-9 10-9 10S3 18 3 12V6z",
+             "enforce": "m12 2 9 4v6c0 6-9 10-9 10S3 18 3 12V6z", "watch": "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12",
+             "note": "m16 3 5 5-12 12-6 1 1-6z", "office": "M5 3h10l4 4v14H5z M14 3v5h5", "document": "M5 3h10l4 4v14H5z M14 3v5h5",
+             "file": "M3 5h7l2 3h9v13H3z", "files": "M3 5h7l2 3h9v13H3z", "workshop": "M4 5h16v11H9l-5 4z",
+             "connect": "m10 14 4-4 M8 16l-2 2a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0", "connectors": "m10 14 4-4 M8 16l-2 2a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0"}
+NODE_FAMILY = {"trigger": "f-agent", "ai": "f-agent", "workshop": "f-agent", "host": "f-model", "connectors": "f-model",
+               "governance": "f-check", "enforce": "f-check", "watch": "f-check"}
+
+
+def socket_class(kind):
+    kind = (kind or "").lower()
+    return ("c-num" if kind in ("number", "integer") else "c-file" if kind in ("file", "folder", "path") else
+            "c-bool" if kind == "boolean" else "c-ev" if kind in ("trigger", "event") else
+            "c-el" if kind in ("list", "elements") else "c-text")
+
+
+def node_card(node, href=None, every=False, on=False):
+    """One node drawn like the canvas node: tile, name, a short line, input and output sockets."""
     esc = html.escape
-    return ('<div class="tw"><table><tr>' + "".join(f"<td>{esc(h)}</td>" for h in head) + "</tr>"
-            + "".join("<tr>" + "".join(f"<td>{esc(str(c))}</td>" for c in r) + "</tr>" for r in rows) + "</table></div>")
+    fam = "f-effect" if not node["pure"] else NODE_FAMILY.get(node["cat"], "f-list")
+    icon = NODE_ICON.get(node["cat"], "M3 3h6v6H3z M15 15h6v6h-6z M9 6h8v9")
+    limit = None if every else 3
+
+    def side(rows, out):
+        return "".join(f'<span class="{socket_class(x["type"])}">'
+                       + (f'{esc(x["name"])} <i class="dv-so"></i>' if out else f'<i class="dv-si"></i> {esc(x["name"])}')
+                       + "</span>" for x in rows[:limit])
+    line = " ".join(re.split(r"[.;:(]", node["sub"] or "")[0].split()[:6])
+    tag, end = (f'a href="{href}"', "a") if href else ("div", "div")
+    io = (f'<div class="dv-io"><div>{side(node["inputs"], False)}</div><div>{side(node["outputs"], True)}</div></div>'
+          if node["inputs"] or node["outputs"] else "")
+    return (f'<{tag} class="dv-node{" on" if on else ""}"><div class="dv-nh"><span class="dv-t {fam}"><svg class="dv-i" viewBox="0 0 24 24">'
+            f'<path d="{icon}"/></svg></span>{esc(node["title"])}</div><div class="dv-sub">{esc(line)}</div>{io}</{end}>')
 
 
-def node_page(node, label):
+def node_page(node, label, data):
     esc = html.escape
     kind = ('<p class="ok">Pure: it re-solves on every edit and changes nothing outside the file.</p>' if node["pure"] else
             '<p class="warn">Effect: it runs only when you press Run, and asks for Approve where it changes something.</p>')
-    sockets = [(x["name"], x["type"] or "Any", "Input") for x in node["inputs"]] + [(x["name"], x["type"] or "Any", "Output") for x in node["outputs"]]
-    body = (f'<p class="sub" style="font-size:12px;letter-spacing:.06em;text-transform:uppercase">Node reference · {esc(label)}</p>'
-            f'<h1>{esc(node["title"])}</h1><p class="sub">{esc(node["sub"])}</p>' + kind)
-    if sockets:
-        body += "<h3>Sockets</h3>" + table(("Socket", "Type", "Side"), sockets)
+    body = (doc_visual("") + f'<div class="crumbs"><a href="/docs/nodes/">Node reference</a> / {esc(label)}</div>'
+            f'<h1>{esc(node["title"])}</h1><p class="sub">{esc(node["sub"])}</p>')
+    first_in = node["inputs"][0]["type"] if node["inputs"] else None
+    first_out = node["outputs"][0]["type"] if node["outputs"] else None
+
+    def fits(a, b):
+        return bool(a and b and (a == b or "any" in (a, b)))
+    up = next((n for n in data["nodes"] if n is not node and n["outputs"] and fits(n["outputs"][0]["type"], first_in)), None)
+    down = next((n for n in data["nodes"] if n is not node and n is not up and n["inputs"]
+                 and fits(n["inputs"][0]["type"], first_out)), None)
+    flow = ""
+    if up:
+        flow += node_card(up, f'/docs/nodes/{slug(up["id"])}/') + f'<span class="dv-w {socket_class(first_in)}"></span>'
+    flow += node_card(node, every=True, on=True)
+    if down:
+        flow += f'<span class="dv-w {socket_class(first_out)}"></span>' + node_card(down, f'/docs/nodes/{slug(down["id"])}/')
+    body += (f'<div class="dv"><div class="dv-fig"><div class="dv-flow">{flow}</div>'
+             '<p class="dv-cap">A small example: what can feed it and what it can feed.</p></div></div>' + kind)
     if node["params"]:
-        body += "<h3>Parameters</h3>" + table(("Parameter", "Type", "Default"), [(x["name"], x["type"], "" if x["default"] in (None, "") else x["default"]) for x in node["params"]])
-    body += '<p class="foot">Generated from the node’s own definition when ArchHub is published. ArchHub › Library shows the same node.</p>'
+        body += ('<div class="dv"><div class="dv-fig"><div class="dv-prms">' + "".join(
+            f'<span>{esc(x["name"])}</span><b>{esc("" if x["default"] in (None, "") else str(x["default"]))}</b>' for x in node["params"])
+            + '</div><p class="dv-cap">Parameters and their defaults.</p></div></div>')
+    body += '<p class="foot">Drawn from the node’s own definition when ArchHub is published. ArchHub › Library shows the same node.</p>'
     return body
 
 
@@ -124,12 +170,14 @@ def nodes_index(data):
     by_cat = {}
     for node in data["nodes"]:
         by_cat.setdefault(node["cat"], []).append(node)
-    body = '<h1>Node reference</h1><p class="sub">Every node in the ArchHub Library, with its sockets and parameters.</p><div class="res">'
+    body = (doc_visual("") + '<h1>Node reference</h1>'
+            '<p class="sub">Every node in the ArchHub Library, drawn with its sockets. Open one for a wired example.</p>')
     for cat in data["categories"]:
         rows = by_cat.get(cat["id"], [])
         if rows:
-            body += f'<h2>{esc(cat["label"])}</h2>' + "".join(f'<a class="r" href="/docs/nodes/{slug(n["id"])}/">{esc(n["title"])}<em>{esc(n["sub"])}</em></a>' for n in rows)
-    return body + "</div>"
+            body += (f'<h2>{esc(cat["label"])}</h2><div class="dv"><div class="dv-cat">'
+                     + "".join(node_card(n, f'/docs/nodes/{slug(n["id"])}/') for n in rows) + "</div></div>")
+    return body
 
 
 def starter_page(starter):
@@ -284,7 +332,10 @@ def release_facts(markup):
 
 def guides():
     """The design's docs guides (tutorials follow starters that this release does not ship)."""
-    return [d for d in design()["docs"] if d[2] == "Guides"]
+    rows = [d for d in design()["docs"] if d[2] == "Guides"]
+    known = {d[0] for d in rows}
+    # Guides the app has that the frozen site design predates (in-app guide order).
+    return rows + [[key, title, "Guides"] for key, (title, _, _) in app_guides().items() if key not in known]
 
 
 def side_nav():
@@ -308,6 +359,8 @@ def doc_visual(key):
     tree = ast.parse((ROOT / "01.APP/nodelang/docs_visuals.py").read_text(encoding="utf-8"))
     found = {node.targets[0].id: ast.literal_eval(node.value) for node in tree.body
              if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("DOCS_VISUAL_CSS", "DOCS_VISUALS")}
+    if not key:  # the stylesheet alone, for pages drawn here (Node reference)
+        return "<style>" + found["DOCS_VISUAL_CSS"] + "</style>"
     figure = found["DOCS_VISUALS"].get(key)
     return "<style>" + found["DOCS_VISUAL_CSS"] + "</style>" + figure if figure else ""
 
@@ -436,6 +489,13 @@ def build_site(output, build_id, installer_url, sha256):
         if route in DESIGN_SKIP or route.startswith("/baboom/") or route == "/changelog":
             continue
         name = "404.html" if route == "404" else route.strip("/") + "/index.html" if route != "/" else "index.html"
+        if route == "/docs":  # the guides the frozen design predates get their card in the same list
+            listed = set(re.findall(r'href="#/docs/([a-z0-9-]+)"', markup))
+            extra = "".join(f'<a href="#/docs/{key}"><h3>{esc(title)}</h3><p>{esc(lede)}</p></a>'
+                            for key, (title, lede, _) in app_guides().items() if key not in listed)
+            markup, count = re.subn(r'(<div class="doc-list">.*?)(</div>)', lambda m: m[1] + extra + m[2], markup, count=1, flags=re.S)
+            if count != 1:
+                raise ValueError("Expected one guide list on the Docs page")
         if route == "/download":
             guide = app_guides()["account-web"][2]
             answer = guide.split("## What needs an account\n\n", 1)[1].split("\n\n", 1)[0]
@@ -449,7 +509,7 @@ def build_site(output, build_id, installer_url, sha256):
         pages[f"docs/{row[0]}/index.html"] = (row[1], doc_article(look["pages"]["/docs/*"], index, build_id))
     labels = {c["id"]: c["label"] for c in data["categories"]}
     for node in data["nodes"]:
-        pages[f"docs/nodes/{slug(node['id'])}/index.html"] = (node["title"], node_page(node, labels.get(node["cat"], node["cat"])))
+        pages[f"docs/nodes/{slug(node['id'])}/index.html"] = (node["title"], node_page(node, labels.get(node["cat"], node["cat"]), data))
     for starter in data["starters"]:
         pages[f"community/{slug(starter['id'])}/index.html"] = (starter["title"], starter_page(starter))
     output = Path(output)

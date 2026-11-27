@@ -1047,11 +1047,14 @@
     React.useEffect(() => { readHome(); }, []);
     // A change made elsewhere (a header count sets the Sessions filter) arrives through the owner's published record.
     const published = Array.isArray(s.homeLayout?.hidden) ? JSON.stringify(s.homeLayout) : '';
-    React.useEffect(() => { if (published) setLayout(JSON.parse(published)); }, [published]);
+    // A record published while this board's own writes are still on their way is older than what it shows: only a settled one is taken.
+    const inFlight = React.useRef(0);
+    React.useEffect(() => { if (published && !inFlight.current) setLayout(JSON.parse(published)); }, [published]);
     const board = boardOf(layout);
     const save = next => { const value = {...(layout || {width: 300, collapsed: false, resume: '', order: [], hidden: []}), board: next};
       setLayout(value); keepHome(heldHome().who, {homeLayout: value});
-      writes.current = writes.current.then(() => api.setHomeLayout(value)).catch(e => u.setToast(e.message)); };
+      inFlight.current += 1;
+      writes.current = writes.current.then(() => api.setHomeLayout(value)).catch(e => u.setToast(e.message)).finally(() => { inFlight.current -= 1; }); };
     const edit = fn => { const next = JSON.parse(JSON.stringify(board)); fn(next); save(next); };
     // Four rows fill the window; more rows scroll.
     React.useLayoutEffect(() => { const g = gridRef.current; if (!g) return undefined;

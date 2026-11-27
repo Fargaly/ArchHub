@@ -417,6 +417,11 @@ def refund_outcome(exc: Exception) -> str:
     return REFUSED if kind in _DEFINITE else UNKNOWN
 
 
+def _plain(obj):
+    """A StripeObject as nested dicts (stripe>=8 objects have no .get())."""
+    return obj.to_dict() if hasattr(obj, "to_dict") else obj
+
+
 def handle_webhook(*, payload: bytes, signature: str) -> dict:
     """Verify + dispatch a Stripe webhook. Returns a small status dict."""
     if not _ensure_stripe():
@@ -427,11 +432,20 @@ def handle_webhook(*, payload: bytes, signature: str) -> dict:
         )
     except Exception as ex:
         return {"ok": False, "error": f"bad_signature: {ex}"}
+    # stripe>=8 StripeObjects have no .get(); every read below is dict-style.
+    event = _plain(event)
 
     etype = event["type"]
     obj = event["data"]["object"]
 
-    if etype == "checkout.session.completed":
+    if etype in ("checkout.session.completed",
+                 "checkout.session.async_payment_succeeded"):
+        # A completed session is not a paid one: a bank debit completes
+        # "unpaid" and settles later as async_payment_succeeded (or fails).
+        # Grant nothing until Stripe says the money is in.
+        if obj.get("payment_status") not in ("paid", "no_payment_required"):
+            return {"ok": True, "handled": etype, "skipped": "not_paid",
+                    "payment_status": obj.get("payment_status")}
         meta = obj.get("metadata") or {}
         # Credit-pack purchase (one-time payment, Model C). Checked FIRST
         # because a pack bought by a company also carries company_id in
@@ -455,17 +469,16 @@ def handle_webhook(*, payload: bytes, signature: str) -> dict:
                         or obj.get("id")
                         or obj.get("payment_intent"))
             granted = {"granted": False}
-            try:
-                if cid:
-                    granted = db.grant_credits(
-                        messages=messages, company_id=cid,
-                        stripe_event_id=event_id)
-                elif uid:
-                    granted = db.grant_credits(
-                        messages=messages, user_id=uid,
-                        stripe_event_id=event_id)
-            except Exception as ex:
-                print(f"[stripe] credit grant failed: {ex}", flush=True)
+            # No try/except: a failed grant must answer 500 so Stripe
+            # retries; the grant is idempotent on the event id.
+            if cid:
+                granted = db.grant_credits(
+                    messages=messages, company_id=cid,
+                    stripe_event_id=event_id)
+            elif uid:
+                granted = db.grant_credits(
+                    messages=messages, user_id=uid,
+                    stripe_event_id=event_id)
             return {"ok": True, "handled": etype, "kind": "credit_pack",
                     "company_id": cid, "user_id": uid,
                     "messages": messages,
@@ -488,7 +501,7 @@ def handle_webhook(*, payload: bytes, signature: str) -> dict:
             sub_qty = None
             if sub_id:
                 try:
-                    sub = stripe.Subscription.retrieve(sub_id)
+                    sub = _plain(stripe.Subscription.retrieve(sub_id))
                     period_end = int(sub.get("current_period_end") or 0)
                     sub_qty = int(sub["items"]["data"][0].get("quantity") or 0)
                 except Exception:
@@ -521,7 +534,7 @@ def handle_webhook(*, payload: bytes, signature: str) -> dict:
         sub_id = obj.get("subscription")
         if sub_id:
             try:
-                sub = stripe.Subscription.retrieve(sub_id)
+                sub = _plain(stripe.Subscription.retrieve(sub_id))
                 period_end = int(sub.get("current_period_end") or 0)
             except Exception:
                 period_end = None
@@ -531,8 +544,14 @@ def handle_webhook(*, payload: bytes, signature: str) -> dict:
         return {"ok": True, "handled": etype, "user_id": uid,
                 "tier": tier}
 
+    # past_due / unpaid / canceled / incomplete keep no paid plan, and a late
+    # "updated" after "deleted" must not re-grant it: same path as deleted.
+    lapsed = (etype in ("customer.subscription.created",
+                        "customer.subscription.updated")
+              and obj.get("status") not in ("active", "trialing"))
+
     if etype in ("customer.subscription.created",
-                  "customer.subscription.updated"):
+                  "customer.subscription.updated") and not lapsed:
         # subscription.created fires on first subscription (Stripe
         # Checkout completion OR programmatic Subscriptions.create).
         # subscription.updated fires on tier change, payment-method
@@ -577,7 +596,7 @@ def handle_webhook(*, payload: bytes, signature: str) -> dict:
         return {"ok": True, "handled": etype, "user_id": uid,
                 "tier": tier}
 
-    if etype == "customer.subscription.deleted":
+    if etype == "customer.subscription.deleted" or lapsed:
         # Cancelled subscription — drop the actor back to trial quota.
         company = _company_from_subscription(obj)
         if company is not None:

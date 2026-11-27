@@ -35,6 +35,8 @@ def _event(etype: str, *, user_id: str = "u-test", tier: str = "solo",
                 "subscription":  subscription,
                 "metadata":      {"user_id": user_id, "tier": tier},
                 "current_period_end": period_end,
+                "payment_status": "paid",   # checkout.session.*
+                "status": "active",         # customer.subscription.*
                 "items": {"data": [{"price": {"id": "price_test_solo"}}]},
             }
         }

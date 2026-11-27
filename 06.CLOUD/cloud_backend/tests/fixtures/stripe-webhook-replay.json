@@ -1,0 +1,51 @@
+{
+  "_about": "Stripe test-mode event shapes (API 2024+), trimmed to the fields the handler reads. Replayed signed through POST /v1/webhooks/stripe.",
+  "pack_unpaid": {
+    "id": "evt_test_pack_unpaid", "object": "event", "livemode": false,
+    "type": "checkout.session.completed",
+    "data": {"object": {"id": "cs_test_pack_async", "object": "checkout.session",
+      "mode": "payment", "payment_status": "unpaid", "status": "complete",
+      "client_reference_id": "{USER}", "payment_intent": "pi_test_async",
+      "metadata": {"kind": "credit_pack", "user_id": "{USER}", "messages": "1000"}}}
+  },
+  "pack_async_succeeded": {
+    "id": "evt_test_pack_async_ok", "object": "event", "livemode": false,
+    "type": "checkout.session.async_payment_succeeded",
+    "data": {"object": {"id": "cs_test_pack_async", "object": "checkout.session",
+      "mode": "payment", "payment_status": "paid", "status": "complete",
+      "client_reference_id": "{USER}", "payment_intent": "pi_test_async",
+      "metadata": {"kind": "credit_pack", "user_id": "{USER}", "messages": "1000"}}}
+  },
+  "sub_active": {
+    "id": "evt_test_sub_active", "object": "event", "livemode": false,
+    "type": "customer.subscription.updated",
+    "data": {"object": {"id": "sub_test_1", "object": "subscription", "status": "active",
+      "customer": "cus_test_replay", "current_period_end": 1900000000,
+      "metadata": {"user_id": "{USER}", "tier": "solo"},
+      "items": {"data": [{"price": {"id": "price_test_solo"}, "quantity": 1}]}}}
+  },
+  "sub_past_due": {
+    "id": "evt_test_sub_past_due", "object": "event", "livemode": false,
+    "type": "customer.subscription.updated",
+    "data": {"object": {"id": "sub_test_1", "object": "subscription", "status": "past_due",
+      "customer": "cus_test_replay", "current_period_end": 1900000000,
+      "metadata": {"user_id": "{USER}", "tier": "solo"},
+      "items": {"data": [{"price": {"id": "price_test_solo"}, "quantity": 1}]}}}
+  },
+  "sub_deleted": {
+    "id": "evt_test_sub_deleted", "object": "event", "livemode": false,
+    "type": "customer.subscription.deleted",
+    "data": {"object": {"id": "sub_test_1", "object": "subscription", "status": "canceled",
+      "customer": "cus_test_replay", "current_period_end": 1900000000,
+      "metadata": {"user_id": "{USER}", "tier": "solo"},
+      "items": {"data": [{"price": {"id": "price_test_solo"}, "quantity": 1}]}}}
+  },
+  "sub_late_updated_canceled": {
+    "id": "evt_test_sub_late_update", "object": "event", "livemode": false,
+    "type": "customer.subscription.updated",
+    "data": {"object": {"id": "sub_test_1", "object": "subscription", "status": "canceled",
+      "customer": "cus_test_replay", "current_period_end": 1900000000,
+      "metadata": {"user_id": "{USER}", "tier": "solo"},
+      "items": {"data": [{"price": {"id": "price_test_solo"}, "quantity": 1}]}}}
+  }
+}

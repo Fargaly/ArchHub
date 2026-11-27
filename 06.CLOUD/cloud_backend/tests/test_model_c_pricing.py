@@ -368,7 +368,7 @@ class TestCreditPackCheckout:
             "id": "evt_pack_1",
             "type": "checkout.session.completed",
             "data": {"object": {
-                "id": "cs_1",
+                "id": "cs_1", "payment_status": "paid",
                 "metadata": {"kind": "credit_pack",
                              "company_id": c["id"],
                              "messages": str(config.CREDIT_PACK["messages"])},
@@ -390,7 +390,7 @@ class TestCreditPackCheckout:
         evt = {
             "id": "evt_pack_dup",
             "type": "checkout.session.completed",
-            "data": {"object": {"id": "cs_2", "metadata": {
+            "data": {"object": {"id": "cs_2", "payment_status": "paid", "metadata": {
                 "kind": "credit_pack", "company_id": c["id"],
                 "messages": "1000"}}},
         }

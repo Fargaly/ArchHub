@@ -1814,6 +1814,7 @@ api.importMcpTool=async(id,tool)=>{
 };
 api.addMcpServer=async text=>{const result=await canvasOperation('add_mcp_server',[text]);publish({mcpServers:result.servers});return result;};
 api.removeMcpServer=async id=>{const result=await canvasOperation('remove_mcp_server',[id]);publish({mcpServers:result});return result;};
+api.openCockpit=()=>canvasOperation('open_cockpit',[]);
 api.signInMcpServer=async id=>{const result=await canvasOperation('sign_in_mcp_server',[id]);publish({mcpServers:result});return result;};
 api.setMcpServerEnabled=async(id,on)=>{const result=await canvasOperation('set_mcp_server_enabled',[id,on]);publish({mcpServers:result});return result;};
 // The provider's own sign-in opens in his browser; Subscriptions shows the new state on the app's next provider read.

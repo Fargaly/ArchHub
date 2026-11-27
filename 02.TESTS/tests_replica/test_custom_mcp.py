@@ -136,6 +136,43 @@ def test_an_http_server_is_called_with_its_header_from_the_store(state):
     assert seen[0] == ("initialize", "Bearer abc") and seen[-1][0] == "tools/list"
 
 
+@pytest.mark.parametrize("admin", [True, False])
+def test_the_cockpit_server_comes_with_an_admin_account_only_and_speaks_with_its_session(state, monkeypatch, admin):
+    from nodelang import cloud_signin
+    held = {"token": "account-session", "email": "a@example.com", "cloud_base_url": "https://api.archhub.io"}
+    monkeypatch.setattr(cloud_signin, "read_cloud_session", lambda path: held)
+    monkeypatch.setattr(cloud_signin, "_founder_cached", lambda h: admin)
+    monkeypatch.setattr(cloud_signin, "pinned_base", lambda h: "https://api.archhub.io")
+    custom_mcp.add("https://w.example/mcp")
+    ids = [row["id"] for row in custom_mcp.servers()]
+    assert len(ids) == (2 if admin else 1) and ("cockpit" in ids) is admin
+    assert "cockpit" not in json.dumps(custom_mcp._file().read())  # never saved to the file
+    assert (custom_mcp.PREFIX + "cockpit" in custom_mcp.register_all()) is admin
+    if not admin:
+        return
+    with pytest.raises(custom_mcp.McpRefused):
+        custom_mcp.remove("cockpit")
+    seen = []
+
+    class Answer(io.BytesIO):
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def opener(request, timeout):
+        body = json.loads(request.data)
+        seen.append((request.full_url, request.get_header("Authorization")))
+        return Answer(json.dumps({"jsonrpc": "2.0", "id": body.get("id"), "result": {"tools": []}}).encode())
+
+    cockpit = next(row for row in custom_mcp.servers() if row["id"] == "cockpit")
+    assert custom_mcp.list_tools(cockpit, opener=opener) == []
+    assert seen[0] == ("https://api.archhub.io/mcp", "Bearer account-session")
+
+
 def _fake_server(state):
     _tmp, _store, script = state
     [row] = custom_mcp.add(json.dumps({"mcpServers": {"Fake": {"command": sys.executable, "args": ["-I", str(script)]}}}))

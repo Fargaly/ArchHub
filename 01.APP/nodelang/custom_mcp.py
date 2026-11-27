@@ -154,18 +154,40 @@ def parse(text):
     return [_one("", {"command": parts[0], "args": parts[1:]})]
 
 
-def servers():
-    """Every saved server, without secret values."""
+COCKPIT_ID = "cockpit"
+
+
+def _cockpit():
+    """The Cockpit's own MCP door (cloud /mcp) as a built-in server, for an account the cloud says
+    owns the Cockpit; it speaks with the account's session and is never saved to the file."""
+    from .cloud_signin import _founder_cached, pinned_base, read_cloud_session, sign_in_state
+    from .cloud_session import cloud_session_path
+    try:
+        held = read_cloud_session(cloud_session_path())
+    except (OSError, ValueError):
+        return []
+    if not sign_in_state(session=held)["signed_in"] or _founder_cached(held) is not True:
+        return []
+    return [{"id": COCKPIT_ID, "name": "Cockpit", "transport": "http", "url": pinned_base(held) + "/mcp",
+             "auth": "account", "builtin": True, "enabled": True, "env": [], "headers": []}]
+
+
+def _saved():
     rows = _file().read().get("servers")
     return [dict(row) for row in rows if isinstance(row, Mapping)] if isinstance(rows, list) else []
+
+
+def servers():
+    """Every saved server, without secret values, then the built-in Cockpit server for its admins."""
+    return _saved() + _cockpit()
 
 
 def add(text, *, store=None):
     """Save each server in ``text``; secret values go to the credential store. Returns the new rows."""
     store = store or _secrets()
     parsed = parse(text)
-    rows = servers()
-    taken = {row["id"] for row in rows}
+    rows = _saved()
+    taken = {row["id"] for row in rows} | {COCKPIT_ID}
     added = []
     for entry, secrets in parsed:
         base = _slug(entry["name"])
@@ -187,7 +209,9 @@ def add(text, *, store=None):
 
 def remove(server_id, *, store=None):
     store = store or _secrets()
-    rows = servers()
+    if server_id == COCKPIT_ID:
+        raise McpRefused("The Cockpit server comes with your account; it cannot be removed.")
+    rows = _saved()
     row = next((r for r in rows if r["id"] == server_id), None)
     if row is None:
         raise McpRefused("No such tool server.")
@@ -201,7 +225,9 @@ def remove(server_id, *, store=None):
 
 
 def set_enabled(server_id, enabled):
-    rows = servers()
+    if server_id == COCKPIT_ID:
+        raise McpRefused("The Cockpit server comes with your account; it cannot be switched off here.")
+    rows = _saved()
     if not any(r["id"] == server_id for r in rows):
         raise McpRefused("No such tool server.")
     for r in rows:
@@ -237,6 +263,13 @@ def _rpc_http(row, method, params, store, opener=None):
     headers = {k: v for k, v in _secret_values(row, "header", store).items() if v}
     if row.get("auth") == "oauth":
         headers.update(_grant_header(row, store, opener))
+    if row.get("auth") == "account":  # the built-in Cockpit server: the account's own session, read per call
+        from .cloud_signin import read_cloud_session
+        from .cloud_session import cloud_session_path
+        token = read_cloud_session(cloud_session_path()).get("token")
+        if not token:
+            raise McpRefused("%s %s." % (row["name"], SIGN_IN_NEEDED))
+        headers["Authorization"] = "Bearer " + token
     url = row["url"]
     try:
         return _rpc_http_once(url, method, params, headers, opener)

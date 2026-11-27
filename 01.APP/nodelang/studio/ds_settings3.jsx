@@ -244,6 +244,7 @@
     ]},
     {area:"Connections", id:"mcps", title:"Tool servers (MCP)", icon:"link", family:"model", wide:true, rows:[
       ["mcp", "Your MCP servers", "Paste an address, a command or an mcp.json snippet. Its tools become Library nodes every agent can use; keys and sign-ins go to Windows Credential Manager", "mcps", ""],
+      ["cockpit", "Cockpit", "Office admins only. The Cockpit tools (people, community, billing, feedback) as a tool server for your agents", "cockpit", ""],
     ]},
     {area:"Connections", id:"progopt", title:"Program options", icon:"settings", family:"model", wide:false, rows:[
       ["autoConnect", "Connect when a program opens", "ArchHub joins Revit, AutoCAD and Office as they start", "bool", ""],
@@ -572,6 +573,7 @@
     const open=(label,action)=><Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:action},event)}>{label}</Btn>;
     const live={
       mcp:<ToolServers/>,
+      cockpit:<CockpitServer/>,
       // Design: Add a provider opens a dialog; keys go to Windows Credential Manager through My secrets.
       providerKeys:open('Add a provider',()=>u.show('My secrets')),
       // Design: each provider starts with this model (router providerPreferences).
@@ -1270,10 +1272,28 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
   function ToolServers() {
     const s=useData(),u=useApp(),[text,setText]=React.useState(''),[load,setLoad]=React.useState({status:'waiting'}),[attempt,setAttempt]=React.useState(0);
     React.useEffect(()=>{let current=true;setLoad({status:'waiting'});budgetedRead('Tool servers',()=>api.refreshMcpServers()).then(rows=>{if(current)setLoad({status:rows?.length?'loaded':'empty'});},error=>{if(current)setLoad({status:'error',message:error?.message||'Could not read tool servers.'});});return()=>{current=false;};},[attempt]);
-    const rows=s.mcpServers||[];
+    const rows=(s.mcpServers||[]).filter(r=>!r.builtin);  // the built-in Cockpit server has its own row
     const row=r=><div className="spread row" key={r.id}><span><b>{r.name}</b><small className="muted" style={{display:'block'}}>{r.where}{r.secrets?' · '+r.secrets+(r.secrets>1?' keys':' key')+' in Credential Manager':''}</small><small style={{display:'block'}}>{r.status}</small></span><span className="flex">{r.status==='Sign in needed'&&<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.signInMcpServer(r.id))},event)}>Sign in</Btn>}<Btn sm ghost disabled={!r.enabled} onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.discoverMcpTools(r.id))},event)}>Check</Btn><D.Toggle label={(r.enabled?'Switch off ':'Switch on ')+r.name} checked={r.enabled} onCheckedChange={on=>u.act(()=>api.setMcpServerEnabled(r.id,on))} /><Btn sm ghost aria-label={'Remove '+r.name} onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.removeMcpServer(r.id))},event)}>Remove</Btn></span></div>;
     return <div className="sheet-tool-servers">{load.status==='waiting'&&<p role="status">Reading tool servers…</p>}{load.status==='error'&&<div role="alert">{load.message}<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>setAttempt(value=>value+1)},event)}>Retry tool servers</Btn></div>}{load.status==='empty'&&<p>No tool servers yet.</p>}{load.status==='loaded'&&<div className="sheet-fields">{rows.map(row)}</div>}<textarea aria-label="Add a tool server" rows={3} placeholder={'https://… · npx -y @scope/server · {"mcpServers": {…}}'} value={text} onChange={event=>setText(event.target.value)} /><Btn sm disabled={!text.trim()} onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(async()=>{const result=await api.addMcpServer(text);setText('');setLoad({status:'loaded'});return result;})},event)}>Add tool server</Btn></div>;
   }
+  // Design row Tool servers › Cockpit: the account's built-in Cockpit server (custom_mcp, admins only).
+  function CockpitServer() {
+    const s=useData(),u=useApp(),row=(s.mcpServers||[]).find(r=>r.builtin&&r.id==='cockpit');
+    if(!row)return <span>Office admins only</span>;
+    const checked=row.status!=='Not checked',failed=/failed|Sign in/i.test(row.status||'');
+    return <span className="flex">{failed?<span role="status">{row.status}</span>:<Chip>Connected · admin</Chip>}
+      <Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.openCockpit())},event)}>Open Cockpit</Btn>
+      {checked?<Btn sm ghost onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.show('Cockpit (admins): tools')},event)}>{(row.tools||[]).length} tools</Btn>
+        :<Btn sm ghost onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.discoverMcpTools('cockpit'))},event)}>Check tools</Btn>}</span>;
+  }
+  function CockpitToolsDialog() {
+    const s=useData(),u=useApp(),tools=(s.mcpServers||[]).find(r=>r.builtin&&r.id==='cockpit')?.tools||[];
+    return <div><p className="cov-dsub">Each tool is a Library node. Off: no agent can call it. Calls that change something pass the Approve card.</p>
+      {tools.length?<div className="cov-list">{tools.map(tool=><div className="cov-row" key={tool.id}><span className="slt"><b>{tool.id}</b><em>{tool.name}</em></span>
+        <window.UI.Soon label={'Switch '+tool.id}><D.Toggle label={tool.id} checked disabled onCheckedChange={()=>null}/></window.UI.Soon></div>)}</div>:<p className="cov-empty">This server has no tools.</p>}
+      <footer className="cov-foot"><Btn p onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.close()},event)}>Close</Btn></footer></div>;
+  }
+  window.UI.CockpitToolsDialog = CockpitToolsDialog;
   function PreferencesTransfer() {
     const s=useData(),u=useApp(),input=React.useRef(null),last=React.useRef(null);
     const [load,setLoad]=React.useState({status:'empty'});

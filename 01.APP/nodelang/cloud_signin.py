@@ -685,6 +685,9 @@ def confirm_with_cloud(path: Optional[Path], *, now: Optional[float] = None,
             owns = True if code == 200 else False if code == 403 else None
         if isinstance(owns, bool):
             _remember_founder(held, owns)
+            if record == cloud_session_path():
+                from . import custom_mcp
+                custom_mcp.register_all()  # the built-in Cockpit server follows the account's admin answer
         return "signed_in"
     return None
 

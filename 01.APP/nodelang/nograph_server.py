@@ -1639,7 +1639,8 @@ def r_hosts(s, req):
 
 # -- Custom MCP servers: owner custom_mcp, file settings/mcp_servers.json, secrets in Credential Manager --
 _MCP_OPS = ('mcp_servers', 'add_mcp_server', 'remove_mcp_server', 'set_mcp_server_enabled',
-            'discover_mcp_tools', 'reconnect_mcp', 'prepare_mcp_tool', 'import_mcp_tool', 'sign_in_mcp_server')
+            'discover_mcp_tools', 'reconnect_mcp', 'prepare_mcp_tool', 'import_mcp_tool', 'sign_in_mcp_server',
+            'open_cockpit')
 _MCP_SEEN = {}  # id -> (status, tools) from the last Discover; a view cache, the file stays the truth
 
 
@@ -1651,7 +1652,7 @@ def _mcp_rows():
         rows.append({'id': row['id'], 'name': row['name'], 'transport': row['transport'],
                      'where': row.get('url') or ' '.join([row.get('command', ''), *row.get('args', [])]),
                      'enabled': row.get('enabled', True), 'secrets': len(row.get('env', [])) + len(row.get('headers', [])),
-                     'signedIn': row.get('auth') == 'oauth',
+                     'signedIn': row.get('auth') in ('oauth', 'account'), 'builtin': bool(row.get('builtin')),
                      'status': status if row.get('enabled', True) else 'Off', 'tools': tools})
     return rows
 
@@ -1681,6 +1682,10 @@ def _mcp_op(op, args, *, current_path=None):
         elif op in ('prepare_mcp_tool', 'import_mcp_tool'):
             return _mcp_import(str(args[0]), str(args[1]), prepare=op == 'prepare_mcp_tool',
                                current_path=current_path)
+        elif op == 'open_cockpit':  # Open Cockpit on the Cockpit row: the app's one-time hand-off link
+            import webbrowser
+            from .cloud_relay import cockpit_url
+            webbrowser.open(cockpit_url())
         elif op == 'sign_in_mcp_server':
             server_id = str(args[0] if args else '')
             _MCP_SEEN[server_id] = ('Signing in… finish it in your browser', [])

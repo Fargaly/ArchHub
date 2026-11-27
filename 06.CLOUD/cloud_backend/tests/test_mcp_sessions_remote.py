@@ -21,11 +21,12 @@ def _payload(body: bytes) -> dict:
     return json.loads(line[len("data: "):])
 
 
-def _answer(user, method="tools/list", params=None, session_call=None):
+def _answer(user, method="tools/list", params=None, session_call=None, founder=True):
     status, body, _media = brain_mcp.answer(
         {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
         resolve_user=lambda: user,
         open_replica=lambda _user: object(),
+        is_founder=lambda _user: founder,
         session_call=session_call,
     )
     assert status == 200
@@ -37,6 +38,20 @@ def test_fake_mcp_client_lists_the_four_session_tools():
     names = {tool["name"] for tool in listed["result"]["tools"]}
 
     assert {"list_sessions", "open_session", "send_to_session", "new_session"} <= names
+
+
+def test_another_account_is_not_offered_session_tools_and_is_refused_at_once():
+    """Only the founder's app claims session-call tasks: anyone else must not
+    be offered the tools, and a call must never reach the relay queue."""
+    listed = _answer(USER_B, founder=False)
+    names = {tool["name"] for tool in listed["result"]["tools"]}
+    assert not names & {"list_sessions", "open_session", "send_to_session", "new_session"}
+
+    queued = []
+    refused = _answer(USER_B, "tools/call", {"name": "list_sessions", "arguments": {}},
+                      session_call=lambda *a: queued.append(a), founder=False)
+    assert refused["error"]["message"] == "unknown tool"
+    assert queued == []
 
 
 def test_open_session_is_scoped_to_the_oauth_account_and_refuses_another_account():

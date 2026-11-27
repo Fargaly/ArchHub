@@ -444,14 +444,16 @@ def answer(
             lister = resolve_user()
         except Exception:
             lister = None
-        authenticated = lister is not None
-        founder = authenticated and bool(is_founder(lister))
+        founder = lister is not None and bool(is_founder(lister))
         # The Workshop group: the founder's own OAuth client granted mcp:workshop.
         workshop = founder and workshop_client(lister) is not None
+        # Session tools too: only the founder's app claims session-call tasks,
+        # so for anyone else each call would hold a thread until it expired.
         return 200, sse_block(rpc_id, {"result": {
             "tools": (
-                TOOLS + (SESSION_TOOLS if authenticated else []) +
-                (HOST_TOOLS + EFFECT_TOOLS + (WORKSHOP_TOOLS if workshop else []) + _cockpit().tools() if founder else [])
+                TOOLS +
+                (SESSION_TOOLS + HOST_TOOLS + EFFECT_TOOLS + (WORKSHOP_TOOLS if workshop else [])
+                 + _cockpit().tools() if founder else [])
             )}}), sse
     if method != "tools/call":
         return 200, sse_block(rpc_id, {
@@ -473,6 +475,8 @@ def answer(
     )
     try:
         if name in SESSION_TOOL_NAMES:
+            if not is_founder(user):
+                raise KeyError(name)  # answered at once, never queued for an app that won't claim it
             result = call_session_tool(user, name, arguments, session_call)
         elif name in HOST_TOOL_NAMES or name in EFFECT_TOOL_NAMES:
             if not is_founder(user):

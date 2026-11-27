@@ -13012,6 +13012,7 @@
         "01.APP/nodelang/settings_owner.py",
         "01.APP/nodelang/studio/api.js",
         "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/studio/app.jsx",
         "02.TESTS/tests_replica/test_nothing_given_up.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]

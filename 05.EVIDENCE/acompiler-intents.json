@@ -13268,6 +13268,30 @@
         "02.TESTS/tests_js/docs_community_whole_design.test.cjs",
         "02.TESTS/tests_replica/test_baboom_site_fit.py"
       ]
+    },
+    "CLOUDAUDIT": {
+      "source": "Coordinator 2026-11-27 (task 142dfcc1, cloud audit findings 3,4,5,6,7,13,14): Stripe webhook propagates grant errors and grants only on payment_status paid; subscription.updated with status outside active/trialing takes the deleted path; account sync inflates gzip bounded and caps one account's store; cockpit query denies WhatsApp and social OAuth tables; remote session MCP tools are founder-only; WAL plus BEGIN IMMEDIATE in consume_credit/consume_code; unpaid companies get trial seats and /seats needs a subscription.",
+      "scope": [
+        "06.CLOUD/cloud_backend/billing.py",
+        "06.CLOUD/cloud_backend/account_sync.py",
+        "06.CLOUD/cloud_backend/cockpit_query.py",
+        "06.CLOUD/cloud_backend/brain_mcp.py",
+        "06.CLOUD/cloud_backend/db.py",
+        "06.CLOUD/cloud_backend/companies.py",
+        "06.CLOUD/cloud_backend/config.py",
+        "06.CLOUD/cloud_backend/fly.toml",
+        "06.CLOUD/cloud_backend/tests/test_stripe_webhook.py",
+        "06.CLOUD/cloud_backend/tests/test_stripe_webhook_replay.py",
+        "06.CLOUD/cloud_backend/tests/fixtures/stripe-webhook-replay.json",
+        "06.CLOUD/cloud_backend/tests/test_model_c_pricing.py",
+        "06.CLOUD/cloud_backend/tests/test_account_sync_limits.py",
+        "06.CLOUD/cloud_backend/tests/test_founder_reads_the_database.py",
+        "06.CLOUD/cloud_backend/tests/test_mcp_sessions_remote.py",
+        "06.CLOUD/cloud_backend/tests/test_db_read_then_write_is_atomic.py",
+        "06.CLOUD/cloud_backend/tests/test_companies.py",
+        "06.CLOUD/cloud_backend/tests/test_cockpit_admin_panel.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

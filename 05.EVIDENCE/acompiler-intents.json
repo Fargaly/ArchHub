@@ -13004,6 +13004,19 @@
         "06.CLOUD/cloud_backend/tests/test_baboom_relay_retirement.py"
       ]
     },
+    "COCKPITCONNECTOR": {
+      "source": "Coordinator 717 2026-11-27: the Cockpit MCP is live at https://api.archhub.io/mcp (founder/admin accounts only; cloud v135, ecf15db6). Make it a built-in connector of the desktop app for admin accounts (no manual add server step): it appears in Settings > Connections > Tool servers as connected using the account's own session, and its tools appear as Library nodes usable in automations. Writes still return a preview and wait for approval. A non-admin sees no Cockpit tools. Design row mcps.cockpit (archhub-directions app.js 13c9a855).",
+      "scope": [
+        "01.APP/nodelang/custom_mcp.py",
+        "01.APP/nodelang/cloud_signin.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "02.TESTS/tests_replica/test_custom_mcp.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "DEVICESIGNOUT": {
       "source": "Coordinator 717 2026-11-27 (device sign-out, parts 3-4 of 4, after cloud 983aae50): Settings > Account > Signed in on lists every PC and browser on the account from GET /v1/devices (fallback This PC), Sign out on a device that is not this PC; the desktop sends POST /v1/devices/heartbeat on sign-in and inside the existing account-session check only, with a stable device id kept in settings. Then the Account Brain and Team dialogs and the Connections Social inbox dialog move out of the retired brain.jsx, ds_colleagues.jsx and social.jsx.",
       "scope": [

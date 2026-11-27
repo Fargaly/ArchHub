@@ -13013,6 +13013,16 @@
         "01.APP/nodelang/studio/api.js",
         "01.APP/nodelang/studio/ds_settings3.jsx",
         "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/style.css",
+        "01.APP/nodelang/studio/agent-states.jsx",
+        "01.APP/nodelang/studio/integration-states.jsx",
+        "01.APP/nodelang/studio/review-states.jsx",
+        "01.APP/nodelang/studio/workflow-states.jsx",
+        "01.APP/nodelang/studio/research-surfaces.jsx",
+        "01.APP/nodelang/studio/decision-results.jsx",
+        "02.TESTS/tests_js/wire_agents.test.cjs",
+        "02.TESTS/tests_js/wire_social.test.cjs",
+        "02.TESTS/tests_js/newapp_account.test.cjs",
         "02.TESTS/tests_replica/test_nothing_given_up.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]

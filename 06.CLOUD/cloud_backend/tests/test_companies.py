@@ -75,7 +75,7 @@ class TestCreateCompany:
         body = r.json()
         assert body["name"] == "Foo Studio"
         assert body["plan"] == "studio"
-        assert body["seat_limit"] == 5
+        assert body["seat_limit"] == 1          # unpaid: trial seats
         cid = body["id"]
         # Owner row exists with role=owner.
         owner_user = db.get_user_by_email("owner@studio.com")
@@ -83,18 +83,39 @@ class TestCreateCompany:
         assert m is not None
         assert m["role"] == "owner"
 
-    def test_create_with_firm_plan_sets_min_10_seats(self, client, owner_token):
-        # Model C: Firm provisions at its 10-seat minimum (volume
-        # per-seat starts at 10). Read the number from config so it can't
-        # drift from the canonical PLANS source.
-        import config
+    def test_an_unpaid_firm_gets_trial_seats_until_stripe_confirms(self, client, owner_token):
+        # Asking for Firm grants no Firm seats: the trial count holds until
+        # the checkout webhook (paid) writes the tier's 10-seat minimum.
+        import config, db, billing
+        from unittest.mock import patch
         _, token = owner_token
         r = client.post("/v1/companies",
                           json={"name": "Big Firm", "plan": "firm"},
                           headers=_hdr(token))
         assert r.status_code == 200
-        assert r.json()["seat_limit"] == config.PLAN_SEATS["firm"]
-        assert r.json()["seat_limit"] == 10
+        cid = r.json()["id"]
+        assert r.json()["seat_limit"] == config.TRIAL_SEATS == 1
+        assert db.get_company(cid)["seat_limit"] == 1
+        evt = {"id": "evt_firm_paid", "type": "checkout.session.completed",
+               "data": {"object": {"id": "cs_firm", "payment_status": "paid",
+                                   "customer": "cus_firm", "subscription": None,
+                                   "metadata": {"kind": "company", "company_id": cid,
+                                                "tier": "firm"}}}}
+        with patch.object(billing, "_ensure_stripe", return_value=True), \
+             patch("billing.stripe.Webhook.construct_event", return_value=evt):
+            billing.handle_webhook(payload=b"{}", signature="sig")
+        assert db.get_company(cid)["seat_limit"] == config.PLAN_SEATS["firm"] == 10
+
+    def test_seats_without_a_subscription_answer_402(self, client, owner_token):
+        import db
+        _, token = owner_token
+        cid = client.post("/v1/companies", json={"name": "No Sub", "plan": "studio"},
+                          headers=_hdr(token)).json()["id"]
+        r = client.post("/v1/companies/%s/seats" % cid, json={"seats": 50},
+                        headers=_hdr(token))
+        assert r.status_code == 402
+        assert r.json()["detail"] == "subscription_required"
+        assert db.get_company(cid)["seat_limit"] == 1
 
     def test_unsupported_plan_rejected(self, client, owner_token):
         _, token = owner_token
@@ -156,9 +177,12 @@ def _send_calls_recorder(monkeypatch):
 
 class TestInvites:
     def _new_company(self, client, token):
-        return client.post("/v1/companies",
-                              json={"name": "Inv Co", "plan": "studio"},
-                              headers=_hdr(token)).json()["id"]
+        import db
+        cid = client.post("/v1/companies",
+                          json={"name": "Inv Co", "plan": "studio"},
+                          headers=_hdr(token)).json()["id"]
+        db.update_company(cid, seat_limit=5)   # paid: the checkout webhook's seats
+        return cid
 
     def test_owner_invite_creates_row_and_sends_email(
             self, client, owner_token, monkeypatch):
@@ -259,6 +283,8 @@ class TestAcceptInvite:
         cid = client.post("/v1/companies",
                             json={"name": "Acc Co", "plan": "studio"},
                             headers=_hdr(t)).json()["id"]
+        import db
+        db.update_company(cid, seat_limit=5)   # paid: the checkout webhook's seats
         tok = client.post(f"/v1/companies/{cid}/invites",
                             json={"email": invite_email, "role": "member"},
                             headers=_hdr(t)).json()["token"]

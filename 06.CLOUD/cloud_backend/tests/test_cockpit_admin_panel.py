@@ -1164,8 +1164,7 @@ def test_the_owner_seat_route_answers_as_at_the_base(client):
     company = db.create_company(name="Base Studio", owner_user_id=owner["id"], plan="studio", seat_limit=5)
     answer = client.post("/v1/companies/%s/seats" % company["id"], headers=_auth("owner.base@studio.example"),
                          json={"seats": 6})
-    assert answer.status_code == 200 and answer.json() == {"ok": True, "company_id": company["id"],
-                                                            "seat_limit": 6, "stripe": None}
+    assert answer.status_code == 402                                         # seats are bought
     assert client.post("/founder/api/companies/%s/seats" % company["id"], headers=_auth(FOUNDER),
                        json={"seats": 7}).status_code in (404, 405)            # not a Cockpit action
 

@@ -647,6 +647,8 @@ def _default_replicas_root() -> str:
 REPLICAS_ROOT     = _req("REPLICAS_ROOT", _default_replicas_root())
 
 TRIAL_MESSAGES    = int(_req("TRIAL_MESSAGES", "30"))
+# A company nobody has paid for yet: the owner's own seat only.
+TRIAL_SEATS       = 1
 RATE_LIMIT_PER_MIN = int(_req("RATE_LIMIT_PER_MIN", "30"))
 
 # Memory/training: number of approved samples before the Train stage

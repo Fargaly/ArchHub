@@ -142,7 +142,9 @@ def create_company(req: CreateCompanyReq,
     if req.plan not in config.PLAN_SEATS:
         # Solo isn't a "company" plan — it's a per-user subscription.
         raise HTTPException(status_code=400, detail="unsupported_plan")
-    seat_limit = config.PLAN_SEATS[req.plan]
+    # Unpaid: the trial seat count. The checkout webhook writes the paid
+    # tier's seats (the subscription quantity) once Stripe confirms payment.
+    seat_limit = config.TRIAL_SEATS
     company = db.create_company(
         name=req.name,
         owner_user_id=user["id"],
@@ -162,8 +164,7 @@ def create_company(req: CreateCompanyReq,
     # that tier's FULL message quota before anyone paid — and the checkout
     # above is best-effort, so the row happily survives with no
     # subscription. Until Stripe confirms, the message allowance is the
-    # trial one; seats stay at the requested tier so the team can be
-    # assembled while payment clears. Both webhook branches
+    # trial one, and so are the seats (above). Both webhook branches
     # (checkout.session.completed and the subscription update) already call
     # update_company(plan=...), which re-derives the real quota — so paying
     # lifts this by itself, with no second code path.
@@ -497,15 +498,16 @@ def set_company_seats(company_id: str, req: SeatsReq,
     Stripe subscription quantity is updated (Stripe prorates), and the
     company's seat_limit is updated to match.
 
-    If the company has no live Stripe subscription yet (local dev / not
-    yet checked out), we still update seat_limit so the roster cap is
-    correct — the next checkout will bill the right quantity.
+    No live Stripe subscription → 402: seats are bought, never granted
+    for free; checkout sets them once Stripe confirms payment.
     """
     user = _require_user(authorization)
     _require_membership(company_id, user["id"], roles=("owner", "admin"))
     company = db.get_company(company_id)
     if company is None:
         raise HTTPException(status_code=404, detail="company_not_found")
+    if not company.get("stripe_subscription_id"):
+        raise HTTPException(status_code=402, detail="subscription_required")
     plan = company["plan"]
     target = config.clamp_seats(plan, req.seats)
     # Can't drop below the current member count — that would orphan

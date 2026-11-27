@@ -4,6 +4,14 @@
     "WHOLEDESIGN-C771": {
       "source": "Approved whole-design inventory c771 slice (A1 Account popover, rail, avatars; A2 Home bar, map wires, river, wire inspector, customise Home + 1009px Session history clip fix; A3 Canvas toolbar, tabs, peek, nodes, groups, notes, embed, converter, Find node, Handoff map, Run view; A4 Dock presets, bottom/float, Focus mode, Inspector, Session, Automate; A5 Context menus, header, toasts, confirm, approval popover; B:313 prefer_no_agent). Workshop a673112922f34a3ca39189269a59794a and 64fafbe1e17f46a4a792ef8a6cb8a038.",
       "scope": [
+        "02.TESTS/tests_js/home_look.cjs",
+        "02.TESTS/tests_js/studio_perf_court.cjs",
+        "02.TESTS/tests/test_home_look.py",
+        "02.TESTS/tests/test_studio_perf_court.py",
+        "03.TOOLS/tools/real_app_check/scenarios/home_drafts.mjs",
+        "03.TOOLS/tools/real_app_check/scenarios/home_pair.mjs",
+        "03.TOOLS/tools/real_app_check/scenarios/settings_right_click.mjs",
+        "03.TOOLS/tools/real_app_check/scenarios/founder_home_return.mjs",
         "01.APP/nodelang/agent_composer.py",
         "01.APP/nodelang/baboom_nograph.py",
         "01.APP/nodelang/canvas_documents.py",

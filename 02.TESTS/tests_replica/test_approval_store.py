@@ -68,6 +68,23 @@ def _rows():
     return json.loads(hook_decision._ask_path(os.environ).read_text(encoding='utf-8'))['holds']
 
 
+def test_interrupted_trace_write_keeps_previous_record(monkeypatch):
+    from nodelang import hook_decision
+
+    event = {"session": "trace", "tool": "Read", "input": {}, "cwd": ""}
+    facts = {"private": False, "untrusted": False}
+    assert hook_decision.trace_rules(event, "read", facts, os.environ)[2] == "ok"
+    path = hook_decision._trace_path("trace", os.environ)
+    before = path.read_bytes()
+
+    def interrupted(*args):
+        raise OSError("interrupted replacement")
+
+    monkeypatch.setattr(hook_decision.os, "replace", interrupted)
+    assert hook_decision.trace_rules(event, "read", facts, os.environ)[2] == "unwritable: OSError"
+    assert path.read_bytes() == before
+
+
 def test_approval_mutex_ignores_legacy_lock_file():
     from nodelang import hook_decision
 

@@ -1622,7 +1622,18 @@ def trace_rules(event, action, facts, environment):
     """Return (trifecta, looping) and remember this call; values are never stored."""
     if not event["session"]:
         return False, False, "skipped"
+    from app.credential_lock import exclusive
+
     path = _trace_path(event["session"], environment)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with exclusive(path):
+            return _record_trace(path, event, action, facts, environment)
+    except OSError as exc:
+        return False, False, "unwritable: " + type(exc).__name__
+
+
+def _record_trace(path, event, action, facts, environment):
     try:
         trace = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1641,10 +1652,12 @@ def trace_rules(event, action, facts, environment):
     trace = (trace + [{"at": time.time(), "tool": event["tool"], "action": action, "key": key,
                        "private": facts["private"], "untrusted": facts["untrusted"],
                        "written_paths": sorted(written)}])[-50:]
+    temporary = path.with_suffix(".tmp")
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(trace), encoding="utf-8")
+        temporary.write_text(json.dumps(trace), encoding="utf-8")
+        os.replace(temporary, path)
     except OSError as exc:  # the decision still stands; the record says the trace was not kept
+        temporary.unlink(missing_ok=True)
         return trifecta, looping, "unwritable: " + type(exc).__name__
     return trifecta, looping, "ok"
 

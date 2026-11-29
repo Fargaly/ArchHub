@@ -79,6 +79,26 @@ def test_old_permit_cannot_be_consumed(monkeypatch):
     assert not hook_decision._take_permit(digest, os.environ)
 
 
+def test_stale_releasing_approval_has_unknown_outcome():
+    from nodelang import hook_decision
+
+    hold, _ = _card()
+    now = time.time()
+    limit = hook_decision.APPROVAL_NODE["params"]["expire_seconds"]
+
+    def mark_releasing(path):
+        store = hook_decision._read_holds(path)
+        store["holds"][hold].update(status="releasing", releasing_at=now)
+        hook_decision._write_holds(path, store)
+
+    hook_decision._with_ask_file(os.environ, mark_releasing)
+    assert hook_decision.settle_approvals(os.environ, now=now) == []
+    assert hook_decision.settle_approvals(os.environ, now=now + limit) == [hold]
+    row = _rows()[hold]
+    assert row["status"] == "failed"
+    assert "outcome unknown" in row["error"].lower()
+
+
 def test_interrupted_trace_write_keeps_previous_record(monkeypatch):
     from nodelang import hook_decision
 

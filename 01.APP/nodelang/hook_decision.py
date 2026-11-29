@@ -2326,7 +2326,7 @@ def _release_draft_cards(environment):
 
 
 def settle_approvals(environment, now=None):
-    """Pending approvals older than the expiry parameter become expired."""
+    """Expire stale pending approvals and close interrupted releases as unknown."""
     environment = os.environ if environment is None else environment
     moment = time.time() if now is None else now
     limit = APPROVAL_NODE["params"]["expire_seconds"]
@@ -2335,13 +2335,17 @@ def settle_approvals(environment, now=None):
     def change(path):
         held = _read_holds(path)
         for row in held["holds"].values():
-            if row.get("status") != "pending":
+            status = row.get("status")
+            if status not in ("pending", "releasing"):
                 continue
-            opened = row.get("at") or 0
+            opened = (row.get("releasing_at") if status == "releasing" else None) or row.get("at") or 0
             if moment - opened < limit:
                 continue
-            _stamp_decision(row, "clock", "expired")
-            row["status"] = "expired"
+            if status == "releasing":
+                row.update(status="failed", permit_open=False, error="Outcome unknown after interrupted release.")
+            else:
+                _stamp_decision(row, "clock", "expired")
+                row["status"] = "expired"
             closed.append(row["id"])
         if closed:
             _write_holds(path, held)
@@ -2569,7 +2573,7 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder"):
             claimed["card"] = _ask_card(row)
             claimed["permitted"] = json.loads(json.dumps(row, default=str))
             return None
-        row["status"] = "releasing"
+        row.update(status="releasing", releasing_at=time.time())
         _write_holds(path, held)
         claimed["row"] = json.loads(json.dumps(row, default=str))
         return None
@@ -2613,6 +2617,9 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder"):
         row = held["holds"].get(root)
         if row is None:
             raise ValueError("This approval is no longer in the file.")
+        if row.get("status") != "releasing":
+            claimed["card"] = _ask_card(row)
+            return
         row["status"] = status
         row["permit_open"] = bool(permit and status == "approved")
         if error:

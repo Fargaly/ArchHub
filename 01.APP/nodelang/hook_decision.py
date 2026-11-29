@@ -2460,11 +2460,13 @@ def _take_permit(digest, environment) -> bool:
     if not path.is_file():
         return False
     found = {"ok": False}
+    expires_before = time.time() - APPROVAL_NODE["params"]["expire_seconds"]
 
     def change(file_path):
         held = _read_holds(file_path)
         for row in held["holds"].values():
-            if row.get("permit_open") and row.get("input_digest") == digest and row.get("status") == "approved":
+            if (row.get("permit_open") and row.get("input_digest") == digest and row.get("status") == "approved"
+                    and (row.get("at") or 0) > expires_before):
                 row["permit_open"] = False
                 _write_holds(file_path, held)
                 found["ok"] = True

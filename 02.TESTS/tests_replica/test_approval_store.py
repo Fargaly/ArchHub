@@ -68,6 +68,17 @@ def _rows():
     return json.loads(hook_decision._ask_path(os.environ).read_text(encoding='utf-8'))['holds']
 
 
+def test_old_permit_cannot_be_consumed(monkeypatch):
+    from nodelang import hook_decision
+
+    hold, digest = _card()
+    hook_decision.ask_apply(hold, digest, "approve")
+    then = hook_decision.time.time()
+    limit = hook_decision.APPROVAL_NODE["params"]["expire_seconds"]
+    monkeypatch.setattr(hook_decision.time, "time", lambda: then + limit + 1)
+    assert not hook_decision._take_permit(digest, os.environ)
+
+
 def test_interrupted_trace_write_keeps_previous_record(monkeypatch):
     from nodelang import hook_decision
 

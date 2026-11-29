@@ -12464,6 +12464,24 @@
         "01.APP/nodelang/studio/style.css"
       ]
     },
+    "APPROVALSCOPE": {
+      "source": "Founder Approvals design revision 13c9a855 and Workshop 7bac9f4fcf0a48909b49c76781f9f2ca: D-057 scoped run modes, office lock, remembered approval rules, and canvas acceptance.",
+      "scope": [
+        "01.APP/nodelang/agent_work.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/session_files.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_screens.jsx",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/studio/ui.jsx",
+        "02.TESTS/tests/test_ask_card.py",
+        "02.TESTS/tests_replica/test_approval_store.py",
+        "04.DOCS/DECISIONS.md",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "APPROVALSECURITY": {
       "source": "Workshop b894457abbdc4eb6a5d538b21022557b: harden approval decisions, policy storage, recovery, and hook telemetry.",
       "scope": [

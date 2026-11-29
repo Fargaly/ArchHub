@@ -24,7 +24,7 @@ from typing import Callable
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Header, HTTPException, Query, Request
-from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 import account_sync
 import config
@@ -458,9 +458,9 @@ def start(provider: str, authorization: str | None = Header(None),
     return answer
 
 
-@router.get("/oauth/whatsapp/embedded")
-def whatsapp_embedded(state: str = "") -> RedirectResponse:
-    """Cloud-owned kickoff: checks the signed state, then sends the browser to Meta's dialog."""
+@router.get("/oauth/whatsapp/embedded", response_class=HTMLResponse)
+def whatsapp_embedded(state: str = "") -> HTMLResponse:
+    """Cloud-owned kickoff: Meta's SDK popup attaches the WhatsApp Business app number, then Meta's dialog grants."""
     try:
         payload = _unsign(state)
         if payload.get("p") != "whatsapp":
@@ -470,14 +470,37 @@ def whatsapp_embedded(state: str = "") -> RedirectResponse:
         app_id, _secret_value, redirect = _client("whatsapp")
     except SocialOAuthError as exc:
         raise HTTPException(status_code=400, detail={"error": str(exc)})
-    # Meta's own dialog with our callback as redirect_uri (exchanged with the same one). The JS SDK popup's code
-    # failed the exchange with 100/36008 (Meta forum, widespread). Installed desktops only open this cloud path.
+    config_id = _setting("WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID")
+    extras = {"setup": {}, "featureType": "whatsapp_business_app_onboarding", "sessionInfoVersion": "3"}
+    # Only the SDK popup shows the "connect your WhatsApp Business app" (coexistence) screens, but its code fails the
+    # exchange with 100/36008 (Meta forum, unresolved). So the popup only attaches the number; the token comes from
+    # Meta's redirect dialog, exchanged with the same redirect_uri. Installed desktops only open this cloud path.
     dialog = _AUTHORIZE["whatsapp"] + "?" + urllib.parse.urlencode({
         "response_type": "code", "client_id": app_id, "redirect_uri": redirect, "state": state,
-        "scope": _SCOPES["whatsapp"], "config_id": _setting("WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID"),
-        "extras": json.dumps({"setup": {}, "featureType": "whatsapp_business_app_onboarding", "sessionInfoVersion": "3"},
-                             separators=(",", ":"))})
-    return RedirectResponse(dialog, status_code=302, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        "scope": _SCOPES["whatsapp"], "config_id": config_id, "extras": json.dumps(extras, separators=(",", ":"))})
+    settings = json.dumps({"appId": app_id, "configId": config_id, "extras": extras, "dialog": dialog},
+                          separators=(",", ":")).replace("<", "\\u003c")
+    document = """<!doctype html><meta charset="utf-8"><title>Connect WhatsApp Business · ArchHub</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font:16px system-ui;background:#102021;color:#fff;display:grid;place-content:center;min-height:90vh;padding:24px}button{font:inherit;background:#25d366;color:#102021;border:0;border-radius:12px;padding:14px 22px;cursor:pointer}p{max-width:42ch;line-height:1.5}</style>
+<h1>Connect WhatsApp Business</h1><p id="status">In Meta's window, choose to connect your existing WhatsApp Business app and scan the code with your phone.</p>
+<button id="continue" type="button" disabled>Continue with Meta</button>
+<script>
+const settings = SETTINGS;
+const button = document.getElementById('continue');
+function grant() { window.location.assign(settings.dialog); }
+function connect() {
+  if (!window.FB) return;
+  FB.login(grant, {config_id: settings.configId, response_type: 'code', override_default_response_type: true, extras: settings.extras});
+}
+button.addEventListener('click', connect);
+window.fbAsyncInit = function() {
+  FB.init({appId: settings.appId, autoLogAppEvents: false, xfbml: false, version: 'v25.0'});
+  button.disabled = false;
+  connect();
+};
+</script><script async defer crossorigin="anonymous" src="https://connect.facebook.net/en_US/sdk.js"></script>""".replace("SETTINGS", settings)
+    return HTMLResponse(document, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @router.get("/oauth/{provider}/callback")

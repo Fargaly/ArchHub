@@ -218,20 +218,23 @@ def test_whatsapp_launch_serves_signed_sdk_coexistence_page_without_credentials(
     _social3_config(monkeypatch)
     token = _token_for("embedded@social3.test")
     started = _social3_start(client, "whatsapp", token).json()
-    # Installed desktops open only this cloud path; it forwards to Meta's own dialog (SDK-popup codes failed the
-    # exchange with 100/36008, founder 2026-11-27).
+    # Installed desktops open only this cloud path. The SDK popup attaches the number (coexistence); the grant then
+    # comes from Meta's redirect dialog (SDK-popup codes fail the exchange with 100/36008).
     launch = urllib.parse.urlsplit(started["browser_url"])
     assert launch.path == "/oauth/whatsapp/embedded"
     page = client.get(launch.path + "?" + launch.query, follow_redirects=False)
-    assert page.status_code == 302 and page.headers["cache-control"] == "no-store"
-    dialog = urllib.parse.urlsplit(page.headers["location"])
+    assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+    settings = json.loads(page.text.split("const settings = ", 1)[1].split(";\n", 1)[0])
+    assert settings["configId"] == "fake-coexistence-config"
+    assert settings["extras"]["featureType"] == "whatsapp_business_app_onboarding"
+    assert "FB.login(grant" in page.text and "fake-cloud-secret" not in page.text
+    dialog = urllib.parse.urlsplit(settings["dialog"])
     query = urllib.parse.parse_qs(dialog.query)
     assert dialog.netloc == "www.facebook.com" and dialog.path.endswith("/dialog/oauth")
     assert query["client_id"] == ["fake-publisher-app"] and query["config_id"] == ["fake-coexistence-config"]
     assert query["response_type"] == ["code"] and query["redirect_uri"] == ["https://api.archhub.io/oauth/whatsapp/callback"]
     assert query["state"] == urllib.parse.parse_qs(launch.query)["state"]
     assert "whatsapp_business_app_onboarding" in query["extras"][0]
-    assert "fake-cloud-secret" not in page.headers["location"]
     assert client.get(launch.path, params={"state": "tampered-state"}).status_code == 400
     linkedin = _social3_start(client, "linkedin", token).json()
     wrong_state = urllib.parse.parse_qs(urllib.parse.urlsplit(linkedin["auth_url"]).query)["state"][0]

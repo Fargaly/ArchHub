@@ -995,8 +995,10 @@
   }
   // Run mode and per-tool modes: parameters of the one decision every agent's hook runs.
   function Permissions({rulesOnly=false}) {
+    const settings = useData();
     const [saving,setSaving]=React.useState(false);
     const [p,setP]=React.useState(null),[tool,setTool]=React.useState('');
+    const [approvals,setApprovals]=React.useState(null),[approvalError,setApprovalError]=React.useState('');
     const [attempt,setAttempt]=React.useState(0),[load,setLoad]=React.useState({status:'waiting'});
     React.useEffect(()=>{
       let current=true;setLoad({status:'waiting'});
@@ -1004,6 +1006,19 @@
         error=>{if(current)setLoad({status:'error',message:error.message});});
       return()=>{current=false;};
     },[attempt]);
+    React.useEffect(()=>{
+      if(rulesOnly)return;
+      let current=true;
+      api.readApprovals().then(value=>{if(current){setApprovals(value);setApprovalError('');}},
+        error=>{if(current)setApprovalError(error.message);});
+      return()=>{current=false;};
+    },[rulesOnly,settings.settingsScope,settings.settingsDestination?.session,settings.settingsDestination?.workspace]);
+    const changeApproval=async operation=>{
+      setSaving(true);setApprovalError('');
+      try {setApprovals(await operation());}
+      catch(error){setApprovalError(error.message);}
+      finally{setSaving(false);}
+    };
     const save=async values=>{
       setSaving(true);
       try {
@@ -1046,7 +1061,25 @@
     </fieldset>;
     if(rulesOnly)return <><window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/>{rules}</>;
     return <Card style={{padding:18}}><window.UI.RegisteredActionStatus state={actionState} retry={retryAction} /><h2>Permissions</h2>
-      <label>Run mode<select aria-label="Run mode" value={p.runMode} onChange={e=>runAction('settings.ds_settings3.PermissionsSave',{runMode:e.target.value})}>{p.runModes.map(m=><option key={m}>{m}</option>)}</select></label>
+      <fieldset><legend>Approvals</legend>
+        {approvalError&&<p role="alert">{approvalError}</p>}
+        {approvals&&<>
+          <div role="group" aria-label="Applies to">{Object.entries({User:'Everywhere',Workspace:'This project',Session:'This session'}).map(([scope,label])=>
+            <Btn key={scope} sm disabled={saving || (scope!=='User'&&!settings.settingsScopes?.[scope])}
+              aria-pressed={settings.settingsScope===scope}
+              onClick={event=>executeAction('projects.controls.activate',{handler:()=>changeApproval(async()=>{await api.setSettingsScope(scope);return api.readApprovals();})},event)}>{label}</Btn>)}</div>
+          <div role="group" aria-label="When an agent wants to change something">{approvals.modes.map(mode=>
+            <Btn key={mode} sm disabled={saving || approvals.locked}
+              aria-pressed={approvals.selectedMode===mode}
+              onClick={event=>executeAction('projects.controls.activate',{handler:()=>changeApproval(()=>api.setApprovals(({User:'Everywhere',Workspace:'Project',Session:'Session'})[settings.settingsScope]||'Everywhere',mode))},event)}>{mode}</Btn>)}</div>
+          <label><input type="checkbox" checked={approvals.locked} disabled={saving||settings.settingsScope!=='User'||!approvals.canLock}
+            onChange={event=>changeApproval(()=>api.setApprovalsLock(event.target.checked))}/> Lock for this office</label>
+          <h3>Always allowed</h3>
+          {!approvals.alwaysAllow.length&&<p>Nothing is always allowed. Every step follows the mode above.</p>}
+          <ul>{approvals.alwaysAllow.map(rule=><li key={rule.id}>{rule.label} · {rule.ownerName}
+            <Btn sm disabled={saving} onClick={event=>executeAction('projects.controls.activate',{handler:()=>changeApproval(()=>api.revokeApprovalRule(rule.id))},event)}>Revoke</Btn></li>)}</ul>
+        </>}
+      </fieldset>
       <p className="muted">Routine work in your own folders never asks. Plan only: agents read and plan, nothing changes.</p>
       {load.status==='empty'&&<p>No tool modes yet: every tool follows the run mode.</p>}
       {load.status==='loaded'&&<table aria-label="Tool modes"><thead><tr><th>Tool</th><th>Mode</th><th /></tr></thead><tbody>{Object.entries(p.tools).map(([name,mode])=><tr key={name}><td>{name}</td><td><select aria-label={'Mode for '+name} value={mode} onChange={e=>runAction('settings.ds_settings3.PermissionsSave',{tools:{...p.tools,[name]:e.target.value}})}>{p.toolModes.map(m=><option key={m}>{m}</option>)}</select></td><td><Btn sm ghost aria-label={'Remove '+name} onClick={()=>runAction('settings.ds_settings3.PermissionsRemove',name)}>×</Btn></td></tr>)}</tbody></table>}

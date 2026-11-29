@@ -852,7 +852,8 @@ api.approve=async(id,...args)=>{
  const card=state.approvals.find(c=>c.id===id);
  if(['ask','canvas'].includes(card?.approvalKind)){
   if(card.approvalKind==='canvas')await flushAutosave();
-  const result=await workshop('answerApproval',[card.approvalKind,id,card.input_digest,'approve']);
+  const remember=['Project','Session'].includes(args[0]) ? args[0] : '';
+  const result=await workshop('answerApproval',[card.approvalKind,id,card.input_digest,'approve',remember]);
   if(result?.status!=='approved')throw Error(result?.error||result?.message||'The held action was not released.');
   if(card.approvalKind==='canvas' && card.path===sessionPath)await pollFile(true);
   await refreshApprovals();return result;
@@ -1294,6 +1295,11 @@ api.hostProgramState=host=>settingsAction('hostProgramState',[host]);
 api.connectorActions=connector=>settingsAction('connectorActions',[connector]);
 api.connectorPreview=(connector,action,args)=>settingsAction('connectorPreview',[{connector,action,args}]);
 api.setPermissions=values=>settingsAction('setPermissions',[values]);
+// D-056: the run mode at Everywhere / Project / Session, the lock, and the remembered Always-allow rules.
+api.readApprovals=()=>settingsAction('readApprovals');
+api.setApprovals=(level,value)=>settingsAction('setApprovals',[level,value]);
+api.setApprovalsLock=on=>settingsAction('setApprovalsLock',[on]);
+api.revokeApprovalRule=id=>settingsAction('revokeApprovalRule',[id]);
 api.openProgram=id=>settingsAction('openProgram',[id]);
 async function refreshSocialConnections(){
  const identity=state.profile.id,epoch=scopeEpoch;
@@ -1339,7 +1345,8 @@ const CONTROL_KEYS=['keybindings','keyboardCommands','keyboardError','firms','ac
 async function settingsAction(functionName, args=[], destination=state.settingsDestination) {
  const identity=state.profile.id;
  const graph=state.graph.id;
- const sessionWrite=state.settingsScope==='Session'&&['setAppearance','resetAppearance','setKeybinding','resetKeybindings','importPreferences','resetPreferences'].includes(functionName);
+ const sessionWrite=state.settingsScope==='Session'&&['setAppearance','resetAppearance','setKeybinding','resetKeybindings','importPreferences','resetPreferences'].includes(functionName)
+  ||functionName==='setApprovals'&&args[0]==='Session';
  if(sessionWrite){await flushAutosave();if(graph!==state.graph.id)throw Error('The session changed. Retry this settings edit.');}
  const preferenceRead=['readPreferences','readEffectivePreferences'].includes(functionName);
  const preferenceEpoch=preferenceGeneration;

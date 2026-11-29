@@ -395,7 +395,9 @@
       c = s.approvals.find(c => c.id === id);
     const [busy, setBusy] = React.useState(false),
       [justApproved, setJustApproved] = React.useState(false),
-      [decisionError, setDecisionError] = React.useState('');
+      [decisionError, setDecisionError] = React.useState(''),
+      [rememberChoice, setRememberChoice] = React.useState(null);
+    const rememberLevel = rememberChoice?.id === id ? rememberChoice.level : '';
     if (!c) return <Empty>No action is waiting for approval.</Empty>;
     const warnCol = A.warn || '#e5b25a',
       okCol = A.ok || '#7ec18e',
@@ -416,7 +418,8 @@
       setBusy(true);
       setDecisionError('');
       try {
-        const result = await u.act(() => mode === 'decline' ? api.decline(id) : api.approve(id, mode));
+        const remember = c.remember?.includes(rememberLevel) ? rememberLevel : '';
+        const result = await u.act(() => mode === 'decline' ? api.decline(id) : api.approve(id, remember || mode));
         if (result?.ok === false) setDecisionError(result.message);
         if (result && result.ok !== false) {
           if (mode !== 'decline') setJustApproved(true);
@@ -488,6 +491,14 @@
         {c.summary && <p style={{fontSize: 13, margin: 0, color: inkSoftCol, lineHeight: c.approvalKind === 'canvas' ? 1.45 : undefined}}>{c.summary}</p>}
         {extraEvidence}
         {changeList}
+        {c.status === 'pending' && c.remember?.length > 0 && <div role="group" aria-label={'Always allow ' + (c.title || 'this action')} className="flex" style={{gap: 8, flexWrap: 'wrap'}}>
+          {c.remember.filter(level => level === 'Project' || level === 'Session').map(level =>
+            <label key={level}><input type="checkbox" disabled={busy || emptyHold}
+              checked={rememberLevel === level}
+              onChange={event => setRememberChoice(event.target.checked ? {id, level} : null)}/>
+              Always allow in this {level.toLowerCase()}{level === 'Project' && c.rememberNames?.Project ? ' (' + c.rememberNames.Project + ')' : ''}
+            </label>)}
+        </div>}
         {pl?.text && pl.text === c.text ? null : c.text && compact && approvalRows(c.text) ? <><dl className="approval-rows">{approvalRows(c.text).map(([name,value])=><React.Fragment key={name}><dt>{name}</dt><dd>{value}</dd></React.Fragment>)}</dl><details className="approval-details"><summary>Details</summary><pre>{c.text}</pre></details></> : c.text ? <div><div style={{fontSize: 11, color: inkSoftCol, marginBottom: 4}}>{c.textLabel || 'Text'}</div><pre style={{margin: 0, whiteSpace: 'pre-wrap', font: '13px/1.45 Inter, sans-serif', background: bgSoftCol, border: '1px solid ' + lineCol, borderRadius: radMd, padding: '10px 12px'}}>{c.text}</pre></div> : null}
         {decisionError && <p role="alert">{decisionError}</p>}
         {(justApproved || c.status === 'approved') && <p role="status" data-design="approval.confirmed" style={{margin: 0, color: okCol, fontWeight: 600}}>Approved. Running now.</p>}

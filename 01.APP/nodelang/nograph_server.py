@@ -2184,10 +2184,12 @@ def _watcher(request_id=''):
     return WatcherOwner(_SERVER.state_dir, request_id)
 
 
-def _answer_approval(request_id, kind, root, digest, decision):
+def _answer_approval(request_id, kind, root, digest, decision, remember=""):
     from .hook_decision import decide
     if kind in ('ask', 'canvas'):
-        return decide({'approval': 'ask', 'id': root, 'digest': digest, 'decision': decision})
+        return decide({'approval': 'ask', 'id': root, 'digest': digest, 'decision': decision, 'remember': remember})
+    if remember:
+        raise ValueError('This approval cannot be remembered.')
     owners = {'hostskills': _host_skills, 'watcher': _watcher}
     if kind not in owners:
         raise ValueError('This approval kind is not served here.')
@@ -2233,7 +2235,7 @@ OWNER_ACTIONS = {
     'proposeWatcherEdit': (_watcher, lambda o: o.propose()),
     'discardWatcherChanges': (_watcher, lambda o: o.discard()),
     # Every Approve/Deny card goes through the one decision (hook_decision.decide).
-    'answerApproval': (str, lambda request_id, kind, root, digest, decision: _answer_approval(request_id, kind, root, digest, decision)),
+    'answerApproval': (str, _answer_approval),
 }
 
 
@@ -2512,11 +2514,13 @@ def r_settings_action(s, req):
     scoped_functions = ('readPreferences', 'readEffectivePreferences', 'setAppearance', 'resetAppearance', 'setSettingsScope',
                         'exportPreferences', 'importPreferences', 'resetPreferences',
                         'setKeybinding', 'resetKeybindings')
-    if function in scoped_functions or function == 'readControls':
+    approval_functions = ('readApprovals', 'setApprovals', 'setApprovalsLock', 'revokeApprovalRule')
+    if function in scoped_functions or function in approval_functions or function == 'readControls':
         allowed_args = {'readPreferences': (0,), 'readEffectivePreferences': (0,), 'setAppearance': (2,),
                         'resetAppearance': (1,), 'setSettingsScope': (1, 2, 3), 'exportPreferences': (0, 1),
                         'importPreferences': (1,), 'resetPreferences': (0,), 'setKeybinding': (2,),
-                        'resetKeybindings': (0,), 'readControls': (0, 1)}
+                        'resetKeybindings': (0,), 'readControls': (0, 1),
+                        'readApprovals': (0,), 'setApprovals': (2,), 'setApprovalsLock': (1,), 'revokeApprovalRule': (1,)}
         if type(args) is not list or len(args) not in allowed_args[function]:
             raise Refused('Use the declared arguments for this Settings action.')
         if function == 'setAppearance' and args[1] is None:
@@ -2530,11 +2534,14 @@ def r_settings_action(s, req):
         surface = (body.get('context') or {}).get('surface', 'settings')
         scope_owner.view_scope = None if surface.startswith('settings') else 'Session'
         try:
-            if function not in ('readPreferences', 'readEffectivePreferences', 'exportPreferences', 'readControls'):
+            if function not in ('readPreferences', 'readEffectivePreferences', 'exportPreferences', 'readControls', 'readApprovals'):
                 expected = (body.get('context') or {}).get('settingsDestination')
                 if expected is None:
                     raise SettingsDestinationChanged('Read Settings and choose its scope before editing.')
                 scope_owner.assert_destination(expected, require_available=function != 'setSettingsScope')
+            if function in approval_functions:
+                from .settings_owner import approvals_action
+                return {'ok': True, 'result': approvals_action(scope_owner, function, args)}
             if function == 'setSettingsScope':
                 return {'ok': True, 'result': scope_owner.select(*args)}
             if function in ('setAppearance', 'resetAppearance'):
@@ -2691,6 +2698,9 @@ def r_settings_action(s, req):
         from .hook_decision import read_permissions, write_permissions, RUN_MODES, TOOL_MODES, RULE_MODES, RULE_VIOLATIONS, WORKSPACE_RULES
         path = s.settings_dir / 'permissions.json'
         try:
+            if function == 'setPermissions' and args and isinstance(args[0], dict):
+                if 'runModeLocked' in args[0] or ('runMode' in args[0] and read_permissions(path=path)['runModeLocked']):
+                    raise ValueError('Use the scoped Approvals controls to change the locked mode.')
             values = (read_permissions(path=path) if function == 'readPermissions'
                       else write_permissions(args[0] if args else None, path=path))
         except ValueError as refused:

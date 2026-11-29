@@ -197,7 +197,7 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
     from .node_params import PARAM_ENGINE, bound_value, coerce
     from .pipeline_engines import PIPELINE_ENGINES
     from .stem_graph_evaluation import run_stem_operation
-    from .hook_decision import _RELEASING
+    from .hook_decision import RUN_DOCUMENT, _RELEASING
     pure = canvas_documents.is_pure(engine, params)
     if pure_only and not pure:
         raise ValueError('A done check can only run pure nodes. Run effects separately.')
@@ -259,6 +259,27 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
             continuation = {**continuation, 'bcf_binding': {'node': node['id'], 'source': source,
                             'digest': digest, 'version': params['bcf_version'], 'output': params['bcf_path'],
                             'version_input': version_input, 'assigned': params.get('_assigned_bcf'), **({'naming_inputs': [original_bcf_params, feeds]} if params['create_only'] else {})}}
+    if engine == 'thing.file.write' and not node.get('approvalRequired') and not _RELEASING.get(False):
+        from .hook_decision import (approval_scope, log_decision, mode_verdict,
+                                    own_folder, read_only_workspace, read_permissions, _settings_dir, _under)
+        scope = approval_scope(RUN_DOCUMENT.get() or document, os.environ)
+        path = Path(str(params.get('path') or ''))
+        event = {'tool': 'Write', 'input': {'path': str(path)}, 'vendor': 'archhub',
+                 'session': scope['session'], 'cwd': ''}
+        if (scope['mode'] == 'Run without asking' and path.is_absolute()
+                and not _under(path.resolve(), _settings_dir(os.environ))
+                and own_folder(event, os.environ) and not read_only_workspace(event, 'write', os.environ)
+                and mode_verdict(event, 'write', read_permissions(os.environ), os.environ, scope) is None):
+            if not log_decision(os.environ, event=event, action='write', verdict='allow',
+                                rules=['canvas-run-mode'], scope=scope):
+                raise ValueError('The approval decision could not be recorded.')
+            if continuation:
+                begin_attempt(continuation, node, params, feeds)
+            token = _RELEASING.set(True)
+            try:
+                return run_thing(engine, params, feeds, document=document)
+            finally:
+                _RELEASING.reset(token)
     if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or engine in ('thing.file.write', 'script.python'))):
         from .agent_work import request_approval
         card = request_approval(node, params, feeds, continuation=continuation)
@@ -1816,6 +1837,9 @@ _HOLDING = ContextVar('run_slot_held')
 def run_document(document, **options):
     """Settings › Agents › Running agents at once: above it a new top-level run waits in line; Model calls per run caps it."""
     # A run started from inside a run (a nested or skill run, at any depth) uses its parent's slot: no self-wait.
+    from .hook_decision import RUN_DOCUMENT, approval_scope
+    if not options.get('pure_only') and approval_scope(RUN_DOCUMENT.get() or document, os.environ)['mode'] == 'Plan only':
+        options['plan_only'] = True
     if options.get('depth') or options.get('plan_only') or options.get('pure_only') or _HOLDING.get(None):
         return _run_document(document, **options)
     from .model_router import RUN_CALLS
@@ -1825,9 +1849,11 @@ def run_document(document, **options):
         _RUNS.wait_for(lambda: _RUNNING[0] < agent_setting('maxRuns'))
         _RUNNING[0] += 1
     held = _HOLDING.set(True)
+    run_owner = RUN_DOCUMENT.set(document)
     try:
         return _run_document(document, **options)
     finally:
+        RUN_DOCUMENT.reset(run_owner)
         _HOLDING.reset(held)
         RUN_CALLS.reset(calls)
         with _RUNS:

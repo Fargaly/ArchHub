@@ -69,6 +69,74 @@ def _rows():
     return json.loads(hook_decision._ask_path(os.environ).read_text(encoding='utf-8'))['holds']
 
 
+def test_scoped_mode_prefers_session_then_project_unless_everywhere_locked():
+    from nodelang import hook_decision
+
+    modes = ("Ask me", "Run, ask for risky", "Plan only")
+    assert hook_decision.resolve_run_mode(modes[0], False, modes[1], modes[2]) == (modes[2], "Session")
+    assert hook_decision.resolve_run_mode(modes[0], False, modes[1]) == (modes[1], "Project")
+    assert hook_decision.resolve_run_mode(modes[0], True, modes[1], modes[2]) == (modes[0], "Everywhere")
+
+
+def test_member_receives_office_approval_lock_and_mode():
+    from nodelang import hook_decision, settings_owner
+    from nodelang.nograph_server import JsonFile
+
+    settings = JsonFile(hook_decision._settings_dir(os.environ) / "settings.json", {})
+    lock = hook_decision.RUN_MODE_LOCK_KEY
+    mode = hook_decision.RUN_MODE_KEY
+    settings_owner.apply_office_policy(
+        {"company_id": "office", "locked": False, "values": {lock: True, mode: "Ask me"}},
+        "member", settings,
+    )
+    assert hook_decision.everywhere_run_mode(settings.path.parent) == ("Ask me", True)
+    settings_owner.apply_office_policy(
+        {"company_id": "office", "locked": False, "values": {lock: False}}, "member", settings,
+    )
+    assert hook_decision.everywhere_run_mode(settings.path.parent) == ("Ask me", False)
+
+
+def test_plan_only_and_risky_modes_apply_to_effects():
+    from nodelang import hook_decision
+
+    event = {"tool": "Bash", "input": {}, "cwd": "", "session": ""}
+    permissions = hook_decision.read_permissions(os.environ)
+    permissions["tools"] = {"bash": "Allowed"}
+    assert hook_decision.mode_verdict(event, "write", permissions, os.environ, {"mode": "Plan only"}) == (
+        "refuse", "plan-only")
+    permissions["tools"] = {}
+    assert hook_decision.mode_verdict(event, "delete", permissions, os.environ,
+                                     {"mode": "Run, ask for risky"}) == ("ask", "risky-action")
+
+
+@pytest.mark.parametrize("project, session_mode, writes", [
+    ("A", "", True), ("B", "", False), ("A", "Ask me", False),
+])
+def test_canvas_write_uses_project_mode_and_session_override(project, session_mode, writes):
+    from nodelang import hook_decision, session_files
+
+    config = hook_decision._settings_dir(os.environ)
+    config.mkdir(parents=True, exist_ok=True)
+    key = hook_decision.RUN_MODE_ROW
+    (config / "workspaces.json").write_text(json.dumps({"roots": [
+        {"id": "A", "settings": {key: "Run without asking"}},
+        {"id": "B", "settings": {key: "Ask me"}},
+    ]}), encoding="utf-8")
+    document = session_files.new_document("Scoped approval test")
+    document["properties"] = {"project": project, "settings": {key: session_mode}}
+    path = Path(os.environ["TEMP"]) / "result.txt"
+    node = {"id": "write", "type": "thing.file.write", "title": "Write proof"}
+    params = {"path": str(path), "content": "proof"}
+    result, _ = session_files._dispatch_node(document, node, node["type"], params, {},
+                                             invoke=None, stopped=None, depth=0)
+    assert path.is_file() is writes
+    if writes:
+        assert path.read_text(encoding="utf-8") == "proof"
+        assert "approvalId" not in result
+    else:
+        assert result["approvalId"]
+
+
 def test_old_permit_cannot_be_consumed(monkeypatch):
     from nodelang import hook_decision
 

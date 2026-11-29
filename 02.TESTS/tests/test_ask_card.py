@@ -73,7 +73,7 @@ def _workshop(desk, function, *args):
 
 def _ask_first(desk):
     saved = _settings(desk, "setPermissions", {"runMode": "Ask first", "tools": {}})
-    assert saved["runMode"] == "Ask first"
+    assert saved["runMode"] == "Ask me"
 
 
 def _send(desk, text):

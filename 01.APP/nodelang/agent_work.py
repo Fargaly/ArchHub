@@ -344,7 +344,7 @@ def history(node):
 
 def request_approval(node, params, feeds, *, continuation=None):
     """Use the existing one-shot Ask owner and Approve card, with an exact immutable input."""
-    from .hook_decision import _remember, ask_reviews
+    from .hook_decision import RUN_DOCUMENT, _remember, _rememberable, approval_scope, ask_reviews
     clean = copy.deepcopy(node)
     clean['params'] = params
     clean.pop('result', None)
@@ -353,7 +353,12 @@ def request_approval(node, params, feeds, *, continuation=None):
         payload['continuation'] = copy.deepcopy(continuation)
     digest = sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     event = {'tool': 'canvas.run', 'input': payload, 'vendor': 'archhub', 'session': 'canvas'}
-    identity = _remember(event, 'write', 'canvas', digest, 'Run ' + node.get('title', node['type']), __import__('os').environ)
+    environment = __import__('os').environ
+    scope = _rememberable(approval_scope(RUN_DOCUMENT.get(), environment), 'canvas', event)
+    if node.get('approvalRequired'):
+        scope['remember'] = []
+    identity = _remember(event, 'write', 'canvas', digest, 'Run ' + node.get('title', node['type']),
+                         environment, scope=scope)
     if not identity:
         raise ValueError('The approval could not be saved.')
     return next(card for card in ask_reviews() if card['id'] == identity)

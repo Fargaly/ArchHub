@@ -1036,7 +1036,11 @@ def project_subfolder(value):
 
 # Settings › Agents: one plain owner (settings.json) for each row; the code that does the work reads it with
 # agent_setting(). (design id, label, card, default, choices or (min, max)); every row is also a Setting node.
+from .hook_decision import DEFAULT_RUN_MODE, RUN_MODES, RUN_MODE_LOCK_KEY, RUN_MODE_ROW
+
+
 AGENT_SETTINGS = (
+    ('runMode', 'Run mode', 'What agents may do', DEFAULT_RUN_MODE, RUN_MODES),
     ('effort', 'Effort', 'Models', 'Medium', ('Low', 'Medium', 'High')),
     ('switchOnLimit', 'Switch when a model hits its limit', 'Models', True, ()),
     ('localModels', 'Run local models', 'Models', False, ()),
@@ -1085,6 +1089,9 @@ def agent_setting(key, settings=None, environment=None):
             held = {}
     else:
         held = settings.read()
+    if key == 'runMode' and (not isinstance(held, dict) or 'agents.runMode' not in held):
+        from .hook_decision import everywhere_run_mode
+        return everywhere_run_mode(state_directory(environment) / 'settings')[0]
     value = held.get('agents.' + key, spec[3]) if type(held) is dict else spec[3]
     return value if type(value) is type(spec[3]) else spec[3]
 
@@ -1826,6 +1833,42 @@ class SettingsDestinationChanged(ValueError):
     pass
 
 
+def approvals_action(owner, function, args):
+    from .hook_decision import approval_scope, read_permissions, revoke_rule
+
+    sizes = {'readApprovals': 0, 'setApprovals': 2, 'setApprovalsLock': 1, 'revokeApprovalRule': 1}
+    if not isinstance(args, list) or len(args) != sizes[function]:
+        raise ValueError('Use the declared arguments for this Approvals action.')
+    path = owner.settings.path.with_name('permissions.json')
+    if function == 'setApprovals':
+        level, value = args
+        scopes = {'Everywhere': 'User', 'Project': 'Workspace', 'Session': 'Session'}
+        if scopes.get(level) != owner.selected() or value not in RUN_MODES:
+            raise ValueError('Select the approval scope and an available mode.')
+        owner.change({RUN_MODE_ROW: value})
+    elif function == 'setApprovalsLock':
+        if owner.selected() != 'User' or type(args[0]) is not bool:
+            raise ValueError('Set the approval lock at Everywhere.')
+        office = _active_office()
+        if office.get('role') not in ('owner', 'admin'):
+            raise ValueError('Only an office owner or admin can change the approval lock.')
+        from .hook_decision import RUN_MODE_KEY
+        endpoint = '/v1/companies/{company_id}/policy'.format(company_id=quote(office['id'], safe=''))
+        policy = cloud_call('GET', endpoint)
+        mode = read_permissions(path=path)['runMode']
+        values = {**policy['values'], RUN_MODE_LOCK_KEY: args[0], RUN_MODE_KEY: mode}
+        updated = cloud_call('PUT', endpoint, {'locked': policy['locked'], 'values': values})
+        apply_office_policy(updated, office['role'], owner.settings)
+    elif function == 'revokeApprovalRule':
+        revoke_rule(args[0], path=path)
+    values = read_permissions(path=path)
+    selected = owner.selected()
+    return {**approval_scope(owner.document, None), 'locked': values['runModeLocked'],
+            'canLock': owner.settings.read().get('officePolicy', {}).get('admin') is True,
+            'selectedMode': owner.effective(selected).get(RUN_MODE_ROW, values['runMode']),
+            'modes': list(RUN_MODES), 'alwaysAllow': values['allow']}
+
+
 class PreferenceScope:
     """Scope resolution over the three existing owners: Settings, workspaces and the open file."""
     SCOPES = ('User', 'Workspace', 'Session')
@@ -1978,6 +2021,10 @@ class PreferenceScope:
 
     def _write(self, scope, values, keyboard=True):
         self.assert_destination()
+        if self.settings.read().get(RUN_MODE_LOCK_KEY) is True:
+            current = self.maps()[scope]
+            if current.get(RUN_MODE_ROW) != values.get(RUN_MODE_ROW):
+                raise ValueError('The Everywhere approval mode is locked.')
         if scope == 'User':
             patch = {self.keys[id]: value for id, value in values.items() if id in self.keys}
             remove = [key for id, key in self.keys.items() if id not in values]
@@ -2148,7 +2195,11 @@ def publish_office_policy(locked, held, cloud=None):
     if office.get('role') not in ('owner', 'admin'):
         raise ValueError('Only an office owner or admin can change the office policy.')
     values = {row['storageKey']: row['value'] for row in _policy_rows(held)}
-    answer = (cloud or cloud_call)('PUT', '/v1/companies/{company_id}/policy'.format(company_id=quote(office['id'], safe='')),
+    from .hook_decision import RUN_MODE_KEY
+    endpoint = '/v1/companies/{company_id}/policy'.format(company_id=quote(office['id'], safe=''))
+    current = (cloud or cloud_call)('GET', endpoint).get('values') or {}
+    values.update({key: current[key] for key in (RUN_MODE_KEY, RUN_MODE_LOCK_KEY) if key in current})
+    answer = (cloud or cloud_call)('PUT', endpoint,
                                    {'locked': bool(locked), 'values': values})
     return {'locked': bool(answer.get('locked')), 'admin': True, 'keys': sorted(values), 'office': office['id']}
 
@@ -2160,6 +2211,11 @@ def apply_office_policy(policy, role, settings):
     values = policy.get('values') if isinstance(policy.get('values'), dict) else {}
     patch = {'policyLock': OFFICE_LOCKED if locked else OFFICE_OPEN,
              'officePolicy': {'locked': locked, 'admin': admin, 'keys': sorted(values), 'office': policy.get('company_id', '')}}
+    from .hook_decision import RUN_MODE_KEY, run_mode_name
+    patch[RUN_MODE_LOCK_KEY] = values.get(RUN_MODE_LOCK_KEY) is True
+    mode = run_mode_name(values.get(RUN_MODE_KEY))
+    if patch[RUN_MODE_LOCK_KEY] and mode:
+        patch[RUN_MODE_KEY] = mode
     if locked and not admin:
         ids = {row['storageKey']: row['id'] for row in _policy_rows(settings.read())}
         for key, value in values.items():

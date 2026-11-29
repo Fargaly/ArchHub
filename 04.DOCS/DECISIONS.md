@@ -720,3 +720,13 @@ Replaces: the four CLOUD "unavailable" markings in settings_owner.DECLARED_ROWS.
 Budgets: Brain sync runs once per change and at most once a minute on a read, in a background thread, and opens nothing while signed out. A session uploads once per 20-second burst of saves, and each item stays at or under 8 MiB (the existing session limit). The drive check on Settings reads runs at most once a minute. The office policy read happens once per Settings > Account open. Not measured on the installed app.
 
 Verification: 06.CLOUD/cloud_backend/tests/test_account_cloud_rows.py (7) and 02.TESTS/tests_replica/test_account_cloud_rows.py (16) both fail on origin/main and pass with this change. The live proof uses two profiles on the QA account and the built-app rows, in 72.60-NEW-APP/APP-BUTTONS/PROOF/account-cloud-rows-1.
+
+## D-057 — Scoped approvals
+
+The effective run mode is resolved through Everywhere, project, and session settings. A locked Everywhere mode takes precedence. Use the existing Settings and canvas document owners. Retain the existing approval store for held requests and remembered rules, and record nontrivial decisions in the existing decision log.
+
+Keep explicit approval gates and raw scripts on the Approve path. Limit remembered rules to the offered project or session, tool, and target. A canvas run may use a scoped automatic allowance for a local write within an eligible workspace. Admission, attempt recording, atomic write, and readback still apply.
+
+Prior art is Claude Code's deny-first permissions and managed bypass control, Codex's separate approval, sandbox, and trust settings, VS Code's scoped tool approvals and revocation, and GitHub environment reviewers. Use their distinction between a reusable permission and the conditions that still require review.
+
+Acceptance uses two synthetic projects. Project A runs the local write without a card. Project B holds the same operation. A session override to Ask me in project A holds it again. A locked Everywhere mode overrides both. Built-app acceptance remains required.

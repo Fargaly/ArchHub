@@ -50,6 +50,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -388,18 +389,39 @@ def session_file(event) -> tuple[str, dict, dict]:
     return str((held or {}).get("session_path") or ""), held or {}, row or {}
 
 
+# An in-app run (session_files._dispatch_node) names the session document it runs in, so connector.call, host.exec
+# and the canvas Approve card decide with that session's and project's run mode (D-056).
+RUN_DOCUMENT = contextvars.ContextVar("archhub_run_document", default=None)
+
+
+def session_document(event) -> tuple[dict | None, str]:
+    """(the session file this call belongs to, the asking agent's label); (None, "") when none. Read once per event."""
+    if "_session_document" in event:
+        return event["_session_document"]
+    running = RUN_DOCUMENT.get()
+    if isinstance(running, dict):
+        found = (running, "")
+    else:
+        from .session_files import read_document
+        path, _task, row = session_file(event)
+        try:
+            document = read_document(path) if path else None
+        except (OSError, ValueError, KeyError, IndexError) as unreadable:
+            logging.getLogger(__name__).debug("No session values for %s: %s", path, unreadable)
+            document = None
+        found = (document, str(row.get("display_name") or row.get("agent") or "") if row else "")
+    event["_session_document"] = found
+    return found
+
+
 def session_values(event) -> tuple[dict, str]:
     """The Session node values of the session file this call's agent works in, and that agent's label.
     ({}, "") when the call belongs to no session file."""
-    from .session_files import read_document
-    path, _task, row = session_file(event)
-    try:
-        document = read_document(path) if path else None
-    except (OSError, ValueError, KeyError, IndexError) as unreadable:
-        logging.getLogger(__name__).debug("No session values for %s: %s", path, unreadable)
+    document, agent = session_document(event)
+    if document is None:
         return {}, ""
     node = next((n for n in (document or {}).get("nodes", []) if n.get("type") == "thing.session" and n.get("fixed")), None)
-    return dict((node or {}).get("params") or {}), str(row.get("display_name") or row.get("agent") or "") if row else ""
+    return dict((node or {}).get("params") or {}), agent
 
 
 def session_refusal(event, action) -> str:
@@ -1317,8 +1339,24 @@ def _under(path: Path, root: Path) -> bool:
 
 # ---- Settings parameters: run mode and per-tool modes ---------------------------------
 
-RUN_MODES = ("Ask first", "Accept edits", "Plan only")
+# D-057: the run mode is one value per level of settings_owner's scope chain (Everywhere > Project > Session, the
+# narrowest wins, a locked Everywhere wins over both). Everywhere lives in settings/settings.json (agents.runMode),
+# a project in its workspaces.json row, a session in its own .archhub file (properties.settings).
+RUN_MODES = ("Ask me", "Run, ask for risky", "Run without asking", "Plan only")
+APPROVAL_SETTINGS_NODE = {"id": "settings.approvals", "params": {"run_mode": "Run, ask for risky"}}
+DEFAULT_RUN_MODE = APPROVAL_SETTINGS_NODE["params"]["run_mode"]
+_LEGACY_RUN_MODES = {"Ask first": "Ask me", "Accept edits": "Run, ask for risky"}
+RUN_MODE_ROW = "Agents.Run mode"          # the scope-chain id (settings_owner.AGENT_SETTINGS 'runMode')
+RUN_MODE_KEY = "agents.runMode"           # its Everywhere storage key in settings.json
+RUN_MODE_LOCK_KEY = "agents.runModeLocked"
+APPROVAL_LEVELS = ("Everywhere", "Project", "Session")
 TOOL_MODES = ("Off", "Ask", "Allowed")
+
+
+def run_mode_name(value) -> str:
+    """A run mode in today's words (the 0.x names map over), or '' when it is not one."""
+    value = _LEGACY_RUN_MODES.get(value, value) if type(value) is str else ""
+    return value if value in RUN_MODES else ""
 # Workspace rules are Settings the founder edits and controls (2026-11-25: "اليوزر يعرف يعدلها ويتحكم فيها" and
 # "وليها كونفيجيوريشنز"): each has its Office standard id, On/Off, what happens on a violation, which agents it
 # applies to, and its own parameters, as the GOVERNANCE sheet rows do.
@@ -1357,22 +1395,45 @@ def _checked_rule(rule_id, value):
 def _rule_applies(rule, vendor) -> bool:
     who = rule["appliesTo"].strip()
     return who.casefold() == "all agents" or vendor.casefold() in {w.strip().casefold() for w in who.split(",")}
-DEFAULT_PERMISSIONS = {"runMode": "Accept edits", "tools": {}, "rules": {}, "reviewBeforeSharing": True}
+# permissions.json: tool modes, workspace rules, Review before sharing and the remembered Always-allow rules. The run
+# mode left this file for the scope chain (D-056); a 0.x file's runMode is still read until the next write moves it.
+DEFAULT_PERMISSIONS = {"tools": {}, "rules": {}, "reviewBeforeSharing": True, "allow": []}
 _ROUTINE = ("read", "write", "shell", "other")
+_ALLOW_RULE_KEYS = {"id", "scope", "owner", "ownerName", "tool", "target", "label", "at"}
 
 
 def _settings_dir(environment) -> Path:
     return state_directory(environment) / "settings"
 
 
+def _json_object(path: Path) -> dict:
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return held if type(held) is dict else {}
+
+
+def _checked_allow(rules) -> list:
+    if type(rules) is not list or len(rules) > 500:
+        raise ValueError("Always-allow rules are a list.")
+    for rule in rules:
+        if (type(rule) is not dict or set(rule) - _ALLOW_RULE_KEYS or rule.get("scope") not in ("Project", "Session")
+                or any(type(rule.get(key)) is not str or len(rule.get(key)) > 400 for key in _ALLOW_RULE_KEYS)
+                or not rule["id"] or not rule["owner"] or not rule["tool"]):
+            raise ValueError("An Always-allow rule names its project or session, one tool and its target.")
+    return [dict(rule) for rule in rules]
+
+
 def checked_permissions(values) -> dict:
     """The permissions parameters, validated; raises ValueError naming what is wrong."""
-    if type(values) is not dict or set(values) - set(DEFAULT_PERMISSIONS):
-        raise ValueError("Permissions are a run mode, tool modes and workspace rules.")
+    if type(values) is not dict or set(values) - set(DEFAULT_PERMISSIONS) - {"runMode"}:
+        raise ValueError("Permissions are tool modes, workspace rules and Always-allow rules.")
+    legacy = values.get("runMode")
+    if legacy is not None and not run_mode_name(legacy):
+        raise ValueError("Choose Ask me, Run, ask for risky, Run without asking or Plan only.")
     values = {**DEFAULT_PERMISSIONS, **values}
     tools = values["tools"]
-    if values["runMode"] not in RUN_MODES:
-        raise ValueError("Choose Ask first, Accept edits or Plan only.")
     if type(values["reviewBeforeSharing"]) is not bool:
         raise ValueError("Review before sharing is on or off.")
     if (type(tools) is not dict or len(tools) > 200
@@ -1382,18 +1443,67 @@ def checked_permissions(values) -> dict:
     if type(rules) is not dict:
         raise ValueError("Workspace rules are a list of rules.")
     checked = {key: _checked_rule(key, value) for key, value in rules.items()}
-    return {"runMode": values["runMode"], "tools": dict(tools), "reviewBeforeSharing": values["reviewBeforeSharing"],
-            "rules": {key: checked.get(key) or _rule_default(key) for key in WORKSPACE_RULES}}
+    return {"tools": dict(tools), "reviewBeforeSharing": values["reviewBeforeSharing"],
+            "rules": {key: checked.get(key) or _rule_default(key) for key in WORKSPACE_RULES},
+            "allow": _checked_allow(values["allow"]), **({"runMode": run_mode_name(legacy)} if legacy else {})}
+
+
+def _stored_permissions(path: Path) -> dict:
+    try:
+        return checked_permissions(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return checked_permissions({})
+
+
+def everywhere_run_mode(settings_dir: Path) -> tuple[str, bool]:
+    """(Everywhere run mode, locked). A 0.x permissions.json runMode counts until it is moved."""
+    held = _json_object(settings_dir / "settings.json")
+    legacy = _json_object(settings_dir / "permissions.json").get("runMode")
+    return (run_mode_name(held.get(RUN_MODE_KEY)) or run_mode_name(legacy) or DEFAULT_RUN_MODE,
+            held.get(RUN_MODE_LOCK_KEY) is True)
+
+
+def resolve_run_mode(everywhere: str, locked: bool, project: str = "", session: str = "") -> tuple[str, str]:
+    """(run mode, deciding level): the narrowest level that holds a value wins; a locked Everywhere wins over both."""
+    if not locked and run_mode_name(session):
+        return run_mode_name(session), "Session"
+    if not locked and run_mode_name(project):
+        return run_mode_name(project), "Project"
+    return everywhere, "Everywhere"
+
+
+def approval_scope(document, environment) -> dict:
+    """The run mode deciding for a call in this session file (None: no session), with its level, session and project."""
+    folder = _settings_dir(environment)
+    everywhere, locked = everywhere_run_mode(folder)
+    props = (document or {}).get("properties") if isinstance((document or {}).get("properties"), dict) else {}
+    own = (props.get("settings") or {}).get(RUN_MODE_ROW) if isinstance(props.get("settings"), dict) else ""
+    project = str(props.get("project") or "")
+    held = ""
+    if project and not locked:
+        rows = _json_object(folder / "workspaces.json").get("roots") or []
+        row = next((r for r in rows if isinstance(r, dict) and r.get("root_id", r.get("id")) == project), None)
+        held = ((row or {}).get("settings") or {}).get(RUN_MODE_ROW) if isinstance((row or {}).get("settings"), dict) else ""
+    mode, level = resolve_run_mode(everywhere, locked, held, own)
+    return {"mode": mode, "level": level, "session": str((document or {}).get("id") or ""), "project": project,
+            "sessionName": str((document or {}).get("title") or ""), "projectName": project}
 
 
 def read_permissions(environment=None, path: Path | None = None) -> dict:
-    """Settings > Hooks parameters; a missing or broken file is the default (never blocks)."""
+    """Settings > Hooks parameters; a missing or broken file is the default (never blocks). runMode is the
+    Everywhere level of the scope chain (settings.json beside this file); runModeLocked its lock."""
     environment = os.environ if environment is None else environment
-    try:
-        return checked_permissions(json.loads((path or _settings_dir(environment) / "permissions.json")
-                                              .read_text(encoding="utf-8")))
-    except (OSError, ValueError, TypeError):
-        return checked_permissions({})
+    path = path or _settings_dir(environment) / "permissions.json"
+    values = _stored_permissions(path)
+    values.pop("runMode", None)
+    values["runMode"], values["runModeLocked"] = everywhere_run_mode(path.parent)
+    return values
+
+
+def _set_everywhere(settings_dir: Path, changes: dict) -> None:
+    """Everywhere's run mode and lock in settings.json, through its one JSON owner (atomic, same per-path lock)."""
+    from .nograph_server import JsonFile
+    JsonFile(settings_dir / "settings.json", {}).update(changes)
 
 
 def write_permissions(changes, environment=None, path: Path | None = None) -> dict:
@@ -1401,7 +1511,20 @@ def write_permissions(changes, environment=None, path: Path | None = None) -> di
     path = path or _settings_dir(environment) / "permissions.json"
     if type(changes) is not dict:
         raise ValueError("Permissions are a run mode and a list of tool modes.")
-    held = read_permissions(environment, path)
+    changes = dict(changes)
+    stored = _stored_permissions(path)
+    moved = {}
+    if "runMode" in changes:
+        moved[RUN_MODE_KEY] = run_mode_name(changes.pop("runMode"))
+        if not moved[RUN_MODE_KEY]:
+            raise ValueError("Choose Ask me, Run, ask for risky, Run without asking or Plan only.")
+    elif stored.get("runMode") and not run_mode_name(_json_object(path.parent / "settings.json").get(RUN_MODE_KEY)):
+        moved[RUN_MODE_KEY] = stored["runMode"]  # a 0.x run mode moves to the scope chain before this file drops it
+    if "runModeLocked" in changes:
+        moved[RUN_MODE_LOCK_KEY] = changes.pop("runModeLocked")
+        if type(moved[RUN_MODE_LOCK_KEY]) is not bool:
+            raise ValueError("The run mode lock is on or off.")
+    held = {key: value for key, value in stored.items() if key != "runMode"}
     if type(changes.get("rules")) is dict:  # a partial rule edit keeps the rest of that rule
         merged = dict(held["rules"])
         for key, value in changes["rules"].items():
@@ -1410,6 +1533,8 @@ def write_permissions(changes, environment=None, path: Path | None = None) -> di
             merged[key] = value
         changes = {**changes, "rules": merged}
     values = checked_permissions({**held, **changes})
+    if moved:  # the scope chain first: a refused settings.json write leaves permissions.json as it was
+        _set_everywhere(path.parent, moved)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     try:
@@ -1417,7 +1542,19 @@ def write_permissions(changes, environment=None, path: Path | None = None) -> di
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-    return values
+    return read_permissions(environment, path)
+
+
+_PERMISSIONS_LOCK = threading.RLock()
+
+
+def update_permissions(change, environment=None, path: Path | None = None) -> dict:
+    """Read, change and write permissions.json as one step in this process (Always-allow rules from Approve and
+    from Settings > Revoke land in the same file). change(held) returns only the keys it changes."""
+    environment = os.environ if environment is None else environment
+    path = path or _settings_dir(environment) / "permissions.json"
+    with _PERMISSIONS_LOCK:
+        return write_permissions(change(read_permissions(environment, path)), environment, path)
 
 
 def _call_path(event: dict):
@@ -1462,12 +1599,60 @@ def own_folder(event: dict, environment) -> bool:
     return any(_under(path, root) for root in roots)
 
 
-def mode_verdict(event: dict, action: str, permissions: dict, environment):
-    """(verdict, rule) from the Settings parameters, or None when they change nothing."""
+# Always asks, in every run mode and whatever a remembered rule says (D-056): money and deploys. Sends and posts to
+# other people ask through Review before sharing; his own MCP server's unlisted tools through mcp-tool-approval.
+_MONEY_OR_DEPLOY = re.compile(r"(^|[_.\-])(pay|payment|payout|checkout|charge|purchase|refund|transfer_funds|"
+                              r"buy|place_order|deploy|deployment|create_release|promote)([_.\-]|$)", re.I)
+# Ask verdicts an "Always allow in this project / session" may remember. Never the always-ask classes.
+REMEMBERABLE = frozenset({"ask-first", "tool-ask", "host-effect-approval", "canvas"})
+# Canvas nodes that always ask: an Approve gate or Approval-required node he placed, and raw Python (SPEC 9.4).
+_ALWAYS_ASK_NODES = frozenset({"approval.gate", "script.python"})
+
+
+def _host_effect_on(host: str, environment) -> bool:
+    """Settings > Agents > Programs agents may change: the host_effects switch native_host_tools reads."""
+    held = _json_object(state_directory(environment) / "settings.json").get("host_effects")
+    return isinstance(held, dict) and held.get(host) is True
+
+
+def rule_target(event: dict) -> tuple[str, str]:
+    """(tool, target) an Always-allow rule names: the tool, and the program, connector or folder it acts on."""
+    data = event["input"] if isinstance(event["input"], dict) else {}
+    if event["tool"] == "canvas.run" and isinstance(data.get("node"), dict):
+        return str(data["node"].get("type") or "canvas.run"), ""
+    tool = _draft_action(event["tool"], data) or event["tool"]
+    target = str(data.get("host") or data.get("connector") or "")
+    if not target:
+        raw = data.get("file_path") or data.get("path") or data.get("filePath")
+        target = str(Path(str(raw)).parent) if raw else ""
+    return str(tool), target
+
+
+def remembered_rule(event: dict, permissions: dict, scope: dict):
+    """The Always-allow rule of this call's project or session that names this tool and target, else None."""
+    tool, target = rule_target(event)
+    if target == "python" or tool in _ALWAYS_ASK_NODES:
+        return None  # code with no program switch, and gates he placed himself, always ask (SPEC 9.4)
+    for rule in permissions.get("allow") or []:
+        owner = scope.get("session") if rule["scope"] == "Session" else scope.get("project")
+        if owner and rule["owner"] == owner and rule["tool"] == tool and rule["target"] == target:
+            return rule
+    return None
+
+
+def mode_verdict(event: dict, action: str, permissions: dict, environment, scope: dict | None = None):
+    """(verdict, rule) from the Settings parameters, or None when they change nothing.
+
+    scope is approval_scope(): the run mode of the asking session (Session > Project > Everywhere). Without one,
+    the Everywhere run mode decides."""
+    scope = scope or {"mode": run_mode_name(permissions.get("runMode")) or DEFAULT_RUN_MODE, "level": "Everywhere"}
+    run = scope["mode"]
     tool = event["tool"].lower()
     action_name = _draft_action(event["tool"], event["input"]).lower()  # connector.call is judged by its action too
     names = {tool, action_name, tool.split("__")[-1], action_name.split("__")[-1]}  # mcp__<server>__<tool>: also its leaf
     data = event["input"]
+    if run == "Plan only" and action != "read":
+        return "refuse", "plan-only"
     if tool == "connector.call" and isinstance(data, dict) and str(data.get("connector") or "").startswith("mcp:"):
         # The person's own MCP server: every call waits for Approve in every run mode, unless his own
         # per-tool rule names it (mcp:<server>/<tool>, wildcards allowed). The server's hints never count.
@@ -1475,29 +1660,109 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment):
         for pattern, mode in permissions["tools"].items():
             if named and fnmatch.fnmatchcase(named, pattern.lower()):
                 return None if mode == "Allowed" else ("refuse", "tool-off") if mode == "Off" else ("ask", "tool-ask")
-        if permissions["runMode"] == "Plan only":
+        if run == "Plan only":
             return "refuse", "plan-only"
         return "ask", "mcp-tool-approval"
-    for pattern, mode in permissions["tools"].items():
-        if any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names):
-            return None if mode == "Allowed" else ("refuse", "tool-off") if mode == "Off" else ("ask", "tool-ask")
-    run = permissions["runMode"]
+    tool_mode = next((mode for pattern, mode in permissions["tools"].items()
+                      if any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)), None)
+    if tool_mode == "Off":
+        return "refuse", "tool-off"  # always refused: no level and no remembered rule turns an Off tool on
+    if tool_mode == "Ask" and not remembered_rule(event, permissions, scope):
+        return "ask", "tool-ask"
     if action == "read":
         return None
     if run == "Plan only":
         return "refuse", "plan-only"
-    data = event["input"]
     if _draft_call(event["tool"], data):
         return None  # a draft in his own mailbox never asks (it sends nothing)
-    if permissions["reviewBeforeSharing"] and _leaves_his_account(action, event["tool"], data, event.get("cwd") or ""):
+    leaves_account = _leaves_his_account(action, event["tool"], data, event.get("cwd") or "")
+    if permissions["reviewBeforeSharing"] and leaves_account:
         return "ask", "review-before-sharing"  # Settings > This PC > Review before sharing: the one Approve card
+    if _MONEY_OR_DEPLOY.search(action_name) or _MONEY_OR_DEPLOY.search(tool.split("__")[-1]):
+        return "ask", "money-or-deploy"  # always asks, whatever the run mode or a remembered rule says
+    if tool_mode == "Allowed":
+        return None
+    remembered = remembered_rule(event, permissions, scope)
+    if remembered:
+        scope["allowedBy"] = remembered["id"]  # the decision log names the rule that let it run
+        return None  # a remembered rule of this project or session allows it (tool-ask was answered above)
     if tool == "host.exec" or (tool == "write" and isinstance(data, dict) and "host" in data and "code" in data):
+        host = str(data.get("host") or "") if isinstance(data, dict) else ""
+        if run == "Run without asking" and _host_effect_on(host, environment):
+            return None  # host writes follow the program's own switch; code with no program switch still asks
         return "ask", "host-effect-approval"
-    if run == "Accept edits":
+    if run == "Run, ask for risky" and (action == "delete" or action in ("publish", "send") and leaves_account):
+        return "ask", "risky-action"
+    if run in ("Run, ask for risky", "Run without asking"):
         return None
     if action in _ROUTINE and own_folder(event, environment):
         return None  # F1/A14: his own agents' routine work in his folders never prompts
     return "ask", "ask-first"
+
+
+def _rememberable(scope, rule: str, event: dict):
+    """The asking scope for a new card, with the levels "Always allow in this ..." may offer (never the always-ask
+    classes, raw code with no program switch, or a session/project the call does not belong to)."""
+    if scope is None:
+        return None
+    tool, target = rule_target(event)
+    offer = rule in REMEMBERABLE and target != "python" and tool not in _ALWAYS_ASK_NODES
+    remember = [level for level, owner in (("Project", scope.get("project")), ("Session", scope.get("session")))
+                if offer and owner]
+    return {**{key: scope.get(key, "") for key in ("mode", "level", "session", "project", "sessionName", "projectName")},
+            "rule": rule, "tool": tool, "target": target, "remember": remember}
+
+
+# ---- the one decision log (D-056) -------------------------------------------------------
+# Every decision that is not a plain allowed read: when, who, which vendor, the tool and a hash of its input, the
+# action class, the level whose run mode decided, the rule, the remembered rule that allowed it, the verdict and the
+# session. It replaces refusals.jsonl. Values never enter it (the input is hashed). Bounded: past 4 MB the newest half stays.
+_DECISION_LOG_BYTES = 4 * 1024 * 1024
+
+
+def _decision_log_path(environment) -> Path:
+    return _trace_path("decisions", environment).with_name("decisions.jsonl")
+
+
+def log_decision(environment, *, event, action, verdict, rules, scope=None, agent="", paths=None, decided_by="") -> bool:
+    data = event.get("input") if isinstance(event.get("input"), dict) else {"value": event.get("input")}
+    scope = scope or {}
+    row = {"at": time.time(), "agent": agent or "", "vendor": event.get("vendor") or "", "tool": event.get("tool") or "",
+           "input": hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:32],
+           "class": action, "level": scope.get("level") or "Everywhere", "mode": scope.get("mode") or "",
+           "rule": (rules or [""])[0], "ruleId": scope.get("allowedBy") or "", "verdict": verdict,
+           "session": scope.get("session") or event.get("session") or "", "project": scope.get("project") or ""}
+    if paths:
+        row["paths"] = list(paths)[:20]
+    if decided_by:
+        row["decidedBy"] = decided_by
+    path = _decision_log_path(environment)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_file() and path.stat().st_size > _DECISION_LOG_BYTES:
+            lines = path.read_bytes().splitlines(keepends=True)
+            path.write_bytes(b"".join(lines[len(lines) // 2:]))
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def recent_decisions(environment=None, limit: int = 30) -> list:
+    """The newest decisions, newest first (Settings > Agents > Run mode)."""
+    environment = os.environ if environment is None else environment
+    try:
+        lines = _decision_log_path(environment).read_text(encoding="utf-8").splitlines()[-limit:]
+    except OSError:
+        return []
+    rows = []
+    for line in reversed(lines):
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return rows
 
 
 # ---- scanners -----------------------------------------------------------------------
@@ -1737,7 +2002,11 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     if locked:
         rules = [*rules, "workspace-read-only"]
         notes.append("This workspace is read-only for agents (Settings > This PC): %s. Write somewhere else." % locked)
-    mode = None if rules else mode_verdict(event, action, permissions, environment)  # a forbid wins
+    # The asking session's task and project decide the run mode (Session > Project > Everywhere). A plain read with
+    # no tool rule skips the lookup: reads never ask, so the hook stays as fast as before.
+    scope = (approval_scope(session_document(event)[0], environment)
+             if not rules and (action != "read" or permissions["tools"] or permissions["allow"]) else None)
+    mode = None if rules else mode_verdict(event, action, permissions, environment, scope)  # a forbid wins
     hold_id = ""
     if mode and mode[0] == "ask":
         # A release in progress, or a one-shot permit from Approve, runs this call.
@@ -1755,7 +2024,8 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
                 mode = None
             else:
                 summary = _REASONS.get(mode[1], mode[1])
-                hold_id = _remember(event, action, mode[1], digest, summary, environment, replay=replay)
+                hold_id = _remember(event, action, mode[1], digest, summary, environment, replay=replay,
+                                    scope=_rememberable(scope, mode[1], event))
                 notes.append(summary + "; confirm to run it.")
     if mode:
         rules = [mode[1]]
@@ -1763,7 +2033,8 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     substantive = [note for note in notes if not note.startswith("Secret scan: Betterleaks ")]
     verdict = mode[0] if mode else "refuse" if rules else "organize" if substantive else "allow"
     decision = {"verdict": verdict, "vendor": vendor, "tool": event["tool"], "action": action, "rules": rules,
-                "notes": notes, "findings": findings, "scanners": scanners, "mode": permissions["runMode"]}
+                "notes": notes, "findings": findings, "scanners": scanners,
+                "mode": (scope or {}).get("mode") or permissions["runMode"], "level": (scope or {}).get("level") or "Everywhere"}
     if hold_id:
         decision["hold"] = hold_id
     if verdict == "refuse":
@@ -1773,15 +2044,11 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
                 paths.append(event["input"][key])
         paths.extend(re.findall(r"[A-Za-z]:[\\/][^\s\"\'<>]+", facts["text"]))
         paths = list(dict.fromkeys(paths))
-        log = _trace_path(event["session"], environment).parent / "refusals.jsonl"
-        try:
-            log.parent.mkdir(parents=True, exist_ok=True)
-            with log.open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps({"at": time.time(), "session": event["session"], "tool": event["tool"],
-                                         "paths": paths, "rules": rules}) + "\n")
-        except OSError:
-            notes.append("Refusal log unavailable; rule and paths remain in this decision.")
         decision["paths"] = paths
+    if action != "read" or verdict != "allow":
+        if not log_decision(environment, event=event, action=action, verdict=verdict, rules=rules, scope=scope,
+                            agent=event.get("_session_document", (None, ""))[1], paths=decision.get("paths")):
+            notes.append("Decision log unavailable; the rule and paths remain in this decision.")
     from .baboom_reactions import emit
     try:
         emit(payload, vendor, verdict=verdict, environment=environment)
@@ -1828,10 +2095,59 @@ def _decide_approval(request: dict, environment):
         raise ValueError("Decide Approve or Deny on the exact approval shown.")
     if decision == "approve" and read_permissions(environment)["runMode"] == "Plan only":
         raise ValueError("Plan only is on in Settings: nothing runs until the run mode changes.")
-    return APPROVALS[kind](request, decision)
+    remember = request.get("remember") or ""
+    if remember and (kind != "ask" or decision != "approve" or remember not in ("Project", "Session")):
+        raise ValueError("Always allow is offered on an Approve of a held action only, for its project or session.")
+    if remember:
+        _check_rememberable(request.get("id"), request.get("digest"), remember, environment)
+    result = APPROVALS[kind](request, decision)
+    if remember and isinstance(result, dict) and result.get("status") in ("approved", "failed"):
+        remember_rule(request["id"], remember, environment)
+    return result
 
 
-_REASONS = {"approval-store-write": "approval state can only be changed through ArchHub approvals",
+def _held_row(hold_id, digest, environment) -> dict:
+    row = _read_holds(_ask_path(environment))["holds"].get(hold_id)
+    if row is None or row.get("input_digest") != digest:
+        raise ValueError("Decide the exact approval shown.")
+    return row
+
+
+def _check_rememberable(hold_id, digest, level, environment) -> None:
+    """Before anything runs: this card offers that level (its rule is not an always-ask class)."""
+    if level not in ((_held_row(hold_id, digest, environment).get("scope") or {}).get("remember") or []):
+        raise ValueError("This action always asks, so it cannot be allowed for the whole %s." % level.lower())
+
+
+def remember_rule(hold_id, level, environment=None) -> dict:
+    """Store the narrow Always-allow rule an approved card names: its tool and target, for its project or session."""
+    environment = os.environ if environment is None else environment
+    scope = (_read_holds(_ask_path(environment))["holds"].get(hold_id) or {}).get("scope") or {}
+    if level not in (scope.get("remember") or []):
+        raise ValueError("This action always asks, so it cannot be allowed for the whole %s." % level.lower())
+    owner = scope["project"] if level == "Project" else scope["session"]
+    rule = {"id": "allow-" + hashlib.sha256(json.dumps([level, owner, scope["tool"], scope["target"]]).encode()).hexdigest()[:16],
+            "scope": level, "owner": owner, "ownerName": (scope.get("projectName") if level == "Project" else scope.get("sessionName")) or owner,
+            "tool": scope["tool"], "target": scope["target"],
+            "label": scope["tool"] + (" on " + scope["target"] if scope["target"] else ""), "at": _approval_now()}
+
+    def change(held):
+        return {"allow": [r for r in held["allow"] if r["id"] != rule["id"]] + [rule]}
+
+    update_permissions(change, environment)
+    return rule
+
+
+def revoke_rule(rule_id, environment=None, path: Path | None = None) -> dict:
+    def change(held):
+        if not any(r["id"] == rule_id for r in held["allow"]):
+            raise ValueError("That Always-allow rule is not saved any more. Refresh Settings.")
+        return {"allow": [r for r in held["allow"] if r["id"] != rule_id]}
+    return update_permissions(change, environment, path)
+
+
+_REASONS = {"risky-action": "this action sends, publishes, or deletes",
+            "approval-store-write": "approval state can only be changed through ArchHub approvals",
             "secret-going-public": "a secret would go public",
             "client-data-going-public": "client or personal data would go public",
             "delete-founder-data": "this deletes the founder's data",
@@ -1847,7 +2163,10 @@ _REASONS = {"approval-store-write": "approval state can only be changed through 
             "tool-ask": "this tool is set to Ask in Settings",
             "host-effect-approval": "running code in a program requires approval",
             "mcp-tool-approval": "a tool of your own MCP server can change or send something outside ArchHub",
-            "ask-first": "Ask first is on in Settings and this deletes, publishes, sends or works outside your folders"}
+            "ask-first": "Ask me is the run mode here and this deletes, publishes, sends or works outside your folders",
+            "money-or-deploy": "payments and deploys always wait for your Approve",
+            "approval-store": "agents may not change ArchHub's approval or permission files; ArchHub writes them itself",
+            "decision-unavailable": "ArchHub could not decide this change, so it is held"}
 
 
 # Ask cards live beside permissions.json: the same settings store decide() already reads.
@@ -2236,7 +2555,10 @@ def _ask_card(row: dict) -> dict:
             "approvalKind": "ask", "kind": "ask", "title": row.get("title") or "Run", "who": row.get("who") or "This run",
             "text": row.get("text") or "", "textLabel": row.get("textLabel") or "", "summary": row.get("summary") or "",
             "description": row.get("summary") or "", "status": row.get("status") or "pending",
-            "error": row.get("error") or "", "rows": [], "rubric": {}, "events": []}
+            "error": row.get("error") or "", "rows": [], "rubric": {}, "events": [],
+            "remember": list((row.get("scope") or {}).get("remember") or []),
+            "rememberNames": {"Project": (row.get("scope") or {}).get("projectName") or "",
+                              "Session": (row.get("scope") or {}).get("sessionName") or ""}}
     replay = row.get('replay') or {}
     payload = row.get('payload')
     if not isinstance(payload, dict) and replay.get('kind') != 'canvas':  # a card held before payloads were kept
@@ -2387,7 +2709,7 @@ def agent_permission(environment, agent_label, title, action, raw_input, session
     return hold, digest
 
 
-def _remember(event, action, rule, digest, summary, environment, replay=None, who=None) -> str:
+def _remember(event, action, rule, digest, summary, environment, replay=None, who=None, scope=None) -> str:
     data = event["input"] if isinstance(event["input"], dict) else {}
     preview = data
     if replay and replay.get("kind") == "canvas":
@@ -2425,6 +2747,7 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
             "taskTitle": str(session[1].get("title") or ""), "project": str(session[1].get("project") or ""),
             "text": text, "textLabel": label, "summary": summary, "permit_open": False, "payload": payload,
             "replay": replay if replay is not None else _ask_replay(event, action),
+            "scope": scope or {},  # the asking session/project and what "Always allow in this ..." may offer (D-056)
             "record": {"asked": {"who": asker, "when": _approval_now(), "what": summary or text or ""},
                        "decided": None}}
         _write_holds(path, held)

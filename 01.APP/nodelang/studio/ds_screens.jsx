@@ -133,9 +133,9 @@
     React.useEffect(() => {
       let live = true;
       setLoad(current => ({...current, status:'waiting'}));
-      api.readPermissions().then(result => {
+      api.readApprovals().then(result => {
         if (!live) return;
-        const mode = result.runMode || '';
+        const mode = result.effective || '';  // the mode that decides for the open session (D-056)
         setLoad({status: mode ? 'loaded' : 'empty', runMode: mode, message:''});
       }).catch(error => { if (live) setLoad({status:'error', runMode:'', message: error.message || 'Could not read the run mode.'}); });
       return () => { live = false; };
@@ -543,20 +543,26 @@
     }
     return <pre>{String(value)}</pre>;
   }
-  // The run mode shown on the Session card is the Settings › Permissions value, read from and written to its owner.
+  // The Session card's run mode is this session's level of the one scope chain (D-056): its own value, or the
+  // project's / everywhere's when it inherits. It is stored in this .archhub file (properties.settings).
   function SessionPermissions() {
+    const s = useData();
     const [attempt, setAttempt] = React.useState(0), [load, setLoad] = React.useState({status: 'waiting'});
     React.useEffect(() => {
       let current = true; setLoad({status: 'waiting'});
-      api.readPermissions().then(row => { if (current) setLoad({status: (row.runModes || []).length ? 'loaded' : 'empty', row}); },
+      api.readApprovals().then(row => { if (current) setLoad({status: (row.runModes || []).length ? 'loaded' : 'empty', row}); },
         error => { if (current) setLoad({status: 'error', message: error.message}); });
       return () => { current = false; };
-    }, [attempt]);
-    const save = runMode => api.setPermissions({runMode}).then(row => setLoad({status: 'loaded', row}), error => setLoad({status: 'error', message: error.message}));
+    }, [attempt, s.graph.id]);
+    const save = value => api.setApprovals('Session', value || null).then(row => setLoad({status: 'loaded', row}), error => setLoad({status: 'error', message: error.message}));
     if (load.status === 'waiting') return <p className="v48-session-param" role="status">Reading permissions…</p>;
     if (load.status === 'error') return <p className="v48-session-param" role="alert">{load.message}<button type="button" className="dx-link nodrag" onClick={event => executeAction('projects.controls.activate', {handler: () => setAttempt(value => value + 1)}, event)}>Retry permissions</button></p>;
-    if (load.status === 'empty') return <p className="v48-session-param">No run modes. Settings › Permissions sets them.</p>;
-    if (load.status === 'loaded') return <label className="v48-session-param"><span>Permissions<em>Settings › Permissions</em></span><select className="nodrag" aria-label="Permissions" value={load.row.runMode} onChange={event => save(event.target.value)}>{load.row.runModes.map(mode => <option key={mode}>{mode}</option>)}</select></label>;
+    if (load.status === 'empty') return <p className="v48-session-param">No run modes. Settings › Agents sets them.</p>;
+    if (load.status === 'loaded') {
+      const row = load.row, own = row.levels.Session || '', parent = row.levels.Project ? 'Project' : 'Everywhere';
+      const inherited = (parent === 'Project' ? 'Project: ' : 'Everywhere: ') + (row.levels.Project || row.levels.Everywhere);
+      return <label className="v48-session-param" data-run-mode-level={row.level}><span>Permissions<em>{row.locked ? 'Locked everywhere in Settings › Agents' : own ? 'This session only' : 'Follows ' + parent.toLowerCase()}</em></span><select className="nodrag" aria-label="Permissions" disabled={row.locked || !row.session} value={row.locked ? '' : own} onChange={event => save(event.target.value)}><option value="">{row.locked ? 'Everywhere: ' + row.levels.Everywhere : inherited}</option>{row.runModes.map(mode => <option key={mode} value={mode}>{mode}</option>)}</select></label>;
+    }
     return null;
   }
   function SessionCard({n, s, u, selected, socket}) {

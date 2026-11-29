@@ -11,6 +11,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -97,6 +98,25 @@ def test_stale_releasing_approval_has_unknown_outcome():
     row = _rows()[hold]
     assert row["status"] == "failed"
     assert "outcome unknown" in row["error"].lower()
+
+
+def test_hook_scanner_reads_release_metadata_without_version_process(monkeypatch, tmp_path):
+    from nodelang import hook_decision
+
+    exe = tmp_path / "betterleaks.exe"
+    (tmp_path / "manifest.json").write_text('{"version":"1.9.0"}', encoding="utf-8")
+    monkeypatch.setattr(hook_decision, "betterleaks_path", lambda env: exe)
+    commands = []
+
+    def run(args, **kwargs):
+        commands.append(args[1])
+        if args[1] == "stdin":
+            Path(args[args.index("-r") + 1]).write_text("[]", encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout=b"1.9.0")
+
+    monkeypatch.setattr(hook_decision.subprocess, "run", run)
+    assert hook_decision.scan_secrets("example", os.environ) == ("ok", [], "1.9.0")
+    assert commands == ["stdin"]
 
 
 def test_interrupted_trace_write_keeps_previous_record(monkeypatch):

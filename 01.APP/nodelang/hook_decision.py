@@ -1510,20 +1510,14 @@ def betterleaks_path(environment) -> Path | None:
     return None
 
 
-_SCANNER_VERSIONS: dict[str, str] = {}
-
-
 def scanner_version(exe: Path) -> str:
-    """The installed Betterleaks version, cached for this hook process."""
-    key = str(exe)
-    if key not in _SCANNER_VERSIONS:
-        try:
-            run = subprocess.run([key, "version"], capture_output=True)
-            match = re.search(r"(\d+\.\d+\.\d+)", (run.stdout or b"").decode("utf-8", "replace"))
-            _SCANNER_VERSIONS[key] = match.group(1) if match and run.returncode == 0 else ""
-        except OSError:
-            _SCANNER_VERSIONS[key] = ""
-    return _SCANNER_VERSIONS[key]
+    """Read optional staging metadata without starting another scanner process."""
+    try:
+        value = json.loads(exe.with_name("manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    version = value.get("version") if isinstance(value, dict) else None
+    return version if isinstance(version, str) and re.fullmatch(r"\d+\.\d+\.\d+", version) else ""
 
 
 def scan_secrets(text: str, environment, *, git_cwd: str | None = None):
@@ -1679,8 +1673,6 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     ):
         return {"verdict": "refuse", "vendor": vendor, "tool": event["tool"], "action": action,
                 "rules": ["approval-store-write"], "notes": [], "findings": [], "scanners": {}}
-    from .baboom_reactions import emit
-    emit(payload, vendor, environment=environment)
     scanners = {"secrets": "skipped", "pii": "skipped", "policy": "skipped", "trace": "skipped"}
     findings, notes = [], []
     secret_version = ""
@@ -1790,8 +1782,11 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
         except OSError:
             notes.append("Refusal log unavailable; rule and paths remain in this decision.")
         decision["paths"] = paths
-    if verdict in ('ask', 'refuse'):
+    from .baboom_reactions import emit
+    try:
         emit(payload, vendor, verdict=verdict, environment=environment)
+    except (OSError, ValueError, sqlite3.Error):
+        logging.getLogger(__name__).debug("Hook reaction unavailable", exc_info=True)
     return decision
 
 

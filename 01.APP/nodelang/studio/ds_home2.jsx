@@ -446,10 +446,11 @@
       </div>
     </section>;
   }
-  function Home({fileWorkspace = false} = {}) {
+  // The session's own file workspace (route task-file); Home itself is HomeBoard below.
+  function Home() {
     const s = useData(), u = useApp();
     const [preview, setPreview] = React.useState(null), [previewError, setPreviewError] = React.useState('');
-    const beside = fileWorkspace ? u.canvasTabs?.split : '';
+    const beside = u.canvasTabs?.split;
     React.useEffect(()=>{setPreview(null);setPreviewError('');},[beside]);
     React.useEffect(()=>{
       let live=true;
@@ -490,7 +491,7 @@
       if (tabsRef.current) observer.observe(tabsRef.current);
       if (viewsRef.current) observer.observe(viewsRef.current);
       return () => observer.disconnect();
-    }, [fileWorkspace,layoutReady]);
+    }, [layoutReady]);
     const inspectorSetting = s.settings.find(row => row.id === 'Appearance.Inspector width');
     const inspectorWidth = inspectorSetting?.value ?? 320;
     // Show / Hide Library and Add node keep working: they show or fold the Library panel of the dock.
@@ -502,13 +503,13 @@
       const asked = libraryOpenWas.current !== u.libraryOpen, moved = libraryShownWas.current !== libraryShown;
       libraryOpenWas.current = u.libraryOpen;
       libraryShownWas.current = libraryShown;
-      if (asked && fileWorkspace && dockRef.current && dockRef.current.visible('library') !== u.libraryOpen) {
+      if (asked && dockRef.current && dockRef.current.visible('library') !== u.libraryOpen) {
         if (u.libraryOpen) dockRef.current.show('library'); else dockRef.current.hide('library');
       } else if (!asked && moved && libraryShown !== null && libraryShown !== u.libraryOpen) {
         libraryOpenWas.current = libraryShown;
         u.setLibraryOpen(libraryShown);
       }
-    }, [u.libraryOpen, libraryShown, fileWorkspace]);
+    }, [u.libraryOpen, libraryShown]);
     const [inspection, setInspection] = React.useState({nodeId: null, wireId: null});
     const [propertyTab, setPropertyTab] = React.useState('Task');
     const inspectedNode = s.graph.nodes.find(node => node.id === inspection.nodeId);
@@ -520,7 +521,6 @@
       // Selecting a node never changes his layout: the Inspector shows the selection where he keeps it, and opens only when he opens it.
       setPropertyTab(value.nodeId || value.wireId ? 'Selection' : 'Task');
     }, []);
-    React.useEffect(() => {setPropertyTab('Task');}, [fileWorkspace]);
     const clearInspection = () => { canvasRef.current?.clearSelection(); inspect({nodeId:null,wireId:null}); };
     React.useEffect(() => {
       if (!inspectorSetting || layoutReady) return;
@@ -541,19 +541,16 @@
       };
       migrate();
     }, [inspectorSetting, s.homeLayout, layoutReady]);
-    React.useEffect(() => {
-      if (!fileWorkspace) {u.setSelectedNodeId(null);inspect({nodeId:null,wireId:null});}
-    }, [fileWorkspace]);
     const rows = homeRows(s, s.homeLayout || {order: [], hidden: []}), {tasks} = rows;
     const task = tasks.find(t => t.id === u.task);
     React.useEffect(() => {
-      if (!fileWorkspace || !layoutReady || !dockRef.current || !u.homeInspector) return;
+      if (!layoutReady || !dockRef.current || !u.homeInspector) return;
       if (task?.id === u.homeInspector.id) {
         setPropertyTab(u.homeInspector.tab);
         dockRef.current.show('insp');
       }
       u.setHomeInspector(null);
-    }, [fileWorkspace,layoutReady,task?.id,u.homeInspector]);
+    }, [layoutReady,task?.id,u.homeInspector]);
     const people = window.UI.workshopPeople ? window.UI.workshopPeople(s) : {people: [], choices: [], whoIs: label => ({name: label || 'Agent'})};
     const ownerOf = t => {
       if (!t) return '';
@@ -638,17 +635,17 @@
     // Hide the thread closes that panel. Closing it from the dock hides the thread; moving, stacking, tabbing and folding keep it shown.
     React.useEffect(() => {
       const dock = dockRef.current;
-      if (!fileWorkspace || !dock) return;
+      if (!dock) return;
       const docked = Boolean(window.UI.dockModel.where(dock.layout(), 'thread'));
       if (face === 'split' && !docked) { dock.place('thread', 'right', 0, 'above'); dock.show('thread'); }
       else if (face !== 'split' && docked) dock.close('thread');
-    }, [face, fileWorkspace, Boolean(s.dockLayout)]);
+    }, [face, Boolean(s.dockLayout)]);
     React.useEffect(() => {
       const was = threadWas.current;
       threadWas.current = threadDocked;
-      if (!fileWorkspace || was === null || threadDocked === null || was === threadDocked) return;
+      if (was === null || threadDocked === null || was === threadDocked) return;
       if (threadDocked !== (face === 'split')) setFace(threadDocked ? 'split' : 'canvas');
-    }, [threadDocked, fileWorkspace]);
+    }, [threadDocked]);
     // Agents working on other tasks right now (the live agent owner); the toolbar pill lists them and opens their task.
     const workingElsewhere = (s.agentGraph?.sessions || []).filter(agent => agent.status === 'working' && agent.task !== task?.id);
     const saveSession = patch => {
@@ -675,11 +672,10 @@
     const [notesOpen, setNotesOpen] = React.useState(false), [notes, setNotes] = React.useState('');
     // The composer's + > Meeting notes (design meetbox) opens the box in this session's thread.
     React.useEffect(() => {
-      if (!fileWorkspace) return undefined;
       const open = () => { setFace('split'); setNotesOpen(true); };
       window.addEventListener('archhub:meeting-notes', open);
       return () => window.removeEventListener('archhub:meeting-notes', open);
-    }, [fileWorkspace]);
+    }, []);
     const send = async override => {
       const own = typeof override !== 'string';
       const body = (own ? text : override).trim();
@@ -739,21 +735,17 @@
     const taskParameters = (<section className="dx-params" data-dx="params" aria-label="Task parameters">
                   <div className="dx-params-head"><h2>Task parameters</h2><p>Applies to this task file</p></div>
                   <details className="dx-fact dx-edit-field"><summary><span>Scope</span><span className="dx-edit-label">Edit</span><b>{useLabel(scopeValue) || ''}</b></summary><input key={(task?.id || '') + ':scope:' + scopeValue} aria-label="Scope" title={scopeValue} defaultValue={scopeValue} onBlur={e => { if (e.target.value === scopeValue) return false; return saveSession({scope: e.target.value}); }} /></details>
-                  <ItemList action={fileWorkspace ? "Add" : "Edit"} label="Rules" icon="shield" items={rules} onCommit={next => saveSession({rules: next})} />
-                  <ItemList action={fileWorkspace ? "Add" : "Edit"} label="Assigned agents" icon="users" items={agents} choices={agentChoices} onCommit={next => saveSession({agents: next})} />
-                  {!fileWorkspace && <ItemList label="Folders" icon="folder" items={folders} onCommit={next => saveSession({folders: next})} />}
+                  <ItemList action="Add" label="Rules" icon="shield" items={rules} onCommit={next => saveSession({rules: next})} />
+                  <ItemList action="Add" label="Assigned agents" icon="users" items={agents} choices={agentChoices} onCommit={next => saveSession({agents: next})} />
                   <ItemList action="Edit references" label="References" icon="link" items={references} onCommit={next => saveSession({references: next})} />
-                  {[[fileWorkspace ? "Saved node" : "Session & saved workflow", (fileName || session) && task?.title ? task.title + '.archhub' : 'Not saved']].map(([label, value]) => {
-                    const full = factText(value);
-                    return fileWorkspace ? <details className="dx-fact dx-edit-field" key={label}><summary><span>{label}</span><span className="dx-edit-label">Details</span><b>{middle(full)}</b></summary><p>{(task?.workflow || []).length} nodes · {(task?.parameters || []).length} parameter groups</p></details> : <label className="dx-fact" key={label}><span>{label}</span><b className="dx-path" title={full}>{middle(full)}</b></label>;
-                  })}
+                  {(full => <details className="dx-fact dx-edit-field"><summary><span>Saved node</span><span className="dx-edit-label">Details</span><b>{middle(full)}</b></summary><p>{(task?.workflow || []).length} nodes · {(task?.parameters || []).length} parameter groups</p></details>)(factText((fileName || session) && task?.title ? task.title + '.archhub' : 'Not saved'))}
                   <details className="dx-fact dx-edit-field"><summary><span>Checkpoints</span><button type="button" className="dx-link dx-edit-label" onClick={event => {event.preventDefault();return executeAction('ui.select', () => u.act(() => api.checkpointTask(task.id)));}}>Save checkpoint</button><b>{task?.checkpoints?.find(c => c.id === checkpoint)?.title || ((task?.checkpoints || []).length ? 'No checkpoint selected' : 'No checkpoints yet')}</b></summary>
                     <span className="dx-checkpoint-row">
                       {(task?.checkpoints || []).length ? <select aria-label="Checkpoints" value={checkpoint} onChange={e => setCheckpoint(e.target.value)}><option value="">No checkpoint selected</option>{task.checkpoints.map(c => <option key={c.id} value={c.id}>{c.title || c.id}</option>)}</select> : null}
                       <button type="button" className="dx-quiet" disabled={!task || !checkpoint} onClick={() => executeAction('ui.select', () => u.act(() => api.restoreTaskCheckpoint(task.id, checkpoint)))}>Restore</button>
                     </span>
                   </details>
-                  {fileWorkspace && <><ItemList action="Edit folders" label="Folders" icon="folder" items={folders} onCommit={next => saveSession({folders: next})} /><div className="dx-fact"><span>Recurrence</span><b>{(s.schedules || []).find(row => row.taskId === task?.id)?.time || "Not scheduled"}</b><button type="button" className="dx-link" onClick={() => executeAction("ui.select", () => u.schedule(task.id))}>Edit</button></div></>}
+                  <ItemList action="Edit folders" label="Folders" icon="folder" items={folders} onCommit={next => saveSession({folders: next})} /><div className="dx-fact"><span>Recurrence</span><b>{(s.schedules || []).find(row => row.taskId === task?.id)?.time || "Not scheduled"}</b><button type="button" className="dx-link" onClick={() => executeAction("ui.select", () => u.schedule(task.id))}>Edit</button></div>
                   <details className="dx-plan-summary"><summary><span>Plan and progress</span><b>{plan.length ? plan.filter(step => stepOf(step, task?.progress).kind === 'done').length + ' of ' + plan.length + ' steps complete' : 'No plan recorded'}</b></summary><ol className="dx-stepper">{plan.map((step, index) => {
                         const recorded = stepOf(step, task?.progress);
                         const label = typeof step === 'object' ? (step.title || step.text || step.name || step.what || describe(step)) : String(step);
@@ -761,7 +753,7 @@
                       })}</ol></details>
                 </section>);
     const composerDockRef = React.useRef(null), cmdDragRef = React.useRef(null);
-    const activeCmd = fileWorkspace && face !== 'split'
+    const activeCmd = face !== 'split'
       ? (dockCmd === undefined ? (window.UI.dockModel?.normalize(s.dockLayout?.layout, window.innerWidth)?.cmd || null) : dockCmd)
       : null;
     const writeDockCmd = nextCmd => {
@@ -799,7 +791,7 @@
       const W = stage ? (stage.clientWidth || stage.getBoundingClientRect().width) : 0;
       const H = stage ? (stage.clientHeight || stage.getBoundingClientRect().height) : 0;
       if (W > 0 && H > 0) applyCmdPixels(dockEl, activeCmd.x * W, activeCmd.y * H);
-    }, [fileWorkspace, face, activeCmd?.x, activeCmd?.y, viewsWidth, shellWidth]);
+    }, [face, activeCmd?.x, activeCmd?.y, viewsWidth, shellWidth]);
     const startGripDrag = event => {
       if (event.button || face === 'split') return;
       const dockEl = composerDockRef.current, stage = viewsRef.current || shellRef.current;
@@ -892,12 +884,9 @@
           <button data-design="inspector.automate" type="button" role="tab" aria-label="Automate" aria-selected={propertyTab === 'Automate'} onClick={() => executeAction('ui.select', () => setPropertyTab('Automate'))}>Automate{hasActiveAutomation && <i className="adot" data-automate-dot="" aria-hidden="true" />}</button>
         </div>
       </header>
-      <div className="shared-properties-task" hidden={propertyTab !== 'Task'}>{task ? <>{fileWorkspace && propertyTab==='Task' && u.modal?.kind!=='Approve' && approvalSteps.map(({card})=><section key={card.id} className="v48-current-approval"><span>Needs your approval</span><h3>{s.graph.nodes.find(node=>node.id===card.nodeId)?.title || card.title}</h3><window.UI.ApprovalCard id={card.id} compact/>{card.text && <details className="v48-approval-parameters"><summary>All parameters</summary><pre>{card.text}</pre></details>}</section>)}<div className="v48-task-progress" role="progressbar" aria-label="Task progress" aria-valuemin={0} aria-valuemax={resumeSteps.length || 1} aria-valuenow={resumeSteps.filter(step=>step.state.kind==='done').length}>{resumeSteps.map((step,index)=><i key={step.id} data-state={approvalSteps.some(row=>row.index===index)?'awaiting':step.state.kind}/>)}</div><p className="v48-progress-line">{resumeSteps.filter(step=>step.state.kind==='done').length} of {resumeSteps.length} steps done{resumeSteps[currentStep] ? <>, now <b>{resumeSteps[currentStep].title}</b></> : ''}</p><label className="grid">Description<textarea data-design="inspector.describe" aria-label="Workflow description" rows={6} key={task.id+':description'} defaultValue={s.graph.documentation || task.scope || task.description || ''} onBlur={e=>{if(e.target.value!==(s.graph.documentation||task.scope||task.description||''))u.act(()=>api.updateGraph(s.graph.id,{documentation:e.target.value}));}} /></label>{resumeSteps.some(step=>step.output) ? <div className="v48-made"><h3>What it made</h3>{resumeSteps.filter(step=>step.output).map(step=><button type="button" key={step.id} onClick={event=>executeAction('ui.select',()=>inspect({nodeId:step.id,wireId:null}),event)}><span><window.UI.ResultPreview value={step.value??step.preview}/></span><div><b>{step.title}</b><small>{step.output}</small></div></button>)}</div> : !resumeSteps.some(step=>['done','error','working','awaiting','recorded','blocked'].includes(step.state.kind)) ? <p className="muted v48-made-hint">Nothing has run yet. Press Run, or ask the agent in the thread.</p> : null}</> : <p className="muted">Select a task</p>}</div>
-      <div className="shared-properties-task" hidden={propertyTab !== 'Session'}>{task ? fileWorkspace ? <SessionInspector s={s} u={u} task={task} onOpenAutomate={() => setPropertyTab('Automate')} onOpenPeople={() => dockRef.current?.show('people')} /> : <p className="muted">Open the task to change its session settings.</p> : <p className="muted">Select a task</p>}</div>
+      <div className="shared-properties-task" hidden={propertyTab !== 'Task'}>{task ? <>{propertyTab==='Task' && u.modal?.kind!=='Approve' && approvalSteps.map(({card})=><section key={card.id} className="v48-current-approval"><span>Needs your approval</span><h3>{s.graph.nodes.find(node=>node.id===card.nodeId)?.title || card.title}</h3><window.UI.ApprovalCard id={card.id} compact/>{card.text && <details className="v48-approval-parameters"><summary>All parameters</summary><pre>{card.text}</pre></details>}</section>)}<div className="v48-task-progress" role="progressbar" aria-label="Task progress" aria-valuemin={0} aria-valuemax={resumeSteps.length || 1} aria-valuenow={resumeSteps.filter(step=>step.state.kind==='done').length}>{resumeSteps.map((step,index)=><i key={step.id} data-state={approvalSteps.some(row=>row.index===index)?'awaiting':step.state.kind}/>)}</div><p className="v48-progress-line">{resumeSteps.filter(step=>step.state.kind==='done').length} of {resumeSteps.length} steps done{resumeSteps[currentStep] ? <>, now <b>{resumeSteps[currentStep].title}</b></> : ''}</p><label className="grid">Description<textarea data-design="inspector.describe" aria-label="Workflow description" rows={6} key={task.id+':description'} defaultValue={s.graph.documentation || task.scope || task.description || ''} onBlur={e=>{if(e.target.value!==(s.graph.documentation||task.scope||task.description||''))u.act(()=>api.updateGraph(s.graph.id,{documentation:e.target.value}));}} /></label>{resumeSteps.some(step=>step.output) ? <div className="v48-made"><h3>What it made</h3>{resumeSteps.filter(step=>step.output).map(step=><button type="button" key={step.id} onClick={event=>executeAction('ui.select',()=>inspect({nodeId:step.id,wireId:null}),event)}><span><window.UI.ResultPreview value={step.value??step.preview}/></span><div><b>{step.title}</b><small>{step.output}</small></div></button>)}</div> : !resumeSteps.some(step=>['done','error','working','awaiting','recorded','blocked'].includes(step.state.kind)) ? <p className="muted v48-made-hint">Nothing has run yet. Press Run, or ask the agent in the thread.</p> : null}</> : <p className="muted">Select a task</p>}</div>
+      <div className="shared-properties-task" hidden={propertyTab !== 'Session'}>{task ? <SessionInspector s={s} u={u} task={task} onOpenAutomate={() => setPropertyTab('Automate')} onOpenPeople={() => dockRef.current?.show('people')} /> : <p className="muted">Select a task</p>}</div>
       <div className="shared-properties-task" hidden={propertyTab !== 'Automate'}><AutomateInspector s={s} u={u} task={task} onInspect={inspect} /></div>
-      {task && !fileWorkspace && <div className="dx-preview-actions" hidden={propertyTab !== 'Task'}>
-        <Btn sm p onClick={() => executeAction('ui.select', () => u.openTaskFile(task.id))}>Open task</Btn>
-      </div>}
       <div className="shared-properties-selection" hidden={propertyTab !== 'Selection'}>{inspectedWire ? <window.UI.WireInspector embedded wire={inspectedWire} s={s} u={u} onClose={clearInspection} /> : inspectedNode ? <>{(s.approvals||[]).filter(card=>card.status==='pending'&&card.nodeId===inspectedNode.id&&(!card.path||card.path===api.getSessionPath?.())).slice(0,1).map(card=><window.UI.ApprovalCard key={card.id} id={card.id} compact/>)}<window.UI.NodeInspector embedded n={inspectedNode} s={s} u={u}>{inspectedNode.fixed && inspectedNode.type === 'thing.workshop' && <ItemList label="Rules" icon="shield" items={rules} onCommit={next => saveSession({rules: next})} />}</window.UI.NodeInspector></> : task ? <>{taskParameters}<window.UI.GraphProperties g={s.graph} s={s} u={u}/></> : <p>Select a node or wire.</p>}</div>
     </aside>;
     const continuing = React.useRef(new Set());
@@ -924,7 +913,7 @@
       fileKeys(event);
     };
     // The thread of this session: its own dock panel (dock.jsx 'thread').
-    const threadPane = fileWorkspace ? <div className="dx-main v22g-thread" data-dx="main" data-home-face="split">
+    const threadPane = <div className="dx-main v22g-thread" data-dx="main" data-home-face="split">
                   <div className="dx-thread-layout"><aside className="dx-threads" aria-label="Threads"><header><h2>Threads</h2><button type="button" className="dx-quiet" onClick={() => executeAction('ui.select', () => u.go('home'))}>All tasks</button></header>{tasks.map(t => <button type="button" className="dx-thread-row" key={t.id} aria-selected={t.id === task?.id} onClick={() => executeAction('ui.select', () => u.openTaskFile(t.id, 'workshop'))}><b>{t.title}</b>{ownerOf(t) ? <span>You → {ownerOf(t)}</span> : null}<span>{window.UI.taskRowReason(t) || statusText(t.status)}{reasonOf(t) ? ' · ' + reasonOf(t) : ''}</span></button>)}</aside>
                   <div className="dx-work-scroll">
                   <div className="dx-mid" data-plan={plan.length ? 'shown' : 'hidden'}>
@@ -973,9 +962,9 @@
                   <div className="dx-task-activity">
                     <section className="dx-panel" data-dx="activity" aria-label="Activity"><h2>Activity</h2>{activity.length ? activity.map(row => <p key={row.id}>{[statusText(row.status),describe(row.output)].filter(Boolean).join(' · ')}</p>) : <div className="dx-empty-activity"><p>Nothing has run yet.</p><button type="button" className="dx-link" onClick={() => executeAction('projects.ds_screens.Run.15', {api,u})}>Run workflow</button></div>}</section></div>
                   <p className="dx-foot" data-dx="footer">{footer}</p>
-                </div> : null;
-    return <div ref={shellRef} className="dx-home-root" data-screen={fileWorkspace ? "task-file" : "home"} data-home-page={fileWorkspace ? undefined : ""} tabIndex={fileWorkspace ? undefined : 0} data-start={document.documentElement.dataset.start || 'cold'} onKeyDown={handleHomeKeys}>
-      {request === 'waiting' ? <p role="status">{fileWorkspace?'Saving':'Loading sessions…'}</p> : null}
+                </div>;
+    return <div ref={shellRef} className="dx-home-root" data-screen="task-file" data-start={document.documentElement.dataset.start || 'cold'} onKeyDown={handleHomeKeys}>
+      {request === 'waiting' ? <p role="status">Saving</p> : null}
       {request === 'error' ? <p role="alert">{failure} <button type="button" onClick={() => executeAction('ui.select', () => retrySave.current())}>Retry</button></p> : null}
       {request === 'loaded' ? <span data-home-ready="" /> : null}
       {request === 'empty' ? <p role="status">This session has no task yet.</p> : null}
@@ -1016,7 +1005,7 @@
             </window.UI.Dock>
           </div>
       </div>
-      {fileWorkspace && composer}
+      {composer}
     </div>;
   }
   // ===== Home (approved 11-27, design archhub-directions app.js 1c0f3198): a board of parametric blocks on a 4-column grid that

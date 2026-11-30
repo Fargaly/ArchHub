@@ -761,7 +761,7 @@ test('AG-18: dragging .dgrip moves .v22g-composer-dock clamped to stage, persist
     await page.addScriptTag({content: transformSync(fs.readFileSync(path.join(studio, rel), 'utf8'), {loader: 'jsx'}).code});
   }
   await page.evaluate(() => {
-    window.ReactDOM.createRoot(document.getElementById('root')).render(window.React.createElement(window.UI.Home, {fileWorkspace: true}));
+    window.ReactDOM.createRoot(document.getElementById('root')).render(window.React.createElement(window.UI.Home));
   });
 
   const dock = page.locator('.v22g-composer-dock');

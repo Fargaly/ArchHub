@@ -85,11 +85,18 @@ export default async function run(ctx) {
   const probe = await js(`fetch('/api/universal/cloud-signin-selftest',{method:'POST',body:'{}'}).then(r=>r.json()).catch(e=>String(e))`);
   assert.ok(probe?.blocked === true && blocked.length === 1, 'network effect block not proven: ' + JSON.stringify(probe));
   const blk = () => blocked.length;
+  // The crawl presses Settings rows and dock folds; each surface starts from the fixture's settings and dock layout again,
+  // so a label never changes because an earlier surface flipped a choice (Numbers 123/١٢٣, Fold/Open).
+  const fixture = await js(`(()=>{const s=window.ArchHubAPI.getSnapshot();return {settings:(s.settings||[]).map(r=>[r.id,r.value]),dock:s.dockLayout?.layout||null};})()`);
+  const resetToFixture = () => js(`(async f=>{const api=window.ArchHubAPI,s=api.getSnapshot(),now=new Map((s.settings||[]).map(r=>[r.id,r.value]));
+    for(const [id,v] of f.settings) if(JSON.stringify(now.get(id))!==JSON.stringify(v)) await api.setSetting(id,v,s.settingsDestination).catch(()=>{});
+    if(f.dock&&JSON.stringify(s.dockLayout?.layout)!==JSON.stringify(f.dock)) await api.setDockLayout(f.dock).catch(()=>{});return true;})(${JSON.stringify(fixture)})`);
   const all = [], menuDone = new Set(), menuRows = [];
   for (const [w,h] of widths) {
     await native({kind:'window-frame',client:[w,h]});
     await cdp('Emulation.setDeviceMetricsOverride',{width:w,height:h,deviceScaleFactor:1,mobile:false,screenWidth:w,screenHeight:h});
     for (const surface of surfaces) await step(`Crawl ${surface} at ${w}x${h}`, async () => {
+      await resetToFixture();
       const opened = await enter[surface]();
       if (opened === false) { all.push({surface, size:`${w}x${h}`, opened:false, rows:[]}); writeFileSync(path.join(out, 'crawl.json'), JSON.stringify({blocked, all, menuRows}, null, 1));
         return {not_exercised: surface + ' has no control to open it on this build'}; }

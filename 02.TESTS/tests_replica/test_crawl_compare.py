@@ -49,10 +49,62 @@ def test_the_command_line_exits_nonzero_on_a_regression(tmp_path, capsys):
     assert json.loads((tmp_path / 'r.json').read_text(encoding='utf-8'))['pass'] is False
 
 
-def test_a_previously_working_menu_action_must_be_exercised():
+def test_a_previously_working_menu_action_skipped_fails_and_unpressed_is_listed_unexercised():
     installed = crawl(('Canvas', [row('ArchHub menu > App health', 'opened-dialog-or-menu')], {}))
-    for classification in ('SKIPPED', 'NOT-CLICKED'):
-        candidate = crawl(('Canvas', [row('ArchHub menu > App health', classification)], {}))
-        result = crawl_compare.compare(installed, candidate)
-        assert not result['pass']
-        assert [detail['now'] for detail in result['regressions']] == [classification]
+    result = crawl_compare.compare(installed, crawl(('Canvas', [row('ArchHub menu > App health', 'SKIPPED')], {})))
+    assert [detail['now'] for detail in result['regressions']] == ['SKIPPED']
+    for classification in ('NOT-CLICKED', 'COVERED', 'NOT-FOUND'):
+        result = crawl_compare.compare(installed, crawl(('Canvas', [row('ArchHub menu > App health', classification)], {})))
+        assert result['pass'] and [detail['now'] for detail in result['unexercised']] == [classification]
+
+
+def test_counts_in_any_digit_script_and_changed_labels_match_the_same_control():
+    installed = crawl(('Settings:Projects', [row('3 wait for you', 'did-its-action'), row('Changed', 'opened-a-design-place'),
+                                             row('1 working · 0 idle', 'opened-a-design-place', design='header.running'),
+                                             row('Fold Map', 'did-its-action'), row('Dismiss', 'did-its-action')], {}))
+    candidate = crawl(('Settings:Projects', [row('٣ wait for you', 'did-its-action'), row('Changed ٤', 'opened-a-design-place'),
+                                             row('No agents are running.', 'opened-a-design-place', design='header.running'),
+                                             row('Open Map', 'did-its-action')], {}))
+    result = crawl_compare.compare(installed, candidate)
+    assert result['pass'], result['regressions']
+    assert [r['why'] for r in result['unexercised']] == ['dismiss of a transient toast']
+    assert crawl_compare.norm('Accent #3d4') == crawl_compare.norm('Accent #d#')
+
+
+def test_dead_after_weak_or_select_baseline_is_unconfirmed_but_dead_after_strong_evidence_fails():
+    installed = crawl(('Settings:Account', [row('Account', 'did-its-action'), row('Which project', 'opened-dialog-or-menu', tag='SELECT'),
+                                            row('Team', 'opened-dialog-or-menu')], {}))
+    candidate = crawl(('Settings:Account', [row('Account', 'DEAD'), row('Which project', 'DEAD', tag='SELECT'), row('Team', 'DEAD')], {}))
+    result = crawl_compare.compare(installed, candidate)
+    assert [r['key'].split('|')[2] for r in result['unconfirmed_replay']] == ['Account', 'Which project']
+    assert [(r['key'].split('|')[2], r['now']) for r in result['regressions']] == [('Team', 'DEAD')]
+
+
+FIXTURES = ROOT / '02.TESTS/tests_replica/fixtures/crawl_compare'
+
+
+def test_the_427baf02_crawls_replayed_keep_only_the_unexplained_rows_once_the_removals_are_named():
+    """Trimmed copies of the e988 PROOF crawl pairs (installed 0377f10 vs candidate 427baf02) and their triage A keys."""
+    result = {}
+    for name in ('matched-v2', 'crawl'):
+        fixture = json.loads((FIXTURES / f'427baf02-{name}.json').read_text(encoding='utf-8'))
+        assert len(crawl_compare.compare(fixture['installed'], fixture['candidate'])['regressions']) >= len(fixture['removed'])
+        result[name] = crawl_compare.compare(fixture['installed'], fixture['candidate'], fixture['removed'])
+        assert len(result[name]['removed_on_purpose']) == len(fixture['removed'])
+    assert len(result['matched-v2']['removed_on_purpose']) == 12
+    # Left on the matched pair: "N more" (Models card) scrolled below the fold; the crawler lists in-viewport controls only.
+    assert [r['key'] for r in result['matched-v2']['regressions']] == ['Settings:Agents|1920x1032|more||0']
+    # Left on the unmatched pair: the candidate Canvas opened a 70-node task-file view, not the baseline's bare graph.
+    assert len(result['crawl']['regressions']) == 21
+    assert sum(r['key'].startswith('Canvas|1920x1032|') for r in result['crawl']['regressions']) == 17
+
+
+def test_a_real_regression_still_fails_on_the_replayed_crawl():
+    """RED: the candidate truly loses a control whose baseline click opened a dialog, with no marker or toggle twin left."""
+    fixture = json.loads((FIXTURES / '427baf02-matched-v2.json').read_text(encoding='utf-8'))
+    for block in fixture['candidate']['all']:
+        if (block['surface'], block['size']) == ('Settings:Account', '1920x1032'):
+            block['rows'] = [r for r in block['rows'] if r.get('name') != 'Docs']
+    result = crawl_compare.compare(fixture['installed'], fixture['candidate'], fixture['removed'])
+    assert not result['pass']
+    assert ('Settings:Account|1920x1032|Docs||0', 'opened-a-design-place', 'gone') in [(r['key'], r['was'], r['now']) for r in result['regressions']]

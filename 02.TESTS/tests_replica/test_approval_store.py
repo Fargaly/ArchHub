@@ -109,6 +109,21 @@ def test_plan_only_and_risky_modes_apply_to_effects():
                                      {"mode": "Run, ask for risky"}) == ("ask", "risky-action")
 
 
+@pytest.mark.parametrize("host", ["revit", "autocad", "max"])
+def test_host_write_always_asks_even_with_host_effects_enabled(host):
+    from nodelang import hook_decision
+
+    settings = hook_decision.state_directory(os.environ) / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"host_effects": {host: True}}), encoding="utf-8")
+    event = {"tool": "host.exec", "input": {"host": host}, "cwd": "", "session": ""}
+    permissions = hook_decision.read_permissions(os.environ)
+    for tools in ({}, {"host.exec": "Allowed"}):
+        permissions["tools"] = tools
+        assert hook_decision.mode_verdict(event, "write", permissions, os.environ,
+                                         {"mode": "Run without asking"}) == ("ask", "host-effect-approval")
+
+
 @pytest.mark.parametrize("project, session_mode, writes", [
     ("A", "", True), ("B", "", False), ("A", "Ask me", False),
 ])

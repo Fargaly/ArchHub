@@ -1604,15 +1604,9 @@ def own_folder(event: dict, environment) -> bool:
 _MONEY_OR_DEPLOY = re.compile(r"(^|[_.\-])(pay|payment|payout|checkout|charge|purchase|refund|transfer_funds|"
                               r"buy|place_order|deploy|deployment|create_release|promote)([_.\-]|$)", re.I)
 # Ask verdicts an "Always allow in this project / session" may remember. Never the always-ask classes.
-REMEMBERABLE = frozenset({"ask-first", "tool-ask", "host-effect-approval", "canvas"})
+REMEMBERABLE = frozenset({"ask-first", "tool-ask", "canvas"})
 # Canvas nodes that always ask: an Approve gate or Approval-required node he placed, and raw Python (SPEC 9.4).
 _ALWAYS_ASK_NODES = frozenset({"approval.gate", "script.python"})
-
-
-def _host_effect_on(host: str, environment) -> bool:
-    """Settings > Agents > Programs agents may change: the host_effects switch native_host_tools reads."""
-    held = _json_object(state_directory(environment) / "settings.json").get("host_effects")
-    return isinstance(held, dict) and held.get(host) is True
 
 
 def rule_target(event: dict) -> tuple[str, str]:
@@ -1667,6 +1661,9 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
                       if any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)), None)
     if tool_mode == "Off":
         return "refuse", "tool-off"  # always refused: no level and no remembered rule turns an Off tool on
+    if action != "read" and (tool == "host.exec" or (
+            tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)):
+        return "ask", "host-effect-approval"
     if tool_mode == "Ask" and not remembered_rule(event, permissions, scope):
         return "ask", "tool-ask"
     if action == "read":
@@ -1686,11 +1683,6 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     if remembered:
         scope["allowedBy"] = remembered["id"]  # the decision log names the rule that let it run
         return None  # a remembered rule of this project or session allows it (tool-ask was answered above)
-    if tool == "host.exec" or (tool == "write" and isinstance(data, dict) and "host" in data and "code" in data):
-        host = str(data.get("host") or "") if isinstance(data, dict) else ""
-        if run == "Run without asking" and _host_effect_on(host, environment):
-            return None  # host writes follow the program's own switch; code with no program switch still asks
-        return "ask", "host-effect-approval"
     if run == "Run, ask for risky" and (action == "delete" or action in ("publish", "send") and leaves_account):
         return "ask", "risky-action"
     if run in ("Run, ask for risky", "Run without asking"):

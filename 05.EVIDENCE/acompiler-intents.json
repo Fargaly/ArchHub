@@ -13334,6 +13334,17 @@
         "06.CLOUD/cloud_backend/tests/test_cockpit_admin_panel.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "CRAWLCOMPARE": {
+      "source": "Coordinator assignment from Codex e988 triage of release 427baf02 (PROOF/qa-427baf0-matched-v2-e988 and qa-427baf0-crawl-e988): the release crawl comparator stops reporting false regressions while still failing real ones; digit-script and count-free keys, marker and toggle-twin fallback, unexercised and unconfirmed lists, strong-evidence DEAD only; the crawl resets the settings and dock layout it changed before each surface. Not founder words.",
+      "scope": [
+        "03.TOOLS/tools/real_app_check/crawl_compare.py",
+        "03.TOOLS/tools/real_app_check/scenarios/everything.mjs",
+        "02.TESTS/tests_replica/test_crawl_compare.py",
+        "02.TESTS/tests_replica/fixtures/crawl_compare/427baf02-matched-v2.json",
+        "02.TESTS/tests_replica/fixtures/crawl_compare/427baf02-crawl.json",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

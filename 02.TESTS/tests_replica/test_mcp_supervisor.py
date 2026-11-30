@@ -631,3 +631,50 @@ def test_supervised_native_agent_mcp_exits_for_supervisor_respawn_on_build_chang
         assert "result" in after and after["result"]["tools"]
     finally:
         _stop_proc(proc)
+
+
+def _in_process_supervisor(tmp_path, build="B1"):
+    if str(APP) not in sys.path:
+        sys.path.insert(0, str(APP))
+    from nodelang.mcp_supervisor import Supervisor
+    (tmp_path / "BUILD_ID").write_text(build, encoding="ascii")
+    report = tmp_path / "connectors" / ("%d.json" % os.getpid())
+    report.parent.mkdir(parents=True, exist_ok=True)
+    return Supervisor([], {}, None, None, pause=tmp_path / ".archhub-installing", report=report), report
+
+
+def test_a_drain_request_for_the_build_already_installed_does_not_hold_admission(tmp_path):
+    """2026-12-01: the updater that wrote drain-request.json died after Setup finished; its attempt named the
+    installed build and every agent heard "restarting" until someone removed the file by hand."""
+    supervisor, report = _in_process_supervisor(tmp_path)
+    request = report.parent / "drain-request.json"
+    request.write_text(json.dumps({"attempt": "B1-2240-1796072750471198000"}), encoding="utf-8")
+    assert supervisor._admission_closed() is False          # Setup is done: the request is stale
+    (tmp_path / ".archhub-installing").write_text("B1", encoding="ascii")
+    assert supervisor._admission_closed() is True           # Setup still running: closed
+    (tmp_path / ".archhub-installing").unlink()
+    for live in ("B2-2240-1", "setup-B1-77-1"):              # an install still going, a hand-run Setup's own drain
+        request.write_text(json.dumps({"attempt": live}), encoding="utf-8")
+        assert supervisor._admission_closed() is True and supervisor._drain_attempt() == live
+
+
+def test_a_supervisor_prunes_the_reports_of_supervisors_that_are_gone(tmp_path):
+    """2026-12-01: 7,875 <pid>.json receipts in connectors\\, one per supervisor killed with its agent."""
+    report = _in_process_supervisor(tmp_path)[1]
+    from nodelang.mcp_supervisor import _prune_reports
+    gone = subprocess.run([sys.executable, "-I", "-c", "import os;print(os.getpid())"],
+                          capture_output=True, text=True).stdout.strip()
+    folder = report.parent
+    kept = [report, folder / "drain-request.json", folder / "notes.json"]
+    stale = [folder / ("%s.json" % gone), folder / ("%s.json.tmp" % gone)]
+    for path in kept + stale:
+        path.write_text("{}", encoding="utf-8")
+    live = subprocess.Popen([sys.executable, "-I", "-c", "import time;time.sleep(30)"])
+    try:
+        (folder / ("%d.json" % live.pid)).write_text("{}", encoding="utf-8")
+        _prune_reports(report)
+        assert all(path.exists() for path in kept) and (folder / ("%d.json" % live.pid)).exists()
+        assert not any(path.exists() for path in stale)
+    finally:
+        live.terminate()
+        live.wait(10)

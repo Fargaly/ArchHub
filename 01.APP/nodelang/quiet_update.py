@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import faulthandler
 import hashlib
 from importlib import import_module
 import json
@@ -1396,6 +1397,9 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                 # Setup may hash/copy several large closed journals. Wait for its
                 # real exit rather than killing it on an arbitrary 600s deadline.
                 options = {"timeout": None, "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+                # The launcher's startup watchdog (faulthandler exit=True) ended this process mid-Setup on
+                # 2026-12-01: no finally ran, so the drain request stayed and nothing relaunched. Setup has no deadline.
+                faulthandler.cancel_dump_traceback_later()
                 setup_log = updates / 'setup.log'
                 setup_log.unlink(missing_ok=True)
                 # /NOCLOSEAPPLICATIONS wins over the script default. /CLOSEAPPLICATIONS
@@ -1804,7 +1808,8 @@ def maintain(app_dir: Path, opener=urllib.request.urlopen, *, sleep=time.sleep) 
                     applied = apply_staged(state, app_dir, stop_runtime=stop_runtime_processes)
                     if applied.get("applied"):
                         append_update_log(state, "update: installed %s" % applied.get("build_id"))
-                        if _reopen_after_update(state, app_dir, applied["build_id"], sleep=sleep):
+                        # The desktop was closed: it comes back in the tray, never a window on his screen.
+                        if _reopen_after_update(state, app_dir, applied["build_id"], sleep=sleep, tray=True):
                             return 0
                         append_update_log(state, "update: error installed build did not confirm Studio boot; installer retained")
                         return 1

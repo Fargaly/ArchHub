@@ -434,8 +434,8 @@ def test_maintainer_recovers_a_failed_launcher_and_requires_boot_ack(tmp_path, m
     qu._marker(updates, marker)
     calls = []
 
-    def relaunch(directory):
-        calls.append(directory)
+    def relaunch(directory, tray=False):
+        calls.append((directory, tray))
         if len(calls) == 1:
             raise OSError("test spawn failure")
         return SimpleNamespace(poll=lambda: None)
@@ -454,8 +454,40 @@ def test_maintainer_recovers_a_failed_launcher_and_requires_boot_ack(tmp_path, m
     monkeypatch.setattr(qu, "apply_staged", lambda *_args, **_kwargs: {"applied": True, "build_id": build_id})
     monkeypatch.setattr(qu, "_relaunch", relaunch)
     assert qu.maintain(app, sleep=boot) == (0 if confirms else 1)
-    assert calls == [app, app]
+    assert calls == [(app, True), (app, True)]  # the closed desktop comes back in the tray, never a window
     assert delays == [7] * (1 if confirms else 150)
+
+
+def test_a_startup_watchdog_cannot_end_setup_and_strand_the_drain_request(tmp_path):
+    """2026-12-01: launcher.py's 90 s boot watchdog (faulthandler exit=True) ended apply_staged while Setup ran.
+    No finally ran: drain-request.json stayed and every agent's connector said "restarting" for 25 minutes."""
+    release = _build_output(tmp_path / "release", "next", "2026-11-17T17:44:00Z")
+    app = _installed_app(tmp_path / "LOCAL" / "ArchHub", "old", "2026-11-17T16:08:00Z")
+    state = tmp_path / "updater-state"
+    assert qu.stage_if_newer(state, app, opener=_local_github(release))["staged"]
+    request = qu._runtime_connectors(app) / qu.DRAIN_REQUEST
+    script = dedent("""
+        import faulthandler, json, sys, time
+        from pathlib import Path
+        from types import SimpleNamespace
+        sys.path.insert(0, sys.argv[1])
+        from nodelang import quiet_update as qu
+        state, app = Path(sys.argv[2]), Path(sys.argv[3])
+
+        def drain(directory, attempt):
+            folder = qu._runtime_connectors(directory)
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / qu.DRAIN_REQUEST).write_text(json.dumps({"attempt": attempt}), encoding="utf-8")
+
+        faulthandler.dump_traceback_later(1.0, exit=True)  # the launcher's boot deadline, armed
+        setup = lambda argv, **options: (time.sleep(3), SimpleNamespace(returncode=1))[1]  # Setup outlasts it
+        qu.apply_staged(state, app, runner=setup, stop_runtime=None, drain=drain)
+        print("apply_staged returned")
+    """)
+    done = subprocess.run([sys.executable, "-I", "-c", script, str(ROOT / "01.APP"), str(state), str(app)],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and "apply_staged returned" in done.stdout, done.stderr[-2000:]
+    assert not request.exists()
 
 
 @pytest.mark.parametrize("fault", ["refused", "empty_tag", "empty_revision", "wrong_tag", "wrong_revision",

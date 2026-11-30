@@ -28,6 +28,47 @@ BACKOFF = (0.5, 1, 2, 5, 10)  # seconds between starts while the child keeps fai
 DRAIN_REQUEST = "drain-request.json"  # beside the reports; quiet_update.DRAIN_REQUEST writes it for one install attempt
 
 
+def _pid_alive(pid):
+    """Whether a process with this pid is running (stdlib; os.kill(pid, 0) would terminate it on Windows)."""
+    if os.name != "nt":
+        import errno
+        try:
+            os.kill(pid, 0)
+        except OSError as error:
+            return error.errno != errno.ESRCH  # EPERM: it exists
+        return True
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() == 5  # access denied: it exists
+    try:
+        code = ctypes.c_ulong()
+        return not kernel.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)) or code.value == 259
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+
+
+def _prune_reports(report):
+    """Remove <pid>.json receipts (and .tmp) of supervisors that are gone: one killed with its agent never
+    clears its own, and 7,875 piled up in connectors\\ (2026-12-01)."""
+    try:
+        entries = list(report.parent.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        stem = entry.name.split(".", 1)[0]
+        if entry == report or not stem.isdigit() or not entry.name.endswith((".json", ".json.tmp")):
+            continue
+        if not _pid_alive(int(stem)):
+            try:
+                entry.unlink()
+            except OSError as error:
+                print("ArchHub MCP supervisor: stale report not removed (%s): %s" % (entry.name, error),
+                      file=sys.stderr, flush=True)
+
+
 def _parse(line):
     """The JSON-RPC message, or None when the line is not one (it is relayed as it is; the peer answers it)."""
     try:
@@ -234,7 +275,14 @@ class Supervisor:
             print("ArchHub MCP supervisor: drain request unreadable (%s); admission stays closed" % error,
                   file=sys.stderr, flush=True)
             return "unreadable"
-        return attempt if isinstance(attempt, str) and attempt else "unreadable"
+        if not (isinstance(attempt, str) and attempt):
+            return "unreadable"
+        # An updater attempt ("<build>-<pid>-<ns>") whose build is already installed, with Setup's marker gone, is
+        # over: an updater that died before its cleanup must not hold every agent at "restarting" (2026-12-01).
+        build = self._generation()[0]
+        if build is not None and attempt.startswith(build + "-") and not self._installing():
+            return None
+        return attempt
 
     def _admission_closed(self):
         """No new call starts while the updater drains for an attempt or Setup is installing."""
@@ -280,8 +328,11 @@ class Supervisor:
         admit a call, so a report of 0 with admission closed for an attempt is a proven idle connector.
         Answers publish their own receipt (_pump); this loop picks up admission changes and retries failed writes.
         """
+        _prune_reports(self.report)
         try:
             while not self.closed:
+                if self.reported is not None and not self.report.exists():
+                    self.reported = None  # removed underneath us (a pruner raced a reused pid): write it again
                 self._publish()
                 time.sleep(BACKOFF[0])
         finally:

@@ -350,6 +350,13 @@
         ...data
       });
     };
+    // Design recovery toast: drafts of windows that closed unexpectedly were kept as copies (api.refreshOrphanDrafts).
+    const recovered = s.recoveredDrafts || [];
+    React.useEffect(() => {
+      if (!recovered.length) return;
+      setToast({text: `ArchHub closed unexpectedly. Unsaved changes in ${recovered.length} ${recovered.length === 1 ? 'session were' : 'sessions were'} kept as copies.`,
+        tone: 'warn', label: 'Review', action: () => show('Restored after a crash', {paths: recovered})});
+    }, [recovered.length]);
     const close = () => {
       setModal(null);
       priorFocus.current?.focus?.();
@@ -1493,7 +1500,12 @@
             api,
             f,
             u
-          }, event)}>Remove</Btn></div></div>)}</>;else if (k === 'Workspaces') body = <window.UI.WorkspaceRows startNew={Boolean(m?.newProject)} />;else if (k === 'Profiling') body = <window.UI.ProfilingDialog />;else if (k === 'Groups') body = <window.UI.GroupsDialog />;else if (k === 'Connected devices') body = <window.UI.DevicesDialog />;else if (k === 'Cockpit (admins): tools') body = <window.UI.CockpitToolsDialog />;else if (k === 'Brain') body = <window.UI.BrainDialog />;else if (k === 'Team') body = <window.UI.TeamDialog />;else if (k === 'Social inbox') body = <window.UI.SocialInboxDialog />;else if (k === 'App menu') body = <div className="grid">{Object.entries(routeNames).map(([r, l]) => <Btn key={r} sm ghost onClick={event => executeAction("appShell.Control.42", {
+          }, event)}>Remove</Btn></div></div>)}</>;else if (k === 'Workspaces') body = <window.UI.WorkspaceRows startNew={Boolean(m?.newProject)} />;else if (k === 'Profiling') body = <window.UI.ProfilingDialog />;else if (k === 'Groups') body = <window.UI.GroupsDialog />;else if (k === 'Connected devices') body = <window.UI.DevicesDialog />;else if (k === 'Cockpit (admins): tools') body = <window.UI.CockpitToolsDialog />;else if (k === 'Brain') body = <window.UI.BrainDialog />;else if (k === 'System graph') body = <window.UI.SystemMapDialog />;else if (k === 'Restored after a crash') body = <div className="cov-wide">
+        <p className="cov-dsub">These sessions had unsaved changes when ArchHub closed. Each was kept as a copy beside its file; runs that were in flight stopped and wait for you.</p>
+        <div className="cov-list">{(m.paths || []).map(path => <div className="cov-row" key={path}><span className="slt"><b>{String(path).split(/[\\/]/).pop().replace(/\.archhub$/i, '')}</b><em>Kept as a copy</em></span>
+          <Btn sm onClick={event => executeAction('ui.select', async () => { close(); const opened = await u.act(() => api.openSession(path)); if (opened && !opened.cancelled) u.go('canvas', api.getSessionPath?.() || path); }, event)}>Open</Btn></div>)}
+          {!(m.paths || []).length && <p className="cov-empty">Nothing needed restoring.</p>}</div>
+        <footer className="cov-foot"><window.UI.Soon label="Send report"><span className="sheet-action secondary" aria-disabled="true">Send report</span></window.UI.Soon><Btn p onClick={event => executeAction('ui.select', close, event)}>Done</Btn></footer></div>;else if (k === 'Team') body = <window.UI.TeamDialog />;else if (k === 'Social inbox') body = <window.UI.SocialInboxDialog />;else if (k === 'App menu') body = <div className="grid">{Object.entries(routeNames).map(([r, l]) => <Btn key={r} sm ghost onClick={event => executeAction("appShell.Control.42", {
         r,
         u
       }, event)}>{l}</Btn>)}<Btn sm onClick={event => executeAction("appShell.Settings.43", {
@@ -1704,7 +1716,7 @@
         m,
         text,
         u
-      }, event)}>Review change</Btn></>;else if (k === 'App health') body = <window.UI.AppHealth close={close} />;else if (k === 'Present') body = <window.UI.Present />;else if (k === 'First run') body = <window.UI.FirstRun close={close} />;else if (k === 'Tool check') body = <><p>Check each managed tool from its Settings row.</p><div className="grid">{s.settings.filter(r => r.page === 'Dependencies').map(r => <window.UI.SettingControl key={r.id} row={r} />)}</div></>;else if (k === 'Meeting notes') body = <><h2>{s.meeting.title || "Meeting notes"}</h2><p>{s.meeting.actions.join(" · ") || "No meeting notes available."}</p><Btn onClick={event => executeAction("appShell.OpenTeam.95", {
+      }, event)}>Review change</Btn></>;else if (k === 'App health') body = <window.UI.AppHealth close={close} />;else if (k === 'Present') body = <window.UI.Present />;else if (k === 'First run') body = <window.UI.FirstRun close={close} />;else if (k === 'Tool check' || k === 'Dependencies') body = <window.UI.DependenciesList />;else if (k === 'Meeting notes') body = <><h2>{s.meeting.title || "Meeting notes"}</h2><p>{s.meeting.actions.join(" · ") || "No meeting notes available."}</p><Btn onClick={event => executeAction("appShell.OpenTeam.95", {
         u
       }, event)}>Open team</Btn></>;else if (k === 'What’s new') body = <><p>One companion, one Workshop, editable nodes and settings, and a clear review before a change.</p><Btn onClick={event => executeAction("appShell.UpdatesAbout.96", {
         u

@@ -2287,10 +2287,13 @@ function refreshOrphanDrafts(includeLocal=localRecoveryRequested){
   publish({orphanDrafts:orphans});
   // Nothing waits on him: a closed window's draft is kept as a copy at once (or dropped when the file already
   // holds exactly it), which also releases that window's update hold. Only a failed keep stays on screen.
+  const restored=[];
   for(const draft of orphans){
-   try{const kept=await api.resolveOrphanDraft(draft.view,true);if(kept.path)notice('Unsaved changes from a closed window were kept as a copy: '+String(kept.path).split(/[\\/]/).pop().replace(/\.archhub$/i,'')+'.');}
+   try{const kept=await api.resolveOrphanDraft(draft.view,true);if(kept.path)restored.push(kept.path);}
    catch(error){console.warn('Closed-window draft not kept:',error.message);}
   }
+  // Design recovery toast + "Restored after a crash" dialog (app.jsx) list the copies kept above.
+  if(restored.length)publish({recoveredDrafts:[...(state.recoveredDrafts||[]),...restored]});
  })().catch(error=>console.warn('Closed-window drafts not checked:',error.message)).finally(()=>{orphanCheck=null;});
  return orphanCheck;
 }

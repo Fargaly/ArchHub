@@ -701,13 +701,14 @@ try:
         print("  update     : previous installation is unresolved; recovery and installer retained. Startup refused.", flush=True)
         raise SystemExit(1)
     if _staged.get("staged") and _staged.get("status") == "staged":
-        _applied = _apply_staged(state_dir, Path(__file__).resolve().parents[1])
+        _applied = _apply_staged(state_dir, Path(__file__).resolve().parents[1])  # cancels the boot watchdog for Setup
+        _start_boot_phase("prepare desktop")  # Setup has returned; the rest of startup is bounded again
         if _applied.get("rolled_back"):
             print("  update     : install failed: %s" % _applied.get("reason"), flush=True)
             try:
                 _instance_lock.close()
                 _profile_instance.close()
-                _update_preboot_process.Popen(["wscript.exe", str(Path(__file__).resolve().parents[1] / "ArchHub.vbs")], close_fds=True, creationflags=getattr(_update_preboot_process, "CREATE_NO_WINDOW", 0))
+                _update_preboot_process.Popen(["wscript.exe", str(Path(__file__).resolve().parents[1] / "ArchHub.vbs"), *[a for a in sys.argv[1:] if a in ("--tray", "--silent")]], close_fds=True, creationflags=getattr(_update_preboot_process, "CREATE_NO_WINDOW", 0))
             except Exception as _relaunch_refusal:
                 print("  update     : install failed; relaunch failed (%s). Reopen ArchHub." % type(_relaunch_refusal).__name__, flush=True)
                 raise SystemExit(1) from None
@@ -719,7 +720,7 @@ try:
             try:
                 _instance_lock.close()
                 _profile_instance.close()
-                _update_preboot_process.Popen(["wscript.exe", str(Path(__file__).resolve().parents[1] / "ArchHub.vbs")], close_fds=True, creationflags=getattr(_update_preboot_process, "CREATE_NO_WINDOW", 0))
+                _update_preboot_process.Popen(["wscript.exe", str(Path(__file__).resolve().parents[1] / "ArchHub.vbs"), *[a for a in sys.argv[1:] if a in ("--tray", "--silent")]], close_fds=True, creationflags=getattr(_update_preboot_process, "CREATE_NO_WINDOW", 0))
             except Exception as _relaunch_refusal:
                 print("  update     : installed; relaunch failed (%s). Reopen ArchHub; recovery is retained." % type(_relaunch_refusal).__name__, flush=True)
                 raise SystemExit(1) from None

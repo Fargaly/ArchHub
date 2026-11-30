@@ -6,6 +6,11 @@
   "settings.ds_settings3.PermissionsRefresh": "PermissionsRefresh",
   "settings.ds_settings3.PermissionsRemove": "PermissionsRemove",
   "settings.ds_settings3.PermissionsAdd": "PermissionsAdd",
+  "settings.ds_settings3.ApprovalsRefresh": "ApprovalsRefresh",
+  "settings.ds_settings3.ApprovalsMode": "ApprovalsMode",
+  "settings.ds_settings3.ApprovalsScope": "ApprovalsScope",
+  "settings.ds_settings3.ApprovalsLock": "ApprovalsLock",
+  "settings.ds_settings3.ApprovalsRevoke": "ApprovalsRevoke",
   "settings.ds_settings3.ConnectionsAction0": "ConnectionsAction0",
   "settings.ds_settings3.ConnectionsAction1": "ConnectionsAction1",
   "settings.ds_settings3.ConnectionsAction2": "ConnectionsAction2",
@@ -69,6 +74,7 @@
       ["projNumber", "Project number", "Used in file names, title blocks and the register", "text", ""],
       ["projClient", "Client", "Stays on this PC; never sent with shared items", "text", ""],
       ["projStage", "Stage", "Agents pick checks and deliverables for this stage", "select", ["Concept", "Schematic", "Detailed design", "Construction documents", "Tender", "Construction"]],
+      ["projEnd", "Project end date", "After it, the project goes read only and its sessions archive. Agents stop picking it", "date", ""],
       ["projConf", "Confidentiality", "Confidential and Secret never leave this PC", "seg", ["Internal", "Confidential", "Secret"]],
       ["projOverride", "This project overrides office defaults", "Units, templates and naming set here win for this project", "bool", ""],
     ]},
@@ -81,6 +87,7 @@
       ["dateFormat", "Dates", "Title blocks, registers and file names", "select", ["DD/MM/YYYY", "YYYY-MM-DD", "MM/DD/YYYY"]],
     ]},
     {area:"Projects", id:"std", title:"Office standard", icon:"docs", family:"check", wide:false, rows:[
+      ["officeFolder", "Office server folder", "The shared folder on the office server that projects, templates and the standard live in", "server", "Choose the server folder"],
       ["stdFolder", "Office standard folder", "Where agents read the office standard", "folder", ""],
       ["stdVersion", "Standard version", "Agents follow and cite this one", "select", ["Office standard, current", "Office standard, previous"]],
       ["stdSite", "Standard website", "Links in agent answers open here", "text", ""],
@@ -149,8 +156,13 @@
       ["topP", "Sampling breadth", "1 keeps every likely word; lower narrows the wording", "range", "", true],
       ["localModels", "Run local models", "Ollama on this PC or the office server. On adds local models to every model choice", "bool", ""],
     ]},
+    {area:"Agents", id:"approvals", title:"Approvals", icon:"check", family:"check", wide:false, rows:[
+      ["runMode", "When an agent wants to change something", "Ask me: every write waits for Approve. Run, ask for risky: sends, publishes and deletes still wait. Run without asking: nothing waits. Plan only: agents plan, nothing changes", "seg", ["Ask me", "Run, ask for risky", "Run without asking", "Plan only"]],
+      ["approvalScope", "Applies to", "Everywhere is your default. A project or a session can set its own; the narrowest one wins", "seg", ["Everywhere", "This project", "This session"]],
+      ["approvalLock", "Lock for this office", "Office admins only. Projects, sessions and agents cannot loosen it", "bool", ""],
+      ["approvalRules", "Always allowed", "Made by \"Always allow\" on an Approve card. Revoke and that step asks again", "list", ""],
+    ]},
     {area:"Agents", id:"perm", title:"What agents may do", icon:"shield", family:"check", wide:false, rows:[
-      ["runMode", "Run mode", "Ask first: every write waits for Approve. Accept edits: writes in your workspace run. Plan only: agents plan, nothing changes", "seg", ["Ask first", "Accept edits", "Plan only"]],
       ["toolRules", "Tool rules", "One tool can follow its own mode, whatever the run mode is", "list", ""],
       ["finishReport", "Agents finish and report", "They close the task and post the result instead of stopping halfway", "bool", ""],
       ["hostEffects", "Programs agents may change", "Off: agents only read the program; writes and launches there are refused", "list", ""],
@@ -260,6 +272,7 @@
       ["providerPrefs", "Model per provider", "Each provider starts with this model", "list", ""],
     ]},
     {area:"Connections", id:"phone", title:"Phone and cloud", icon:"link", family:"model", wide:false, rows:[
+      ["phone", "ArchHub on your phone", "The same Workshop threads and BABOOM, as an app on your phone", "phone", "Pair a phone"],
       ["cloudReach", "Let your cloud agents reach this PC", "Off until you allow it; withdraw any time", "bool", ""],
       ["cloudPublish", "Publish to ArchHub cloud", "Off until you allow it; lets your phone see your maps", "bool", ""],
     ]},
@@ -382,7 +395,8 @@
   const NODE_LINKS = {me:['You node','thing.you','The You node on every canvas shows these values'],
     workshop:['Thread node','thing.workshop','New Thread nodes start with these rules; each canvas can change its own'],
     models:['Session node › Model','thing.session','The Session node holds the model this session runs on'],
-    perm:['Session node › Model','thing.session','The Session node holds what this session may do']};
+    perm:['Session node › Model','thing.session','The Session node holds what this session may do'],
+    approvals:['Session node › Model','thing.session','Each session node has its own Model parameter']};
   function AreaDesignCards({area,live={},extras={},heads={},bodies={},focused}) {
     const s=useData(),u=useApp();
     const openSettingNode=type=>u.act(async()=>{
@@ -635,6 +649,15 @@
     if(load.status==='empty')return <span>The System graph route reported no owners.</span>;
     return load.status==='loaded'&&<SystemMapView graph={load.graph} s={s} u={u} sel={sel} setSel={setSel}/>;
   }
+  // Design "System graph" dialog (Settings › This PC › System graph › Open full map): the same live map, full size.
+  function SystemMapDialog() {
+    const u=useApp();
+    return <div className="cov-wide sysmap-dialog"><p className="cov-dsub">How the app is wired right now: agents, the owners that hold each kind of data, model routes and program brokers. A view, not an editor.</p>
+      <SystemMap/>
+      <footer className="cov-foot"><Btn onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.go('settings/System graph')},event)}>Open in Settings</Btn>
+        <Btn p onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.close()},event)}>Close</Btn></footer></div>;
+  }
+  window.UI.SystemMapDialog=SystemMapDialog;
   function SystemMapView({graph,s,u,sel,setSel}) {
     const NW=150,NH=38,col=(x,list)=>list.map((n,i)=>({...n,x,y:24+i*52}));
     const owners=[...new Map(graph.nodes.map(n=>[n.id,n])).values()].map(n=>({id:n.id,t:n.title,k:n.kind||'Owner',st:'ok',d:'Stored in '+(n.params?.['stored in']||'its owner'),own:n.category,file:n.params?.['stored in']||'',page:SYS_PAGE[n.id]}));
@@ -880,6 +903,7 @@
       case 'color': control=<input disabled type="color" aria-label={label}/>; break;
       case 'bool': control=<D.Toggle disabled variant="settings" label={label} checked={false} onCheckedChange={()=>{}}/>; break;
       case 'text': control=<input disabled aria-label={label}/>; break;
+      case 'date': control=<input disabled type="date" aria-label={label}/>; break;
       default: control=<span className="sheet-action secondary" aria-disabled="true">{options||({gate:'Manage gates',folder:'Choose a folder'}[type])||label}</span>;
     }
     return <window.UI.Soon label={label}>{control}</window.UI.Soon>;
@@ -958,14 +982,16 @@
       return <UpcomingControl spec={spec}/>;
     }
     const isChangedOwner=row=>!!row && window.UI.settingOverridden(row);
-    return [...pcCards.map(card=>{
+    // Design order: ... The app, Dependencies, System graph.
+    return pcCards.flatMap(card=>{
       const visible=card.rows.filter(spec=>!spec[5]||advanced||isChangedOwner(pcOwner(s.settings,spec)));
-      return <section key={card.id} data-design-section={card.title} className={'sheet-pc-card sheet-owner-card pc-'+card.id+(card.id==='sysgraph'?' sheet-card-wide':'')}><header className="sheet-card-head"><span className={'sheet-card-icon fam-'+card.family}><window.AHIcon name={card.icon} size={12}/></span><h3>{card.title}</h3></header>
+      return [card.id==='sysgraph'&&window.UI.DependenciesSection&&<window.UI.DependenciesSection key="dependencies"/>,<section key={card.id} data-design-section={card.title} className={'sheet-pc-card sheet-owner-card pc-'+card.id+(card.id==='sysgraph'?' sheet-card-wide':'')}><header className="sheet-card-head"><span className={'sheet-card-icon fam-'+card.family}><window.AHIcon name={card.icon} size={12}/></span><h3>{card.title}</h3></header>
+        {card.id==='sysgraph'&&<div className="sheet-card-acts">{actButton('Open full map',()=>u.show('System graph'))}</div>}
         {visible.map(spec=><div className={'sheet-property-row'+(['theme','themeSet','accent','density','layout'].includes(spec[0])?' sheet-property-visual':'')+(spec[0]==='sysgraph'?' sheet-property-full':'')} data-row={spec[0]} key={spec[0]}><span className="sheet-property-copy">{spec[1]}<small>{spec[2]}</small></span><div className="sheet-property-control">{control(spec)}</div></div>)}
         {visible.length<card.rows.length&&actButton((card.rows.length-visible.length)+' more',()=>setAdvanced(true))}
         {additional[card.title]?.length>0&&<details open={advanced||undefined}><summary>More controls</summary>{additional[card.title].map(row=><SettingControl key={row.id} row={row} raw={advanced}/>)}</details>}
-      </section>;
-    }), window.UI.DependenciesSection && <window.UI.DependenciesSection key="dependencies"/>];
+      </section>];
+    });
   }
   const pageLabels = {BABOOM:'Models & BABOOM', Appearance:'Look', Privacy:'Workspaces & privacy', 'System graph':'System'};
   // Settings › Agents › Checks changed outside ArchHub: every agent hook hashed against the set you approved (hook_drift).
@@ -993,12 +1019,54 @@
     if(load.status==='empty')return <span>No programs reported.</span>;
     return load.status==='loaded'?<div className="sheet-host-effects">{load.rows.map(row=><div className="spread" key={row.key} data-host-effect={row.key}><span>{row.name}</span><D.Toggle variant="settings" label={row.name} checked={row.on} onCheckedChange={value=>u.act(()=>api.setHostEffect(row.key,value)).then(result=>setLoad(show(result)),failure=>setLoad({status:'error',message:failure.message||String(failure)}))}/></div>)}</div>:null;
   }
-  // Run mode and per-tool modes: parameters of the one decision every agent's hook runs.
+  // Design Settings › Agents › Approvals (D-057): the run mode, the scope it applies to, the office lock and the
+  // Always allow rules, read from and written to the one approval owner (settings_owner readApprovals).
+  function ApprovalsCard() {
+    const settings=useData();
+    const [saving,setSaving]=React.useState(false),[attempt,setAttempt]=React.useState(0),[load,setLoad]=React.useState({status:'waiting'});
+    const shown=value=>({status:value?.modes?.length?'loaded':'empty',approvals:value});
+    React.useEffect(()=>{
+      let current=true;setLoad({status:'waiting'});
+      budgetedRead('Approvals',()=>api.readApprovals()).then(value=>{if(current)setLoad(shown(value));},error=>{if(current)setLoad({status:'error',message:error.message});});
+      return()=>{current=false;};
+    },[attempt,settings.settingsScope,settings.settingsDestination?.session,settings.settingsDestination?.workspace]);
+    const change=async operation=>{
+      setSaving(true);
+      try {const value=await operation();setLoad(shown(value));return value;}
+      finally{setSaving(false);}
+    };
+    const {runAction,actionState,retryAction}=window.UI.useRegisteredActions(WIRE_DS_SETTINGS3_JSX_ACTIONS,{
+      ApprovalsRefresh:()=>setAttempt(value=>value+1),
+      ApprovalsMode:mode=>change(()=>api.setApprovals(({User:'Everywhere',Workspace:'Project',Session:'Session'})[settings.settingsScope]||'Everywhere',mode)),
+      ApprovalsScope:scope=>change(async()=>{await api.setSettingsScope(scope);return api.readApprovals();}),
+      ApprovalsLock:on=>change(()=>api.setApprovalsLock(on)),
+      ApprovalsRevoke:id=>change(()=>api.revokeApprovalRule(id))
+    });
+    const spec=Object.fromEntries(areaCardSpecs.find(card=>card.id==='approvals').rows.map(row=>[row[0],row]));
+    const row=(id,control)=><div className="sheet-property-row" data-kind={spec[id][3]} data-row={id} key={id}>
+      <span className="sheet-property-copy">{spec[id][1]}<small>{spec[id][2]}</small></span><div className="sheet-property-control">{control}</div></div>;
+    if(load.status==='waiting')return <p role="status">Reading approvals…</p>;
+    if(load.status==='error')return <div role="alert">{load.message}<Btn sm onClick={event=>runAction('settings.ds_settings3.ApprovalsRefresh',event)}>Retry approvals</Btn></div>;
+    if(load.status==='empty')return <p>The approval owner reported no modes.</p>;
+    const approvals=load.approvals;
+    return load.status==='loaded'&&<><window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/>
+      {row('runMode',<div className="sheet-segments" role="group" aria-label={spec.runMode[1]}>{approvals.modes.map(mode=>
+        <button type="button" key={mode} disabled={saving||approvals.locked} aria-pressed={approvals.selectedMode===mode}
+          onClick={event=>runAction('settings.ds_settings3.ApprovalsMode',mode,event)}>{mode}</button>)}</div>)}
+      {row('approvalScope',<div className="sheet-segments" role="group" aria-label={spec.approvalScope[1]}>{Object.entries({User:'Everywhere',Workspace:'This project',Session:'This session'}).map(([scope,label])=>
+        <button type="button" key={scope} disabled={saving||(scope!=='User'&&!settings.settingsScopes?.[scope])} aria-pressed={settings.settingsScope===scope}
+          onClick={event=>runAction('settings.ds_settings3.ApprovalsScope',scope,event)}>{label}</button>)}</div>)}
+      {row('approvalLock',<D.Toggle variant="settings" label={spec.approvalLock[1]} checked={!!approvals.locked} disabled={saving||settings.settingsScope!=='User'||!approvals.canLock}
+        onCheckedChange={on=>runAction('settings.ds_settings3.ApprovalsLock',on)}/>)}
+      {row('approvalRules',approvals.alwaysAllow.length?<div>{approvals.alwaysAllow.map(rule=><div className="spread" key={rule.id}>
+        <span>{rule.label} · always allowed in this {String(rule.scope).toLowerCase()} ({rule.ownerName})</span>
+        <Btn sm disabled={saving} onClick={event=>runAction('settings.ds_settings3.ApprovalsRevoke',rule.id,event)}>Revoke</Btn></div>)}</div>
+        :<span>Nothing is always allowed. Every step follows the mode above.</span>)}</>;
+  }
+  // Per-tool modes and workspace rules: parameters of the one decision every agent's hook runs.
   function Permissions({rulesOnly=false}) {
-    const settings = useData();
     const [saving,setSaving]=React.useState(false);
     const [p,setP]=React.useState(null),[tool,setTool]=React.useState('');
-    const [approvals,setApprovals]=React.useState(null),[approvalError,setApprovalError]=React.useState('');
     const [attempt,setAttempt]=React.useState(0),[load,setLoad]=React.useState({status:'waiting'});
     React.useEffect(()=>{
       let current=true;setLoad({status:'waiting'});
@@ -1006,19 +1074,6 @@
         error=>{if(current)setLoad({status:'error',message:error.message});});
       return()=>{current=false;};
     },[attempt]);
-    React.useEffect(()=>{
-      if(rulesOnly)return;
-      let current=true;
-      api.readApprovals().then(value=>{if(current){setApprovals(value);setApprovalError('');}},
-        error=>{if(current)setApprovalError(error.message);});
-      return()=>{current=false;};
-    },[rulesOnly,settings.settingsScope,settings.settingsDestination?.session,settings.settingsDestination?.workspace]);
-    const changeApproval=async operation=>{
-      setSaving(true);setApprovalError('');
-      try {setApprovals(await operation());}
-      catch(error){setApprovalError(error.message);}
-      finally{setSaving(false);}
-    };
     const save=async values=>{
       setSaving(true);
       try {
@@ -1061,26 +1116,7 @@
     </fieldset>;
     if(rulesOnly)return <><window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/>{rules}</>;
     return <Card style={{padding:18}}><window.UI.RegisteredActionStatus state={actionState} retry={retryAction} /><h2>Permissions</h2>
-      <fieldset><legend>Approvals</legend>
-        {approvalError&&<p role="alert">{approvalError}</p>}
-        {approvals&&<>
-          <div role="group" aria-label="Applies to">{Object.entries({User:'Everywhere',Workspace:'This project',Session:'This session'}).map(([scope,label])=>
-            <Btn key={scope} sm disabled={saving || (scope!=='User'&&!settings.settingsScopes?.[scope])}
-              aria-pressed={settings.settingsScope===scope}
-              onClick={event=>executeAction('projects.controls.activate',{handler:()=>changeApproval(async()=>{await api.setSettingsScope(scope);return api.readApprovals();})},event)}>{label}</Btn>)}</div>
-          <div role="group" aria-label="When an agent wants to change something">{approvals.modes.map(mode=>
-            <Btn key={mode} sm disabled={saving || approvals.locked}
-              aria-pressed={approvals.selectedMode===mode}
-              onClick={event=>executeAction('projects.controls.activate',{handler:()=>changeApproval(()=>api.setApprovals(({User:'Everywhere',Workspace:'Project',Session:'Session'})[settings.settingsScope]||'Everywhere',mode))},event)}>{mode}</Btn>)}</div>
-          <label><input type="checkbox" checked={approvals.locked} disabled={saving||settings.settingsScope!=='User'||!approvals.canLock}
-            onChange={event=>changeApproval(()=>api.setApprovalsLock(event.target.checked))}/> Lock for this office</label>
-          <h3>Always allowed</h3>
-          {!approvals.alwaysAllow.length&&<p>Nothing is always allowed. Every step follows the mode above.</p>}
-          <ul>{approvals.alwaysAllow.map(rule=><li key={rule.id}>{rule.label} · {rule.ownerName}
-            <Btn sm disabled={saving} onClick={event=>executeAction('projects.controls.activate',{handler:()=>changeApproval(()=>api.revokeApprovalRule(rule.id))},event)}>Revoke</Btn></li>)}</ul>
-        </>}
-      </fieldset>
-      <p className="muted">Routine work in your own folders never asks. Plan only: agents read and plan, nothing changes.</p>
+      <p className="muted">Routine work in your own folders never asks. When an agent must ask is set in Approvals.</p>
       {load.status==='empty'&&<p>No tool modes yet: every tool follows the run mode.</p>}
       {load.status==='loaded'&&<table aria-label="Tool modes"><thead><tr><th>Tool</th><th>Mode</th><th /></tr></thead><tbody>{Object.entries(p.tools).map(([name,mode])=><tr key={name}><td>{name}</td><td><select aria-label={'Mode for '+name} value={mode} onChange={e=>runAction('settings.ds_settings3.PermissionsSave',{tools:{...p.tools,[name]:e.target.value}})}>{p.toolModes.map(m=><option key={m}>{m}</option>)}</select></td><td><Btn sm ghost aria-label={'Remove '+name} onClick={()=>runAction('settings.ds_settings3.PermissionsRemove',name)}>×</Btn></td></tr>)}</tbody></table>}
       <div className="flex"><input aria-label="Tool name or pattern" placeholder="Tool name, e.g. WebFetch or mcp__slack__*" value={tool} onChange={e=>setTool(e.target.value)} /><Btn sm disabled={!tool.trim()} onClick={event=>runAction('settings.ds_settings3.PermissionsAdd',event)}>Add tool</Btn></div>{rules}</Card>;
@@ -1620,7 +1656,7 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
       <div className="sheet-design-body"><div className="sheet-design-cards"><div className="sheet-columns" hidden={!!needle || changedOnly}>
       {currentCategory==='Account'&&<AccountDesignCards focused={focused} checking={s.profile.checking&&!checkExpired}/>}
       {currentCategory==='Connections'&&<ConnectionDesignCards focused={focused} programNotice={sourceNotice('programs','Reading programs…')}/>}
-      {currentCategory==='Agents'&&<AreaDesignCards area="Agents" focused={focused} bodies={{agents:<><div className="sheet-agents" role="list"><p>One row per agent app. State and model are live; Connect opens Dependencies when an app is not running.</p>{agentNames.map(name=>{
+      {currentCategory==='Agents'&&<AreaDesignCards area="Agents" focused={focused} bodies={{approvals:<ApprovalsCard/>,agents:<><div className="sheet-agents" role="list"><p>One row per agent app. State and model are live; Connect opens Dependencies when an app is not running.</p>{agentNames.map(name=>{
           const agent=reportedAgents.find(row=>row.name===name);
           const state=agent?.status_text||agent?.presence||'Status not reported';
           return <div key={name} className="sheet-agent-tile" role="listitem"><span className="sheet-agent-mark" aria-hidden="true">{name.slice(0,1)}</span><div><b>{name}</b><small>{agent?.model||'Model not reported'}</small><small>{state}</small></div>{!agent||['stopped','missing'].includes(agent.presence)?<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>go('settings/Dependencies')},event)}>Connect</Btn>:<span>{state}</span>}</div>;
@@ -1645,11 +1681,10 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
         wsApprove:<span>Only you</span>,awayDelegate:<span>Effects wait for your Approve; agents keep doing other work</span>,
         preferFree:router?<D.Toggle label="Prefer free models" checked={router.free_first} onCheckedChange={value=>act(()=>api.setRouterSettings({free_first:value})).then(result=>{if(result)setRouter(result);})}/>:sourceNotice('models','Reading models…'),
         fallback:router?(router.fallback_models.join(' → ')||'None'):sourceNotice('models','Reading models…'),
-        runMode:focusSection==='What agents may do'?<Permissions/>:<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>go('settings/Hooks')},event)}>Run mode</Btn>,
         toolRules:focusSection==='What agents may do'?<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>content.current?.querySelector('[aria-label="Tool name or pattern"]')?.focus()},event)}>Edit tool rules</Btn>:<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>go('settings/Hooks')},event)}>Tool rules</Btn>,
         bbPinned:<D.Toggle variant="settings" label="Pin in place" checked={!!s.companion?.pinned} onCheckedChange={value=>act(()=>api.setCompanionState({pinned:value}))}/>,
         finishReport:preference('Finish and report')||undefined,wsRelease:preference('Stale claim after idle minutes')||undefined,wsArchive:preference('Archive after idle days')||undefined
-      }} extras={{models:<div className="sheet-property-row" data-row="profiling"><span className="sheet-property-copy">Profiling<small>Model requests per agent, model and provider</small></span><div className="sheet-property-control"><Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.show('Profiling')},event)}>Profiling</Btn></div></div>,perm:focusSection==='What agents may do'?null:<Permissions rulesOnly/>,auto:<ScheduleRows/>}}/>}
+      }} extras={{models:<div className="sheet-property-row" data-row="profiling"><span className="sheet-property-copy">Profiling<small>Model requests per agent, model and provider</small></span><div className="sheet-property-control"><Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.show('Profiling')},event)}>Profiling</Btn></div></div>,perm:<Permissions rulesOnly={focusSection!=='What agents may do'}/>,auto:<ScheduleRows/>}}/>}
 
       {isPcDesign&&<PcSettingsCards additional={additional} requested={requestedPage} page={currentCategory} advanced={advancedOpen} setAdvanced={setAdvancedOpen}/>}
       {currentCategory==='Projects'&&<AreaDesignCards area="Projects"

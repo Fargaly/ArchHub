@@ -48,6 +48,9 @@ async function mount(page,profile,extra){
   let permissions={runMode:'Ask first',runModes:['Ask first','Accept edits','Plan only'],tools:{},toolModes:['Ask','Allow','Deny']};
   window.ArchHubAPI.readPermissions=async()=>permissions;
   window.ArchHubAPI.setPermissions=async values=>{window.writes.push({permissions:values});permissions={...permissions,...values};return permissions;};
+  let approvals={modes:['Ask me','Run, ask for risky','Run without asking','Plan only'],selectedMode:'Ask me',locked:false,canLock:true,alwaysAllow:[]};
+  window.ArchHubAPI.readApprovals=async()=>approvals;
+  window.ArchHubAPI.setApprovals=async(level,mode)=>{window.writes.push({approvals:[level,mode]});approvals={...approvals,selectedMode:mode};return approvals;};
   // Owner reads on pages this test only opens (Updates, Library, ...) resolve empty; writes stay recorded above.
   window.ArchHubAPI=new Proxy(window.ArchHubAPI,{get:(target,key)=>key in target||typeof key!=='string'?target[key]:async()=>({})});
  },{profile,extra});
@@ -134,8 +137,9 @@ test('Settings design areas, exact owner navigation, edits, reset and global Cha
    await page.locator('[data-screen="settings/Agents"]').waitFor();
    assert.equal(await nav.locator('button[aria-current="page"]').getAttribute('aria-label'),'Agents');
    assert.equal(await page.getByRole('heading',{name:'Your identity',exact:true}).count(),0,'Permissions is not Account');
-   await page.getByLabel('Run mode',{exact:true}).selectOption('Plan only');
-   assert.deepEqual(await page.evaluate(()=>window.writes.at(-1)),{permissions:{runMode:'Plan only'}});
+   // The design's Approvals card holds the run mode (D-057); a choice reaches the approval owner.
+   await page.locator('[data-design-section="Approvals"] [role=group][aria-label="When an agent wants to change something"]').getByRole('button',{name:'Plan only',exact:true}).click();
+   await page.waitForFunction(()=>JSON.stringify(window.writes.at(-1))===JSON.stringify({approvals:['Everywhere','Plan only']}));
    await page.evaluate(()=>window.goSettings('settings/Social'));
    await page.locator('[data-screen="settings/Connections"]').waitFor();
    await page.waitForFunction(()=>{
@@ -228,12 +232,12 @@ test('Settings design areas, exact owner navigation, edits, reset and global Cha
 const DESIGN_SECTIONS={
  Account:['Account','Plan & access','Community','Social media','Brain and cloud sync'],
  Projects:['Project register','Units and precision','Office standard','Templates','Location','Revit worksharing','IFC and BCF','Print and PDF','CAD','File naming','CDE folders'],
- Agents:['Your agents','Models','What agents may do','Workshop','Automations','Meetings','BABOOM','Tools in the Library'],
+ Agents:['Your agents','Models','Approvals','What agents may do','Workshop','Automations','Meetings','BABOOM','Tools in the Library'],
  Connections:['Programs','Accounts','Subscriptions','Tool servers (MCP)','Program options','AI providers','Phone and cloud','Network','Notifications'],
- 'This PC':['Theme and colour','Size and density','Panels','Canvas','Keyboard','Agents on this PC','Workspaces and files','Privacy and keys','The app','System graph','Dependencies']
+ 'This PC':['Theme and colour','Size and density','Panels','Canvas','Keyboard','Agents on this PC','Workspaces and files','Privacy and keys','The app','Dependencies','System graph']
 };
-test('the five Settings pages show all 44 design cards in order with live owners and inert unwired controls',async()=>{
- assert.equal(Object.values(DESIGN_SECTIONS).flat().length,44);
+test('the five Settings pages show all 45 design cards in order with live owners and inert unwired controls',async()=>{
+ assert.equal(Object.values(DESIGN_SECTIONS).flat().length,45);
  const browser=await chromium.launch({headless:true,executablePath:executable()});
  try{
   const page=await browser.newPage({viewport:{width:1440,height:950}}),errors=[];

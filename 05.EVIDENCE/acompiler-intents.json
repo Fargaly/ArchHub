@@ -13353,6 +13353,22 @@
         "02.TESTS/tests_replica/fixtures/crawl_compare/427baf02-crawl.json",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "STUDIORETIRE": {
+      "source": "Coordinator assignment 2026-12-01: the Studio page files studio.html no longer loads and the design removes (meetings, ds_watch_edit, xray, social, routing, ds_colleagues, brain, plus ds_baboom: the eight retired pages db362e3a dropped from the build list) move by git mv into the repository archive with a manifest row each; nothing is deleted. Not founder words.",
+      "scope": [
+        "01.APP/nodelang/studio/brain.jsx",
+        "01.APP/nodelang/studio/ds_baboom.jsx",
+        "01.APP/nodelang/studio/ds_colleagues.jsx",
+        "01.APP/nodelang/studio/ds_watch_edit.jsx",
+        "01.APP/nodelang/studio/meetings.jsx",
+        "01.APP/nodelang/studio/routing.jsx",
+        "01.APP/nodelang/studio/social.jsx",
+        "01.APP/nodelang/studio/xray.jsx",
+        "04.DOCS/04.ARCHIVE/studio-retired/",
+        "04.DOCS/04.ARCHIVE/MANIFEST.md",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

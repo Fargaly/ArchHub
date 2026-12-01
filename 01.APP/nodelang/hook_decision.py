@@ -1560,12 +1560,12 @@ def approval_scope(document, environment, path=None) -> dict:
     props = (document or {}).get("properties") if isinstance((document or {}).get("properties"), dict) else {}
     own = (props.get("settings") or {}).get(RUN_MODE_ROW) if isinstance(props.get("settings"), dict) else ""
     project = str(props.get("project") or "")
-    held, name = "", project
+    held, name = "", ""  # a plain name only: a project no longer registered has none, never its id
     if project or path is not None:
         row = _project_row(_json_object(folder / "workspaces.json").get("roots") or [], project, path)
         if row:
             project = str(row.get("root_id", row.get("id")) or project)
-            name = str(row.get("label") or row.get("name") or project)
+            name = str(row.get("label") or row.get("name") or Path(str(row.get("path") or "")).name)
             if not locked and isinstance(row.get("settings"), dict):
                 held = row["settings"].get(RUN_MODE_ROW) or ""
     mode, level = resolve_run_mode(everywhere, locked, held, own)
@@ -1769,6 +1769,19 @@ def own_folder(event: dict, environment) -> bool:
 # other people ask through Review before sharing; his own MCP server's unlisted tools through mcp-tool-approval.
 _MONEY_OR_DEPLOY = re.compile(r"(^|[_.\-])(pay|payment|payout|checkout|charge|purchase|refund|transfer_funds|"
                               r"buy|place_order|deploy|deployment|create_release|promote)([_.\-]|$)", re.I)
+# The same deploys typed into a shell: fly deploy, vercel --prod, gh release create, npm publish and their kin.
+_DEPLOY_COMMAND = re.compile(r"(?:^|[\s;&|(])(?:(?:fly|flyctl)\s+deploy\b|vercel\b[^;&|\n]*\s--prod\b|"
+                             r"netlify\s+deploy\b[^;&|\n]*\s--prod\b|firebase\s+deploy\b|gh\s+release\s+create\b|"
+                             r"(?:npm|pnpm|yarn)\s+publish\b|twine\s+upload\b|cargo\s+publish\b)", re.I)
+
+
+def _money_or_deploy(tool: str, action_name: str, data) -> bool:
+    """A payment or deploy, whether named by the tool or typed as a shell command (D-056: always asks)."""
+    if _MONEY_OR_DEPLOY.search(action_name) or _MONEY_OR_DEPLOY.search(tool.split("__")[-1]):
+        return True
+    command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
+    command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
+    return bool(command and _DEPLOY_COMMAND.search(command))
 # Ask verdicts an "Always allow in this project / session" may remember. Never the always-ask classes.
 REMEMBERABLE = frozenset({"ask-first", "tool-ask", "canvas"})
 # Canvas nodes that always ask: an Approve gate or Approval-required node he placed, and raw Python (SPEC 9.4).
@@ -1824,7 +1837,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         if not _draft_call(event["tool"], data):
             if _leaves_his_account(action, event["tool"], data, event.get("cwd") or ""):
                 return "ask", "review-before-sharing"
-            if _MONEY_OR_DEPLOY.search(action_name) or _MONEY_OR_DEPLOY.search(tool.split("__")[-1]):
+            if _money_or_deploy(tool, action_name, data):
                 return "ask", "money-or-deploy"
         connector = str(data.get("connector") or data.get("host") or "") if isinstance(data, dict) else ""
         if ((tool == "host.exec" or (tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)
@@ -1862,7 +1875,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     leaves_account = _leaves_his_account(action, event["tool"], data, event.get("cwd") or "")
     if permissions["reviewBeforeSharing"] and leaves_account:
         return "ask", "review-before-sharing"  # Settings > This PC > Review before sharing: the one Approve card
-    if _MONEY_OR_DEPLOY.search(action_name) or _MONEY_OR_DEPLOY.search(tool.split("__")[-1]):
+    if _money_or_deploy(tool, action_name, data):
         return "ask", "money-or-deploy"  # always asks, whatever the run mode or a remembered rule says
     if tool_mode == "Allowed":
         return None
@@ -2312,7 +2325,8 @@ def remember_rule(hold_id, level, environment=None) -> dict:
         raise ValueError("This action always asks, so it cannot be allowed for the whole %s." % level.lower())
     owner = scope["project"] if level == "Project" else scope["session"]
     rule = {"id": "allow-" + hashlib.sha256(json.dumps([level, owner, scope["tool"], scope["target"]]).encode()).hexdigest()[:16],
-            "scope": level, "owner": owner, "ownerName": (scope.get("projectName") if level == "Project" else scope.get("sessionName")) or owner,
+            "scope": level, "owner": owner, "ownerName": (scope.get("projectName") if level == "Project" else scope.get("sessionName"))
+            or ("an unregistered folder" if level == "Project" else "this session"),
             "tool": scope["tool"], "target": scope["target"],
             "label": scope["tool"] + (" on " + scope["target"] if scope["target"] else ""), "at": _approval_now()}
 
@@ -2741,8 +2755,9 @@ def approval_record(environment, hold_id):
 def _plain_where(row: dict) -> str:
     """WHERE a held action lands, in plain words: its project, else the folder it works in (no process started)."""
     scope = row.get("scope") or {}
-    named = row.get("where") or scope.get("projectName") or row.get("project") or ""
-    if named:
+    ids = {str(scope.get("project") or ""), str(row.get("project") or "")} - {""}
+    named = row.get("where") or scope.get("projectName") or ""
+    if named and str(named) not in ids:  # cards held before 2026-12-01 kept the project id as its name
         return str(named)
     replay = row.get("replay") or {}
     arguments = replay.get("arguments") if isinstance(replay.get("arguments"), dict) else {}
@@ -2754,7 +2769,7 @@ def _plain_where(row: dict) -> str:
     target = arguments.get("file_path") or arguments.get("path") or ""
     path = Path(str(target)).parent if target else Path(folder) if folder else None
     if path is None:
-        return ""
+        return "an unregistered folder" if ids else ""
     parts = [p for p in path.parts if p not in ("\\", "/") and not p.endswith(":\\")]
     if ".claude" in parts:  # an agent worktree: the repository it belongs to
         parts = parts[:parts.index(".claude")]

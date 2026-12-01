@@ -1066,8 +1066,8 @@
         <span>{rule.label} · always allowed in this {String(rule.scope).toLowerCase()} ({rule.ownerName})</span>
         <Btn sm disabled={saving} onClick={event=>runAction('settings.ds_settings3.ApprovalsRevoke',rule.id,event)}>Revoke</Btn></div>)}</div>
         :<span>Nothing is always allowed. Every step follows the mode above.</span>)}
-      {row('approvedProjects',approvals.projects?.length?<div>{approvals.projects.map(project=><div className="spread" key={project.id}>
-        <D.Toggle variant="settings" label={project.name} checked={!!project.approved} disabled={saving||approvals.locked}
+      {row('approvedProjects',approvals.projects?.length?<div>{approvals.projects.map(project=><div className="spread" key={project.id} data-approved-project={project.name}>
+        <span>{project.name}</span><D.Toggle variant="settings" label={project.name} checked={!!project.approved} disabled={saving||approvals.locked}
           onCheckedChange={on=>runAction('settings.ds_settings3.ApprovalsProject',{id:project.id,on})}/></div>)}</div>
         :<span>No projects yet. Add a project folder in Settings › Projects.</span>)}</>;
   }

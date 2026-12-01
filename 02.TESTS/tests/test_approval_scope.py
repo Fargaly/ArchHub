@@ -37,6 +37,116 @@ def test_approved_up_front_still_runs_routine_work_with_no_card():
     assert _verdict(call, "write") is None
 
 
+def _decide_in(tmp_path, monkeypatch, settings, call):
+    """decide() for a Claude call in a registered project with these project settings (the gate's probe)."""
+    state, work = tmp_path / "state", tmp_path / "Project"
+    (state / "settings").mkdir(parents=True, exist_ok=True)
+    work.mkdir(exist_ok=True)
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(state))
+    (state / "settings" / "workspaces.json").write_text(json.dumps({"roots": [
+        {"root_id": "p1", "path": str(work), "label": "Project", "settings": settings}]}), encoding="utf-8")
+    payload = {**call, "cwd": str(work), "session_id": "approval-scope", "hook_event_name": "PreToolUse"}
+    return hook_decision.decide(payload, "claude", environment=dict(os.environ))
+
+
+SHELL_DEPLOYS = ["fly deploy", "flyctl deploy --remote-only", "vercel --prod", "npx vercel deploy --prod --yes",
+                 "gh release create v1.2.0 dist/app.zip", "npm publish", "cd site && npm publish --access public"]
+
+
+@pytest.mark.parametrize("command", SHELL_DEPLOYS)
+def test_a_deploy_typed_into_bash_asks_in_a_default_project(tmp_path, monkeypatch, command):
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    # A release or publish to the public may ask through Review before sharing first; either way a card he sees.
+    assert decision["verdict"] == "ask" and decision.get("hold"), decision
+    assert set(decision["rules"]) & {"money-or-deploy", "review-before-sharing"}, decision
+
+
+@pytest.mark.parametrize("command", ["npm run build", "git status", "vercel whoami", "fly status", "npm install"])
+def test_routine_shell_work_still_runs_with_no_card(tmp_path, monkeypatch, command):
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert decision["verdict"] == "allow", decision
+
+
+@pytest.mark.parametrize("call", [
+    {"tool_name": "mcp__stripe__create_payment_link", "tool_input": {"amount": 100}},
+    {"tool_name": "mcp__shop__purchase", "tool_input": {"item": "x"}},
+    {"tool_name": "mcp__vercel__deploy_to_vercel", "tool_input": {"project": "site"}},
+    {"tool_name": "Bash", "tool_input": {"command": "fly deploy"}},
+    {"tool_name": "mcp__gmail__send_email", "tool_input": {"to": "someone@example.org", "subject": "hi", "body": "hello"}},
+    {"tool_name": "mcp__slack__slack_send_message", "tool_input": {"channel": "general", "text": "hello"}},
+    {"tool_name": "Bash", "tool_input": {"command": "gh repo create demo --public"}},
+], ids=["payment", "purchase", "deploy-mcp", "deploy-fly", "email-outside", "slack-post", "public-repo"])
+def test_approved_up_front_project_asks_for_payment_deploy_and_public_send(tmp_path, monkeypatch, call):
+    """Gate 6522955 probe, end to end through decide(): approved up front never covers these (D-056)."""
+    settings = {hook_decision.RUN_MODE_ROW: hook_decision.APPROVED_UP_FRONT}
+    decision = _decide_in(tmp_path, monkeypatch, settings, call)
+    assert decision["mode"] == hook_decision.APPROVED_UP_FRONT and decision["verdict"] == "ask", decision
+    assert decision.get("hold"), decision  # a card he sees
+
+
+def test_settings_and_home_name_projects_never_ids(tmp_path, monkeypatch):
+    """Gate 6522955 shot 19: six "approved up front" switches with no names. And a Home card read "edit in
+    workspace:7b92549a39b2" once its project was unregistered. On the compiled Studio each switch names its project
+    and the card names the folder."""
+    import shutil
+    import subprocess
+    import tempfile
+    import winreg
+    from pathlib import Path
+    from test_task_session_roundtrip import _isolate
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', '--max-old-space-size=512', '03.TOOLS/packaging/compile_studio.cjs'], cwd=root, check=True,
+                   capture_output=True, timeout=180, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    browser_cache = os.environ.get('PLAYWRIGHT_BROWSERS_PATH', '') or subprocess.check_output(
+        ['node', '-p', "require('node:path').join(require('node:os').userInfo().homedir,'AppData/Local/ms-playwright')"],
+        text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).strip()
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Volatile Environment') as key:
+        browser_temp = tempfile.mkdtemp(prefix='ah-as-', dir=Path(winreg.QueryValueEx(key, 'LOCALAPPDATA')[0]) / 'Temp')
+    _isolate(monkeypatch, tmp_path / 'desk')
+    from nodelang.nograph_server import NoGraphServer
+    monkeypatch.setattr(NoGraphServer, '_probe_hosts', staticmethod(lambda: []))
+    state = tmp_path / 'desk' / 'LOCALAPPDATA' / 'ArchHub'
+    (state / 'settings').mkdir(parents=True, exist_ok=True)
+    tower, villa, gone = tmp_path / 'Tower-A', tmp_path / 'Villa-B', tmp_path / 'Unregistered-Villa'
+    for folder in (tower, villa, gone):
+        folder.mkdir()
+    row = {'privacy': 'private', 'state': 'registered', 'available': True}
+    (state / 'settings' / 'workspaces.json').write_text(json.dumps({'imported_legacy': True, 'roots': [
+        {**row, 'root_id': 'workspace:aaaa11112222', 'label': 'Tower A', 'path': str(tower),
+         'settings': {hook_decision.RUN_MODE_ROW: hook_decision.APPROVED_UP_FRONT}},
+        {**row, 'root_id': 'workspace:bbbb33334444', 'path': str(villa), 'settings': {}}]}), encoding='utf-8')
+    # A payment held in a project that was later unregistered: the card kept only its id (as cards held before did).
+    held = hook_decision.decide({'tool_name': 'mcp__stripe__create_payment_link', 'tool_input': {'amount': 100},
+                                 'cwd': str(gone), 'session_id': 'scope-names', 'hook_event_name': 'PreToolUse'},
+                                'claude', environment=dict(os.environ))
+    hold = held['hold']
+    store = state / 'settings' / hook_decision._ASK_FILE
+    holds = json.loads(store.read_text(encoding='utf-8'))
+    card = holds['holds'][hold]
+    card['project'] = 'workspace:7b92549a39b2'
+    card['scope'] = {**(card.get('scope') or {}), 'project': card['project'], 'projectName': card['project']}
+    # The folder the agent worked in (a plain path: tmp_path can sit inside an agent worktree, named by its repo).
+    card['replay'] = {**(card.get('replay') or {}), 'cwd': 'D:/Projects/' + gone.name}
+    card.pop('where', None)
+    store.write_text(json.dumps(holds), encoding='utf-8')
+    server = NoGraphServer(state).start()
+    try:
+        result = subprocess.run(['node', '02.TESTS/tests_js/approval_scope_names_live.cjs'],
+                                input=json.dumps({'url': server.public_url, 'cookie': server._cookie_token,
+                                                  'browserCache': browser_cache, 'hold': hold, 'folder': gone.name,
+                                                  'projects': ['Tower A', 'Villa-B'],
+                                                  'approved': {'Tower A': True, 'Villa-B': False},
+                                                  'shots': os.environ.get('ARCHHUB_APPROVAL_SCOPE_SHOTS', '')}),
+                                cwd=root, capture_output=True, text=True, encoding='utf-8', timeout=300,
+                                env={**os.environ, 'TEMP': browser_temp, 'TMP': browser_temp},
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        print(result.stdout)
+        assert result.returncode == 0 and 'APPROVALSCOPENAMES OK' in result.stdout, result.stdout + result.stderr
+    finally:
+        server.close()
+        shutil.rmtree(browser_temp, ignore_errors=True)
+
+
 def test_a_tool_mode_written_into_the_store_directly_is_ignored(tmp_path):
     path = tmp_path / "settings" / STORE
     path.parent.mkdir()

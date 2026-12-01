@@ -1891,7 +1891,8 @@ def approvals_action(owner, function, args):
             owner.workspaces.write(held)
     values = read_permissions(path=path)
     selected = owner.selected()
-    projects = [{'id': r.get('root_id', r.get('id')), 'name': r.get('label') or r.get('name') or r.get('root_id', r.get('id')),
+    projects = [{'id': r.get('root_id', r.get('id')),  # the name he reads: his label, else the folder name, never an id
+                 'name': r.get('label') or r.get('name') or Path(str(r.get('path') or '')).name or 'Unnamed folder',
                  'approved': (r.get('settings') or {}).get(RUN_MODE_ROW) == APPROVED_UP_FRONT}
                 for r in owner.workspaces.read().get('roots') or [] if r.get('root_id', r.get('id'))]
     return {**approval_scope(owner.document, None), 'locked': values['runModeLocked'],

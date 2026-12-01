@@ -1058,7 +1058,8 @@
     const failedOf = r => rows.sectionOf(r) === 'Failed';
     const failedStep = r => { const a = (r.activity || []).find(x => /fail|error/i.test(String(x?.status || ''))); return a ? {id: a.id, title: ((r.workflow || []).find(n => n.id === a.id) || {}).title || a.id} : null; };
     const reasonOf = r => describe(r.reason || r.error || r.detail || r.result || '');
-    const projOf = r => rows.projectLabel(r.workspace, r.project) || r.project || 'No project';
+    // A project id never shows: one no longer registered reads "Unregistered folder" (founder 2026-12-01).
+    const projOf = r => rows.projectLabel(r.workspace, r.project) || rows.projectLabel(r.project) || (/^workspace:/.test(r.project || '') ? 'Unregistered folder' : r.project) || 'No project';
     const live = m => m && typeof m === 'object' ? m.live === true || (m.live !== false && !m.left && !m.stale) : Boolean(m);
     const agentOf = r => humanLabel(((r.members || []).find(live) || (r.members || [])[0] || {}).name || r.who || r.owner || '');
     const titleOf = r => String(r.sessionTitle || r.title || '') || 'Untitled session';

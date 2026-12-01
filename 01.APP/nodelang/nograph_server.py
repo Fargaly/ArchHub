@@ -336,6 +336,11 @@ class NoGraphServer:
         from .session_files import register_sessions_sync
         register_settings_sync()
         register_sessions_sync()
+        try:  # Spec §9.3: a 2026-05 plain settings.json cloud bearer moves to Credential Manager once
+            from app.secrets_store import migrate_legacy_cloud_token
+            migrate_legacy_cloud_token()
+        except (OSError, ValueError) as error:
+            logging.getLogger(__name__).warning('Legacy cloud token not migrated: %s', type(error).__name__)
         try:
             apply_network_settings()
         except (OSError, ValueError) as error:  # an unreadable settings file keeps direct connections

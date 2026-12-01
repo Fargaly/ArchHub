@@ -146,11 +146,54 @@ def save_setting(key: str, value) -> None:
     from nodelang.nograph_server import JsonFile
     with _SAVE_LOCK:
         owner = JsonFile(SETTINGS_FILE, {})
-        owner.write(_safe_settings({**_read_settings(), key: value}))
+        # Only the new entry is checked: a legacy key still awaiting migration must not block other saves.
+        owner.write({**_read_settings(), **_safe_settings({key: value})})
 
 
 def load_setting(key: str):
     return _read_settings().get(key)
+
+
+# The 2026-05 cloud client kept its bearer in plain settings.json under this key (Spec §9.3).
+LEGACY_CLOUD_TOKEN = "archhub_cloud_token"
+
+
+def migrate_legacy_cloud_token() -> bool:
+    """Move a plain settings.json cloud bearer into Credential Manager once; never lose it.
+
+    The key leaves settings.json only after the vault read-back matches. Any failure keeps
+    the file unchanged and logs a warning that names no value. True when the key was removed.
+    """
+    import logging
+    from nodelang.nograph_server import JsonFile
+    with _SAVE_LOCK:
+        try:
+            settings = _read_settings()
+        except OSError:
+            return False
+        if LEGACY_CLOUD_TOKEN not in settings:
+            return False
+        value = settings[LEGACY_CLOUD_TOKEN]
+        if isinstance(value, str) and value:
+            try:
+                if os_store_refused():
+                    _MEMORY_KEYS[LEGACY_CLOUD_TOKEN] = value
+                    confirmed = _MEMORY_KEYS.get(LEGACY_CLOUD_TOKEN)
+                else:
+                    kr = credential_backend()
+                    if kr is None:
+                        raise OSError("Windows Credential Manager is unavailable")
+                    kr.set_password(SERVICE, LEGACY_CLOUD_TOKEN, value)
+                    confirmed = kr.get_password(SERVICE, LEGACY_CLOUD_TOKEN)
+                if confirmed != value:
+                    raise OSError("Credential Manager read-back did not match")
+            except Exception as error:  # noqa: BLE001 - any vault failure keeps the file as it is
+                logging.getLogger(__name__).warning(
+                    "Legacy cloud token left in settings.json: Credential Manager save not confirmed (%s)",
+                    type(error).__name__)
+                return False
+        JsonFile(SETTINGS_FILE, {}).update({}, remove=(LEGACY_CLOUD_TOKEN,))
+        return True
 
 
 def _updated_provider_index(provider: str, *, remove=False) -> list[str]:
@@ -587,7 +630,7 @@ def _safe_settings(value):
     def inspect(item):
         if isinstance(item, dict):
             for key, child in item.items():
-                if key.casefold() in forbidden:
+                if key.casefold() in forbidden or key.casefold().endswith("_token"):
                     raise ValueError("secret-bearing settings cannot enter plain preferences")
                 inspect(child)
         elif isinstance(item, list):

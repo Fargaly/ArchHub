@@ -60,6 +60,7 @@ def test_every_preexisting_agent_tool_keeps_its_schema_and_callable():
         'task.create': {'parent', 'canvas_task', 'piece', 'continue_task', 'intent'},
         'task.release': {'reason', 'handover'},
         'task.set_session': {'begin_write', 'reconcile', 'acceptance', 'handover'},
+        'send': {'task'},  # 8ba71476 SESSIONWORK: optional explicit task binding for a message
     }
     for tool_name, added_keys in grown_optional.items():
         prior_schema = previous.pop(tool_name).parameters
@@ -81,6 +82,11 @@ def test_every_preexisting_agent_tool_keeps_its_schema_and_callable():
     create(title='Sections', ctx=ctx, parent='abc123')
     who = {'claude/sessionID': 'registry-test'}
     assert sent == [('task_create', {'title': 'Tower drawings'}, who), ('task_create', {'title': 'Sections', 'parent': 'abc123'}, who)]
+    sent.clear()
+    send = recording._tool_manager.get_tool('send').fn
+    send(to='*', text='hello', ctx=ctx)
+    send(to='*', text='hello', ctx=ctx, task='abc123')
+    assert [body for method, body, _ in sent if method == 'send'] == [{'to': '*', 'text': 'hello'}, {'to': '*', 'text': 'hello', 'task': 'abc123'}]
     for name, tool in previous.items():
         assert current[name].parameters == tool.parameters, name
         assert current[name].description == tool.description, name

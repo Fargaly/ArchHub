@@ -97,47 +97,50 @@ def _composer(app):
     return Rect(app.x + 280, app.bottom - 96, app.width - 320, 72)
 
 
-def _design_spot(app):
-    # archhub-directions .baboom: beside the rail, 76 px from the window's left, 16 px above its bottom.
-    return Rect(app.x + 76, app.bottom - 16 - 87, 80, 87)
+def _outside_spot(app):
+    # archhub.io .bbm-ask is bottom right; on the desktop he stands just past the window's right edge, 16 px up.
+    return Rect(app.right + 4, app.bottom - 16 - 87, 80, 87)
 
 
-def test_baboom_stands_at_the_design_place_beside_the_rail_on_the_apps_screen():
+def _corner_spot(app):
+    # No room beside the window: its bottom-right corner, the website's right 20 px / bottom 16 px.
+    return Rect(app.right - 20 - 80, app.bottom - 16 - 87, 80, 87)
+
+
+def test_baboom_stands_bottom_right_outside_the_window_like_the_website():
     app = Rect(240, 66, 1440, 900)
     composer = _composer(app)
     stood = place_baboom_beside_composer(app, RIGHT, sprite_size=(80, 87), composer=composer)
 
-    assert stood == _design_spot(app)
-    assert stood.contained_by(app) and stood.contained_by(RIGHT)
-    assert stood.intersection_area(composer) == 0
+    assert stood == _outside_spot(app)
+    assert stood.intersection_area(app) == 0 and stood.contained_by(RIGHT), "nothing of him on the app page"
     assert screen_at((LEFT, RIGHT), stood.x, stood.y) == RIGHT
     # A page with no composer: the same place.
-    assert place_baboom_beside_composer(app, RIGHT, sprite_size=(80, 87)) == _design_spot(app)
-    # The open left dock covers that place and its steps aside: above the right end of the composer, never on it.
-    row = Rect(app.x + 64, app.y, 268, app.height)
-    moved = place_baboom_beside_composer(app, RIGHT, sprite_size=(80, 87), composer=composer, busy=(row,))
-    assert (moved.right, moved.bottom) == (composer.right, composer.y - 4)
-    assert moved.intersection_area(composer) == 0 and moved.intersection_area(row) == 0
-    # A composer reaching over that place (a narrow window): he never stands on the composer.
-    wide = Rect(app.x, app.bottom - 96, app.width, 72)
-    off = place_baboom_beside_composer(app, RIGHT, sprite_size=(80, 87), composer=wide)
+    assert place_baboom_beside_composer(app, RIGHT, sprite_size=(80, 87)) == _outside_spot(app)
+    # The window reaches the screen's right edge: its bottom-right corner, unless the composer is there.
+    full = Rect(240, 66, RIGHT.right - 240, 900)
+    assert place_baboom_beside_composer(full, RIGHT, sprite_size=(80, 87)) == _corner_spot(full)
+    moved = place_baboom_beside_composer(full, RIGHT, sprite_size=(80, 87), composer=_composer(full))
+    assert (moved.right, moved.bottom) == (_composer(full).right, _composer(full).y - 4), "above the composer's end"
+    # A composer reaching over every corner spot (a narrow window): he never stands on the composer.
+    wide = Rect(full.x, full.bottom - 96, full.width, 72)
+    off = place_baboom_beside_composer(full, RIGHT, sprite_size=(80, 87), composer=wide)
     assert off.intersection_area(wide) == 0
 
 
 def test_baboom_steps_aside_off_a_control_by_at_most_48_px():
-    app = Rect(240, 66, 1440, 900)
+    app = Rect(240, 66, RIGHT.right - 240, 900)   # no room beside it: he lives above the composer's right end
     composer = _composer(app)
-    dock_row = Rect(app.x + 64, app.y, 268, app.height)   # the open left dock takes the design place: he lives beside the composer
-    home = place_baboom_beside_composer(app, RIGHT, sprite_size=(80, 87), composer=composer, busy=(dock_row,))
+    home = place_baboom_beside_composer(app, RIGHT, sprite_size=(80, 87), composer=composer)
     assert (home.right, home.bottom) == (composer.right, composer.y - 4)
     zoom_control = Rect(home.x + 10, home.bottom - 30, 60, 28)
 
-    stepped = place_baboom_beside_composer(app, RIGHT, sprite_size=(80, 87), composer=composer, busy=(dock_row, zoom_control))
+    stepped = place_baboom_beside_composer(app, RIGHT, sprite_size=(80, 87), composer=composer, busy=(zoom_control,))
     assert stepped.intersection_area(zoom_control) == 0
     assert (stepped.x, home.y - stepped.y) == (home.x, 48)
-    # Text right across the bottom leaves no clear spot: he stays at the design place, never hunting the screen.
+    # Text right across the bottom leaves no clear spot: he stays at his first place, never hunting the screen.
     paragraph = Rect(app.x, home.y - 60, app.width, app.bottom - home.y + 60)
-    assert place_baboom_beside_composer(app, RIGHT, sprite_size=(80, 87), composer=composer, busy=(paragraph,)) == _design_spot(app)
+    assert place_baboom_beside_composer(app, RIGHT, sprite_size=(80, 87), composer=composer, busy=(paragraph,)) == _corner_spot(app)
 
 
 @pytest.mark.parametrize("width", [1009, 1440])

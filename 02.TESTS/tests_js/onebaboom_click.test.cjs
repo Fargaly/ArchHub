@@ -1,5 +1,5 @@
-// ONEBABOOM: a click on BABOOM that opens his panel points the one composer at him; the click that closes it
-// leaves the recipient alone, so a thread talking to another agent keeps talking to it.
+// ONEBABOOM: his panel lives in his own desktop window, never in the page. "Ask BABOOM" points the one composer at
+// him; the page feeds his panel the selected thread's lines; the page's BABOOM door opens it in his window.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -7,7 +7,7 @@ const path=require('node:path');
 const {spawn}=require('node:child_process');
 const {chromium}=require('playwright');
 
-test('the click that opens BABOOM points the composer at him; the click that closes it changes nothing', {timeout:120000}, async t=>{
+test('Ask BABOOM points the composer at him; his panel is fed from the page and never drawn in it', {timeout:120000}, async t=>{
   const root=path.resolve(__dirname,'../..'), app=path.join(root,'01.APP');
   const cache=path.join(root,'.cache');
   fs.mkdirSync(cache,{recursive:true});
@@ -82,14 +82,16 @@ test('the click that opens BABOOM points the composer at him; the click that clo
     !document.getElementById('studio-boot')&&document.querySelector('[data-home-page]'));
   assert.deepEqual(await page.locator('.boot-evidence:not([hidden])').allTextContents(),[]);
   // Run the desktop's own bridge in Studio. Only the receiving Qt object is replaced here.
+  // companionStep is what his own desktop window draws his panel from (founder: nothing of BABOOM in the page).
   await page.addScriptTag({content:`{const channel={objects:{desktopWindow:{companionHome(){},
-    companionSees(needs,listening){window.companionReceipt={needs,listening};}}}};${server.companionBridge}}`});
+    companionSees(needs,listening){window.companionReceipt={needs,listening};},
+    companionStep(detail){window.companionStepReceipt=detail;},companionOpen(){window.companionOpened=(window.companionOpened||0)+1;}}}};${server.companionBridge}}`});
   const badge=needs=>page.waitForFunction(count=>window.companionReceipt?.needs===count,needs);
   await badge(0);
   const composer=page.locator('[data-design="composer.surface"]').first();
   const recipient=composer.locator('.recipient-name');
-  const panel=page.locator('[aria-label="BABOOM companion"]');
-  // What the native companion's click reaches the page as (nograph_launcher.ask_baboom).
+  const inPage=page.locator('[aria-label="BABOOM companion"]');
+  // What his panel's "Ask BABOOM" reaches the page as (nograph_launcher.ask_baboom).
   const click=()=>page.evaluate(()=>window.dispatchEvent(new CustomEvent('archhub:ask-baboom')));
   const pick=async name=>{
     await composer.locator('.ws-to>.ws-link').click();
@@ -98,51 +100,32 @@ test('the click that opens BABOOM points the composer at him; the click that clo
   await pick('Drawing reviewer');
   assert.equal(await recipient.textContent(),'@Drawing reviewer');
 
-  await click();                                   // opens his panel
-  await panel.waitFor();
-  await page.waitForFunction(()=>window.companionReceipt.listening===true);
-  assert.equal(await recipient.textContent(),'@BABOOM','the opening click points the composer at BABOOM');
+  await click();
+  assert.equal(await recipient.textContent(),'@BABOOM','Ask BABOOM points the composer at him');
   assert.equal(await page.evaluate(()=>document.activeElement.closest('[data-design="composer.surface"]')!==null&&
     document.activeElement.tagName),'TEXTAREA','with the caret in it');
-  assert.equal(await panel.locator('textarea,input').count(),0,'his panel has no input of its own');
-  // His panel as the design prototype measures it: 380 wide, radius 10; the header is his sprite at .4 (32 x 35),
-  // his name 14 bold, his role 12 and a 30 px close; then the greeting, English and Arabic.
-  const look=await panel.evaluate(async element=>{
-    const box=e=>e.getBoundingClientRect(),style=e=>window.getComputedStyle(e);
-    const head=element.querySelector('.bbm-ph'),sprite=head.querySelector('.bbm-mini'),name=head.querySelector('b'),
-      role=head.querySelector('b+span'),close=head.querySelector('[aria-label="Close BABOOM"]');
-    const atlas=await fetch('/assets/baboom/spritesheet.png');
-    return {width:box(element).width,radius:style(element).borderTopLeftRadius,
-      sprite:[box(sprite).width,box(sprite).height,style(sprite).backgroundImage.includes('/assets/baboom/spritesheet.png')],
-      atlas:[atlas.status,atlas.headers.get('content-type')],
-      name:[name.textContent,style(name).fontSize,style(name).fontWeight],role:[role.textContent,style(role).fontSize],
-      close:[box(close).width,box(close).height],
-      greeting:[...element.querySelectorAll('.pet-messages>p')].slice(0,2).map(p=>[p.textContent,p.lang,p.dir])};
-  });
-  assert.deepEqual(look,{width:380,radius:'10px',sprite:[32,35,true],atlas:[200,'image/png'],
-    name:['BABOOM','14px','700'],role:['Your ArchHub assistant','12px'],close:[30,30],
-    greeting:[['Welcome. Ask me about your work or the standard, or tell me what to do. Type below; I answer here.','',''],
-      ['أهلاً. اسألني عن شغلك أو الستاندرد، أو قولّي أعمل إيه. اكتب تحت وأنا أرد هنا.','ar','rtl']]});
+  assert.equal(await inPage.count(),0,'nothing of BABOOM in the page');
+  // The page's own BABOOM door (a menu line, a doc's Ask) opens his panel in his window.
+  await page.evaluate(()=>window.ARCHHUB_BABOOM_OPEN());
+  assert.equal(await page.evaluate(()=>window.companionOpened),1);
+  assert.equal(await inPage.count(),0);
 
-  await pick('Drawing reviewer');                  // he goes back to the other agent, the panel still open
-  await click();                                   // closes his panel
-  await panel.waitFor({state:'detached'});
-  await page.waitForFunction(()=>window.companionReceipt.listening===false);
-  assert.equal(await recipient.textContent(),'@Drawing reviewer','the closing click leaves the recipient alone');
-
-  // A line of his menu that the user finishes in his own words (nograph_launcher.ask_baboom with words): his panel
-  // opens, the composer points at him and starts with those words; a second such line keeps the panel open.
+  // A line of his menu that the user finishes in his own words (nograph_launcher.ask_baboom with words): the
+  // composer points at him and starts with those words.
   const line=text=>page.evaluate(text=>window.dispatchEvent(new CustomEvent('archhub:ask-baboom',{detail:{text}})),text);
   const starts=text=>page.waitForFunction(text=>document.activeElement.tagName==='TEXTAREA'&&
     document.activeElement.closest('[data-design="composer.surface"]')!==null&&document.activeElement.value===text,text);
   await line('remember: ');
-  await panel.waitFor();
   await starts('remember: ');
   assert.equal(await recipient.textContent(),'@BABOOM');
   await line('tell codex: ');
   await starts('tell codex: ');
-  assert.equal(await panel.count(),1,'words to start from never close his panel');
-  await panel.getByRole('button',{name:'Close BABOOM'}).click();
+  // His panel's "Give BABOOM a task" (nograph_launcher 'work'): the composer scoped to a new task, caret in it.
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('archhub:baboom-work')));
+  await page.waitForFunction(()=>document.activeElement.tagName==='TEXTAREA'&&
+    document.activeElement.placeholder==='Say what BABOOM should do. It gets its own task and Canvas');
+  const panelHas=(text,present=true)=>page.waitForFunction(([text,present])=>
+    (window.companionStepReceipt?.panel?.messages||[]).some(m=>m.text===text)===present,[text,present]);
 
   // Seed replies in the two actual session files, without calling a model.
   let selectedId;
@@ -155,21 +138,19 @@ test('the click that opens BABOOM points the composer at him; the click that clo
       if(!saved.messages?.some(message=>message.text===text))throw Error('Reply was not saved to the test session');
       return taskId;
     },title);
-    await page.locator('[data-design="home.card"]').filter({hasText:title}).locator('.home-card-head').click();  // Home is the map: a card selects its session
+    await page.locator(`[data-hbrow="${selectedId}"]`).click({position:{x:8,y:8}});  // a Sessions row selects its session
     await page.waitForFunction(id=>window.UI.homeShown()===id,selectedId);
-    if(title==='Door review')await click();
-    await panel.getByText(title+' reply',{exact:true}).waitFor();
-    const other=title==='Door review'?'Level review':'Door review';
-    assert.equal(await panel.getByText(other+' reply',{exact:true}).count(),0);
+    await panelHas(title+' reply');                 // his panel shows the selected session's thread
+    await panelHas((title==='Door review'?'Level review':'Door review')+' reply',false);
   }
   const scope=composer.locator('[data-design="composer.to"]');
   await scope.click();
   await composer.getByRole('button',{name:'Composer scope: New session. Change'}).waitFor();
   assert.equal(await page.evaluate(()=>window.UI.homeShown()),selectedId,'the rail still targets the selected Canvas');
-  assert.equal(await panel.getByText('Level review reply',{exact:true}).count(),0,'New session must clear the last conversation');
+  await panelHas('Level review reply',false);       // New session must clear the last conversation
   await scope.click();
-  await panel.getByText('Level review reply',{exact:true}).waitFor();
-  await panel.getByRole('button',{name:'Close BABOOM'}).click();
+  await panelHas('Level review reply');
+  assert.equal(await inPage.count(),0);
 
   // The badge follows task changes even while Home is unmounted and its list cannot trigger a repaint.
   await page.locator('.app-rail button[aria-label="Settings"]').click();

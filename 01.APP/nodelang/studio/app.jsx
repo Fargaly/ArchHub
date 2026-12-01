@@ -98,7 +98,6 @@
       [toast, setToast] = React.useState(''),
       [toastPaused, setToastPaused] = React.useState(false),
       [advanced, setAdvanced] = React.useState(false),
-      [companion, setCompanion] = React.useState(false),
       [homeThreadId, setHomeThreadId] = React.useState(null),
       [libraryOpen, setLibraryOpen] = React.useState(true),  // design v63: the Library sits in its dock by default; he hides it
       [selectedNodeId, setSelectedNodeId] = React.useState(null);
@@ -119,7 +118,8 @@
       }).catch(error => setToast(error.message));
       return () => {live = false;};
     }, []);
-    React.useEffect(()=>{if(desktopAccess?.admitted&&desktopAccess.ready)api.rememberDesktopView({route,canvasOpened,task,taskFace,composerDraft});},[route,canvasOpened,task,taskFace,composerDraft,desktopAccess?.admitted,desktopAccess?.ready]);
+    // homeThread: the Home thread BABOOM's panel (in his own desktop window) shows the last lines of.
+    React.useEffect(()=>{if(desktopAccess?.admitted&&desktopAccess.ready)api.rememberDesktopView({route,canvasOpened,task,taskFace,composerDraft,homeThread:homeThreadId||''});},[route,canvasOpened,task,taskFace,composerDraft,homeThreadId,desktopAccess?.admitted,desktopAccess?.ready]);
     const agentLoadGeneration = React.useRef(0);
     const reloadWorkshop = async () => {
       const generation = ++agentLoadGeneration.current;
@@ -248,16 +248,6 @@
       window.addEventListener('archhub:open-home', openHome);
       return () => window.removeEventListener('archhub:open-home', openHome);
     }, []);
-    React.useEffect(() => {
-      // A click on BABOOM, who stands beside the composer: his panel opens or closes (the composer points at him, ui.jsx).
-      const askBaboom = event => setCompanion(open => {
-        const next = !!event.detail?.text || !open, snap = api.getSnapshot(), dm = window.UI.dockModel, cur = dm?.normalize(snap.dockLayout?.layout, window.innerWidth);
-        if (next && !event.detail?.text && cur && (snap.approvals || []).some(a => a.status === 'pending' || a.status === 'approval')) { const shown = dm.show(cur, 'workshop'); if (shown !== cur) void api.setDockLayout?.(shown); }
-        return next;
-      });
-      window.addEventListener('archhub:ask-baboom', askBaboom);
-      return () => window.removeEventListener('archhub:ask-baboom', askBaboom);
-    }, []);
     const settingsOrigin = React.useRef('home');
     React.useEffect(() => {
       if (window.performance.getEntriesByType?.('navigation')?.[0]?.type === 'reload'
@@ -278,7 +268,7 @@
       if (r === 'system') r = 'settings/System graph';
       if (MOVED_PAGES[r]) r = 'settings/' + MOVED_PAGES[r];  // the page now sits in its Settings card
       if (r === 'baboom') {
-        setCompanion(true);
+        window.ARCHHUB_BABOOM_OPEN?.();  // his panel is in his own desktop window, never in this page
         setModal(null);
         return;
       }
@@ -512,8 +502,6 @@
       setSelectedNodeId,
       composerDraft,
       setComposerDraft,
-      companion,
-      setCompanion,
       setHomeThreadId,
       libraryOpen,
       setLibraryOpen,
@@ -630,7 +618,6 @@
         if(match('menu.settings')){e.preventDefault();go('settings/Account');return;}
         if (e.key === 'Escape') {
           if (modal) close();
-          else if (companion) setCompanion(false);
           else if (!['home','task-file','canvas'].includes(route)) go('home');
           // A session's canvas goes back to Home on Esc once nothing on it takes the Esc (a selection, a group, Focus mode, a field).
           else if ((route === 'task-file' || route === 'canvas') && !e.defaultPrevented && !e.target?.closest?.('input,textarea,select,[contenteditable="true"],[role="menu"],[role="dialog"]')
@@ -673,16 +660,29 @@
         window.removeEventListener('keyup', up);
         clearTimeout(talkTimer.current);
       };
-    }, [modal, companion, route, task, taskFace]);
+    }, [modal, route, task, taskFace]);
     React.useEffect(() => {
       const openRequestedTask = event => {
         if(!api.getSnapshot().desktopAccess?.admitted&&!window.ARCHHUB_NATIVE_APPROVAL)return;
-        const id = event.detail?.task_id;
-        if (typeof id === 'string' && id.trim()) openTaskFile(id);
+        const id = event.detail?.task_id, node = event.detail?.node_id;
+        // BABOOM's panel "Show" on a review: that task's Canvas, with the step that waits selected.
+        if (typeof id === 'string' && id.trim()) Promise.resolve(node ? openTaskFile(id, 'canvas') : openTaskFile(id))
+          .then(() => { if (typeof node === 'string' && node) setSelectedNodeId(node); });
       };
       window.addEventListener('archhub:open-task', openRequestedTask);
       return () => window.removeEventListener('archhub:open-task', openRequestedTask);
     }, [s.tasks, openTaskFile]);
+    React.useEffect(() => {
+      // BABOOM's panel (his own desktop window) "Give BABOOM a task": the composer, scoped to a new task, caret in it.
+      const giveBaboomTask = () => {
+        const scope = document.querySelector('[data-design="composer.to"][aria-pressed="false"]');
+        if (scope) scope.click();
+        const field = [...document.querySelectorAll('[data-design="composer.msg"]')].filter(e => e.offsetParent).pop();
+        if (field) { field.placeholder = 'Say what BABOOM should do. It gets its own task and Canvas'; field.focus(); }
+      };
+      window.addEventListener('archhub:baboom-work', giveBaboomTask);
+      return () => window.removeEventListener('archhub:baboom-work', giveBaboomTask);
+    }, []);
     React.useEffect(() => {
       document.title = 'ArchHub · ' + ((route.startsWith("settings/") ? "Settings" : route === "task-file" ? (taskFace === "workshop" ? "Workshop" : "Canvas") : routeNames[route]) || route.split('/').at(-1));
     }, [route, taskFace, desktopAccess?.admitted]);
@@ -817,7 +817,6 @@
               background: userPresence === 'Busy' ? 'var(--color-err, #e6705f)' : userPresence === 'Away' ? 'var(--color-warn, #e5b25a)' : 'var(--color-ok, #7ec18e)'
             }} /></button></nav><div className="screen-with-composer has-local-composer" style={{'--canvas-library-width':libraryOpen ? '248px' : '0px'}}>{(canvasOpened || route==='canvas') && <div hidden={route!=='canvas'} ref={element=>{element?.toggleAttribute('inert',route!=='canvas'||!!s.graphOpening);}} style={{display:route==='canvas'?'grid':'none',minHeight:0,height:'100%'}}><window.UI.Canvas key={s.graph.scopeKey || s.graph.id} active={route==='canvas'&&!s.graphOpening} /></div>}{screen}{route !== 'task-file' && route !== 'home' && !route.startsWith('settings/') && <div className="global-composer"><window.UI.Composer compact /></div>}</div></div>
   </div>}
-  <window.UI.BaboomSprite open={companion} setOpen={setCompanion} taskId={route === 'home' ? homeThreadId : task} />
   {window.UI.TutorialOverlay && <window.UI.TutorialOverlay />}
   {/* A closed window's draft is kept as a copy automatically (api.js refreshOrphanDrafts); this shows only when that keep failed. */}
   {!s.canvasSaveConflict && s.orphanDraftError && s.orphanDrafts?.length > 0 && <div role="alert" style={{position: 'fixed', top: 100, left: '50%',

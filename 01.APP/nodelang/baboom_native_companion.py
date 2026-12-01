@@ -418,7 +418,25 @@ _STANDING_SIZE = (80, 87)
 # .bbm-bub: 1.2 s after arrival, 8 s, x to hide). Founder: one BABOOM across website and app, same greeting.
 GREETING_NODE = {"id": "baboom.greeting", "params": {
     "after_ms": 1200, "for_ms": 8000,
-    "text": "Looking for a standard or a family? Ask me."}}
+    "text": "Looking for a standard or a family? Ask me.",
+    # His panel's first words, the archhub.io panel's own (baboom-pages.js open()).
+    "welcome": "Welcome! Ask me about ArchHub Canvas, workflows, or BIM standards.",
+    "welcome_ar": "أهلًا بك! اسألني عن ArchHub Canvas أو مسارات العمل أو معايير نمذجة معلومات البناء."}}
+# His panel (archhub.io .bbm-chat): its width and tallest height, and the gap to him.
+PANEL_NODE = {"id": "baboom.panel", "params": {"width": 380, "max_height": 460, "gap": 8, "messages": 6}}
+
+
+def baboom_panel_tip(surface: str) -> str:
+    """"Teach me this page": one line for the screen ArchHub shows (the panel's tip, as the Studio had it)."""
+    if surface == "home":
+        return "Home is your queue. Pick a row to answer it here; type below to start a task."
+    if surface in ("canvas", "task-file", "task"):
+        return "Click a node to see its properties. Run runs every step; writes wait for your Approve."
+    if surface == "docs":
+        return "Type a question below and I open the article."
+    if str(surface or "").startswith("settings"):
+        return 'Type what you want to change below, for example "light theme".'
+    return "Ask me anything about ArchHub."
 
 # How he is drawn while he stands in ArchHub (spec 5: states, live dot, float, badge), as measured on the design
 # prototype: an 80 x 100 box with the figure at its foot, a 46 x 9 ground glow 2 px below it, an 8 px live dot,
@@ -825,7 +843,8 @@ def create_baboom_native_companion_window(
     try:
         from PyQt6.QtCore import QEvent, QIODevice, QObject, QPoint, QRect, QSaveFile, QTimer, Qt, QUrl, pyqtSignal, pyqtSlot
         from PyQt6.QtGui import QCursor, QFont, QFontDatabase, QIcon, QImage, QPainter, QPixmap, QColor
-        from PyQt6.QtWidgets import QLabel, QMenu, QSystemTrayIcon, QToolButton, QToolTip, QWidget
+        from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QMenu, QScrollArea, QSystemTrayIcon, QToolButton, QToolTip,
+                                     QVBoxLayout, QWidget)
     except ImportError as exc:  # pragma: no cover - exercised by desktop packaging
         raise RuntimeError("BABOOM native companion requires PyQt6") from exc
 
@@ -863,6 +882,166 @@ def create_baboom_native_companion_window(
                     raise OSError(target.errorString())
             except OSError:
                 self.failed.emit(revision)
+
+    class ConversationPanel(QWidget):
+        """BABOOM's panel in his own desktop window, never in the ArchHub page (archhub.io .bbm-chat).
+
+        Header, three doors (ask, give a task, teach this page), his first words, the thread's last lines and what
+        waits for approval. ``act(do, **fields)`` hands each button to its owner; the panel holds no state of its own.
+        """
+
+        def __init__(self, owner, act) -> None:
+            super().__init__(owner, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+            self._act, self._surface = act, ""
+            params = PANEL_NODE["params"]
+            self.setObjectName("bbmPanel")
+            self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)  # its own surface, never his transparent one
+            self.setAccessibleName("BABOOM companion")
+            self.setFixedWidth(params["width"])
+            self.setMaximumHeight(params["max_height"])
+            self.setStyleSheet(
+                "#bbmPanel{background:%(bg)s;border:1px solid %(accent)s;border-radius:10px}"
+                "QLabel{color:%(ink)s;background:transparent;font-size:13px}"
+                "QLabel[role=sub]{color:%(muted)s;font-size:12px}"
+                "QLabel[role=msg]{background:%(soft)s;border-radius:10px;padding:8px 11px}"
+                "QLabel[role=me]{background:%(accent)s;color:%(on)s;border-radius:10px;padding:8px 11px}"
+                "QToolButton{color:%(ink)s;background:transparent;border:1px solid %(line)s;border-radius:6px;"
+                "padding:4px 8px;font-size:12px}"
+                "QToolButton[role=primary]{background:%(accent)s;color:%(on)s;border:0}"
+                "QToolButton[role=close]{border:0;font-size:16px}"
+                "QScrollArea,QScrollArea>QWidget>QWidget{background:transparent;border:0}"
+                % {"bg": THEME["bg_raised"], "accent": THEME["accent"], "ink": THEME["ink"], "muted": THEME["ink_muted"],
+                   "soft": THEME["bg"], "line": THEME["line"], "on": THEME["on_fill"]})
+            column = QVBoxLayout(self)
+            column.setContentsMargins(14, 12, 14, 12)
+            column.setSpacing(10)
+            head = QHBoxLayout()
+            title = QLabel("<b>BABOOM</b>", self)
+            sub = QLabel("Your ArchHub assistant", self)
+            sub.setProperty("role", "sub")
+            names = QVBoxLayout()
+            names.setSpacing(0)
+            names.addWidget(title)
+            names.addWidget(sub)
+            head.addLayout(names)
+            head.addStretch(1)
+            close = self._button("×", "Close BABOOM", self.hide, role="close")
+            head.addWidget(close)
+            column.addLayout(head)
+            doors = QHBoxLayout()
+            doors.setSpacing(6)
+            self.ask = self._button("Ask BABOOM", "Ask BABOOM", lambda: self._act("ask"))
+            self.work = self._button("Give BABOOM a task", "Give BABOOM a task", lambda: self._act("work"))
+            self.teach = self._button("Teach me this page", "Teach me this page", self._toggle_tip)
+            self.teach.setCheckable(True)
+            for door in (self.ask, self.work, self.teach):
+                doors.addWidget(door)
+            doors.addStretch(1)
+            column.addLayout(doors)
+            self.tip = QLabel("", self)
+            self.tip.setWordWrap(True)
+            self.tip.setProperty("role", "sub")
+            self.tip.hide()
+            column.addWidget(self.tip)
+            self.log = QWidget()
+            self.log.setAccessibleName("BABOOM conversation")
+            self._lines = QVBoxLayout(self.log)
+            self._lines.setContentsMargins(0, 0, 0, 0)
+            self._lines.setSpacing(8)
+            scroll = QScrollArea(self)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(self.log)
+            column.addWidget(scroll, 1)
+            self.show_data({}, "")
+
+        def _button(self, text, name, slot, role=""):
+            button = QToolButton(self)
+            button.setText(text)
+            button.setAccessibleName(name)
+            if role:
+                button.setProperty("role", role)
+            button.clicked.connect(slot)
+            return button
+
+        def _toggle_tip(self) -> None:
+            self.tip.setText(baboom_panel_tip(self._surface))
+            self.tip.setVisible(self.teach.isChecked())
+
+        def show_data(self, panel, surface) -> None:
+            """Draw his first words, the thread's last lines and each review waiting, from what the page reported."""
+            self._surface = str(surface or "")
+            self.tip.setText(baboom_panel_tip(self._surface))
+            while self._lines.count():
+                item = self._lines.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.setParent(None)  # gone from the panel now; freed with its last reference
+            panel = panel if isinstance(panel, Mapping) else {}
+            words = GREETING_NODE["params"]
+            for text, rtl in ((words["welcome"], False), (words["welcome_ar"], True)):
+                self._line(text, "msg", rtl)
+            for row in list(panel.get("messages") or [])[-PANEL_NODE["params"]["messages"]:]:
+                if isinstance(row, Mapping):
+                    self._line(str(row.get("text") or ""), "me" if row.get("own") is True else "msg")
+            for row in panel.get("waiting") or []:
+                if not isinstance(row, Mapping) or not row.get("id"):
+                    continue
+                card = QWidget(self.log)
+                card.setObjectName("bbmAct")
+                lines = QVBoxLayout(card)
+                lines.setContentsMargins(0, 0, 0, 0)
+                text = QLabel(str(row.get("text") or ""), card)
+                text.setWordWrap(True)
+                text.setProperty("role", "msg")
+                lines.addWidget(text)
+                acts = QHBoxLayout()
+                approve = self._button("Approve", "Approve", lambda _=False, i=row["id"]: self._act("approve", approval_id=i),
+                                       role="primary")
+                acts.addWidget(approve)
+                if row.get("task"):
+                    acts.addWidget(self._button("Show", "Show", lambda _=False, r=dict(row): self._show(r)))
+                acts.addStretch(1)
+                lines.addLayout(acts)
+                self._lines.addWidget(card)
+            self._lines.addStretch(1)
+
+        def _line(self, text, role, rtl=False) -> None:
+            line = QLabel(text, self.log)
+            line.setWordWrap(True)
+            line.setProperty("role", role)
+            if rtl:
+                line.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+                line.setAlignment(Qt.AlignmentFlag.AlignRight)
+            self._lines.addWidget(line)
+
+        def _show(self, row) -> None:
+            self.hide()
+            self._act("task", task_id=row["task"], node_id=row.get("node") or "")
+
+        def place(self, sprite, screen) -> None:
+            """Above BABOOM, right edges aligned, as the website's panel sits over its button; whole on his screen."""
+            self.adjustSize()
+            gap, width, height = PANEL_NODE["params"]["gap"], self.width(), self.height()
+            x = sprite.right() + 1 - width
+            y = sprite.top() - gap - height
+            if screen is not None:
+                if y < screen.y:
+                    y = sprite.bottom() + 1 + gap
+                x = min(max(x, screen.x), screen.right - width)
+                y = min(max(y, screen.y), screen.bottom - height)
+            self.move(x, y)
+
+        def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt callback name
+            if event.key() == Qt.Key.Key_Escape:
+                self.hide()
+                return
+            super().keyPressEvent(event)
+
+        def hideEvent(self, event) -> None:  # noqa: N802 - Qt callback name
+            super().hideEvent(event)
+            owner = self.parent()
+            if owner is not None and hasattr(owner, "_panel_closed"):
+                owner._panel_closed()
 
     class CompanionWindow(QWidget):
         response_ready = pyqtSignal(object)
@@ -935,6 +1114,9 @@ def create_baboom_native_companion_window(
             # With ArchHub (stand_with): its window, the pin setting, the composer door, and where the
             # window, its composer, the busy boxes and the screens are (follow_app).
             self._owner = self._pin = self._on_ask = self._beside = self._stood = self._app_screen = None
+            # His panel lives here, in his own window (ConversationPanel); the page sends what it shows (follow_app).
+            self._panel = self._on_panel = None
+            self._panel_data: Mapping[str, object] = {}
             self._pinned = False
             self._greeting = None  # None: not arrived yet; a time: arrived then; False: said or dismissed
             # What the page shows (follow_app): how many rows need him, his panel open; then how he is drawn now.
@@ -1383,6 +1565,8 @@ def create_baboom_native_companion_window(
             # His box has room above him for the live dot and the badge, and below his feet for the ground glow.
             self.setGeometry(origin_x, origin_y - head, win_w, win_h + head + drop)
             self._sprite_rect = QRect(sprite_x, sprite_y + head, width, height)
+            if self._panel_open():
+                self._place_panel()  # his panel goes where he goes
             self._connection_status.setGeometry(
                 self._sprite_rect.right() - 12, self._sprite_rect.bottom() - 12, 8, 8
             )
@@ -1627,13 +1811,14 @@ def create_baboom_native_companion_window(
             if on_stop is not None:
                 on_stop()
 
-        def stand_with(self, owner, pin, on_ask) -> None:
+        def stand_with(self, owner, pin, on_ask, on_panel=None) -> None:
             """Belong to the ArchHub window: beside its composer, at its place among the windows.
 
             ``pin`` is the companion setting (its "pinned" is on while BABOOM stays on a spot he
-            dragged it to); ``on_ask`` points ArchHub's one composer at BABOOM, with the words it is given.
+            dragged it to); ``on_ask`` points ArchHub's one composer at BABOOM, with the words it is given;
+            ``on_panel(do, **fields)`` hands his panel's other buttons (give a task, approve, show) to ArchHub.
             """
-            self._owner, self._pin, self._on_ask = owner, pin, on_ask
+            self._owner, self._pin, self._on_ask, self._on_panel = owner, pin, on_ask, on_panel
             self._pinned = self._pin_on()
             try:
                 self._stay_put = bool(self._pin.read().get(ALIVE_NODE["params"]["stay_put_key"])) if self._pin is not None else False
@@ -1692,7 +1877,8 @@ def create_baboom_native_companion_window(
                 self._peek,
             )
             self._beside = (app, composer, tuple(busy), tuple(screens))
-            self._needs, self._listening = (max(0, int(needs)), bool(listening)) if app is not None else (0, False)
+            self._needs, self._listening = ((max(0, int(needs)), bool(listening) or self._panel_open())
+                                            if app is not None else (0, False))
             surface_switched = False
             completed_tutorial = False
             if app is None:
@@ -1728,6 +1914,11 @@ def create_baboom_native_companion_window(
                 if tut and tut != self._seen_tutorial:
                     self._seen_tutorial = tut
                     completed_tutorial = True
+                panel = step.get("panel")
+                if isinstance(panel, Mapping) and panel != self._panel_data:
+                    self._panel_data = panel
+                    if self._panel_open():
+                        self._panel.show_data(panel, self._surface)
             if had is not None and had[0] is None and app is not None and self._pinned:
                 self._pin_here(False)
             if had is None or (had[0] is None) != (app is None):
@@ -1781,6 +1972,8 @@ def create_baboom_native_companion_window(
                 # ArchHub moved or resized: go along now, without a whole projection for every step of a drag.
                 self._stood = now
                 self.move(self.x() + now.x - before.x, self.y() + now.y - before.y)
+                if self._panel_open():
+                    self._place_panel()
 
         def _free_spot(self) -> tuple[int, int] | None:
             """The spot he dragged BABOOM to. With ArchHub it holds only while pinned and on a screen."""
@@ -2242,6 +2435,8 @@ def create_baboom_native_companion_window(
 
         def hideEvent(self, event) -> None:  # noqa: N802 - Qt callback name
             super().hideEvent(event)
+            if self._panel is not None:
+                self._panel.hide()  # put away, his panel goes with him
             self._sync_resource_timers()
 
         def closeEvent(self, event) -> None:  # noqa: N802 - Qt callback name
@@ -2254,13 +2449,57 @@ def create_baboom_native_companion_window(
                 self._sync_resource_timers()
 
         def _open_interaction(self, words: str = "") -> None:
-            """Ask BABOOM. ArchHub has one composer, so this points it at him, with any words to start from
-            (one-BABOOM spec 5b); he has no reply box of his own. With no ArchHub to stand with, it opens ArchHub."""
+            """Ask BABOOM. Beside ArchHub a click opens or closes his panel, here in his own window; a menu line with
+            words to start from points ArchHub's one composer at him with them. With no ArchHub to stand with, it
+            brings ArchHub with its composer on him."""
             self._greeting = False
-            if self._on_ask is not None:
-                self._on_ask(words)
+            if words or self._beside is None or self._beside[0] is None:
+                if self._on_ask is not None:
+                    self._on_ask(words)
+                else:
+                    self._open_archhub()
+                return
+            if self._panel_open():
+                self._panel.hide()
             else:
-                self._open_archhub()
+                self.open_panel()
+
+        def _panel_open(self) -> bool:
+            return self._panel is not None and self._panel.isVisible()
+
+        def _panel_act(self, do: str, **fields) -> None:
+            """A button of his panel: "Ask BABOOM" points the composer at him; the rest go to ArchHub as they are."""
+            if do == "ask":
+                if self._on_ask is not None:
+                    self._on_ask("")
+                return
+            if self._on_panel is not None:
+                self._on_panel(do, **fields)
+
+        def open_panel(self) -> None:
+            """His panel, open above him (a click, the tray, a second launch, a page's BABOOM control)."""
+            if self._panel is None:
+                self._panel = ConversationPanel(self, self._panel_act)
+            self._panel.show_data(self._panel_data, self._surface)
+            self._place_panel()
+            self._panel.show()
+            self._panel.raise_()
+            if not self._listening and self._beside is not None and self._beside[0] is not None:
+                self._listening = True
+                self.refresh()
+
+        def _place_panel(self) -> None:
+            if self._panel is None:
+                return
+            sprite = QRect(self.mapToGlobal(self._sprite_rect.topLeft()), self._sprite_rect.size())
+            self._panel.place(sprite, self._screen_rect())
+
+        def _panel_closed(self) -> None:
+            """His panel was closed (×, Esc, Show, or he was put away): his ground stops listening."""
+            if self._listening:
+                self._listening = False
+                if self.isVisible():
+                    self.refresh()
 
         def apply_approval(self, binding: str, decision: str) -> None:
             """Apply hook_decision.decide()'s Approve/Deny to the one review on screen."""

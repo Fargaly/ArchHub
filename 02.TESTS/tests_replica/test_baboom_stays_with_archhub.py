@@ -50,8 +50,9 @@ def _stands(window):
 
 
 def _beside(app):
-    # The design's place (archhub-directions .baboom): beside the rail, 76 px from the left, 16 px above the bottom.
-    return Rect(app.x + 76, app.bottom - 16 - 87, 80, 87)
+    # The website's place (archhub.io .bbm-ask, bottom right), outside the ArchHub window: 4 px past its right edge,
+    # 16 px above its bottom (founder: a companion outside the app window, not in its page).
+    return Rect(app.right + 4, app.bottom - 16 - 87, 80, 87)
 
 
 class _BrainUp(_ScreenTransport):
@@ -115,9 +116,9 @@ def test_a_stale_spot_on_the_left_monitor_ends_beside_the_composer_on_the_right(
     try:
         stood = _stands(court.window)
         assert court.window.isVisible()
-        assert stood == _beside(APP), "BABOOM stands beside the rail at the design's place"
+        assert stood == _beside(APP), "BABOOM stands at the website's place, bottom right, outside the window"
         assert (stood.width, stood.height) == (80, 87), "the website's figure at the website's size"
-        assert stood.contained_by(RIGHT) and stood.contained_by(APP)
+        assert stood.contained_by(RIGHT) and stood.intersection_area(APP) == 0, "nothing of him on the app page"
         assert stood.intersection_area(_composer(APP)) == 0, "never on the composer's controls"
         assert court.position_path.read_text(encoding="utf-8") == STALE, "his file is left exactly as it was"
         assert court.pin.read()["pinned"] is False
@@ -275,10 +276,14 @@ def test_a_click_points_the_one_composer_at_baboom_and_opens_no_second_input(tmp
         QTest.mouseClick(window, Qt.MouseButton.LeftButton, pos=opaque)
         QTest.qWait(window._quiet_click.interval() + 80)
         court.app.processEvents()
+        assert window._panel is not None and window._panel.isVisible(), "a click opens his panel, in his own window"
+        assert court.seen.asked == []
+        window._panel.ask.click()           # "Ask BABOOM": ArchHub's one composer, pointed at him
         assert court.seen.asked == ["composer"]
         assert not window.findChildren((QLineEdit, QTextEdit, QPlainTextEdit)), "no input row of his own, shown or hidden"
         assert not window._report.isVisible()
         assert court.seen.opened == []
+        window._panel.hide()
         QTest.mouseDClick(window, Qt.MouseButton.LeftButton, pos=opaque)
         QTest.qWait(window._quiet_click.interval() + 80)
         court.app.processEvents()
@@ -326,10 +331,11 @@ def test_asking_baboom_goes_to_the_one_composer_and_no_reshow_takes_the_keyboard
     court = _with_archhub(tmp_path)
     window = court.window
     try:
-        window._open_interaction()                      # the tray's "Ask BABOOM"
+        window._open_interaction()                      # the tray's "Ask BABOOM": his panel, in his own window
+        assert window._panel.isVisible() and court.seen.asked == []
         window._prefill("remember: ")                   # a line of his menu he finishes in his own words
         court.app.processEvents()
-        assert court.seen.asked == ["composer", "remember: "], "the one composer, starting with the line's words"
+        assert court.seen.asked == ["remember: "], "the one composer, starting with the line's words"
         assert window.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         shows = []
         show = window.show

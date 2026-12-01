@@ -77,15 +77,16 @@ def _open_launch(arguments, companion, show_home, show_unavailable):
         return detail
 
 
-def _open_task(window, view, task_id):
+def _open_task(window, view, task_id, node_id=''):
     if not isinstance(task_id, str) or not task_id.strip():
         raise ValueError('No such Workshop task')
     from .window_commands import show_again
     show_again(window)
     window.raise_()
     window.activateWindow()
+    detail = {'task_id': task_id, **({'node_id': node_id} if node_id else {})}  # a node: its Canvas, that node selected
     view.page().runJavaScript("window.dispatchEvent(new CustomEvent('archhub:open-task', {detail: "
-                              + json.dumps({'task_id': task_id}) + "}))")
+                              + json.dumps(detail) + "}))")
 
 
 def _show_unless_tray(window, arguments, tray_available):
@@ -388,7 +389,16 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
         elif request['do'] == 'ask':
             asker.ask.emit(lambda: ask_baboom(request.get('words', '')))
         elif request['do'] == 'task':
-            asker.ask.emit(lambda: _open_task(window, view, request['task_id']))
+            asker.ask.emit(lambda: _open_task(window, view, request['task_id'], request.get('node_id') or ''))
+        elif request['do'] == 'work':
+            # His panel's "Give BABOOM a task": the composer, scoped to a new task, with the caret in it.
+            asker.ask.emit(lambda: (ask_baboom(), view.page().runJavaScript(
+                "window.dispatchEvent(new CustomEvent('archhub:baboom-work'))")))
+        elif request['do'] == 'approve':
+            # His panel's Approve: the page's own approve, the same call its card makes.
+            asker.ask.emit(lambda: view.page().runJavaScript(
+                "window.dispatchEvent(new CustomEvent('archhub:baboom-approve',{detail:{id:%s}}))"
+                % json.dumps(request['approval_id'])))
         elif request['do'] == 'stopped':
             companion['stopped'] = True
 
@@ -400,6 +410,7 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
             link.ui = companion_asks
             # BABOOM belongs to ArchHub: beside its composer, wherever the window goes, never left on another screen.
             companion['follows'] = CompanionFollows(window, view, window_commands, link)
+            window_commands.companionOpenRequested.connect(lambda: link.tell('open'))  # his panel, in his window
             if '--baboom' in sys.argv[1:]:
                 open_launch(['--baboom'])
             print('  BABOOM     : companion process started', flush=True)

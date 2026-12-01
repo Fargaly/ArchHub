@@ -80,7 +80,7 @@ def test_failed_tool_reaches_the_companion_as_host_status(monkeypatch):
 
     monkeypatch.setitem(baboom_nograph._STATE, 'brain', Brain())
     monkeypatch.setattr(settings_owner, 'read_router_settings', lambda: {
-        'agents': {}, 'providerPreferences': {}, 'default_model': 'openrouter/free',
+        'agents': {}, 'providerPreferences': {}, 'default_model': 'openrouter/free', 'free_first': False,
         'providers': {'openrouter': {'enabled': True}}})
     result = baboom_nograph.ask('Read the model')
     assert result['text'] == 'A tool failed. Open the task for its status.'

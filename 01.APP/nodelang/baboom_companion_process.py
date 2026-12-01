@@ -122,11 +122,14 @@ class CompanionLink:
             # Other fields of a click (words for "ask") pass through to the app's handler unchanged.
             request = {**{key: value for key, value in body.items() if key != 'op'}, 'do': body.get('do'),
                        'task_id': body.get('task_id')}
-            if request['do'] not in ('home', 'ask', 'task', 'stopped'):
+            if request['do'] not in ('home', 'ask', 'task', 'work', 'approve', 'stopped'):
                 raise ValueError('unknown companion request')
-            if request['do'] == 'task' and not (type(request['task_id']) is str
-                                                 and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', request['task_id'])):
+            ident = lambda value: type(value) is str and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', value)
+            if request['do'] == 'task' and not (ident(request['task_id'])
+                                                 and (not request.get('node_id') or ident(request['node_id']))):
                 raise ValueError('task_id must be a Workshop task id')
+            if request['do'] == 'approve' and not ident(request.get('approval_id')):
+                raise ValueError('approval_id must be a review id')
             self.ui(request)
             return {'ok': True}
         raise ValueError('unknown companion operation')
@@ -365,7 +368,8 @@ def main():
                                              on_open=lambda: ask('home'),
                                              on_open_task=lambda task_id: ask('task', task_id))
     pin = _Pin()
-    window.stand_with(_NoOwner(), pin, lambda words='': ask('ask', words=words))
+    window.stand_with(_NoOwner(), pin, lambda words='': ask('ask', words=words),
+                      on_panel=lambda do, **fields: ask(do, **fields))
 
     class Home(QObject):
         arrived = pyqtSignal(object)
@@ -390,9 +394,8 @@ def main():
                     window.show()
             if command == 'open' and not window._stopped:
                 window.start_projection()
-                window._open_interaction()
                 window.show()
-                window.raise_()
+                window.open_panel()
     home.arrived.connect(place)
 
     def wait_for_home():

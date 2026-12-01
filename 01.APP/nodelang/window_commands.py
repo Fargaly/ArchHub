@@ -2,6 +2,7 @@
 import json
 import logging
 import math
+import re
 import threading
 
 from PyQt6.QtCore import QEvent, QFile, QIODevice, QObject, QPoint, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
@@ -20,6 +21,7 @@ def show_again(window):
 class WindowCommands(QObject):
     voiceFinished = pyqtSignal(str, 'QVariantMap')
     companionHomeChanged = pyqtSignal()
+    companionOpenRequested = pyqtSignal()   # the page asked for BABOOM's panel, which lives in his own window
 
     def __init__(self, view, window, quit_application, origin, title_bar=None, *, require_access=None):
         super().__init__(view.page())
@@ -155,8 +157,15 @@ class WindowCommands(QObject):
             "composer_listening": detail.get("composerListening") is True,
             "tutorial_done": str(detail.get("tutorialDone") or "")[:128],
             "running": active_run,
+            "panel": _panel(detail.get("panel")),
         }
         self.companionHomeChanged.emit()
+
+    @pyqtSlot()
+    def companionOpen(self):
+        """A page control (BABOOM in a menu, a doc's Ask) opens BABOOM's panel in his own desktop window."""
+        if self._in_studio():
+            self.companionOpenRequested.emit()
 
 
 def _page_box(values):
@@ -165,6 +174,23 @@ def _page_box(values):
             or values[2] <= 0 or values[3] <= 0):
         return None
     return tuple(values)
+
+
+_PANEL_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
+
+def _panel(values):
+    """What BABOOM's own panel shows, as the page reported it: the thread's last six lines and what waits for approval.
+
+    Plain text only, bounded; ids are Workshop-shaped or dropped (they go back to the app as clicks)."""
+    values = values if isinstance(values, dict) else {}
+    ident = lambda value: value if isinstance(value, str) and _PANEL_ID.fullmatch(value) else ""
+    messages = [{"text": str(row.get("text") or "")[:400], "own": row.get("own") is True}
+                for row in (values.get("messages") or [])[-6:] if isinstance(row, dict)]
+    waiting = [{"id": ident(row.get("id")), "text": str(row.get("text") or "")[:200],
+                "task": ident(row.get("task")), "node": ident(row.get("node"))}
+               for row in (values.get("waiting") or [])[:6] if isinstance(row, dict)]
+    return {"messages": messages, "waiting": [row for row in waiting if row["id"]]}
 
 
 class CompanionFollows(QObject):
@@ -400,6 +426,35 @@ COMPANION_BRIDGE = """
   }
   return null;
  };
+ // BABOOM's panel lives in his own desktop window, never in this page: it is sent the thread's last six lines and
+ // what waits for approval, and its buttons come back here as events (founder: nothing of BABOOM in the app page).
+ const panelOf = data => {
+  const tasks = data?.tasks || [], route = data?.desktopView?.route || "";
+  // On Home his thread is the one the composer targets (none for a new session); elsewhere the open task's.
+  const view = data?.desktopView || {}, id = String((route === "home" ? view.homeThread : view.task) || "");
+  const task = tasks.find(t => t.id === id);
+  const raw = task ? (route === "home" && window.UI?.homeTaskMessages ? window.UI.homeTaskMessages(task)
+                      : [...(task.fileMessages || []), ...(task.messages || [])]) : [];
+  const messages = raw.slice(-6).map(m => ({text: typeof m.text === "string" ? m.text : String(m.text ?? ""),
+   own: m.who === "You" || (Boolean(m.sender_key) && m.sender_key === m.viewer_key)}));
+  const taskOf = card => tasks.find(t => [card.taskId, card.task_id, card.work, ...(card.taskIds || [])].includes(t.id));
+  const waiting = (data?.approvals || []).filter(card => card.status === "pending" || card.status === "approval")
+   .filter((card, idx, all) => all.findIndex(row => (row.input_digest || row.id) === (card.input_digest || card.id)) === idx)
+   .map(card => {
+    const parent = taskOf(card);
+    const step = (card.nodeId && ((parent?.workflow || []).find(n => n.id === card.nodeId)?.title
+                 || data?.graph?.nodes?.find(n => n.id === card.nodeId)?.title)) || card.title || "Step";
+    const name = parent?.title || parent?.name || card.target || data?.graph?.name || "Workspace";
+    return {id: String(card.id || ""), text: step + " in " + name + " needs your approval.", task: parent?.id || "", node: card.nodeId || ""};
+   });
+  return {messages, waiting};
+ };
+ window.ARCHHUB_BABOOM_OPEN = () => channel.objects.desktopWindow.companionOpen && channel.objects.desktopWindow.companionOpen();
+ window.addEventListener("archhub:baboom-approve", event => {
+  const id = event.detail?.id, api = window.ArchHubAPI;
+  if (typeof id === "string" && api?.approve)
+   Promise.resolve(api.approve(id)).then(result => result && result.ok !== false && api.listTasks && api.listTasks());
+ });
  // His badge is Home's own count of what needs the user (counted again only when the data changes), and his
  // ground glows cyan while his panel is open.
  const see = () => {
@@ -435,6 +490,7 @@ COMPANION_BRIDGE = """
     composerListening,
     tutorialDone: String(document.documentElement.dataset.baboomTutorialDone || ""),
     running: activeRunOf(data),
+    panel: panelOf(data),
    };
    const stepText = JSON.stringify(detail);
    if (stepText !== stepSent) { stepSent = stepText; channel.objects.desktopWindow.companionStep(detail); }

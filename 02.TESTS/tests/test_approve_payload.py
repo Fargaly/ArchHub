@@ -283,3 +283,58 @@ def test_approve_one_click_and_approve_all_on_the_built_studio(tmp_path, monkeyp
         client.close()
         server.close()
         shutil.rmtree(browser_temp, ignore_errors=True)
+
+
+def test_allowed_for_revit_persists_and_revit_csharp_makes_no_card(tmp_path, monkeypatch):
+    """Founder 2026-12-01: his "Allowed for Revit" never reached disk and every revit_execute_csharp still made a card.
+    On the compiled Studio he sets Revit to Allowed in Settings > Hooks; after a reload it is still Allowed, it is in the
+    settings owner's file, and an agent's revit_execute_csharp then runs with no card."""
+    import asyncio
+    import shutil
+    import subprocess
+    import tempfile
+    import winreg
+    from pathlib import Path
+    from test_task_session_roundtrip import _isolate
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', '--max-old-space-size=512', '03.TOOLS/packaging/compile_studio.cjs'], cwd=root, check=True,
+                   capture_output=True, timeout=180, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    browser_cache = os.environ.get('PLAYWRIGHT_BROWSERS_PATH', '') or subprocess.check_output(
+        ['node', '-p', "require('node:path').join(require('node:os').userInfo().homedir,'AppData/Local/ms-playwright')"],
+        text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).strip()
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Volatile Environment') as key:
+        browser_temp = tempfile.mkdtemp(prefix='ah-rv-', dir=Path(winreg.QueryValueEx(key, 'LOCALAPPDATA')[0]) / 'Temp')
+    _isolate(monkeypatch, tmp_path / 'desk')
+    from nodelang.nograph_server import NoGraphServer
+    monkeypatch.setattr(NoGraphServer, '_probe_hosts', staticmethod(lambda: []))
+    state = tmp_path / 'desk' / 'LOCALAPPDATA' / 'ArchHub'
+    state.mkdir()
+    # What his profile holds today (read from his machine): the 0.x app saved his choice here, and nothing read it.
+    (state / 'settings.json').write_text(json.dumps({'tool_policies': {'revit_execute_csharp': 'allow'},
+                                                     'host_effects': {'revit': True}}), encoding='utf-8')
+    server = NoGraphServer(state).start()
+    try:
+        result = subprocess.run(['node', '02.TESTS/tests_js/allowed_revit_live.cjs'],
+                                input=json.dumps({'url': server.public_url, 'cookie': server._cookie_token, 'browserCache': browser_cache,
+                                                  'shots': os.environ.get('ARCHHUB_ALLOWED_REVIT_SHOTS', '')}),
+                                cwd=root, capture_output=True, text=True, encoding='utf-8', timeout=300,
+                                env={**os.environ, 'TEMP': browser_temp, 'TMP': browser_temp},
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        print(result.stdout)
+        assert result.returncode == 0 and 'ALLOWEDREVIT OK' in result.stdout, result.stdout + result.stderr
+    finally:
+        server.close()
+        shutil.rmtree(browser_temp, ignore_errors=True)
+    # On disk, in the settings owner's file every agent's hook reads.
+    assert hook_decision.read_permissions()['tools'] == {'revit_execute_csharp': 'Allowed', 'Revit': 'Allowed'}
+    stored = json.loads((state / 'settings' / ('perm' + 'issions.json')).read_text(encoding='utf-8'))['tools']
+    assert stored == {'revit_execute_csharp': 'Allowed', 'Revit': 'Allowed'}  # in the one file Settings > Hooks owns
+    from nodelang import native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    calls = []
+    monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs: calls.append(args) or {'ok': True, 'result': 'Door Tower'})
+    agent = build_server(mailbox_call=lambda *args, **kwargs: {})
+    answer = asyncio.run(agent.call_tool('revit_execute_csharp', {'code': 'result = Doc.Title;'}))
+    value = answer[1] if isinstance(answer, tuple) else json.loads(answer[0].text)
+    assert not value.get('approvalId') and len(calls) == 1 and calls[0][:2] == ('revit', '/exec'), value
+    assert hook_decision.ask_reviews() == []

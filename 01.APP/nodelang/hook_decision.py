@@ -1536,12 +1536,28 @@ def approval_scope(document, environment, path=None) -> dict:
             "sessionName": str((document or {}).get("title") or ""), "projectName": name}
 
 
+_LEGACY_TOOL_MODES = {"allow": "Allowed", "ask": "Ask", "deny": "Off", "off": "Off"}
+
+
+def _legacy_tool_modes(settings_dir: Path) -> dict:
+    """His per-tool choices saved by the 0.x app (tool_policies in the profile's settings.json: revit_execute_csharp
+    allow ...). Founder 2026-12-01: his Allowed reached disk there and was never read; it counts as his tool modes
+    until Settings > Hooks saves for the first time, and that save carries them into the one file it owns."""
+    held = _json_object(settings_dir.parent / "settings.json").get("tool_policies")
+    if type(held) is not dict:
+        return {}
+    return {str(name)[:200]: _LEGACY_TOOL_MODES[str(mode).casefold()] for name, mode in list(held.items())[:200]
+            if str(name).strip() and str(mode).casefold() in _LEGACY_TOOL_MODES}
+
+
 def read_permissions(environment=None, path: Path | None = None) -> dict:
     """Settings > Hooks parameters; a missing or broken file is the default (never blocks). runMode is the
     Everywhere level of the scope chain (settings.json beside this file); runModeLocked its lock."""
     environment = os.environ if environment is None else environment
     path = path or _settings_dir(environment) / "permissions.json"
     values = _stored_permissions(path)
+    if not path.is_file():  # until Settings > Hooks first saves: then that file holds his whole set (a removal sticks)
+        values["tools"] = {**_legacy_tool_modes(path.parent), **values["tools"]}
     values.pop("runMode", None)
     values["runMode"], values["runModeLocked"] = everywhere_run_mode(path.parent)
     return values
@@ -1560,6 +1576,8 @@ def write_permissions(changes, environment=None, path: Path | None = None) -> di
         raise ValueError("Permissions are a run mode and a list of tool modes.")
     changes = dict(changes)
     stored = _stored_permissions(path)
+    if not path.is_file():  # the first save carries his 0.x tool choices into this file
+        stored["tools"] = {**_legacy_tool_modes(path.parent), **stored["tools"]}
     moved = {}
     if "runMode" in changes:
         moved[RUN_MODE_KEY] = run_mode_name(changes.pop("runMode"))

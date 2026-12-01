@@ -210,6 +210,43 @@ def test_a_click_into_archhub_tells_baboom_to_come_back_above_it():
         before = len(told)
         app.sendEvent(window, QEvent(QEvent.Type.WindowActivate))
         assert len(told) == before + 1 and told[-1][0] is not None   # told again, with the window's place
+        # Another program came forward: BABOOM is told too, so he leaves the top and stays just above ArchHub.
+        app.sendEvent(window, QEvent(QEvent.Type.WindowDeactivate))
+        assert len(told) == before + 2 and told[-1][0] is not None
     finally:
         del follows
         window.close()
+
+
+class _User32:
+    """user32 as the companion sees it: which window is in front, whose it is, and every SetWindowPos it is asked."""
+
+    def __init__(self, front, front_pid):
+        self.front, self.front_pid, self.calls = front, front_pid, []
+
+    def GetForegroundWindow(self):
+        return self.front
+
+    def GetWindowThreadProcessId(self, hwnd, pid):
+        pid._obj.value = self.front_pid
+        return 1
+
+    def SetWindowPos(self, hwnd, after, *_rest):
+        self.calls.append((hwnd, after))
+        return 1
+
+
+def test_with_archhub_in_front_baboom_is_topmost_so_he_is_never_hidden_behind_it():
+    # Measured 1 Dec 2026 on the installed app: BABOOM at z-order 66 under the maximised ArchHub at 57.
+    # HWND_TOP from his background process is not honoured; topmost is.
+    from nodelang.baboom_companion_process import _stack_beside_archhub
+    user32 = _User32(front=0x5000, front_pid=4242)
+    assert _stack_beside_archhub(0x77, 4242, user32=user32) == 'topmost'
+    assert user32.calls == [(0x77, -1)]                     # HWND_TOPMOST, nothing else
+
+
+def test_with_another_program_in_front_baboom_drops_just_under_it_still_above_archhub():
+    from nodelang.baboom_companion_process import _stack_beside_archhub
+    user32 = _User32(front=0x9000, front_pid=31337)          # Revit, say
+    assert _stack_beside_archhub(0x77, 4242, user32=user32) == 'under-front'
+    assert user32.calls == [(0x77, -2), (0x77, 0x9000)]     # off the top, then directly beneath the front window

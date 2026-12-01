@@ -380,7 +380,7 @@ def main():
         if where is not None:
             _follow_home(window, where)
             if where['app'] is not None and window.isVisible():
-                _raise_without_focus(int(window.winId()))
+                _stack_beside_archhub(int(window.winId()), parent)
         for command in reply.get('commands') or ():
             if command == 'settings':
                 window.refresh()   # the pinned setting was forgotten above; this redraw reads it again
@@ -422,16 +422,41 @@ def main():
     return code
 
 
-def _raise_without_focus(handle):
-    """Above ArchHub, which may just have come to the front, without taking the keyboard."""
+def _stack_beside_archhub(handle, parent, user32=None):
+    """Directly above ArchHub among the windows, never over another program, never taking the keyboard.
+
+    Measured on the installed app (1 Dec 2026): after ArchHub was activated BABOOM stood at z-order 66 under
+    ArchHub's 57, hidden behind the maximised window. HWND_TOP from this background process is not honoured
+    above the foreground window. So: while ArchHub (or BABOOM) is the foreground program he is topmost; when
+    another program comes forward he drops to just under it, which is still above ArchHub.
+    """
     try:
         import ctypes
-        HWND_TOP, SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0, 0x0001, 0x0002, 0x0010
-        ctypes.windll.user32.SetWindowPos(ctypes.c_void_p(handle), ctypes.c_void_p(HWND_TOP), 0, 0, 0, 0,
-                                          SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
+        from ctypes import wintypes
+        if user32 is None:
+            # Its own handle on user32, so these 64-bit prototypes reach no other module's ctypes.windll calls.
+            user32 = ctypes.WinDLL('user32')
+            user32.GetForegroundWindow.restype = wintypes.HWND
+            user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+            user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                            ctypes.c_int, ctypes.c_int, wintypes.UINT)
+        HWND_TOPMOST, HWND_NOTOPMOST, SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = -1, -2, 0x0001, 0x0002, 0x0010
+        flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+        front = user32.GetForegroundWindow()
+        owner = wintypes.DWORD(0)
+        if front:
+            user32.GetWindowThreadProcessId(front, ctypes.byref(owner))
+        if front and owner.value in (parent, os.getpid()):
+            user32.SetWindowPos(handle, HWND_TOPMOST, 0, 0, 0, 0, flags)
+            return 'topmost'
+        user32.SetWindowPos(handle, HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+        if front:
+            user32.SetWindowPos(handle, front, 0, 0, 0, 0, flags)
+        return 'under-front'
     except Exception as refused:  # noqa: BLE001 - placement is a courtesy; BABOOM stays where it is
         import logging
-        logging.getLogger(__name__).warning("BABOOM could not come forward beside ArchHub: %s", refused)
+        logging.getLogger(__name__).warning("BABOOM could not stand above ArchHub: %s", refused)
+        return 'unchanged'
 
 
 if __name__ == '__main__':

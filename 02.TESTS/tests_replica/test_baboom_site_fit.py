@@ -178,7 +178,8 @@ def test_public_catalogue_drives_node_answers_and_excludes_local_capabilities(tm
     with running(candidate) as port:
         for category in ('skill', 'workspaces', 'models', 'agents'):
             reply = post(port, f'What does the Hidden {category} node output?', '/', signed_in=True)
-            assert reply['links'] == []
+            # A public node of the same name (Settings' own Agents node) may answer; the local one never does.
+            assert not any('local-' in link['href'] or link['title'].startswith('Hidden') for link in reply['links'])
             assert 'Hidden' not in reply['answer'] and 'MACHINE_ONLY' not in reply['answer']
         reply = post(port, 'What does the Hidden skill node do?', '/', signed_in=True)
         assert reply['links'] == [] and 'MACHINE_ONLY' not in reply['answer']

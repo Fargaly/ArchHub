@@ -12661,6 +12661,8 @@
         "02.TESTS/tests_replica/test_setup_admission.py",
         "01.APP/nodelang/quiet_update.py",
         "01.APP/nodelang/nograph_launcher.py",
+        "01.APP/nodelang/launcher.py",
+        "02.TESTS/tests_replica/test_launcher_owner_forwarding.py",
         "02.TESTS/tests_replica/test_update_real_handoff.py",
         "02.TESTS/tests_replica/test_update_release_path.py",
         "05.EVIDENCE/acompiler-intents.json",

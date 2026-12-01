@@ -12485,6 +12485,8 @@
         "02.TESTS/tests/test_approve_payload.py",
         "02.TESTS/tests_js/approve_all_live.cjs",
         "02.TESTS/tests_js/allowed_revit_live.cjs",
+        "01.APP/nodelang/canvas_documents.py",
+        "02.TESTS/tests_replica/test_plan_only_solve.py",
         "01.APP/nodelang/command_registry.py",
         "01.APP/nodelang/native_host_tools.py",
         "02.TESTS/tests_replica/test_command_registry.py",

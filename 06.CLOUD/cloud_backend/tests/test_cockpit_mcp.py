@@ -179,6 +179,40 @@ def test_the_cockpit_cookie_decides_only_from_the_cockpits_own_origin(client):
     assert ok.status_code == 200 and db.get_user_by_email(PERSON)["plan"] == "firm"
 
 
+def test_community_and_feedback_are_reached_over_mcp_and_change_only_on_approval(client):
+    """The admin panel's Community and Feedback sections, as tools: read the queue, hold a write, approve it."""
+    import db
+    import feedback
+    person = db.get_or_create_user(PERSON)
+    db.submit_community_version("studio-a", "frag-1", "hlc-1", contributor=person["id"], text="Use 1:50 for wall sections")
+    row = feedback.submit(person["id"], "Export to PDF loses the title block", "bug")
+    token, auth = _token(FOUNDER), {"Authorization": "Bearer " + _token(FOUNDER)}
+    listed = _listed(client, token)
+    assert {"cockpit_community_queue", "cockpit_community_judge", "cockpit_feedback_list",
+            "cockpit_feedback_set_status"} <= set(listed)
+    assert listed["cockpit_community_queue"]["annotations"]["readOnlyHint"] is True
+    assert not ({"cockpit_community_judge", "cockpit_feedback_set_status"} & set(_listed(client, _token(STRANGER))))
+
+    queue = _payload(_call(client, token, "cockpit_community_queue"))
+    assert [(p["fragment_id"], p["hlc"]) for p in queue["pending"]] == [("frag-1", "hlc-1")]
+    held = _payload(_call(client, token, "cockpit_community_judge",
+                          {"community_id": "studio-a", "id": "frag-1", "hlc": "hlc-1", "admit": True}))
+    assert held["state"] == "pending" and len(db.pending_community_versions()) == 1      # nothing judged yet
+    assert client.post("/founder/api/agent-approvals/%s/decide" % held["approval_id"], headers=auth,
+                       json={"approve": True}).json()["state"] == "approved"
+    assert db.pending_community_versions() == []
+    assert ("frag-1", "hlc-1") in db.admitted_community_versions("studio-a")
+
+    fb = _payload(_call(client, token, "cockpit_feedback_list", {"status": "new"}))
+    assert [x["id"] for x in fb["feedback"]] == [row["id"]] and fb["counts"]["new"] == 1
+    held = _payload(_call(client, token, "cockpit_feedback_set_status", {"id": row["id"], "status": "planned"}))
+    assert feedback.get(row["id"])["status"] == "new"
+    client.post("/founder/api/agent-approvals/%s/decide" % held["approval_id"], headers=auth, json={"approve": True})
+    assert feedback.get(row["id"])["status"] == "planned"
+    bad = _call(client, token, "cockpit_feedback_set_status", {"id": row["id"], "status": "gone"})
+    assert bad["result"]["isError"] is True
+
+
 def test_a_bad_write_is_refused_before_anything_is_held(client):
     import db
     body = _call(client, _token(FOUNDER), "cockpit_users_set_plan", {"email": "nobody@studio.example", "plan": "firm"})

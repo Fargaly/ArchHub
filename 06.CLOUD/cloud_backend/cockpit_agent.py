@@ -490,6 +490,71 @@ def _w_flags_set_execute(args: dict) -> dict:
     return {**eff, "summary": f"Set founder flag '{key}' = '{value}'."}
 
 
+# ---- Community and Feedback: the same stores the Cockpit's own rows act on ----
+def _t_community_queue(args: dict) -> dict:
+    rows = db.pending_community_versions(limit=int(args.get("limit") or 50))
+    return {"count": len(rows), "pending": rows}
+
+
+def _pending_version(args: dict) -> Optional[dict]:
+    # shortcut: looks in the same oldest-first queue the Cockpit's Review queue shows (its default page); add a db
+    # lookup by key when the queue outgrows that page
+    key = (str(args.get("community_id") or ""), str(args.get("id") or ""), str(args.get("hlc") or ""))
+    return next((r for r in db.pending_community_versions()
+                 if (r["community_id"], r["fragment_id"], r["hlc"]) == key), None)
+
+
+def _w_community_judge_preview(args: dict) -> dict:
+    if not isinstance(args.get("admit"), bool):
+        return {"error": "admit_must_be_true_or_false"}
+    row = _pending_version(args)
+    if row is None:
+        return {"error": "no_pending_version"}
+    verb = "Admit" if args["admit"] else "Reject"
+    return {"target": {"id": "%s/%s@%s" % (row["community_id"], row["fragment_id"], row["hlc"]),
+                       "email": row.get("contributor")},
+            "change": {"admit": args["admit"]},
+            "summary": "%s this post to %s: %s" % (verb, row["community_id"], str(row.get("text") or "")[:120])}
+
+
+def _w_community_judge_execute(args: dict) -> dict:
+    actor = db.get_user_by_email(str(args.get("_actor") or "")) or {}
+    judged = db.judge_community_version(str(args.get("community_id") or ""), str(args.get("id") or ""),
+                                        str(args.get("hlc") or ""), admit=bool(args.get("admit")),
+                                        decided_by=actor.get("id") or str(args.get("_actor") or ""))
+    if not judged:
+        raise ValueError("invalid:no_pending_version")
+    word = "Admitted" if args.get("admit") else "Rejected"
+    return {"ok": True, "key": str(args.get("id")), "summary": "%s the post in %s." % (word, args.get("community_id"))}
+
+
+def _t_feedback_list(args: dict) -> dict:
+    import feedback
+    return feedback.listing(str(args.get("status") or "").strip().lower(), limit=int(args.get("limit") or 50))
+
+
+def _w_feedback_status_preview(args: dict) -> dict:
+    import feedback
+    status = str(args.get("status") or "").strip().lower()
+    if status not in feedback.STATUSES:
+        return {"error": "status_is_one_of:" + ",".join(feedback.STATUSES)}
+    row = feedback.get(str(args.get("id") or ""))
+    if row is None:
+        return {"error": "no_such_feedback"}
+    return {"target": {"id": row["id"], "email": row.get("email")},
+            "change": {"status": {"from": row["status"], "to": status}},
+            "summary": "Move feedback %s from %s to %s: %s" % (row["id"], row["status"], status, str(row.get("text") or "")[:120])}
+
+
+def _w_feedback_status_execute(args: dict) -> dict:
+    import feedback
+    fid, status = str(args.get("id") or ""), str(args.get("status") or "").strip().lower()
+    if feedback.get(fid) is None:
+        raise ValueError("invalid:no_such_feedback")
+    row = feedback.set_status(fid, status)
+    return {"ok": True, "key": fid, "summary": "Feedback %s is now %s." % (fid, row["status"])}
+
+
 # Registry: name -> {kind, run|preview/execute, schema}.
 # kind "read"  → run() immediately.
 # kind "write" → preview() returns the card; execute() applies after confirm.
@@ -572,6 +637,17 @@ TOOLS: dict[str, dict] = {
         "params": {"type": "object",
                    "properties": {"limit": {"type": "integer"}}},
     },
+    "community_queue": {
+        "kind": "read", "run": _t_community_queue,
+        "desc": "Community posts waiting for the founder's review, oldest first (read-only).",
+        "params": {"type": "object", "properties": {"limit": {"type": "integer"}}},
+    },
+    "feedback_list": {
+        "kind": "read", "run": _t_feedback_list,
+        "desc": "Feedback rows newest first, optionally one status (new|planned|doing|shipped|declined), "
+                "with each status's count (read-only).",
+        "params": {"type": "object", "properties": {"status": {"type": "string"}, "limit": {"type": "integer"}}},
+    },
     # ---- GATED WRITE (preview -> confirm -> execute + audit) ----
     "users_set_plan": {
         "kind": "write",
@@ -642,6 +718,35 @@ TOOLS: dict[str, dict] = {
             "required": ["key", "value"],
         },
     },
+    "community_judge": {
+        "kind": "write",
+        "preview": _w_community_judge_preview, "execute": _w_community_judge_execute,
+        "desc": "Admit or reject one waiting community post (community_id, id, hlc from community_queue). "
+                "Preview; needs confirm.",
+        "params": {
+            "type": "object",
+            "properties": {
+                "community_id": {"type": "string"},
+                "id":           {"type": "string"},
+                "hlc":          {"type": "string"},
+                "admit":        {"type": "boolean"},
+            },
+            "required": ["community_id", "id", "hlc", "admit"],
+        },
+    },
+    "feedback_set_status": {
+        "kind": "write",
+        "preview": _w_feedback_status_preview, "execute": _w_feedback_status_execute,
+        "desc": "Move one feedback row to new|planned|doing|shipped|declined. Preview; needs confirm.",
+        "params": {
+            "type": "object",
+            "properties": {
+                "id":     {"type": "string"},
+                "status": {"type": "string", "enum": ["new", "planned", "doing", "shipped", "declined"]},
+            },
+            "required": ["id", "status"],
+        },
+    },
 }
 
 
@@ -703,11 +808,13 @@ SYSTEM_PROMPT = (
     "business by calling real admin tools.\n\n"
     "Rules:\n"
     "1. READ tools (users_find, users_get, billing_overview, brain_inspect, "
-    "agents_queue_status, system_metrics, system_health, audit_recent) run "
+    "agents_queue_status, system_metrics, system_health, audit_recent, "
+    "community_queue, feedback_list) run "
     "immediately. Use them to answer questions with REAL data — never invent "
     "numbers.\n"
     "2. WRITE tools (users_set_plan, users_grant_credits, users_edit_profile, "
-    "users_revoke_sessions, system_flags_set) change real state. When you call "
+    "users_revoke_sessions, system_flags_set, community_judge, "
+    "feedback_set_status) change real state. When you call "
     "one, the system shows the founder a confirmation card and pauses — you do "
     "NOT need to ask for confirmation in text; just call the tool with the "
     "exact target and change.\n"
@@ -740,7 +847,7 @@ def _audit(actor: str, command: str, action: str, target: Optional[str],
 def _target_of(preview: dict) -> Optional[str]:
     t = preview.get("target") if isinstance(preview, dict) else None
     if isinstance(t, dict):
-        return t.get("email") or t.get("user_id") or t.get("flag")
+        return t.get("email") or t.get("user_id") or t.get("flag") or t.get("id")
     return None
 
 

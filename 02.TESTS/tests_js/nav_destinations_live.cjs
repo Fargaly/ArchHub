@@ -12,10 +12,12 @@ const {chromium} = require('playwright');
   const newest = pattern => fs.readdirSync(input.browserCache).filter(name => pattern.test(name)).sort((a, b) => Number(b.split('-').at(-1)) - Number(a.split('-').at(-1)))[0];
   const full = newest(/^chromium-\d+$/), shell = newest(/^chromium_headless_shell-\d+$/);
   const executablePath = full ? path.join(input.browserCache, full, 'chrome-win64/chrome.exe') : path.join(input.browserCache, shell, 'chrome-headless-shell-win64/chrome-headless-shell.exe');
-  const browser = await chromium.launch({headless: true, executablePath});
+  // No GPU disk cache: under a deep test folder its paths pass MAX_PATH and Chrome exits at launch.
+  const browser = await chromium.launch({headless: true, executablePath, args: ['--disable-gpu', '--disable-gpu-shader-disk-cache']});
   const rows = [];
   try {
-    const context = await browser.newContext({viewport: {width: 1440, height: 900}});
+    // Above 1450 px the header shows "On this PC" (style.css hides it below).
+    const context = await browser.newContext({viewport: {width: 1600, height: 900}});
     await context.addCookies([{name: 'archhub_studio', value: input.cookie, url: input.url}]);
     const page = await context.newPage();
     page.on('pageerror', error => console.error('PAGEERROR ' + error.message));
@@ -72,8 +74,11 @@ const {chromium} = require('playwright');
     await home();
     await row('Header "Needs you"', 'Home', async () => { await rail.getByRole('button', {name: 'Docs', exact: true}).click(); await settle(); await header.locator('[data-design="header.need-you"]').click(); },
       s => s.screen === 'home');
-    await row('Receipts', 'the Receipts dialog', () => header.getByRole('button', {name: 'Receipts', exact: true}).click(),
-      s => s.pop.includes('Receipts'));
+    // No status footer in the app: the design's Receipts lives in the Tray, under the label the menu shows.
+    await row('Tray › App health', 'the App health dialog (its activity is the receipts)', async () => {
+      await header.getByRole('button', {name: 'Tray menu', exact: true}).click(); await settle();
+      await page.locator('[role="menu"][aria-label="Tray"]').getByText('App health', {exact: true}).first().click();
+    }, s => s.pop.includes('App health'));
     await home();
     await row('ArchHub mark', 'the ArchHub menu', () => header.getByRole('button', {name: 'ArchHub menu', exact: true}).click(), s => s.pop.includes('ArchHub menu'));
     await home();

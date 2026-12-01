@@ -7,7 +7,8 @@ import subprocess
 from test_task_session_roundtrip import _isolate, _Studio
 
 
-def test_every_shell_control_goes_where_the_design_says(tmp_path, monkeypatch):
+def test_nav(tmp_path, monkeypatch):
+    """Every shell control goes where the design says (a short name: Chrome's profile path under tmp_path must stay below MAX_PATH)."""
     browser_cache = os.environ.get('PLAYWRIGHT_BROWSERS_PATH', '')
     if not browser_cache:
         browser_cache = subprocess.check_output(['node', '-p', "require('node:path').join(require('node:os').userInfo().homedir,'AppData/Local/ms-playwright')"], text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).strip()

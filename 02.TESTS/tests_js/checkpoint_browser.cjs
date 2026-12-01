@@ -151,7 +151,7 @@ test('CHECKPOINT: document round trip and inspector owner width', async () => {
     // Scope to the rail: the header's Canvas button intentionally returns Home.
     const visibleNodeIds = () => page.evaluate(() => [...new Set([...document.querySelectorAll('[data-graph-node]')].filter(e => e.getClientRects().length).map(e => e.dataset.graphNode))].sort());
     assert.deepEqual(await visibleNodeIds(), ['a', 'a-step', 'b', 'b-step']);
-    await page.locator('header .header-page').click();
+    await page.locator('header button.header-page').click();
     await page.locator('[data-home-page]').waitFor({state:'visible'});
     assert.deepEqual(await visibleNodeIds(), []);
     await canvas.click();

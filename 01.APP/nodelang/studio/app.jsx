@@ -633,7 +633,7 @@
           else if (companion) setCompanion(false);
           else if (!['home','task-file','canvas'].includes(route)) go('home');
           // A session's canvas goes back to Home on Esc once nothing on it takes the Esc (a selection, a group, Focus mode, a field).
-          else if (route === 'task-file' && !e.defaultPrevented && !e.target?.closest?.('input,textarea,select,[contenteditable="true"],[role="menu"],[role="dialog"]')
+          else if ((route === 'task-file' || route === 'canvas') && !e.defaultPrevented && !e.target?.closest?.('input,textarea,select,[contenteditable="true"],[role="menu"],[role="dialog"]')
             && !document.querySelector('.dockws.focus-mode, [data-design="group.breadcrumb"], .react-flow__node.selected, .react-flow__edge.selected, .context-menu, .dtab-menu-pop')) go('home');
         }
         if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !modal && ['home', 'canvas', 'task-file'].includes(route)
@@ -727,9 +727,9 @@
             close,
             modal,
             show
-          }, event)}><span>{s.workspaces.find(w => w.id === s.activeWorkspace)?.name || s.workspaces.find(w => w.builtIn)?.name || 'Add workspace'}</span><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M3 4.5l3 3 3-3" /></svg></button><i className="header-divider" /><span className="muted">/</span><button className="button-reset header-page" onClick={event => executeAction("appShell.ArchHub.2", {
+          }, event)}><span>{s.workspaces.find(w => w.id === s.activeWorkspace)?.name || s.workspaces.find(w => w.builtIn)?.name || 'Add workspace'}</span><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M3 4.5l3 3 3-3" /></svg></button><i className="header-divider" /><span className="muted">/</span>{/* Design crumb: inside a canvas "Home › name" with Home as the way up (Esc); elsewhere the page name, as plain text. */}{route === "task-file" || route === "canvas" ? <><button data-design="header.crumb-up" className="button-reset header-page" title="Up to Home (Esc)" onClick={event => executeAction("appShell.ArchHub.2", {
             go
-          }, event)}>{navLabel((route.startsWith("settings/") ? "Settings" : route === "task-file" ? "Home" : routeNames[route]) || route.split('/').at(-1))}</button>{route === "task-file" && <><span className="muted">›</span><span className="header-page header-here" title="This session">{s.tasks.find(t => t.id === task)?.title || s.graph.name}</span></>}<span className="fill" /><div data-design="header.status" className="header-status" aria-label="Session status">{route.startsWith("settings/") ? <span className="header-phrase">{(pending => agentLoad.status === 'error' ? <span role="alert" className="header-error"><span className="header-error-text" title={agentLoad.message}>{agentLoad.message}</span><Btn aria-label="Retry Workshop connection" onClick={event => executeAction("appShell.RetryWorkshop", {reloadWorkshop}, event)}>Retry</Btn></span>
+          }, event)}>{navLabel("Home")}</button><span className="muted">›</span><span data-design="header.crumb-here" className="header-page header-here" title="This session">{(route === "task-file" && s.tasks.find(t => t.id === task)?.title) || s.graph.name || navLabel("Canvas")}</span></> : <span data-design="header.crumb-here" className="header-page header-here">{navLabel((route.startsWith("settings/") ? "Settings" : routeNames[route]) || route.split('/').at(-1))}</span>}<span className="fill" /><div data-design="header.status" className="header-status" aria-label="Session status">{route.startsWith("settings/") ? <span className="header-phrase">{(pending => agentLoad.status === 'error' ? <span role="alert" className="header-error"><span className="header-error-text" title={agentLoad.message}>{agentLoad.message}</span><Btn aria-label="Retry Workshop connection" onClick={event => executeAction("appShell.RetryWorkshop", {reloadWorkshop}, event)}>Retry</Btn></span>
             : s.connectionNotice && s.connectionNotice !== 'Checking for updates…' ? <button className="button-reset muted" title={s.connectionNotice} onClick={event => executeAction("appShell.Receipts.16", {show}, event)}>1 notice</button>
             : pending ? <button className="button-reset muted" onClick={event => executeAction("appShell.RunningWaitForYou.14", {act, api, go}, event)}>{pending + ' wait for you'}</button>
             : <span>{s.profile.signedIn ? 'Signed in' : 'Local session'}</span>)(window.UI.homeRows(s, s.homeLayout).needsYou)}</span> : <>{s.connectionNotice && s.connectionNotice !== 'Checking for updates…' ? <button className="button-reset muted" onClick={event => executeAction("appShell.Receipts.16", {show}, event)}>1 notice · see Receipts</button> : s.connectionNotice ? <span>{s.connectionNotice}</span> : null}
@@ -1716,7 +1716,7 @@
         m,
         text,
         u
-      }, event)}>Review change</Btn></>;else if (k === 'App health') body = <window.UI.AppHealth close={close} />;else if (k === 'Present') body = <window.UI.Present />;else if (k === 'First run') body = <window.UI.FirstRun close={close} />;else if (k === 'Tool check' || k === 'Dependencies') body = <window.UI.DependenciesList />;else if (k === 'Meeting notes') body = <><h2>{s.meeting.title || "Meeting notes"}</h2><p>{s.meeting.actions.join(" · ") || "No meeting notes available."}</p><Btn onClick={event => executeAction("appShell.OpenTeam.95", {
+      }, event)}>Review change</Btn></>;else if (k === 'App health' || k === 'Receipts') body = <window.UI.AppHealth close={close} />;else if (k === 'Present') body = <window.UI.Present />;else if (k === 'First run') body = <window.UI.FirstRun close={close} />;else if (k === 'Tool check' || k === 'Dependencies') body = <window.UI.DependenciesList />;else if (k === 'Meeting notes') body = <><h2>{s.meeting.title || "Meeting notes"}</h2><p>{s.meeting.actions.join(" · ") || "No meeting notes available."}</p><Btn onClick={event => executeAction("appShell.OpenTeam.95", {
         u
       }, event)}>Open team</Btn></>;else if (k === 'What’s new') body = <><p>One companion, one Workshop, editable nodes and settings, and a clear review before a change.</p><Btn onClick={event => executeAction("appShell.UpdatesAbout.96", {
         u
@@ -1863,7 +1863,7 @@
   function appShellReceipts16({
     show
   }, event) {
-    const handler = () => show('App health');
+    const handler = () => show('Receipts');
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
   }
   function appShellDismiss17({

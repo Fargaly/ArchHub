@@ -2,21 +2,19 @@
 
 Run at release time from the repository root:
     python 03.TOOLS/packaging/website/export_design.py <path to archhub-directions/site.html>
-It writes 03.TOOLS/packaging/website/data/design.json (styles, header, footer and one block per page)
-and copies the design's product shots to assets/. build_site.py renders every page from that file,
-so the live site follows the design without hand-edited output.
+It writes 03.TOOLS/packaging/website/data/design.json (styles, header, footer and one block per page).
+build_site.py renders every page from that file, so the live site follows the design without hand-edited
+output; it draws the design's product shots in code (docs_visuals.py) instead of copying screenshots.
 """
 import ast
 import hashlib
 import json
 import re
-import shutil
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "data" / "design.json"
-SHOTS = ("home", "canvas", "library", "settings")
 
 
 def sections(markup):
@@ -39,7 +37,7 @@ def sections(markup):
 
 # Articles whose text is the app's own guide (_DOCS_TEMPLATES in 01.APP/nodelang/site_export.py); the design keeps
 # their menu place and "Open it in ArchHub" line. A value here replaces a line the app guide has moved on from.
-APP_GUIDES = {"workshop": None, "connectors": "Settings, Connections."}
+APP_GUIDES = {"workshop": None, "connectors": "Settings, Connections.", "approvals": "Settings, Agents, Approvals."}
 
 
 def docs(markup):
@@ -61,10 +59,6 @@ def export(source):
             "css": css, "header": header, "footer": footer, "pages": sections(markup), "docs": docs(markup)}
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    for name in SHOTS:
-        shot = source.parent / "site-assets" / (name + ".png")
-        if shot.is_file():
-            shutil.copyfile(shot, HERE / "assets" / (name + ".png"))
     print(f"{OUT}: {len(data['pages'])} pages from {source.name} {data['sha256'][:12]}")
 
 

@@ -79,13 +79,7 @@
    "approvals",
    "Approvals: how much agents may do without asking",
    "Guides",
-   "One setting decides when an agent asks you first.",
-   [
-    "Accept edits (the default): agents work without prompting you.",
-    "Ask first: an agent asks you before it deletes, publishes or sends anything, and before it changes anything outside your own folders.",
-    "Plan only: agents may read and plan, but every change waits for you."
-   ],
-   "Settings, Hooks, Run mode."
+   "Settings, Agents, Approvals."
   ],
   [
    "routines",

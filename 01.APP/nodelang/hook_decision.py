@@ -59,6 +59,9 @@ if not globals().get('__package__'):
     __package__ = 'nodelang'
 from nodelang.user_paths import state_directory
 
+# The app runs windowless (pythonw); a console child would flash a window on the founder's screen.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 HERE = Path(__file__).resolve().parent
 # Scans carry no own timeout: each agent's hook entry has its visible "timeout" setting.
 # The Cedar perimeter, kept as policy text (any forbid wins; every statement has an @id).
@@ -158,7 +161,7 @@ def _repo_visibility(owner: str, repo: str) -> str:
     """GitHub's own answer (PUBLIC, PRIVATE, INTERNAL) for one repository; "" when it cannot be read."""
     try:
         seen = subprocess.run(["gh", "repo", "view", owner + "/" + repo, "--json", "visibility", "--jq", ".visibility"],
-                              capture_output=True, text=True)  # bounded by the hook entry's own timeout (line 60)
+                              capture_output=True, text=True, creationflags=_NO_WINDOW)  # bounded by the hook entry's own timeout (line 60)
     except (OSError, subprocess.SubprocessError):
         return ""
     return seen.stdout.strip().upper() if seen.returncode == 0 else ""
@@ -1790,14 +1793,14 @@ def scan_secrets(text: str, environment, *, git_cwd: str | None = None):
         base = [str(exe), "--no-banner", "-f", "json", "-r", str(report), "--redact"]
         if git_cwd:
             upstream = subprocess.run(["git", "-C", git_cwd, "rev-parse", "--verify", "-q", "@{u}"],
-                                      capture_output=True).returncode == 0
+                                      capture_output=True, creationflags=_NO_WINDOW).returncode == 0
             # No upstream: the last 20 commits stand in for what the push would publish.
             span = "@{u}..HEAD" if upstream else "--max-count=20"
             run = subprocess.run([str(exe), "git", git_cwd, "--log-opts", span] + base[1:],
-                                 capture_output=True, cwd=git_cwd)
+                                 capture_output=True, cwd=git_cwd, creationflags=_NO_WINDOW)
         else:
             run = subprocess.run([str(exe), "stdin"] + base[1:], input=text.encode("utf-8", "replace"),
-                                 capture_output=True)
+                                 capture_output=True, creationflags=_NO_WINDOW)
         if run.returncode not in (0, 1) or not report.exists():
             return "unavailable", [], ""
         found = json.loads(report.read_text(encoding="utf-8") or "[]") or []
@@ -2268,7 +2271,8 @@ def _payload_sources(data) -> list:
 
 def _git(folder, *arguments) -> str:
     try:
-        done = subprocess.run(["git", "-C", folder or ".", *arguments], capture_output=True, text=True)
+        done = subprocess.run(["git", "-C", folder or ".", *arguments], capture_output=True, text=True,
+                              creationflags=_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return ""
     return done.stdout.strip() if done.returncode == 0 else ""

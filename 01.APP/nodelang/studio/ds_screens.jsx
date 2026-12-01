@@ -963,10 +963,26 @@
   // Every other change, and the drag's last position, goes to the Canvas owner (onNodesChange).
   // The engine's store, for the few edits that must show in the frame they are made (Escape clears the selection).
   function FlowStore({target}) { target.current = RF.useStoreApi(); return null; }
-  function FlowStage({nodes, onNodesChange, onGrab, storeRef, children, ...props}) {
+  function FlowStage({nodes, onNodesChange, storeRef, children, onNodeDragStart, onNodeDragStop, ...props}) {
     const [held, setHeld] = React.useState({base: nodes, list: nodes});
     const list = held.base === nodes ? held.list : nodes;
+    // The engine starts a drag only once the pointer passes its threshold and measures from there, so its card trails
+    // the pointer by that first step. pressAt/trail add the step back: the card stays under the pointer and drops there.
+    const pressAt = React.useRef(null), trail = React.useRef(null);
+    const fix = p => trail.current ? {x: p.x + trail.current.x, y: p.y + trail.current.y} : p;
+    const dragStart = (event, node, all) => {
+      const zoom = storeRef?.current?.getState().transform[2] || 1, grid = props.snapToGrid ? props.snapGrid || [1, 1] : [0, 0];
+      const step = (d, g) => g ? Math.round(d / g) * g : d;  // snapped, the step is whole grid cells so the card stays on the grid
+      trail.current = pressAt.current ? {x: step((event.clientX - pressAt.current.x) / zoom, grid[0]), y: step((event.clientY - pressAt.current.y) / zoom, grid[1])} : null;
+      onNodeDragStart?.(event, node, all);
+    };
+    const dragStop = (event, node, all) => {
+      const moved = n => n && {...n, position: fix(n.position)};
+      onNodeDragStop?.(event, moved(node), all?.map(moved));
+      trail.current = null;
+    };
     const change = changes => {
+      if (trail.current) changes = changes.map(c => c.type === 'position' && c.position ? {...c, position: fix(c.position)} : c);
       if (changes.length && changes.every(c => c.type === 'position' && c.dragging)) {
         setHeld(h => ({base: nodes, list: RF.applyNodeChanges(changes, h.base === nodes ? h.list : nodes)}));
         return;
@@ -976,7 +992,7 @@
     };
     // A plain press on a card selects it in the frame of the press (the engine selects only on the click that follows).
     const press = event => {
-      onGrab?.(event);
+      pressAt.current = event.button === 0 ? {x: event.clientX, y: event.clientY} : null;
       if (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey) return;
       const card = event.target.closest?.('.react-flow__node');
       if (!card || event.target.closest('input, textarea, select, [contenteditable="true"], .react-flow__handle')) return;
@@ -986,7 +1002,7 @@
       const wires = (props.edges || []).filter(e => e.selected).map(e => ({id: e.id, type: 'select', selected: false}));
       if (wires.length) props.onEdgesChange?.(wires);
     };
-    return <RF.ReactFlow nodes={list} onNodesChange={change} onPointerDownCapture={press} {...props}>{storeRef && <FlowStore target={storeRef} />}{children}</RF.ReactFlow>;
+    return <RF.ReactFlow nodes={list} onNodesChange={change} onPointerDownCapture={press} onNodeDragStart={dragStart} onNodeDragStop={dragStop} {...props}>{storeRef && <FlowStore target={storeRef} />}{children}</RF.ReactFlow>;
   }
   function Canvas({
     active = true,
@@ -1023,7 +1039,7 @@
       [more, setMore] = React.useState(false);
     const area = React.useRef(), [areaNode, setAreaNode] = React.useState(null),
       view = React.useRef(viewport),
-      held = React.useRef(null), grab = React.useRef(null), flowStore = React.useRef(null),
+      held = React.useRef(null), flowStore = React.useRef(null),
       zoomTimer = React.useRef(null),
       zoomWrites = React.useRef(Promise.resolve()),
       zoomGeneration = React.useRef(0),
@@ -1474,12 +1490,8 @@
           return;
         }
       }
-      // xyflow starts a drag only once the pointer passes its threshold and measures from there, so the card trails the
-      // pointer by that first step: the drop lands where the pointer put it (the grab point plus the pointer's travel).
-      const from = held.current?.[dragged.id] || (node && {x: node.x, y: node.y}), at = grab.current && toFlow(event);
-      const shift = from && at ? {x: from.x + at.x - grab.current.x - dragged.position.x, y: from.y + at.y - grab.current.y - dragged.position.y} : {x: 0, y: 0};
-      grab.current = null;
-      const positions = Object.fromEntries((all?.length ? all : [dragged]).map(f => [f.id, {x: f.position.x + shift.x, y: f.position.y + shift.y}]));
+      // The drop lands where the card is shown (FlowStage keeps it under the pointer).
+      const positions = Object.fromEntries((all?.length ? all : [dragged]).map(f => [f.id, {x: f.position.x, y: f.position.y}]));
       held.current = positions;
       // The file edit is made now (a reload or close right after the drop keeps it); the engine already shows the drop
       // (held keeps it) and the redraw of every view runs after that frame is painted, not inside the pointer event.
@@ -2133,7 +2145,7 @@
        defaultViewport={{x: pan.x, y: pan.y, zoom}} onInit={inst => { flow.current = inst; inst.setViewport({x: view.current.pan.x, y: view.current.pan.y, zoom: view.current.zoom}); }}
        onMove={(event,v) => { if (event instanceof window.Event) { view.current = {zoom: v.zoom, pan: {x: v.x, y: v.y}}; viewSource.emit(); } }}
        onMoveEnd={(event, v) => { if (event instanceof window.Event) { if (v.zoom !== zoom) saveZoomPreference(v.zoom); setViewport(view.current); persistView(v); } }} minZoom={zoomMin} maxZoom={zoomMax}
-       onNodesChange={onNodesChange} onNodeClick={(event,node)=>preview ? onActivate?.() : React.startTransition(() => onInspect?.({nodeId:node.id,wireId:null}))} onNodeDragStop={onNodeDragStop} onGrab={event => { grab.current = event.button === 0 ? toFlow(event) : null; }} onNodeDoubleClick={(e, f) => {if(preview){onActivate?.();return;}if(f.data.n.type==='note'){if(!runView)setEditingNote({id:f.id,text:f.data.n.params?.text||''});return;}clearTimeout(groupMenuTimer.current);if(u.modal?.kind==='Group menu'&&u.modal.id===f.id)u.close();openNode(f.data.n);}}
+       onNodesChange={onNodesChange} onNodeClick={(event,node)=>preview ? onActivate?.() : React.startTransition(() => onInspect?.({nodeId:node.id,wireId:null}))} onNodeDragStop={onNodeDragStop} onNodeDoubleClick={(e, f) => {if(preview){onActivate?.();return;}if(f.data.n.type==='note'){if(!runView)setEditingNote({id:f.id,text:f.data.n.params?.text||''});return;}clearTimeout(groupMenuTimer.current);if(u.modal?.kind==='Group menu'&&u.modal.id===f.id)u.close();openNode(f.data.n);}}
        onNodeContextMenu={(event,node)=>{event.preventDefault();event.stopPropagation();if(preview)return;if(editableGroup(node.data.n)){showGroupMenu(event,node.data.n);return;}const next=selected.includes(node.id)?selected:[node.id];setSelected(next);u.show(next.length>1?'Selection menu':node.data.n?.params?.session_file?'Embed menu':'Node menu',{id:node.id,selected:next,open:()=>openNode(node.data.n),canvas:canvasActions(toFlow(event)),anchor:{x:event.clientX,y:event.clientY}});}}
        onEdgeContextMenu={(event,edge)=>{event.preventDefault();event.stopPropagation();if(preview||edge.id==='rejected')return;setWireId(edge.id);setSelected([]);u.show('Wire menu',{wireId:edge.id,canvas:canvasActions(toFlow(event)),anchor:{x:event.clientX,y:event.clientY}});}}
        onEdgesChange={changes => setSelectedWires(old => {const next=new Set(old);for(const c of changes)if(c.type==='select'&&c.id!=='rejected')c.selected?next.add(c.id):next.delete(c.id);return [...next];})}

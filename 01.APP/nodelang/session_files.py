@@ -1834,12 +1834,40 @@ _RUNNING = [0]
 _HOLDING = ContextVar('run_slot_held')
 
 
+def _plan_only_run(document, *, roots=None, invoke=None, stopped=None, path=None, **_ignored):
+    """D-057 Plan only stops effects only (SPEC 1.4, 3.2): pure nodes still solve; an effect node, a frozen node
+    and every node it feeds show Planned and nothing outside the document changes."""
+    order = _run_document(document, roots=roots, plan_only=True)['order']
+    nodes = {n['id']: n for n in document['nodes']}
+    incoming = {}
+    for wire in execution_wires(document):
+        if wire.get('enabled') is not False:
+            incoming.setdefault(wire['to']['node'], []).append(wire['from']['node'])
+    held = set()
+    for key in order:
+        node = nodes[key]
+        if (node.get('frozen') or not canvas_documents.is_pure(node['type'], node['params'])
+                or any(source in held for source in incoming.get(key, []))):
+            held.add(key)
+    pure = [key for key in order if key not in held]
+    results = {}
+    if pure:
+        ran = _run_document(document, roots=pure, invoke=invoke, stopped=stopped, only=set(pure),
+                            cached=set(order) - set(pure), path=path, pure_only=True)
+        results.update({key: ran['results'][key] for key in pure if key in ran.get('results', {})})
+    for key in held:
+        results[key] = {'status': 'Planned', 'output': (nodes[key].get('result') or {}).get('output', {}), 'error': ''}
+    return {'ok': True, 'planOnly': True, 'order': order, 'results': results,
+            'succeeded': not any(row.get('status') == 'Error' for row in results.values())}
+
+
 def run_document(document, **options):
     """Settings › Agents › Running agents at once: above it a new top-level run waits in line; Model calls per run caps it."""
     # A run started from inside a run (a nested or skill run, at any depth) uses its parent's slot: no self-wait.
     from .hook_decision import RUN_DOCUMENT, approval_scope
-    if not options.get('pure_only') and approval_scope(RUN_DOCUMENT.get() or document, os.environ)['mode'] == 'Plan only':
-        options['plan_only'] = True
+    if (not options.get('pure_only') and not options.get('plan_only') and not options.get('depth')
+            and approval_scope(RUN_DOCUMENT.get() or document, os.environ)['mode'] == 'Plan only'):
+        return _plan_only_run(document, **options)
     if options.get('depth') or options.get('plan_only') or options.get('pure_only') or _HOLDING.get(None):
         return _run_document(document, **options)
     from .model_router import RUN_CALLS

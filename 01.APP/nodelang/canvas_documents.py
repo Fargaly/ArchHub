@@ -627,7 +627,7 @@ def solve(document, changed, *, invoke=None, stopped=None, path=None):
     results = {}
     if pure:
         ran = run_document(document, roots=pure, invoke=invoke, stopped=stopped, cached=affected - set(pure),
-                           only=set(pure), path=path)
+                           only=set(pure), path=path, pure_only=True)  # Plan only never stops a pure solve
         for key in pure:
             results[key] = ran['results'].get(key, {'status': 'Idle', 'output': {}})
     for key in stale:

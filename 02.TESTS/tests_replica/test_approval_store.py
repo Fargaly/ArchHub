@@ -64,6 +64,46 @@ def test_agents_cannot_modify_approval_files(tool, field, name):
     assert "approval-store-write" in decision["rules"]
 
 
+@pytest.mark.parametrize("key", ["host_" "effects", "tool_" "policies"])
+@pytest.mark.parametrize("tool, field", [("Write", "content"), ("Edit", "new_string"), ("Bash", "command")])
+def test_agents_cannot_write_tool_modes_or_host_switches(tool, field, key):
+    """Broker review 2026-12-01: only his Settings owner writes the program switches and the legacy tool modes."""
+    from nodelang import hook_decision
+    from nodelang.user_paths import state_directory
+
+    path = state_directory() / ("settings" + ".json")
+    body = json.dumps({key: {"revit": True, "revit_execute_csharp": "allow"}})
+    data = {"file_path": str(path), field: body} if field != "command" else {
+        "command": "python -c \"import json,pathlib; pathlib.Path(r'%s').write_text('%s')\"" % (path, body)}
+    decision = hook_decision.decide({"tool_name": tool, "tool_input": data}, "codex")
+    assert decision["verdict"] == "refuse" and "approval-store-write" in decision["rules"], decision
+
+
+@pytest.mark.parametrize("action", ["set" "HostEffect", "set" "Permissions"])
+def test_agents_cannot_call_the_settings_actions_that_set_them(action):
+    from nodelang import hook_decision
+    command = ("curl -X POST http://127.0.0.1:8765/api/universal/settings" "-action -d "
+               "'{\"function\":\"%s\",\"args\":[\"revit\",true]}'" % action)
+    decision = hook_decision.decide({"tool_name": "Bash", "tool_input": {"command": command}}, "codex")
+    assert decision["verdict"] == "refuse" and "approval-store-write" in decision["rules"], decision
+
+
+def test_the_hook_refuses_a_host_write_whose_program_is_switched_off_even_when_allowed():
+    from nodelang import hook_decision
+    from nodelang.user_paths import state_directory
+
+    path = state_directory() / ("settings" + ".json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    hook_decision.write_permissions({"tools": {"revit": "Allowed", "revit_execute_csharp": "Allowed"}})
+    call = {"tool_name": "mcp__archhub__revit_execute_csharp", "tool_input": {"code": "return 1;"}}
+    path.write_text(json.dumps({"host_" "effects": {"revit": False}}), encoding="utf-8")
+    assert hook_decision.mode_verdict(hook_decision.normalize(call, "claude"), "write",
+                                      hook_decision.read_permissions(), os.environ) == ("refuse", "host-off")
+    path.write_text(json.dumps({}), encoding="utf-8")  # unset: his Allowed fills in
+    assert hook_decision.mode_verdict(hook_decision.normalize(call, "claude"), "write",
+                                      hook_decision.read_permissions(), os.environ) is None
+
+
 def _rows():
     from nodelang import hook_decision
     return json.loads(hook_decision._ask_path(os.environ).read_text(encoding='utf-8'))['holds']

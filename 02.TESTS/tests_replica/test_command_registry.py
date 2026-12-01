@@ -185,6 +185,54 @@ def test_a_host_command_he_set_to_allowed_runs_with_no_card(monkeypatch, pattern
     assert len(calls) == 1
 
 
+def _switch(host, value):
+    from nodelang.user_paths import state_directory
+    path = state_directory() / ('settings' + '.json')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'host_' 'effects': {host: value}}), encoding='utf-8')
+
+
+@pytest.mark.parametrize("pattern", ["revit_open_document", "revit", "Revit*"])
+def test_an_explicit_off_switch_beats_an_allowed_rule(monkeypatch, pattern):
+    """Broker review 2026-12-01: Revit switched Off in Settings > Agents > Programs refuses even when a tool rule
+    (the command) or a program rule (revit) says Allowed: nothing reaches the host and no card is made."""
+    from mcp.server.fastmcp.exceptions import ToolError
+    from nodelang import native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    from nodelang.hook_decision import ask_reviews, write_permissions
+    calls = []
+    monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs: calls.append(args) or {'ok': True})
+    write_permissions({'tools': {pattern: 'Allowed'}})
+    _switch('revit', False)
+    server = build_server(mailbox_call=lambda *args, **kwargs: {})
+    with pytest.raises(ToolError, match='permission is disabled for revit'):
+        asyncio.run(server.call_tool('revit_open_document', {'path': 'synthetic.rvt'}))
+    assert calls == [] and ask_reviews() == []
+    with pytest.raises(native_host_tools.HostToolRefused):  # the release path refuses too, even marked Allowed
+        token = native_host_tools.SETTING_ALLOWS.set(True)
+        try:
+            native_host_tools._allow_effect('revit')
+        finally:
+            native_host_tools.SETTING_ALLOWS.reset(token)
+
+
+def test_with_nothing_set_the_approve_card_is_still_required(monkeypatch):
+    from nodelang import native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    from nodelang.hook_decision import ask_reviews
+    real_allow = native_host_tools._allow_effect
+    with pytest.raises(native_host_tools.HostToolRefused):  # unset switch, no Allowed rule: the effect itself refuses
+        real_allow('revit')
+    calls = []
+    monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs: calls.append(args) or {'ok': True})
+    monkeypatch.setattr(native_host_tools, '_allow_effect', lambda host: None)  # the card, not the switch, is under test
+    server = build_server(mailbox_call=lambda *args, **kwargs: {})
+    answer = asyncio.run(server.call_tool('revit_open_document', {'path': 'synthetic.rvt'}))
+    value = answer[1] if isinstance(answer, tuple) else json.loads(answer[0].text)
+    assert value.get('status') == 'Waiting for approval' and value.get('approvalId'), value
+    assert calls == [] and [row['id'] for row in ask_reviews()] == [value['approvalId']]
+
+
 def test_approval_replays_the_original_tool_not_a_parallel_engine_adapter(monkeypatch):
     from nodelang import native_host_tools
     from nodelang.native_agent_mcp import build_server

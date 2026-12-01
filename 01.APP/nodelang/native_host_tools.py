@@ -5,8 +5,6 @@ checked before and after one dispatch; uncertain calls are never replayed.
 """
 from __future__ import annotations
 
-from .user_paths import state_directory
-
 from typing import Callable
 
 import contextvars
@@ -42,20 +40,14 @@ def _sessions(service: str) -> dict:
 
 
 def _allow_effect(host: str) -> None:
-    import json
-    path = state_directory() / "settings.json"
-    try:
-        settings = json.loads(path.read_text(encoding="utf-8-sig"))
-        permissions = settings.get("host_effects", {})
-        allowed = isinstance(permissions, dict) and permissions.get(host) is True
-    except (OSError, ValueError, AttributeError):
-        allowed = False
-    if not allowed and SETTING_ALLOWS.get(False):
-        allowed = True  # this exact command is set to Allowed in Settings > Hooks (command_registry checked it)
-    if not allowed:
+    from .hook_decision import host_switch, tool_allowed
+    switch = host_switch(host)
+    if switch is False:  # switched Off: refused first, whatever any Allowed rule says
+        raise HostToolRefused("Local host effect permission is disabled for %s (switched off in Settings > Agents > Programs)." % host)
+    allowed = switch is True
+    if not allowed:  # unset switch only: his Allowed for this exact command (command_registry checked it) or the program
         from .host_brokers import HOST_EFFECT_PROGRAMS
-        from .hook_decision import tool_allowed
-        allowed = tool_allowed((host, HOST_EFFECT_PROGRAMS.get(host, "")))  # he set the program itself to Allowed
+        allowed = SETTING_ALLOWS.get(False) or tool_allowed((host, HOST_EFFECT_PROGRAMS.get(host, "")))
     if not allowed:
         raise HostToolRefused("Local host effect permission is disabled for %s (settings.json: host_effects)." % host)
 

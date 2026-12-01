@@ -206,7 +206,9 @@ def _guard_agent_effects(server, commands):
                 if not host:  # fail closed: an unmapped launch target is never admitted
                     raise ToolError('Refused: no host_effects key admits launching %r' % params.get('app'))
             from .host_brokers import HOST_EFFECT_PROGRAMS
-            from .hook_decision import read_permissions, tool_allowed
+            from .hook_decision import host_switch, read_permissions, tool_allowed
+            if host in HOST_EFFECT_PROGRAMS and host_switch(host) is False:  # Off beats every Allowed rule: no card, no run
+                raise ToolError('Refused: Local host effect permission is disabled for %s (switched off in Settings > Agents > Programs).' % host)
             permissions = read_permissions()
             if permissions['runMode'] != 'Plan only' and tool_allowed((name, name.split('__')[-1], host, HOST_EFFECT_PROGRAMS.get(host, '')), permissions):
                 # Founder 2026-12-01: he set this command or its program to Allowed in Settings > Hooks; that is his

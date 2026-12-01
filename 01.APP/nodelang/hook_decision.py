@@ -1610,6 +1610,28 @@ def write_permissions(changes, environment=None, path: Path | None = None) -> di
     return read_permissions(environment, path)
 
 
+def host_switch(host, environment=None):
+    """His Settings > Agents > Programs switch for this host: True on, False explicitly Off, None not set.
+    Off beats every Allowed rule; only an unset switch lets an Allowed rule fill in. A broken file reads as Off."""
+    path = state_directory(environment) / "settings.json"
+    if not path.exists():
+        return None
+    try:
+        held = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False  # fail closed: an unreadable switch file never lets an Allowed rule through
+    switches = held.get("host_effects") if type(held) is dict else None
+    value = switches.get(str(host)) if type(switches) is dict else None
+    return value if type(value) is bool else None
+
+
+def host_switched_off(names, environment=None) -> bool:
+    """Some name of this call is a host whose switch is Off (a tool leaf counts by its host prefix: revit_open_document)."""
+    hosts = {str(name).casefold() for name in names if name}
+    hosts |= {name.split("__")[-1].split("_")[0] for name in hosts}
+    return any(host_switch(host, environment) is False for host in hosts if host)
+
+
 def tool_allowed(names, permissions=None, environment=None) -> bool:
     """His own Settings > Hooks choice: some name of this call (tool, its leaf, its program) is set to Allowed and none
     to Off. Founder 2026-12-01: his Allowed is his decision, so it runs with no card, host writes included."""
@@ -1722,6 +1744,9 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     data = event["input"]
     if run == "Plan only" and action != "read":
         return "refuse", "plan-only"
+    if action != "read" and host_switched_off(names | {
+            str(data.get("host") or data.get("connector") or "") if isinstance(data, dict) else ""}, environment):
+        return "refuse", "host-off"  # his program switch Off beats every Allowed rule and every run mode
     if run == APPROVED_UP_FRONT and action != "read":
         if any(mode == "Off" and any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)
                for pattern, mode in permissions["tools"].items()):
@@ -2002,6 +2027,10 @@ def _record_trace(path, event, action, facts, environment):
 
 # ---- the one function ----------------------------------------------------------------
 
+# An agent write naming his permission keys (or the Settings actions that set them) in his settings file or route.
+_SETTINGS_OWNER_WRITE = re.compile(r"(?i)(?<![\w-])(?:host_effects|tool_policies|setHostEffect|setPermissions)(?![\w-])")
+_SETTINGS_OWNER_TARGET = re.compile(r"(?i)(?<![\w.-])settings(?:\.json|-action)(?![\w.-])")
+
 def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
     environment = os.environ if environment is None else environment
@@ -2012,10 +2041,11 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     vendor = _ALIAS.get(vendor, vendor)
     event = normalize(payload, vendor)
     action, facts = classify(event, environment)
-    if action != "read" and re.search(
+    if action != "read" and (re.search(
         r"(?i)(?<![\w.-])(?:ask-approvals\.(?:json|lock)|permissions\.json)(?![\w.-])",
         facts["text"],
-    ):
+    ) or _SETTINGS_OWNER_WRITE.search(facts["text"]) and _SETTINGS_OWNER_TARGET.search(facts["text"])):
+        # Tool modes, legacy tool_policies and the host_effects switches are his alone (Settings owner only).
         return {"verdict": "refuse", "vendor": vendor, "tool": event["tool"], "action": action,
                 "rules": ["approval-store-write"], "notes": [], "findings": [], "scanners": {}}
     scanners = {"secrets": "skipped", "pii": "skipped", "policy": "skipped", "trace": "skipped"}

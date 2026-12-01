@@ -1024,6 +1024,8 @@
     const [layout, setLayout] = React.useState(() => heldHome().homeLayout || s.homeLayout || null);
     const [listing, setListing] = React.useState(() => heldHome().listing || {groups: null});
     const [sel, setSel] = React.useState(''), [cfg, setCfg] = React.useState(''), [cust, setCust] = React.useState(false), [menu, setMenu] = React.useState(null);
+    // A block's menu closes on Esc like every other menu (it covered Home until clicked away).
+    React.useEffect(() => { if (!menu) return; const key = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setMenu(null); } }; window.addEventListener('keydown', key, true); return () => window.removeEventListener('keydown', key, true); }, [menu]);
     const [preview, setPreview] = React.useState(null), gridRef = React.useRef(null), [rowH, setRowH] = React.useState(180);
     const writes = React.useRef(Promise.resolve());
     const [commItem, setCommItem] = React.useState(null);
@@ -1221,7 +1223,7 @@
       {/* The composer floats over the board; the selected session is its recipient, none selected starts a new session. */}
       <div className="global-composer hb-composer"><window.UI.Composer compact homeSession={selTask || undefined} key={selTask?.id || ''} /></div>
       {commItem && window.UI.CommunityPreview ? <window.UI.CommunityPreview item={commItem} onClose={() => setCommItem(null)} /> : null}
-      {menu ? <div className="hbmenu-scrim" onClick={ev => executeAction('ui.select', () => setMenu(null), ev)} onContextMenu={ev => { ev.preventDefault(); setMenu(null); }}><div className="hbmenu" role="menu" style={{left: Math.min(menu.x, window.innerWidth - 230), top: Math.min(menu.y, window.innerHeight - 40 - menu.items.length * 30)}} onClick={ev => executeAction('ui.select', () => ev.stopPropagation(), ev)}>
+      {menu ? <div className="hbmenu-scrim" onClick={ev => executeAction('ui.select', () => setMenu(null), ev)} onContextMenu={ev => { ev.preventDefault(); setMenu(null); }}><div className="hbmenu" role="menu" aria-label="Block options" style={{left: Math.min(menu.x, window.innerWidth - 230), top: Math.min(menu.y, window.innerHeight - 40 - menu.items.length * 30)}} onClick={ev => executeAction('ui.select', () => ev.stopPropagation(), ev)}>
         {menu.items.map(([l, fn], i) => l === '-' ? <hr key={i} /> : <button type="button" role="menuitem" key={i} onClick={ev => { setMenu(null); executeAction('ui.select', fn, ev); }}>{l}</button>)}</div></div> : null}
     </div>;
   }

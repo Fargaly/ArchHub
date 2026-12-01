@@ -505,7 +505,7 @@ STUDIO_COMMANDS += tuple(
         ('menu.tray.feedback', 'Send feedback', 'office', ['tray', 'navigation'], 'u.show', 'workshop', '', False, True, False, False, 'read'),
         ('menu.tray.thread', 'Open thread', 'office', ['tray'], 'u.openTaskFile', 'workshop', '', False, True, False, False, 'read'),
         ('menu.tray.check.updates', 'Check for updates', 'host', ['tray'], 'api.checkForUpdates', 'refresh', '', False, False, False, False, 'write'),
-        ('menu.tray.receipts', 'App health', 'output', ['tray', 'navigation'], 'u.show', 'docs', '', False, True, False, False, 'read'),
+        ('menu.tray.receipts', 'Receipts','output', ['tray', 'navigation'], 'u.show', 'docs', '', False, True, False, False, 'read'),
         ('menu.present', 'Present', 'output', ['navigation'], 'u.show', 'canvas', '', False, True, False, False, 'read'),
         ('menu.first.run', 'First run', 'office', ['navigation'], 'u.show', 'home', '', False, True, False, False, 'read'),
     )))

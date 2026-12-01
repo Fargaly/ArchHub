@@ -26,9 +26,9 @@ def test_nav(tmp_path, monkeypatch):
         result = subprocess.run(
             ['node', '02.TESTS/tests_js/nav_destinations_live.cjs'],
             input=json.dumps({'url': server.public_url, 'cookie': server._cookie_token, 'browserCache': browser_cache}),
-            cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding='utf-8', timeout=240,
+            cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding='utf-8', timeout=300,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        print(result.stdout)
+        print(result.stdout.encode('ascii', 'backslashreplace').decode('ascii'))  # the console may be cp1252
         assert result.returncode == 0, result.stdout + result.stderr
     finally:
         client.close()

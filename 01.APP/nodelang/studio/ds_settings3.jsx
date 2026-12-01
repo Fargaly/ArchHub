@@ -955,7 +955,7 @@
         case 'settingsScope': return <select aria-label={label} disabled={scopeDisabled} value={s.settingsScope||'User'} onChange={e=>chooseScope(e.target.value)}>{['User','Workspace','Session'].map(item=><option key={item} disabled={item!=='User'&&!s.settingsScopes?.[item]}>{item}</option>)}</select>;
         case 'activeWs': return <select aria-label={label} disabled={scopeDisabled} value={s.settingsScope==='Workspace'?destination?.workspace||'':''} onChange={selectWorkspace}><option value="" disabled>Choose a workspace</option>{(s.workspaces||[]).filter(w=>!w.builtIn&&w.available!==false).map(w=><option value={w.id} key={w.id}>{w.name}</option>)}</select>;
         case 'secrets': return actButton('Manage protected connections',()=>u.go('settings/Connections'));
-        case 'auditLog': return actButton('Open',()=>u.show('App health'));
+        case 'auditLog': return actButton('Open',()=>u.show('Receipts'));
         case 'profileIO': return actButton('Export or import',()=>u.show('Settings profile'));
         case 'sysgraph': return <SystemMap/>;
         case 'lookIO': return <LookTransfer/>;

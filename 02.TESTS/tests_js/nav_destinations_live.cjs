@@ -74,11 +74,18 @@ const {chromium} = require('playwright');
     await home();
     await row('Header "Needs you"', 'Home', async () => { await rail.getByRole('button', {name: 'Docs', exact: true}).click(); await settle(); await header.locator('[data-design="header.need-you"]').click(); },
       s => s.screen === 'home');
-    // No status footer in the app: the design's Receipts lives in the Tray, under the label the menu shows.
-    await row('Tray › App health', 'the App health dialog (its activity is the receipts)', async () => {
+    await row('Receipts', 'the Receipts dialog (design: status Receipts)', () => header.locator('[data-design="header.receipts"]').click(),
+      s => s.pop.includes('Receipts'));
+    await home();
+    await row('Receipts on the Canvas', 'the Receipts dialog (the design shows it on every screen)', async () => {
+      await rail.getByRole('button', {name: 'Canvas', exact: true}).click(); await settle();
+      await header.locator('[data-design="header.receipts"]').click();
+    }, s => s.pop.includes('Receipts'));
+    await home();
+    await row('Tray › Receipts', 'the Receipts dialog (design: Tray › Receipts)', async () => {
       await header.getByRole('button', {name: 'Tray menu', exact: true}).click(); await settle();
-      await page.locator('[role="menu"][aria-label="Tray"]').getByText('App health', {exact: true}).first().click();
-    }, s => s.pop.includes('App health'));
+      await page.locator('[role="menu"][aria-label="Tray"]').getByText('Receipts', {exact: true}).first().click();
+    }, s => s.pop.includes('Receipts'));
     await home();
     await row('ArchHub mark', 'the ArchHub menu', () => header.getByRole('button', {name: 'ArchHub menu', exact: true}).click(), s => s.pop.includes('ArchHub menu'));
     await home();
@@ -90,6 +97,11 @@ const {chromium} = require('playwright');
     await home();
     await row('Avatar', 'your profile card', () => rail.getByRole('button', {name: 'Your account', exact: true}).click(), s => s.pop.includes('Your profile'));
     await home();
+
+    // Home block menus: "<block> options" opens the block's menu; Esc closes it so Home is reachable again.
+    await row('Home › Sessions options', 'the block menu', () => page.getByRole('button', {name: 'Sessions options', exact: true}).click(),
+      s => s.pop.includes('Block options'));
+    await row('Esc on a block menu', 'closes it, Home stays', () => esc(), s => s.screen === 'home' && !s.pop.length);
   } finally {
     await browser.close();
   }

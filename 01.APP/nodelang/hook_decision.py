@@ -36,6 +36,7 @@ the asked record and the decided record. Run modes stay as they are.
 from __future__ import annotations
 
 
+import base64
 import builtins
 import contextvars
 from datetime import datetime
@@ -48,6 +49,7 @@ import logging
 import os
 import re
 import secrets
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -1819,22 +1821,207 @@ def own_folder(event: dict, environment) -> bool:
 # other people ask through Review before sharing; his own MCP server's unlisted tools through mcp-tool-approval.
 _MONEY_OR_DEPLOY = re.compile(r"(^|[_.\-])(pay|payment|payout|checkout|charge|purchase|refund|transfer_funds|"
                               r"buy|place_order|deploy|deployment|create_release|promote)([_.\-]|$)", re.I)
-# The same deploys typed into a shell: fly deploy, vercel --prod, gh release create, npm publish and their kin.
-_DEPLOY_COMMAND = re.compile(r"(?:^|[\s;&|(])(?:(?:fly|flyctl)\s+deploy\b|vercel\b[^;&|\n]*\s--prod\b|"
-                             r"netlify\s+deploy\b[^;&|\n]*\s--prod\b|firebase\s+deploy\b|gh\s+release\s+create\b|"
-                             r"(?:npm|pnpm|yarn)\s+publish\b|twine\s+upload\b|cargo\s+publish\b)", re.I)
+# The same deploys typed into a shell, judged on tokens, never on positions in the raw line: every command the line
+# runs (shell wrappers, -EncodedCommand, eval/iex, sudo/env/npx prefixes, here-docs fed to a shell) is split into
+# words, its program named plainly (no quotes, path, .exe/.cmd/.bat/.ps1 or case), then its words classified.
+_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "ash"})
+_PWSH = frozenset({"pwsh", "powershell", "powershell_ise"})
+_WRAPPERS = frozenset({"sudo", "doas", "env", "nohup", "time", "timeout", "nice", "command", "exec", "xargs", "npx",
+                       "pnpx", "bunx", "call", "start", "start-process", "saps", "wsl", "runas", "gsudo", "watch",
+                       "builtin", "stdbuf", "ionice", "chronic", "caffeinate", "invoke-command", "icm"})
+_EVALS = frozenset({"eval", "iex", "invoke-expression"})
+_SOURCE = frozenset({".", "source"})
+_RUNNERS = frozenset({"exec", "dlx", "x"})  # npm exec / pnpm dlx / bun x run another program
+_SCRIPT_EXT = re.compile(r"\.(ps1|psm1|sh|bash|zsh|ksh|bat|cmd)$", re.I)
+_PWSH_VALUE_FLAGS = ("-executionpolicy", "-windowstyle", "-workingdirectory", "-configurationname", "-outputformat",
+                     "-inputformat", "-version", "-psconsolefile", "-settingsfile", "-custompipename")
+_PWSH_VALUE_SHORT = frozenset({"-ep", "-ex", "-w", "-wd", "-o", "-of", "-if", "-in", "-v"})
+_LOCAL_KUBE = re.compile(r"^(docker-desktop|docker-for-desktop|minikube|kind-.*|k3d-.*|rancher-desktop|colima.*|"
+                         r"microk8s|orbstack|localhost.*)$", re.I)
+_KNOWN = _SHELLS | _PWSH | _WRAPPERS | _EVALS | _SOURCE | {
+    "cmd", "npm", "pnpm", "yarn", "bun", "fly", "flyctl", "firebase", "vercel", "netlify", "gh", "twine", "cargo",
+    "terraform", "tofu", "kubectl", "docker", "podman"}
+_HEREDOC_LINE = re.compile(r"\b(bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd)(\.exe)?\b", re.I)
 
 
-def _money_or_deploy(tool: str, action_name: str, data) -> bool:
+def _program_name(token: str) -> str:
+    """flyctl from C:\\tools\\flyctl.EXE, "fly", {fly, fl^y; vercel from vercel@latest; netlify from netlify-cli."""
+    name = re.split(r"[\\/]", token.strip().strip("'\"{}()[]!@$,`"))[-1].replace("^", "").lower()
+    name = re.sub(r"(-cli|-tools)$", "", re.sub(r"@[^@]*$", "", re.sub(r"\.(exe|cmd|bat|ps1|com)$", "", name)))
+    return name
+
+
+def _lines(text: str) -> list:
+    """The argv of every command in one shell line, read twice: backslash as bash escape and as a Windows path."""
+    def _keep(match):  # a here-doc feeding a shell runs its body; any other here-doc (cat > f <<EOF) is data
+        start = text.rfind("\n", 0, match.start()) + 1
+        if _HEREDOC_LINE.search(text[start:match.start()]):
+            return "\n" + match.group(0).split("\n", 1)[-1].rsplit("\n", 1)[0] + "\n"
+        return ""
+    body = _HEREDOC.sub(_keep, text).replace("`", "")  # bash `cmd` runs cmd; a PowerShell backtick escapes a char
+    reads = []
+    for escape in ("\\", ""):
+        lexer = shlex.shlex(body, posix=True, punctuation_chars=";&|()<>\n")
+        lexer.whitespace, lexer.whitespace_split, lexer.commenters, lexer.escape = " \t\r", True, "", escape
+        try:
+            tokens = list(lexer)
+        except ValueError:  # an unbalanced quote: fall back to plain words, never to "no command"
+            tokens = re.findall(r"[;&|()<>\n]+|[^\s;&|()<>]+", body.replace('"', " ").replace("'", " "))
+        argv = []
+        for token in tokens + [";"]:
+            if token and set(token) <= set(";&|()<>\n"):
+                if argv:
+                    reads.append(argv)
+                argv = []
+            else:
+                argv.append(token)
+    return reads
+
+
+def _deploy_script(token: str, cwd: str, depth: int = 0) -> bool:
+    """A script file whose name or body (when it exists and is under 64 KB) says deploy or publish, or runs a deploy."""
+    if re.search(r"deploy|publish", Path(token.replace("\\", "/")).name, re.I):
+        return True
+    path = Path(token) if Path(token).is_absolute() else Path(cwd or ".") / token
+    try:
+        if path.is_file() and path.stat().st_size < 64 * 1024:
+            body = path.read_text(encoding="utf-8", errors="ignore")
+            return bool(re.search(r"deploy|publish", body, re.I)) or _deploy_text(body, cwd, depth)
+    except OSError:
+        return True  # a script that is there but cannot be read is never waved through
+    return False
+
+
+def _kube_local(args: list) -> bool:
+    """kubectl talks to a local cluster: its --context, else the kubeconfig's current-context, is a local one."""
+    context = ""
+    for index, arg in enumerate(args):
+        if arg.startswith("--context="):
+            context = arg.split("=", 1)[1]
+        elif arg == "--context" and index + 1 < len(args):
+            context = args[index + 1]
+    if not context:
+        config = (os.environ.get("KUBECONFIG") or "").split(os.pathsep)[0] or str(Path.home() / ".kube" / "config")
+        try:
+            found = re.search(r"^current-context:\s*['\"]?([^'\"\s]+)", Path(config).read_text(encoding="utf-8"), re.M)
+        except OSError:
+            found = None
+        context = found.group(1) if found else ""
+    return bool(_LOCAL_KUBE.match(context))
+
+
+def _deploy_argv(argv: list, cwd: str, depth: int) -> bool:
+    """One command, as words, deploys: fly deploy, vercel --prod, a deploy script, or a shell that runs one."""
+    while argv and (re.fullmatch(r"\w+=.*|\$[\w:]+", argv[0]) or argv[0] in ("=", "{", "}", "!", "$", "@", "if", "then",
+                                                                               "else", "elif", "do", "while", "until")):
+        argv = argv[1:]  # VAR=x, $x =, { ... }, ! and shell keywords run the command after them
+    if not argv:
+        return False
+    name, args = _program_name(argv[0]), argv[1:]
+    low = [arg.lower() for arg in args]
+    if name in _SHELLS:
+        index = 0
+        while index < len(args):
+            arg = args[index]
+            if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", arg):  # -c, -lc, -ec, -xec: the next word is the script
+                return index + 1 >= len(args) or _deploy_text(args[index + 1], cwd, depth)
+            if arg in ("-o", "+o", "--rcfile", "--init-file"):
+                index += 2
+                continue
+            if not arg.startswith(("-", "+")):
+                return _deploy_script(arg, cwd, depth)  # bash x.sh
+            index += 1
+        return False  # reads its commands from stdin: see the pipe rule in _deploy_text
+    if name in _PWSH:
+        index = 0
+        while index < len(args):
+            arg = "-" + args[index][1:].lower() if args[index][:1] in "-/" else args[index]
+            rest = args[index + 1:]
+            if arg == "-":
+                return False
+            if arg in ("-e", "-ec") or (len(arg) >= 3 and "-encodedcommand".startswith(arg)):
+                try:
+                    script = base64.b64decode(rest[0], validate=False).decode("utf-16-le")
+                except (IndexError, ValueError):
+                    return True  # code that cannot be read is never waved through
+                return _deploy_text(script, cwd, depth)
+            if len(arg) >= 2 and "-command".startswith(arg):
+                return _deploy_text(" ".join(rest), cwd, depth)
+            if len(arg) >= 2 and "-file".startswith(arg):
+                return bool(rest) and _deploy_script(rest[0], cwd, depth)
+            if arg in _PWSH_VALUE_SHORT or (len(arg) >= 3 and any(flag.startswith(arg) for flag in _PWSH_VALUE_FLAGS)):
+                index += 2
+                continue
+            if not arg.startswith("-"):  # pwsh x.ps1 runs a file; powershell "fly deploy" runs a command
+                return _deploy_script(args[index], cwd, depth) or _deploy_text(" ".join(args[index:]), cwd, depth)
+            index += 1
+        return False
+    if name == "cmd":
+        for index, arg in enumerate(low):
+            if arg in ("/c", "/k", "/r"):
+                return _deploy_text(" ".join(args[index + 1:]), cwd, depth)
+        return False
+    if name in _EVALS:
+        return _deploy_text(" ".join(args), cwd, depth)
+    if name in _SOURCE:
+        return bool(args) and _deploy_script(args[0], cwd, depth)
+    if name in _WRAPPERS:  # sudo -u x fly deploy, npx vercel --prod, Start-Process flyctl -ArgumentList deploy
+        first = next((index for index, arg in enumerate(argv) if index and not arg.startswith("-")
+                      and not re.fullmatch(r"\w+=.*", arg)), None)
+        return any(_deploy_argv(argv[index:], cwd, depth) for index in range(1, len(argv)) if index == first
+                   or _program_name(argv[index]) in _KNOWN or _SCRIPT_EXT.search(argv[index]))
+    if re.fullmatch(r"py|python[\d.]*", name) and "-m" in args:  # python -m twine upload
+        return _deploy_argv(args[args.index("-m") + 1:], cwd, depth)
+    if name in ("npm", "pnpm", "yarn", "bun"):
+        runner = next((index for index, arg in enumerate(low) if arg in _RUNNERS), None)
+        return "publish" in low or (runner is not None and _deploy_argv(args[runner + 1:], cwd, depth))
+    if name in ("fly", "flyctl", "firebase"):
+        return "deploy" in low
+    if name == "vercel":
+        return any(arg.startswith("--prod") or arg == "--target=production" for arg in low) or "promote" in low or (
+            "--target" in low and "production" in low)
+    if name == "netlify":
+        return "deploy" in low and any(arg.startswith("--prod") for arg in low)
+    if name == "gh":
+        return "release" in low and "create" in low[low.index("release"):]
+    if name == "twine":
+        return "upload" in low
+    if name == "cargo":
+        return "publish" in low
+    if name in ("terraform", "tofu"):
+        return "apply" in low or "destroy" in low
+    if name == "kubectl":
+        return "apply" in low and not _kube_local(args)
+    if name in ("docker", "podman"):
+        return "push" in low or "--push" in low
+    if _SCRIPT_EXT.search(argv[0]) or "/" in argv[0].replace("\\", "/"):
+        return _deploy_script(argv[0], cwd, depth)  # ./x.sh, C:\ops\x.ps1, & ./x.ps1
+    return False
+
+
+def _deploy_text(text: str, cwd: str = "", depth: int = 0) -> bool:
+    """Some command this shell text runs deploys, at any depth of shell wrappers."""
+    if depth > 8:
+        return True  # wrappers nested this deep are never waved through
+    commands = _lines(text)
+    if any(_deploy_argv(argv, cwd, depth + 1) for argv in commands):
+        return True
+    # echo "fly deploy" | bash: a shell reading stdin runs what was echoed into it
+    if any(argv and (_program_name(argv[0]) in _SHELLS | _PWSH | {"cmd", "iex", "invoke-expression"}) for argv in commands):
+        return any(_deploy_text(" ".join(argv[1:]), cwd, depth + 1) for argv in commands
+                   if argv and _program_name(argv[0]) in ("echo", "printf", "write-output", "write-host", "cat", "type"))
+    return False
+
+
+def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
     """A payment or deploy, whether named by the tool or typed as a shell command (D-056: always asks)."""
     named = str(data.get("mcp_tool") or "") if isinstance(data, dict) else ""  # mcp:<server>/<tool>
     if any(_MONEY_OR_DEPLOY.search(name) for name in (action_name, tool.split("__")[-1], re.split(r"[/:]", named)[-1])):
         return True
     command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
     command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
-    # Every command the line runs (bash -c / pwsh -Command / cmd /c strings unwrapped), its program named plainly.
-    return bool(command) and any(_DEPLOY_COMMAND.search(_program(part))
-                                 for part in [command] + _commands(command))
+    return bool(command) and _deploy_text(command, cwd or (str(data.get("cwd") or data.get("workdir") or "")
+                                                          if isinstance(data, dict) else ""))
 # Ask verdicts an "Always allow in this project / session" may remember. Never the always-ask classes.
 REMEMBERABLE = frozenset({"ask-first", "tool-ask", "canvas"})
 # Canvas nodes that always ask: an Approve gate or Approval-required node he placed, and raw Python (SPEC 9.4).
@@ -1866,6 +2053,14 @@ def remembered_rule(event: dict, permissions: dict, scope: dict):
     return None
 
 
+def _strictest(permissions: dict, names) -> str | None:
+    """The mode of every tool rule naming one of these names, strictest first: Off, then Ask, then Allowed.
+    The order rules were written in never decides ({"bash": "Allowed", "b*": "Off"} is Off)."""
+    modes = {mode for pattern, mode in permissions["tools"].items()
+             if any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)}
+    return next((mode for mode in ("Off", "Ask", "Allowed") if mode in modes), None)
+
+
 def mode_verdict(event: dict, action: str, permissions: dict, environment, scope: dict | None = None):
     """(verdict, rule) from the Settings parameters, or None when they change nothing.
 
@@ -1890,7 +2085,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         if not _draft_call(event["tool"], data):
             if _leaves_his_account(action, event["tool"], data, event.get("cwd") or ""):
                 return "ask", "review-before-sharing"
-            if _money_or_deploy(tool, action_name, data):
+            if _money_or_deploy(tool, action_name, data, event.get("cwd") or ""):
                 return "ask", "money-or-deploy"
         connector = str(data.get("connector") or data.get("host") or "") if isinstance(data, dict) else ""
         if ((tool == "host.exec" or (tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)
@@ -1902,16 +2097,15 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         # The person's own MCP server: every call waits for Approve in every run mode, unless his own
         # per-tool rule names it (mcp:<server>/<tool>, wildcards allowed). The server's hints never count.
         named = str(data.get("mcp_tool") or "").lower()
-        for pattern, mode in permissions["tools"].items():
-            if named and fnmatch.fnmatchcase(named, pattern.lower()):
-                if mode == "Allowed" and _money_or_deploy(tool, action_name, data):
-                    return "ask", "money-or-deploy"  # his Allowed never covers money or a deploy (D-056)
-                return None if mode == "Allowed" else ("refuse", "tool-off") if mode == "Off" else ("ask", "tool-ask")
+        mode = _strictest(permissions, {named} if named else set())
+        if mode:
+            if mode == "Allowed" and _money_or_deploy(tool, action_name, data, event.get("cwd") or ""):
+                return "ask", "money-or-deploy"  # his Allowed never covers money or a deploy (D-056)
+            return None if mode == "Allowed" else ("refuse", "tool-off") if mode == "Off" else ("ask", "tool-ask")
         if run == "Plan only":
             return "refuse", "plan-only"
         return "ask", "mcp-tool-approval"
-    tool_mode = next((mode for pattern, mode in permissions["tools"].items()
-                      if any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)), None)
+    tool_mode = _strictest(permissions, names)
     if tool_mode == "Off":
         return "refuse", "tool-off"  # always refused: no level and no remembered rule turns an Off tool on
     host = str(data.get("host") or "") if isinstance(data, dict) else ""
@@ -1930,7 +2124,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     leaves_account = _leaves_his_account(action, event["tool"], data, event.get("cwd") or "")
     if permissions["reviewBeforeSharing"] and leaves_account:
         return "ask", "review-before-sharing"  # Settings > This PC > Review before sharing: the one Approve card
-    if _money_or_deploy(tool, action_name, data):
+    if _money_or_deploy(tool, action_name, data, event.get("cwd") or ""):
         return "ask", "money-or-deploy"  # always asks, whatever the run mode or a remembered rule says
     if tool_mode == "Allowed":
         return None

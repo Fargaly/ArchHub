@@ -74,6 +74,58 @@ def test_a_wrapped_or_pathed_deploy_still_asks(tmp_path, monkeypatch, command):
     assert "money-or-deploy" in decision["rules"], decision
 
 
+_ENCODED = __import__("base64").b64encode("flyctl deploy --remote-only".encode("utf-16-le")).decode()
+# Broker review 2026-12-01 (third refusal): the positional regexes missed these. The matcher now splits every command
+# into words, nested shells included, and classifies the program's words wherever they sit.
+STRUCTURAL_DEPLOYS = [
+    'powershell -NoProfile -Command "flyctl deploy"', 'bash -lc "fly deploy"', "fly --app x deploy",
+    "flyctl -a x deploy",
+    'pwsh -NoLogo -NonInteractive -ExecutionPolicy Bypass -c "fly deploy --remote-only"',
+    "pwsh -NoProfile -EncodedCommand " + _ENCODED, 'zsh -ec "cd site; vercel --prod"', 'cmd /s /c "fly.exe deploy"',
+    "env FOO=1 fly deploy", "sudo -E flyctl -c fly.toml deploy", "FLY_APP=a FLYCTL --config fly.toml deploy",
+    "npx --yes vercel@latest deploy --prod", "npx netlify-cli deploy --dir=dist --prod", 'echo "fly deploy" | bash',
+    "bash <<EOF\nfly deploy\nEOF", 'iex "flyctl deploy"', 'Start-Process flyctl -ArgumentList "deploy" -Wait',
+    r'& "C:\tools\flyctl.exe" --app site deploy', "git status && FLYCTL deploy", "fl\\y deploy",
+    "gh -R me/repo release create v2", "docker push registry.example.org/app:1",
+    "terraform -chdir=infra apply -auto-approve", "kubectl --context prod-eu apply -f k8s/", "yarn npm publish",
+    "bash -c \"bash -c 'fly deploy'\"", 'wsl -e bash -lc "flyctl deploy"', "$out = fly deploy 2>&1",
+    "cargo +nightly publish", "python -m twine upload dist/x.whl", "pnpm dlx vercel --prod",
+    "firebase --project p deploy --only hosting", "`fly deploy`", "echo $(flyctl deploy)",
+]
+
+
+@pytest.mark.parametrize("command", STRUCTURAL_DEPLOYS)
+def test_a_deploy_in_any_spelling_or_wrapper_asks(tmp_path, monkeypatch, command):
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert decision["verdict"] == "ask" and decision.get("hold"), decision
+    assert "money-or-deploy" in decision["rules"], decision
+
+
+@pytest.mark.parametrize("script, body, command", [
+    ("ops/release.ps1", "flyctl deploy --remote-only\n", "pwsh -NoProfile -File ops/release.ps1"),
+    ("go.sh", "npm run build\nvercel --prod\n", "./go.sh"),
+    ("go.sh", "npm run build\nvercel --prod\n", "bash go.sh"),
+    ("tools/publish-site.ps1", "Write-Host hi\n", r"powershell -ExecutionPolicy Bypass -File tools\publish-site.ps1 -x"),
+    ("scripts/deploy-site.sh", "echo hi\n", "sh scripts/deploy-site.sh"),
+], ids=["pwsh-file-body", "dot-slash-body", "bash-body", "pwsh-file-args", "name"])
+def test_running_a_deploy_script_asks(tmp_path, monkeypatch, script, body, command):
+    path = tmp_path / "Project" / script
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
+
+
+@pytest.mark.parametrize("tools", [{"bash": "Allowed", "b*": "Off"}, {"b*": "Off", "bash": "Allowed"}])
+def test_off_beats_allowed_whatever_the_rule_order(tools):
+    event = hook_decision.normalize({"tool_name": "Bash", "cwd": os.getcwd(), "tool_input": {"command": "git status"}},
+                                    "claude")
+    permissions = {**hook_decision.checked_permissions({}), "tools": tools}
+    for mode in ("Ask me", "Run without asking"):
+        assert hook_decision.mode_verdict(event, "shell", permissions, os.environ, {"mode": mode, "level": "Project"}) \
+            == ("refuse", "tool-off")
+
+
 @pytest.mark.parametrize("leaf", ["charge", "deploy", "create_payment"])
 def test_an_allowed_mcp_charge_or_deploy_still_asks_in_ask_me(leaf):
     """Broker review 2026-12-01: his Allowed for mcp:<server>/<tool> returned before the money/deploy check."""
@@ -125,7 +177,10 @@ def test_an_older_signed_copy_put_back_is_rejected(tmp_path, monkeypatch):
     assert hook_decision.read_permissions(path=path)["tools"] == {"revit_execute_csharp": "Allowed"}
 
 
-@pytest.mark.parametrize("command", ["npm run build", "git status", "vercel whoami", "fly status", "npm install"])
+@pytest.mark.parametrize("command", ["npm run build", "git status", "vercel whoami", "fly status", "fly logs",
+                                     "npm install", "fly logs --app site", "vercel ls", "docker build -t app .",
+                                     'grep -rn "fly deploy" docs', "kubectl --context kind-dev apply -f k8s/",
+                                     "cat > notes.md <<EOF\nfly deploy runs later\nEOF", "terraform plan"])
 def test_routine_shell_work_still_runs_with_no_card(tmp_path, monkeypatch, command):
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert decision["verdict"] == "allow", decision

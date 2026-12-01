@@ -339,7 +339,7 @@ test('Look uses the five design families and passes the actual workflow to the e
  const data={settings,graph,pages:['Appearance'],profile:{checking:false},runtimeParameters:{},hosts:[],agents:[],workspaces:[],connections:[],settingsScope:'User'};
  const calls=[];
  const plain=({children})=>React.createElement('div',null,children);
- const window={UI:{A:{},D:{},productLabel:label=>label,api:{supportsAction:()=>false},useData:()=>data,useApp:()=>({}),useRegisteredActions:()=>({}),RegisteredActionStatus:()=>null,
+ const window={UI:{A:{},D:{Toggle:plain},productLabel:label=>label,api:{supportsAction:()=>false},useData:()=>data,useApp:()=>({}),useRegisteredActions:()=>({}),RegisteredActionStatus:()=>null,
   Btn:plain,Card:plain,Empty:plain,Heading:plain,Chip:plain,Providers:plain,Soon:plain,Ctx:React.createContext(null),
   SettingControl:({row})=>React.createElement('div',{'data-setting':row.id},row.label),settingOverridden:row=>row.default!==undefined&&JSON.stringify(row.value)!==JSON.stringify(row.default),
   Canvas:props=>{calls.push(props);return React.createElement('div',{'data-preview':props.preview.id});}},AHIcon:()=>null};
@@ -349,7 +349,9 @@ test('Look uses the five design families and passes the actual workflow to the e
  for(const row of settings)assert.equal(html.split('data-setting="'+row.id+'"').length-1,1,row.id+' has one editor');
  assert.equal(calls.length,1);assert.equal(calls[0].preview,graph);assert.equal(calls[0].embedded,true);assert.equal(calls[0].externalInspector,true);
  assert.ok(html.includes('inert=""'),'the live preview cannot edit or run the workflow');
- assert.ok(html.includes('sheet-keybindings'),'the keyboard editor is mounted in Look');
+ // Design keysDialog: Look's Keyboard card holds Show all, which opens the shortcuts editor as its own dialog.
+ assert.ok(html.includes('Show all'),'the Keyboard card opens the shortcuts editor');
+ assert.equal(typeof window.UI.KeyboardSettings,'function','the shortcuts dialog body is defined');
  data.graph={workspaceIds:[]};
  const empty=renderToStaticMarkup(React.createElement(window.UI.Settings,{page:'Appearance'}));
  assert.ok(empty.includes('Open a workflow to preview its real nodes here.'));

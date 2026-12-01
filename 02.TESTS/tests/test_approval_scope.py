@@ -61,6 +61,70 @@ def test_a_deploy_typed_into_bash_asks_in_a_default_project(tmp_path, monkeypatc
     assert set(decision["rules"]) & {"money-or-deploy", "review-before-sharing"}, decision
 
 
+WRAPPED_DEPLOYS = ['bash -c "fly deploy"', "pwsh -Command 'fly deploy'", "flyctl.exe deploy",
+                   "C:/tools/flyctl deploy", '"fly" deploy', r'"C:\Program Files\fly\flyctl.exe" deploy',
+                   "cmd /c flyctl.cmd deploy --remote-only", "sh -c 'cd site && vercel.exe --prod'"]
+
+
+@pytest.mark.parametrize("command", WRAPPED_DEPLOYS)
+def test_a_wrapped_or_pathed_deploy_still_asks(tmp_path, monkeypatch, command):
+    """Broker review 2026-12-01: the raw-line match missed these; each ran as plain shell work with no card."""
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert decision["verdict"] == "ask" and decision.get("hold"), decision
+    assert "money-or-deploy" in decision["rules"], decision
+
+
+@pytest.mark.parametrize("leaf", ["charge", "deploy", "create_payment"])
+def test_an_allowed_mcp_charge_or_deploy_still_asks_in_ask_me(leaf):
+    """Broker review 2026-12-01: his Allowed for mcp:<server>/<tool> returned before the money/deploy check."""
+    named = "mcp:billing/" + leaf
+    event = hook_decision.normalize({"tool_name": "connector.call", "cwd": os.getcwd(), "tool_input": {
+        "text": "x", "connector": "mcp:billing", "arguments": {"amount": 10}, "mcp_tool": named}}, "claude")
+    permissions = {**hook_decision.checked_permissions({}), "tools": {named: "Allowed", "mcp:billing/list_*": "Allowed"}}
+    for mode in ("Ask me", "Run without asking"):
+        assert hook_decision.mode_verdict(event, "send", permissions, os.environ, {"mode": mode, "level": "Project"}) \
+            == ("ask", "money-or-deploy")
+    listing = hook_decision.normalize({"tool_name": "connector.call", "cwd": os.getcwd(), "tool_input": {
+        "text": "x", "connector": "mcp:billing", "arguments": {}, "mcp_tool": "mcp:billing/list_invoices"}}, "claude")
+    assert hook_decision.mode_verdict(listing, "send", permissions, os.environ, {"mode": "Ask me", "level": "Project"}) \
+        is None  # his Allowed still runs everything else
+
+
+def _fresh_store(tmp_path, monkeypatch):
+    from app import secrets_store
+    monkeypatch.setattr(secrets_store, "_MEMORY_KEYS", {})
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path / "state"))
+    path = tmp_path / "state" / "settings" / STORE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return secrets_store, path
+
+
+def test_the_startup_migration_never_reruns_after_the_signing_key_is_deleted(tmp_path, monkeypatch):
+    secrets_store, path = _fresh_store(tmp_path, monkeypatch)
+    path.write_text(json.dumps({"tools": {"revit_execute_csharp": "Allowed"}}), encoding="utf-8")
+    assert hook_decision.migrate_tool_modes() is True
+    assert hook_decision.read_permissions()["tools"] == {"revit_execute_csharp": "Allowed"}
+    secrets_store.delete_api_key(hook_decision.TOOL_MODES_PROVIDER)  # a shell agent removes the credential
+    held = json.loads(path.read_text(encoding="utf-8"))
+    held["tools"]["host.exec"] = "Allowed"
+    path.write_text(json.dumps(held), encoding="utf-8")
+    assert hook_decision.migrate_tool_modes() is False
+    assert "Allowed" not in hook_decision.read_permissions()["tools"].values()
+
+
+def test_an_older_signed_copy_put_back_is_rejected(tmp_path, monkeypatch):
+    _, path = _fresh_store(tmp_path, monkeypatch)
+    writer = hook_decision.SETTINGS_WRITER
+    hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Allowed"}}, path=path, writer=writer)
+    older = path.read_text(encoding="utf-8")
+    assert hook_decision.read_permissions(path=path)["tools"] == {"revit_execute_csharp": "Allowed"}
+    hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Off"}}, path=path, writer=writer)
+    path.write_text(older, encoding="utf-8")  # a shell agent restores the copy that still said Allowed
+    assert "Allowed" not in hook_decision.read_permissions(path=path)["tools"].values()
+    hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Allowed"}}, path=path, writer=writer)
+    assert hook_decision.read_permissions(path=path)["tools"] == {"revit_execute_csharp": "Allowed"}
+
+
 @pytest.mark.parametrize("command", ["npm run build", "git status", "vercel whoami", "fly status", "npm install"])
 def test_routine_shell_work_still_runs_with_no_card(tmp_path, monkeypatch, command):
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})

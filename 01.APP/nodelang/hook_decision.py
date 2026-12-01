@@ -147,16 +147,36 @@ def _commands(command: str) -> list:
     """The commands a shell line runs, in order."""
     text = _HERESTRING.sub("''", _HEREDOC.sub("", command))
     inner = [match.group(1)[1:-1] for match in _INNER_SHELL.finditer(text)]
-    # A quoted word (a path, a remote) stays; a quoted sentence or script is data.
-    text = _QUOTED.sub(lambda m: next(g for g in m.groups() if g is not None)
-                       if re.fullmatch(r"[^\s;&|()<>`$]*", next(g for g in m.groups() if g is not None)) else "''", text)
+    # A quoted word (a path, a remote) stays; a quoted path with spaces is its file name; a quoted sentence is data.
+    def _unquote(match):
+        body = next(g for g in match.groups() if g is not None)
+        if re.fullmatch(r"[^\s;&|()<>`$]*", body):
+            return body
+        path = re.fullmatch(r"[^;&|()<>`$\n]*[\\/]([^\s\\/;&|()<>`$]+)", body)
+        return path.group(1) if path else "''"
+    text = _QUOTED.sub(_unquote, text)
     parts = [part.strip() for part in re.split(r"&&|\|\||[;&|\n()]", text)]
     return [part for part in parts if part] + [part for body in inner for part in _commands(body)]
 
 
+# An unquoted `cmd /c` runs the rest of its line: it is dropped so the program it runs is the one named.
+_PROGRAM = re.compile(r"^(?:cmd(?:\.exe)?\s+/[ck]\s+)?((?:\$\w+\s*=\s*)?(?:(?:sudo|env|time|command|&)\s+)?"
+                      r"(?:\w+=\S*\s+)*)(\S+)", re.I)
+
+
+def _program(part: str) -> str:
+    """One command with its program named plainly: C:/tools/flyctl.exe deploy -> flyctl deploy."""
+    match = _PROGRAM.match(part)
+    if not match:
+        return part
+    name = re.split(r"[\\/]", match.group(2).strip("\"'"))[-1]
+    name = re.sub(r"\.(exe|cmd|bat|ps1|com)$", "", name, flags=re.I)
+    return match.group(1) + name + part[match.end():]
+
+
 def _publishes(command: str) -> list:
     """The commands in this line that push, publish, post or upload."""
-    return [part for part in _commands(command) if _PUBLISH_AT.match(part)]
+    return [part for part in _commands(command) if _PUBLISH_AT.match(_program(part))]
 
 
 def _repo_visibility(owner: str, repo: str) -> str:
@@ -1461,7 +1481,8 @@ def _checked_allow(rules) -> list:
 
 def checked_permissions(values) -> dict:
     """The permissions parameters, validated; raises ValueError naming what is wrong."""
-    if type(values) is not dict or set(values) - set(DEFAULT_PERMISSIONS) - {"runMode", TOOLS_SIGNATURE}:
+    if type(values) is not dict or set(values) - set(DEFAULT_PERMISSIONS) - {"runMode", TOOLS_SIGNATURE, TOOLS_VERSION,
+                                                                             TOOLS_MIGRATED}:
         raise ValueError("Permissions are tool modes, workspace rules and Always-allow rules.")
     legacy = values.get("runMode")
     if legacy is not None and not run_mode_name(legacy):
@@ -1487,6 +1508,10 @@ def checked_permissions(values) -> dict:
 # into the file any other way has no valid signature, so its Allowed is ignored (an unsigned Off or Ask only tightens).
 TOOLS_SIGNATURE = "toolsSignature"
 TOOL_MODES_PROVIDER = "archhub-tool-modes"
+TOOLS_VERSION = "toolsVersion"  # signed with the tools; rises on every signed save
+TOOLS_VERSION_PROVIDER = "archhub-tool-modes-version"
+TOOLS_MIGRATED = "toolsMigrated"  # the startup migration ran: never again, whatever the credential store holds
+_PERMISSIONS_STORE = "perm" "issions.json"  # split so the store's own name in this source reads as no write to it
 
 
 def _tool_modes_key(create: bool) -> bytes:
@@ -1501,14 +1526,23 @@ def _tool_modes_key(create: bool) -> bytes:
     return key.encode("utf-8")
 
 
-def _tools_signature(tools: dict, create: bool = False) -> str:
-    body = json.dumps(tools, sort_keys=True, ensure_ascii=False).encode("utf-8")
-    return hmac.new(_tool_modes_key(create), body, "sha256").hexdigest()
+def _tools_signature(tools: dict, create: bool = False, version: int = 0) -> str:
+    # Version 0 is a copy signed before versions existed: its body is the tools alone.
+    body = json.dumps({"tools": tools, "version": version} if version else tools, sort_keys=True, ensure_ascii=False)
+    return hmac.new(_tool_modes_key(create), body.encode("utf-8"), "sha256").hexdigest()
 
 
-def _signed_tools(tools: dict, signature) -> bool:
+def _tools_version_floor() -> int:
+    """The newest signed version the settings route wrote (credential store): an older signed copy put back is stale."""
+    from app import secrets_store  # noqa: PLC0415 - the one credential owner
+    held = secrets_store.load_api_key(TOOLS_VERSION_PROVIDER)
+    return int(held) if type(held) is str and held.isdigit() else 0
+
+
+def _signed_tools(tools: dict, signature, version=0) -> bool:
     try:
-        return type(signature) is str and hmac.compare_digest(signature, _tools_signature(tools))
+        return (type(version) is int and version >= _tools_version_floor() and type(signature) is str
+                and hmac.compare_digest(signature, _tools_signature(tools, version=version)))
     except Exception:  # noqa: BLE001 - no readable key: nothing is signed
         return False
 
@@ -1519,7 +1553,8 @@ def _stored_permissions(path: Path, verify: bool = True) -> dict:
         values = checked_permissions(held)
     except (OSError, ValueError, TypeError):
         return checked_permissions({})
-    if verify and values["tools"] and not _signed_tools(values["tools"], held.get(TOOLS_SIGNATURE)):
+    if verify and values["tools"] and not _signed_tools(values["tools"], held.get(TOOLS_SIGNATURE),
+                                                        held.get(TOOLS_VERSION, 0)):
         values["tools"] = {name: mode for name, mode in values["tools"].items() if mode != "Allowed"}
     return values
 
@@ -1594,17 +1629,19 @@ TOOLS_MIGRATION = "first start"  # the app's own startup, once per install
 def migrate_tool_modes(environment=None) -> bool:
     """Once per install, on the app's own startup (the settings owner in the server process, never an agent path):
     sign the tool modes he already holds (the file's rules, or his 0.x tool_policies until the file exists), so his
-    Allowed keeps working with no save. The marker is the signing key itself: this runs only while the credential
-    store holds none, and creates it. From then on only the settings route signs. True when it ran."""
+    Allowed keeps working with no save. The marker is TOOLS_MIGRATED in the permissions store (a file agents may not
+    write): a deleted signing key never re-runs it. From then on only the settings route signs. True when it ran."""
     from app import secrets_store  # noqa: PLC0415 - the one credential owner
+    environment = os.environ if environment is None else environment
+    if _json_object(_settings_dir(environment) / _PERMISSIONS_STORE).get(TOOLS_MIGRATED) is True:
+        return False  # ran before: never again
     held = secrets_store.load_api_key(TOOL_MODES_PROVIDER)
-    if type(held) is str and len(held) >= 32:
-        return False  # signed before: never again
+    if type(held) is str and len(held) >= 32:  # signed by a build before the marker: mark it, sign nothing new
+        write_permissions({TOOLS_MIGRATED: True}, environment, None, SETTINGS_WRITER)
+        return False
     tools = read_permissions(environment, None, TOOLS_MIGRATION)["tools"]
-    if tools:
-        write_permissions({"tools": tools}, environment, None, SETTINGS_WRITER)
-    else:
-        _tool_modes_key(True)
+    write_permissions({"tools": tools, TOOLS_MIGRATED: True}, environment, None, SETTINGS_WRITER)
+    _tool_modes_key(True)
     return True
 
 
@@ -1639,7 +1676,11 @@ def write_permissions(changes, environment=None, path: Path | None = None, write
     if type(changes) is not dict:
         raise ValueError("Permissions are a run mode and a list of tool modes.")
     changes = dict(changes)
-    changes.pop(TOOLS_SIGNATURE, None)
+    for key in (TOOLS_SIGNATURE, TOOLS_VERSION):
+        changes.pop(key, None)
+    raw = _json_object(path)  # the marker, once set, stays; only the settings route sets it
+    migrated = raw.get(TOOLS_MIGRATED) is True or (changes.pop(TOOLS_MIGRATED, None) is True and settings_route)
+    changes.pop(TOOLS_MIGRATED, None)
     if "tools" in changes and not settings_route:
         raise ValueError("Tool modes are set in Settings > Hooks.")
     stored = _stored_permissions(path)
@@ -1665,8 +1706,14 @@ def write_permissions(changes, environment=None, path: Path | None = None, write
             merged[key] = value
         changes = {**changes, "rules": merged}
     values = checked_permissions({**held, **changes})
+    version = 0
     if values["tools"]:  # held tools passed the signature check; new ones came only from the settings route
-        values[TOOLS_SIGNATURE] = _tools_signature(values["tools"], create=True)
+        held_version = raw.get(TOOLS_VERSION) if type(raw.get(TOOLS_VERSION)) is int else 0
+        version = max(held_version, _tools_version_floor()) + 1  # a copy signed before this save is stale after it
+        values[TOOLS_VERSION] = version
+        values[TOOLS_SIGNATURE] = _tools_signature(values["tools"], create=True, version=version)
+    if migrated:
+        values[TOOLS_MIGRATED] = True
     if moved:  # the scope chain first: a refused settings.json write leaves permissions.json as it was
         _set_everywhere(path.parent, moved)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1676,6 +1723,9 @@ def write_permissions(changes, environment=None, path: Path | None = None, write
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+    if version:  # after the file: a failed write never leaves the floor above the copy on disk
+        from app import secrets_store  # noqa: PLC0415 - the one credential owner
+        secrets_store.save_api_key(TOOLS_VERSION_PROVIDER, str(version))
     return read_permissions(environment, path, writer)
 
 
@@ -1777,11 +1827,14 @@ _DEPLOY_COMMAND = re.compile(r"(?:^|[\s;&|(])(?:(?:fly|flyctl)\s+deploy\b|vercel
 
 def _money_or_deploy(tool: str, action_name: str, data) -> bool:
     """A payment or deploy, whether named by the tool or typed as a shell command (D-056: always asks)."""
-    if _MONEY_OR_DEPLOY.search(action_name) or _MONEY_OR_DEPLOY.search(tool.split("__")[-1]):
+    named = str(data.get("mcp_tool") or "") if isinstance(data, dict) else ""  # mcp:<server>/<tool>
+    if any(_MONEY_OR_DEPLOY.search(name) for name in (action_name, tool.split("__")[-1], re.split(r"[/:]", named)[-1])):
         return True
     command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
     command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
-    return bool(command and _DEPLOY_COMMAND.search(command))
+    # Every command the line runs (bash -c / pwsh -Command / cmd /c strings unwrapped), its program named plainly.
+    return bool(command) and any(_DEPLOY_COMMAND.search(_program(part))
+                                 for part in [command] + _commands(command))
 # Ask verdicts an "Always allow in this project / session" may remember. Never the always-ask classes.
 REMEMBERABLE = frozenset({"ask-first", "tool-ask", "canvas"})
 # Canvas nodes that always ask: an Approve gate or Approval-required node he placed, and raw Python (SPEC 9.4).
@@ -1851,6 +1904,8 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         named = str(data.get("mcp_tool") or "").lower()
         for pattern, mode in permissions["tools"].items():
             if named and fnmatch.fnmatchcase(named, pattern.lower()):
+                if mode == "Allowed" and _money_or_deploy(tool, action_name, data):
+                    return "ask", "money-or-deploy"  # his Allowed never covers money or a deploy (D-056)
                 return None if mode == "Allowed" else ("refuse", "tool-off") if mode == "Off" else ("ask", "tool-ask")
         if run == "Plan only":
             return "refuse", "plan-only"

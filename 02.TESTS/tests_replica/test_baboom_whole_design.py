@@ -224,7 +224,7 @@ def test_ag02_collision_stepping_bottom_left_peek_and_walk(tmp_path, monkeypatch
         )
         assert window._frame.motion == "idle"
 
-        # Route switch to docs with full-form busy controls: tucks to bottom edge in peek, rises on hover!
+        # Route switch to docs with full-form busy controls: peek keeps him whole at his place, faint until hovered.
         now[0] = 12.0
         window.follow_app(
             APP,
@@ -237,15 +237,34 @@ def test_ag02_collision_stepping_bottom_left_peek_and_walk(tmp_path, monkeypatch
         )
         assert window._peek is True
         assert window._frame.motion == "idle", "no walk across screen on route switch"
-        tucked_y = _stands(window).y
-        assert tucked_y > _beside(APP).y, "tucked down to hat at bottom edge when unhovered"
-
-        # Hover rises BABOOM to full standing position; leave tucks him back
+        assert _stands(window) == _beside(APP), "peek never moves him off his place or under the screen edge"
         enter = QEnterEvent(QPoint(10, 10).toPointF(), QPoint(10, 10).toPointF(), QPoint(10, 10).toPointF())
         court.app.sendEvent(window, enter)
-        assert _stands(window).y == _beside(APP).y, "hover rises BABOOM out of peek at the design place"
+        assert _stands(window) == _beside(APP)
         court.app.sendEvent(window, QEvent(QEvent.Type.Leave))
-        assert _stands(window).y == tucked_y, "leaving tucks BABOOM back"
+        assert _stands(window) == _beside(APP)
+    finally:
+        _close(court)
+
+
+def test_maximised_archhub_on_a_settings_page_keeps_baboom_whole_on_the_work_area(tmp_path, monkeypatch):
+    """The measured fault (1 Dec 2026): ArchHub maximised on his left monitor (work area -1920,0 1920x1032), a
+    busy settings page. BABOOM's window stood at (-1844, 991) 80x102: the figure 1004..1091, 59 of 87 px under
+    the taskbar and past the monitor's edge. He must stand whole inside the work area."""
+    _clock(monkeypatch)
+    work = Rect(-1920, 0, 1920, 1032)
+    app_rect = Rect(-1920, 0, 1920, 1032)
+    court = _with_archhub(tmp_path, app_rect=app_rect)
+    window = court.window
+    try:
+        window._greeting = False
+        window.follow_app(app_rect, _composer(app_rect), (app_rect,), (work, RIGHT), 0, False,
+                          {"surface": "settings", "task": "", "dnd": False, "moments": True, "running": None})
+        court.app.processEvents()
+        assert window._peek is True
+        assert _stands(window).contained_by(work), _stands(window)
+        frame = window.geometry()
+        assert frame.y() + frame.height() <= work.bottom, (frame.y(), frame.height())
     finally:
         _close(court)
 
@@ -318,7 +337,8 @@ def test_ag06_first_visit_greeting_copy_timing_and_dismiss_button(tmp_path, monk
     params = native.GREETING_NODE["params"]
     assert params["after_ms"] == 1200
     assert params["for_ms"] == 8000
-    assert params["text"] == "Hi, I'm BABOOM. Ask me about your work or the office standard, or tell me what to do."
+    # The archhub.io BABOOM's bubble, word for word (founder: one BABOOM, same greeting on website and app).
+    assert params["text"] == "Looking for a standard or a family? Ask me."
 
     now = _clock(monkeypatch)
     now[0] = 100.0

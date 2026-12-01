@@ -414,10 +414,11 @@ def compact_baboom_response_report(response: Mapping[str, object]) -> str:
 
 # In ArchHub BABOOM is the website's figure at the website's size (one-BABOOM spec 5: 80 x 87 frames).
 _STANDING_SIZE = (80, 87)
-# His one greeting a visit (spec 5, greeting bubble): when after he arrives, for how long, and the words.
+# His one greeting a visit: the archhub.io BABOOM's own bubble (baboom.archhub.io/companion/baboom-pages.js,
+# .bbm-bub: 1.2 s after arrival, 8 s, x to hide). Founder: one BABOOM across website and app, same greeting.
 GREETING_NODE = {"id": "baboom.greeting", "params": {
     "after_ms": 1200, "for_ms": 8000,
-    "text": "Hi, I'm BABOOM. Ask me about your work or the office standard, or tell me what to do."}}
+    "text": "Looking for a standard or a family? Ask me."}}
 
 # How he is drawn while he stands in ArchHub (spec 5: states, live dot, float, badge), as measured on the design
 # prototype: an 80 x 100 box with the figure at its foot, a 46 x 9 ground glow 2 px below it, an 8 px live dot,
@@ -430,7 +431,7 @@ LOOK_NODE = {"id": "baboom.look", "params": {
     "dot_pulse_ms": 2000, "float_px": 3, "float_ms": 3600,
     "badge_px": 18, "badge_top": 4, "badge_right": 6, "badge_pad": 5, "badge_ring_px": 2, "frame_ms": 200,
     "wave_ms": 900, "present_ms": 1500, "walk_ms": 900, "settle_ms": 1000,
-    "peek_hat_px": 28, "peek_alpha": 0.92, "dnd_alpha": 0.55,
+    "peek_alpha": 0.35, "dnd_alpha": 0.55,
     "bar_inset": 14, "bar_height": 3, "dismiss_px": 22, "greeting_width": 250}}
 _WORKING_STATES = ("thinking", "editing", "testing")
 # Autonomous aliveness and gentle roaming / perching near active work (F13-safe: read-only foreground rects).
@@ -1310,15 +1311,10 @@ def create_baboom_native_companion_window(
         def _place_idle_chrome(self, spot: Rect, edge: str, screen: Rect | None = None) -> None:
             """Keep the glyph on the edge or free spot. A state bubble sits inward of it."""
             look = LOOK_NODE["params"]
-            peek_tucked = (
-                self._peek and self._hover_since is None and not self._dragged
-                and not self._listening and self._beside is not None and self._beside[0] is not None
-            )
+            # With every spot busy he stays whole where he stands and steps aside faintly (paintEvent, peek_alpha),
+            # as the website's BABOOM does. Tucking him to his hat hung 59 of his 87 px under the taskbar and off
+            # the monitor on the installed app (1 Dec 2026: sprite 1004..1091 on a 1032 px work area).
             x, y, width, height = spot.x, spot.y, spot.width, spot.height
-            if peek_tucked:
-                app_bottom = self._beside[0].bottom
-                floor_y = min(screen.bottom if screen is not None else app_bottom, app_bottom) - look["peek_hat_px"]
-                y = max(y, floor_y)
             presence = self._work_presence
             text = ""
             badge = False

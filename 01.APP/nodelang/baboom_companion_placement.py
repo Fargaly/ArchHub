@@ -267,15 +267,15 @@ def place_baboom_work_area(
     margin: int = 16,
     gap: int = 4,
 ) -> tuple[Rect, bool]:
-    """Choose BABOOM's work-area anchor and whether he tucks into peek mode.
+    """Choose BABOOM's work-area anchor and whether he steps aside (peek mode).
 
     Tries the design's place first (beside the rail: 76 px from the window's left,
     16 px above its bottom), then beside the composer, then work-area bottom-right
     and bottom-left fallbacks, stepping each by (0, 0), (0, -24), (0, -48), (-48, 0).
     No spot may cover the composer or a reported control. On
     non-canvas form pages when every candidate overlaps reported controls, keeps
-    the primary anchor and signals ``peek=True`` so he tucks to his hat at the
-    bottom edge and rises on hover.
+    the primary anchor and signals ``peek=True`` so he stays whole there but
+    steps aside faintly, as on the website, until the pointer comes to him.
     """
     width, height = sprite_size
     obstacles = tuple(busy)

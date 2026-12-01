@@ -1592,6 +1592,16 @@ def write_permissions(changes, environment=None, path: Path | None = None) -> di
     return read_permissions(environment, path)
 
 
+def tool_allowed(names, permissions=None, environment=None) -> bool:
+    """His own Settings > Hooks choice: some name of this call (tool, its leaf, its program) is set to Allowed and none
+    to Off. Founder 2026-12-01: his Allowed is his decision, so it runs with no card, host writes included."""
+    permissions = permissions or read_permissions(environment)
+    lowered = {str(name).casefold() for name in names if name}
+    modes = [mode for pattern, mode in permissions["tools"].items()
+             if any(fnmatch.fnmatchcase(name, pattern.casefold()) for name in lowered)]
+    return "Allowed" in modes and "Off" not in modes
+
+
 _PERMISSIONS_LOCK = threading.RLock()
 
 
@@ -1699,9 +1709,10 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
                for pattern, mode in permissions["tools"].items()):
             return "refuse", "tool-off"
         connector = str(data.get("connector") or data.get("host") or "") if isinstance(data, dict) else ""
-        if (tool == "host.exec" or (tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)
-                or any(_HOST_MODEL.search(name) for name in names) or _HOST_MODEL.search(connector)):
-            return "ask", "host-effect-approval"  # a write into a host model still waits for his Approve
+        if ((tool == "host.exec" or (tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)
+                or any(_HOST_MODEL.search(name) for name in names) or _HOST_MODEL.search(connector))
+                and not tool_allowed(names | {connector}, permissions)):
+            return "ask", "host-effect-approval"  # a write into a host model still waits, unless he set it Allowed
         return None
     if tool == "connector.call" and isinstance(data, dict) and str(data.get("connector") or "").startswith("mcp:"):
         # The person's own MCP server: every call waits for Approve in every run mode, unless his own
@@ -1717,8 +1728,10 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
                       if any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)), None)
     if tool_mode == "Off":
         return "refuse", "tool-off"  # always refused: no level and no remembered rule turns an Off tool on
+    host = str(data.get("host") or "") if isinstance(data, dict) else ""
     if action != "read" and (tool == "host.exec" or (
-            tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)):
+            tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)) \
+            and not tool_allowed(names | {host}, permissions):  # his Allowed for the tool or its program is his decision
         return "ask", "host-effect-approval"
     if tool_mode == "Ask" and not remembered_rule(event, permissions, scope):
         return "ask", "tool-ask"

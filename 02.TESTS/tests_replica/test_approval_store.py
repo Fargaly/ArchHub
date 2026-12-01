@@ -118,10 +118,14 @@ def test_host_write_always_asks_even_with_host_effects_enabled(host):
     settings.write_text(json.dumps({"host_effects": {host: True}}), encoding="utf-8")
     event = {"tool": "host.exec", "input": {"host": host}, "cwd": "", "session": ""}
     permissions = hook_decision.read_permissions(os.environ)
-    for tools in ({}, {"host.exec": "Allowed"}):
+    for tools in ({}, {"host.exec": "Ask"}, {host: "Off", "host.exec": "Allowed"}):
         permissions["tools"] = tools
-        assert hook_decision.mode_verdict(event, "write", permissions, os.environ,
-                                         {"mode": "Run without asking"}) == ("ask", "host-effect-approval")
+        verdict = hook_decision.mode_verdict(event, "write", permissions, os.environ, {"mode": "Run without asking"})
+        assert verdict in (("ask", "host-effect-approval"), ("ask", "tool-ask"), ("refuse", "tool-off")), (tools, verdict)
+    # Founder 2026-12-01: his own Allowed for the tool or for the program is his decision: no card.
+    for tools in ({"host.exec": "Allowed"}, {host: "Allowed"}):
+        permissions["tools"] = tools
+        assert hook_decision.mode_verdict(event, "write", permissions, os.environ, {"mode": "Run without asking"}) is None
 
 
 @pytest.mark.parametrize("project, session_mode, writes", [

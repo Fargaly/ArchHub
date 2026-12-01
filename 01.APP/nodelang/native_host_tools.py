@@ -9,6 +9,7 @@ from .user_paths import state_directory
 
 from typing import Callable
 
+import contextvars
 import inspect
 
 from .custom_mcp_gateway import register_tools as register_mcp_tools
@@ -49,8 +50,18 @@ def _allow_effect(host: str) -> None:
         allowed = isinstance(permissions, dict) and permissions.get(host) is True
     except (OSError, ValueError, AttributeError):
         allowed = False
+    if not allowed and SETTING_ALLOWS.get(False):
+        allowed = True  # this exact command is set to Allowed in Settings > Hooks (command_registry checked it)
+    if not allowed:
+        from .host_brokers import HOST_EFFECT_PROGRAMS
+        from .hook_decision import tool_allowed
+        allowed = tool_allowed((host, HOST_EFFECT_PROGRAMS.get(host, "")))  # he set the program itself to Allowed
     if not allowed:
         raise HostToolRefused("Local host effect permission is disabled for %s (settings.json: host_effects)." % host)
+
+
+# Set while a host command runs because his Settings > Hooks tool mode names it Allowed (his decision: no card).
+SETTING_ALLOWS = contextvars.ContextVar("archhub_setting_allows")
 
 
 _HOST_STATE = {"value": None, "at": 0.0, "running": None}

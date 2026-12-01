@@ -206,6 +206,21 @@ def _guard_agent_effects(server, commands):
                 if not host:  # fail closed: an unmapped launch target is never admitted
                     raise ToolError('Refused: no host_effects key admits launching %r' % params.get('app'))
             from .host_brokers import HOST_EFFECT_PROGRAMS
+            from .hook_decision import read_permissions, tool_allowed
+            permissions = read_permissions()
+            if permissions['runMode'] != 'Plan only' and tool_allowed((name, name.split('__')[-1], host, HOST_EFFECT_PROGRAMS.get(host, '')), permissions):
+                # Founder 2026-12-01: he set this command or its program to Allowed in Settings > Hooks; that is his
+                # decision, so it runs now with no card (host writes included).
+                # The same release an Approve runs (invoke_approved), in this thread, so the host switch sees his choice.
+                from .hook_decision import _RELEASING
+                from .native_host_tools import SETTING_ALLOWS
+                tokens = (_RELEASING.set(True), SETTING_ALLOWS.set(True))
+                try:
+                    answer = invoke_approved(name, params)
+                finally:
+                    SETTING_ALLOWS.reset(tokens[1])
+                    _RELEASING.reset(tokens[0])
+                return tool.fn_metadata.convert_result(answer) if convert_result else answer
             if host in HOST_EFFECT_PROGRAMS:  # every program's effects and launches pass its own host_effects switch
                 _allow_effect(host)
             from hashlib import sha256

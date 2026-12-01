@@ -341,6 +341,11 @@ class NoGraphServer:
             migrate_legacy_cloud_token()
         except (OSError, ValueError) as error:
             logging.getLogger(__name__).warning('Legacy cloud token not migrated: %s', type(error).__name__)
+        try:  # once per install: his existing Allowed rules are signed by the settings owner, so no save is needed
+            from .hook_decision import migrate_tool_modes
+            migrate_tool_modes()
+        except (OSError, ValueError, ImportError) as error:
+            logging.getLogger(__name__).warning('Tool modes not migrated: %s', type(error).__name__)
         try:
             apply_network_settings()
         except (OSError, ValueError) as error:  # an unreadable settings file keeps direct connections

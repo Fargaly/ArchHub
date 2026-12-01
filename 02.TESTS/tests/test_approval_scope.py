@@ -51,6 +51,49 @@ def test_a_tool_mode_written_into_the_store_directly_is_ignored(tmp_path):
         hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Allowed"}}, path=path)
 
 
+@pytest.mark.parametrize("held", ["0.x tool_policies", "unsigned Allowed rule"])
+def test_first_startup_keeps_his_allowed_revit_with_no_save_and_later_unsigned_rules_stay_ignored(tmp_path, monkeypatch, held):
+    """Coordinator 2026-12-01 ("I won't press any button"): his profile as it is today (an Allowed for
+    revit_execute_csharp, Revit's program switch on) keeps running with no card after the app first starts; the
+    startup signs it once. A rule an agent writes afterwards is still ignored, also after the next startup."""
+    import asyncio
+    from app import secrets_store
+    from test_task_session_roundtrip import _isolate
+    from nodelang import native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    from nodelang.nograph_server import NoGraphServer
+    monkeypatch.setattr(secrets_store, "_MEMORY_KEYS", {})  # a fresh install: no signing key yet
+    _isolate(monkeypatch, tmp_path / "desk")
+    monkeypatch.setattr(NoGraphServer, "_probe_hosts", staticmethod(lambda: []))
+    state = tmp_path / "desk" / "LOCALAPPDATA" / "ArchHub"
+    (state / "settings").mkdir(parents=True)
+    profile = {"host_effects": {"revit": True}}
+    if held == "0.x tool_policies":
+        profile["tool_policies"] = {"revit_execute_csharp": "allow"}
+    else:
+        (state / "settings" / STORE).write_text(json.dumps({"tools": {"revit_execute_csharp": "Allowed"}}), encoding="utf-8")
+    (state / "settings.json").write_text(json.dumps(profile), encoding="utf-8")
+    assert hook_decision.read_permissions()["tools"] == {}  # before the app starts: nothing signed, nothing counts
+
+    NoGraphServer(state).start().close()
+    assert hook_decision.read_permissions()["tools"] == {"revit_execute_csharp": "Allowed"}
+    calls = []
+    monkeypatch.setattr(native_host_tools, "_broker", lambda *args, **kwargs: calls.append(args) or {"ok": True, "result": "Door Tower"})
+    answer = asyncio.run(build_server(mailbox_call=lambda *args, **kwargs: {}).call_tool(
+        "revit_execute_csharp", {"code": "result = Doc.Title;"}))
+    value = answer[1] if isinstance(answer, tuple) else json.loads(answer[0].text)
+    assert not value.get("approvalId") and len(calls) == 1 and calls[0][:2] == ("revit", "/exec"), value
+    assert hook_decision.ask_reviews() == []
+
+    path = state / "settings" / STORE
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["tools"]["host.exec"] = "Allowed"  # an agent's rule written straight into the store
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    NoGraphServer(state).start().close()  # the next startup signs nothing again
+    assert "host.exec" not in hook_decision.read_permissions()["tools"]
+    assert hook_decision.migrate_tool_modes() is False
+
+
 def test_a_tool_mode_saved_through_the_settings_route_counts(tmp_path, monkeypatch):
     root = tmp_path / "desk"
     for name in ("USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"):

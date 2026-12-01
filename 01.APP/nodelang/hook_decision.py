@@ -1513,13 +1513,13 @@ def _signed_tools(tools: dict, signature) -> bool:
         return False
 
 
-def _stored_permissions(path: Path) -> dict:
+def _stored_permissions(path: Path, verify: bool = True) -> dict:
     try:
         held = json.loads(path.read_text(encoding="utf-8"))
         values = checked_permissions(held)
     except (OSError, ValueError, TypeError):
         return checked_permissions({})
-    if values["tools"] and not _signed_tools(values["tools"], held.get(TOOLS_SIGNATURE)):
+    if verify and values["tools"] and not _signed_tools(values["tools"], held.get(TOOLS_SIGNATURE)):
         values["tools"] = {name: mode for name, mode in values["tools"].items() if mode != "Allowed"}
     return values
 
@@ -1588,16 +1588,36 @@ def _legacy_tool_modes(settings_dir: Path) -> dict:
 
 
 SETTINGS_WRITER = "Settings > Hooks"  # the Studio settings route (setPermissions), behind its session token
+TOOLS_MIGRATION = "first start"  # the app's own startup, once per install
+
+
+def migrate_tool_modes(environment=None) -> bool:
+    """Once per install, on the app's own startup (the settings owner in the server process, never an agent path):
+    sign the tool modes he already holds (the file's rules, or his 0.x tool_policies until the file exists), so his
+    Allowed keeps working with no save. The marker is the signing key itself: this runs only while the credential
+    store holds none, and creates it. From then on only the settings route signs. True when it ran."""
+    from app import secrets_store  # noqa: PLC0415 - the one credential owner
+    held = secrets_store.load_api_key(TOOL_MODES_PROVIDER)
+    if type(held) is str and len(held) >= 32:
+        return False  # signed before: never again
+    tools = read_permissions(environment, None, TOOLS_MIGRATION)["tools"]
+    if tools:
+        write_permissions({"tools": tools}, environment, None, SETTINGS_WRITER)
+    else:
+        _tool_modes_key(True)
+    return True
 
 
 def read_permissions(environment=None, path: Path | None = None, reader: str = "") -> dict:
     """Settings > Hooks parameters; a missing or broken file is the default (never blocks). runMode is the
     Everywhere level of the scope chain (settings.json beside this file); runModeLocked its lock.
-    reader SETTINGS_WRITER: only the settings route shows his 0.x tool choices, which its first save signs."""
-    settings_route = reader == SETTINGS_WRITER
+    reader SETTINGS_WRITER: only the settings route shows his 0.x tool choices, which its first save signs.
+    reader TOOLS_MIGRATION: the one-time startup migration reads his held tool modes as they are (unsigned)."""
+    migration = reader == TOOLS_MIGRATION
+    settings_route = reader == SETTINGS_WRITER or migration
     environment = os.environ if environment is None else environment
     path = path or _settings_dir(environment) / "permissions.json"
-    values = _stored_permissions(path)
+    values = _stored_permissions(path, not migration)
     if settings_route and not path.is_file():  # until Settings > Hooks first saves (then a removal sticks)
         values["tools"] = {**_legacy_tool_modes(path.parent), **values["tools"]}
     values.pop("runMode", None)

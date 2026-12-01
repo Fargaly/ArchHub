@@ -7,7 +7,8 @@ def brain(monkeypatch):
     from nodelang import baboom_nograph
     from nodelang import settings_owner
 
-    configured = {'default_model': 'openrouter/free', 'agents': {}, 'providerPreferences': {},
+    # The owner's real shape (settings_owner.read_router_settings): free_first off, so the shared default is used.
+    configured = {'default_model': 'openrouter/free', 'agents': {}, 'providerPreferences': {}, 'free_first': False,
                   'providers': {'openrouter': {'enabled': True}}}
     monkeypatch.setattr(settings_owner, 'read_router_settings', lambda: configured)
 

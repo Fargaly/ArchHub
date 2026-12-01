@@ -130,7 +130,9 @@ def test_a_blocked_declaration_needs_the_founder(tmp_path, monkeypatch, legacy):
     with application_history() as history:
         if legacy:
             with history._transaction(write=True):
-                history._db.execute("UPDATE workshop_tasks SET id=?", (
+                # A legacy root-id row predates session canvases: it has no session file (a canvas rooted at
+                # the new id would show it as removed from that canvas).
+                history._db.execute("UPDATE workshop_tasks SET id=?, session_path=NULL", (
                     workshop_tasks._declaration_task_id(declaration),))
                 declaration.pop("session")
                 history._db.execute("UPDATE workshop_declarations SET record=?", (json.dumps(declaration),))

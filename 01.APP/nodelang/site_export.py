@@ -177,18 +177,10 @@ def documentation_pages(*, build_id=None, host_artifacts=None, catalogue=None):
              for key, values in _DOCS_TEMPLATES.items()}
     title, description, body = pages["getting-started"]
     pages["getting-started"] = (title, description, body + current_surfaces_markdown())
-    title, description, body = pages["brain"]
-    pages["brain"] = (title, description, body + "\n\n## BABOOM\n\n"
+    title, description, body = pages["baboom"]
+    pages["baboom"] = (title, description, body + "\n## Runtime\n\n"
         + "BABOOM uses the packaged Goose %s runtime. " % documentation_goose_version()
-        + "Startup checks its package and digest. A missing or changed package is a blocker; repair ArchHub. "
-        + "BABOOM accepts free OpenRouter routes or local Ollama models. Its tool can read connected-host state. "
-        + "Presence starts in the tray. Settings > BABOOM > Shows as selects Screen, Tray or Hidden. "
-        + "Screen uses a small edge sprite that yields to your work. Connection status is a dot and tooltip; "
-        + "Open ArchHub is in the tray menu. With ArchHub open, click BABOOM beside the composer. "
-        + "Type your message in the composer and read the reply in BABOOM's panel. "
-        + "The number on BABOOM counts the items under Needs you on Home. "
-        + "Direct Brain, host and file writes are not exposed by this runtime. "
-        + "Outside changes still need the existing Approve flow.\n")
+        + "Startup checks its package and digest. A missing or changed package is a blocker; repair ArchHub.\n")
     pages.update(starter_tutorials(stamp))
     if tuple(pages) != DOCS_KEYS:
         raise SiteExportError("tutorial routes differ from the starter catalogue")
@@ -301,24 +293,72 @@ _DOCS_TEMPLATES = MappingProxyType({'getting-started': ('Getting started',
                      '\n'
                      '## Updates\n'
                      '\n'
-                     'ArchHub checks the GitHub releases page two minutes after it opens and every thirty '
-                     'minutes after that. You can check at any time with Check for updates now in the tray '
-                     'menu, or Check and download in Settings, About.\n'
-                     '\n'
-                     'When a newer build is published, ArchHub downloads the installer and compares it with '
-                     'the checksum published with that release. A file that does not match is refused, and '
-                     'an older or equal build is never staged. The checksum shows that the file arrived '
-                     'intact; it is not a signature.\n'
-                     '\n'
-                     'To install a downloaded update, choose Restart to install the update in the tray menu, '
-                     'Update and reload in the app, or Restart now when BABOOM offers it. ArchHub closes, '
-                     'keeps a recovery copy, installs the update and opens again.\n'
-                     '\n'
-                     '## Known problems in this build\n'
-                     '\n'
-                     '- Check for updates in the BABOOM menu reports only whether an update is already '
-                     'downloaded. It does not check GitHub.\n'
-                     '- BABOOM may keep saying an update is ready after it has been installed.\n'),
+                     'ArchHub keeps itself up to date. See Updates.\n'),
+ 'home': ('Home and sessions',
+          'Say what you need on Home; each piece of work becomes a session with its own file and canvas.',
+          'Documentation for build {build}.\n'
+          '\n'
+          '## Home\n'
+          '\n'
+          'ArchHub opens on Home: the map of your work beside the threads, and the box to start new work below.\n'
+          '\n'
+          '## Start a session\n'
+          '\n'
+          '1. Say what you need in the box at the bottom of Home.\n'
+          '2. ArchHub saves the work as its own .archhub file and opens its canvas.\n'
+          '3. Any agent can join the same work. Its thread opens beside the canvas.\n'
+          '4. Close the tab whenever you like: the file keeps everything, and Home shows where it stands.\n'
+          '\n'
+          '## Session states\n'
+          '\n'
+          '- Working: the agent is running steps.\n'
+          '- Waiting: something needs you.\n'
+          '- Idle: nothing is running.\n'
+          '- Planned: set up, not started.\n'),
+ 'updates': ('Updates',
+             'ArchHub checks for a newer build, verifies it and installs it when you restart.',
+             'Documentation for build {build}.\n'
+             '\n'
+             '## Updates\n'
+             '\n'
+             'ArchHub checks the GitHub releases page two minutes after it opens and every thirty '
+             'minutes after that. You can check at any time with Check for updates now in the tray '
+             'menu, or Check and download in Settings, About.\n'
+             '\n'
+             'When a newer build is published, ArchHub downloads the installer and compares it with '
+             'the checksum published with that release. A file that does not match is refused, and '
+             'an older or equal build is never staged. The checksum shows that the file arrived '
+             'intact; it is not a signature.\n'
+             '\n'
+             'To install a downloaded update, choose Restart to install the update in the tray menu, '
+             'Update and reload in the app, or Restart now when BABOOM offers it. ArchHub closes, '
+             'keeps a recovery copy, installs the update and opens again.\n'
+             '\n'
+             '## Known problems in this build\n'
+             '\n'
+             '- Check for updates in the BABOOM menu reports only whether an update is already '
+             'downloaded. It does not check GitHub.\n'
+             '- BABOOM may keep saying an update is ready after it has been installed.\n'),
+ 'baboom': ('BABOOM, your companion',
+            'Where BABOOM shows, how to talk to it, and what it may do.',
+            'Documentation for build {build}.\n'
+            '\n'
+            '## Where it shows\n'
+            '\n'
+            'Presence starts in the tray. Settings > BABOOM > Shows as selects Screen, Tray or Hidden. '
+            'Screen uses a small edge sprite that yields to your work. Connection status is a dot and tooltip; '
+            'Open ArchHub is in the tray menu.\n'
+            '\n'
+            '## Talk to it\n'
+            '\n'
+            'With ArchHub open, click BABOOM beside the composer. Type your message in the composer and read '
+            "the reply in BABOOM's panel. The number on BABOOM counts the items under Needs you on Home.\n"
+            '\n'
+            '## What it may do\n'
+            '\n'
+            'BABOOM accepts free OpenRouter routes or local Ollama models. Its tool can read connected-host state. '
+            'Direct Brain, host and file writes are not exposed by this runtime. '
+            'Outside changes still need the existing Approve flow.\n'),
  'composer-canvas': ('The canvas and the composer',
                      'Nodes, typed wires, properties, graph runs and composer drafts as they exist in build '
                      '{build}.',
@@ -556,16 +596,23 @@ _DOCS_TEMPLATES = MappingProxyType({'getting-started': ('Getting started',
                 'One setting decides when an agent asks you first.',
                 'Documentation for build {build}.\n'
                 '\n'
-                'Open Settings > Agents > What agents may do. Choose the scope at the top of Settings: '
-                'Everywhere, the current project or the current session. The narrowest scope wins.\n'
+                'Open Settings > Agents > Approvals. Applies to sets the scope: Everywhere, This project '
+                'or This session. The narrowest one wins.\n'
                 '\n'
                 '## Run mode (for every agent)\n'
                 '\n'
-                "- Accept edits (the default): agents work without prompting you. This is today's behaviour.\n"
-                '- Ask first: an agent asks you before it deletes, publishes or sends anything, and before it changes anything outside your own folders.\n'
+                '- Ask me: every write waits for your Approve.\n'
+                '- Run, ask for risky (the default): deletes, and sends or publishes that leave your account, still wait.\n'
+                '- Run without asking: nothing waits.\n'
                 '- Plan only: agents may read and plan, but every change is refused.\n'
                 '\n'
                 'Routine work in your own folders (reading, writing, running commands) never prompts you in any mode.\n'
+                '\n'
+                '## Approve a project up front\n'
+                '\n'
+                'Set Applies to on This project, then choose the run mode for that project. Or tick Always allow in this project '
+                'on an Approve card: that tool and target stop asking in that project. Always allowed lists each rule; '
+                'revoke one and that step asks again. Payments, deploys and code run inside a program always ask.\n'
                 '\n'
                 '## Per tool\n'
                 '\n'

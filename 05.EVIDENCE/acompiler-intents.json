@@ -13323,7 +13323,9 @@
         "03.TOOLS/packaging/website/build_site.py",
         "05.EVIDENCE/acompiler-intents.json",
         "02.TESTS/tests_js/docs_community_whole_design.test.cjs",
-        "02.TESTS/tests_replica/test_baboom_site_fit.py"
+        "02.TESTS/tests_replica/test_baboom_site_fit.py",
+        "03.TOOLS/packaging/website/data/design.json",
+        "03.TOOLS/packaging/website/export_design.py"
       ]
     },
     "CLOUDAUDIT": {

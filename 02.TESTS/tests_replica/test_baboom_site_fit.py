@@ -382,8 +382,8 @@ def test_signed_out_overview_reads_public_guide_without_model(sites, question, p
     ('لو سمحت، ممكن تقولي ايه هو ارك هاب؟', 'getting-started', 'What is ArchHub?', 'آرك هب تطبيق سطح مكتب'),
     ('How do I pick a model in the ArchHub composer?', 'composer-canvas', 'Pick a model', 'Open the model picker'),
     ('كيف أختار نموذجًا في آرك هب؟', 'composer-canvas', 'Pick a model', 'Open the model picker'),
-    ('How do ArchHub approvals work?', 'approvals', 'Run mode (for every agent)', 'Ask first'),
-    ('كيف تعمل الموافقات في آرك هب؟', 'approvals', 'Run mode (for every agent)', 'Ask first'),
+    ('How do ArchHub approvals work?', 'approvals', 'Run mode (for every agent)', 'Ask me'),
+    ('كيف تعمل الموافقات في آرك هب؟', 'approvals', 'Run mode (for every agent)', 'Ask me'),
     ('Tell me about startup logs in ArchHub', 'getting-started', 'Startup logs', 'launcher.log'),
     ('Explain ArchHub routines', 'routines', 'Routines: work that runs by itself', 'a workflow'),
     ('كيف أربط بين عقدتين؟', 'composer-canvas', 'Connect nodes', 'النص الأصلي الموثق بالإنجليزية'),
@@ -443,7 +443,7 @@ def test_chat_guide_passages_are_present_at_the_built_public_citation_urls(tmp_p
     assert (output / 'security/index.html').is_file()
     pages = {}
     chunks = list(baboom_standard.public_doc_chunks(ROOT / '01.APP/nodelang/site_export.py'))
-    assert len({chunk['id'] for chunk in chunks}) == 12  # nine guides plus Settings, Library and Community, Cockpit
+    assert len({chunk['id'] for chunk in chunks}) == 15  # nine guides, Settings, Library and Community, Cockpit, Home, Updates, BABOOM
     for chunk in chunks:
         slug = chunk['id']
         if slug not in pages:

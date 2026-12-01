@@ -138,6 +138,15 @@
     'Approvals': 'The Approve card says what will change, and what Undo can and cannot bring back.'
   };
 
+  // Core topics show the same code-drawn picture as their guide (site_export.docs_visual), never a screenshot.
+  const CORE_VISUAL = {
+    'First task': 'home',
+    'Canvas and nodes': 'composer-canvas',
+    'Threads': 'workshop',
+    'Approvals': 'approvals',
+    'Look': 'settings'
+  };
+
   const DOC_TRY = {
     'First task': ['Start a task now', u => u?.go?.('home')],
     'Canvas and nodes': ['Open a Canvas', u => u?.go?.('canvas')],
@@ -251,8 +260,13 @@
     .page.docs article.card h2 { margin: 0 0 8px; font-size: 20px; font-weight: 650; }
     .page.docs article.card h3 { margin: 20px 0 8px; font-size: 14px; font-weight: 600; }
     .page.docs .dlead { font-size: 14.5px; line-height: 1.55; color: var(--color-ink, #ece8e1); margin: 0 0 16px; }
-    .page.docs .dsteps { margin: 0 0 18px; padding-left: 20px; display: grid; gap: 10px; line-height: 1.5; font-size: 13.5px; }
-    .page.docs .dsteps li.cue { background: rgba(217,119,87,0.16); border-radius: 6px; padding: 4px 8px; transition: background 0.25s ease; }
+    .page.docs .dsteps { margin: 0 0 18px; padding: 0; list-style: none; display: grid; gap: 8px; line-height: 1.5; font-size: 13.5px; counter-reset: dstep; }
+    .page.docs .dsteps li { counter-increment: dstep; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; align-items: start; padding: 10px 12px; border-radius: 8px; background: var(--color-bg-soft, #1c1c23); border: 1px solid var(--color-line, #2a2a33); }
+    .page.docs .dsteps li::before { content: counter(dstep); width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--color-accent, #d97757); color: var(--color-on-fill, #180f08); font-size: 12px; font-weight: 700; }
+    .page.docs .dsteps li.cue { border-color: var(--color-accent, #d97757); background: rgba(217,119,87,0.16); transition: background 0.25s ease; }
+    .page.docs .dfig.dvfig { background: none; border: 0; padding: 0; margin: 4px 0 8px; }
+    .page.docs .dmore { margin: 4px 0 18px; border-top: 1px solid var(--color-line, #2a2a33); padding-top: 10px; }
+    .page.docs .dmore > summary { cursor: pointer; font-weight: 600; color: var(--color-accent, #d97757); margin-bottom: 10px; }
     .page.docs .dfig { margin: 20px 0 4px; padding: 16px; border-radius: 10px; background: rgba(0,0,0,0.22); border: 1px solid var(--color-line, #2a2a33); }
     .page.docs .dfig figcaption { margin-top: 10px; font-size: 12px; color: var(--color-ink-soft, #9b958d); }
     .page.docs .dside section { margin-bottom: 14px; display: flex; flex-direction: column; gap: 4px; }
@@ -514,6 +528,8 @@
       seenTitles.add(key);
       groups[group].push({ ...item, group });
     };
+    const visuals = Object.fromEntries((Array.isArray(sourceDocs) ? sourceDocs : [])
+      .filter(d => d && d.id && d.visual).map(d => [String(d.id), d.visual]));
 
     for (const g of DOC_GROUPS) {
       for (const [title, summary, steps] of CORE_DOCS[g] || []) {
@@ -521,6 +537,7 @@
           id: slugify(title),
           title,
           summary,
+          visual: visuals[CORE_VISUAL[title]] || '',
           steps: steps || [],
           route: g === 'CONFIGURE' ? 'settings' : g === 'START' ? 'home' : 'canvas'
         });
@@ -1039,19 +1056,25 @@
             <h2>{active.title}</h2>
             <p className="dlead">{active.summary}</p>
             {/* The picture first: archhub's own code-drawn figure (site_export.docs_visual, same on archhub.io). */}
-            {active.visual ? <div className="dvhost" data-doc-visual={active.id} dangerouslySetInnerHTML={{ __html: active.visual }} /> : null}
-            {active.steps?.length > 0 && <ul className="dsteps">
-              {active.steps.map((st, idx) => <li key={idx} className={cuedStep === idx ? 'cue' : undefined}>{st}</li>)}
-            </ul>}
+            {active.visual ? <figure className="dfig dvfig">
+              <div className="dvhost" data-doc-visual={active.id} dangerouslySetInnerHTML={{ __html: active.visual }} />
+              {DOC_CAP[active.title] && <figcaption>{DOC_CAP[active.title]}</figcaption>}
+            </figure> : DOC_CAP[active.title] && <figure className="dfig">
+              {renderArticleFigure(active.title, s)}
+              <figcaption>{DOC_CAP[active.title]}</figcaption>
+            </figure>}
+            {active.steps?.length > 0 && (active.visual && active.steps.length > 4
+              ? <details className="dmore"><summary>Full text</summary><ul className="dsteps">
+                {active.steps.map((st, idx) => <li key={idx} className={cuedStep === idx ? 'cue' : undefined}>{st}</li>)}
+              </ul></details>
+              : <ul className="dsteps">
+                {active.steps.map((st, idx) => <li key={idx} className={cuedStep === idx ? 'cue' : undefined}>{st}</li>)}
+              </ul>)}
             {active.title === 'Glossary' && renderGlossary()}
             {active.title === 'Node reference' && renderNodeRef()}
             {active.group === 'TUTORIALS' && <button type="button" className="btn btn-primary" id="starttut" onClick={event => executeAction('projects.docs.StartTutorial', { handler: () => createTutorialCopy(api, s, u) }, event)}>
               Start the tutorial with BABOOM
             </button>}
-            {DOC_CAP[active.title] && <figure className="dfig">
-              {renderArticleFigure(active.title, s)}
-              <figcaption>{DOC_CAP[active.title]}</figcaption>
-            </figure>}
           </> : <>
             <h2>Files, nodes, programs…</h2>
             <p>Pick a topic on the left, or type in the box above to find one.</p>

@@ -213,6 +213,7 @@ DESIGN = HERE / "data" / "design.json"
 # Routes of the design that are not part of this build (717, 18 Nov): one door for accounts (sign-in creates it),
 # no public contact or people pages yet, the design's own reference boards, and BABOOM's pages, which live on
 # baboom.archhub.io (one source); links to them go to the page that stands in for them.
+SCREEN_VISUALS = {"home": "home", "canvas": "composer-canvas", "library": "library"}
 DESIGN_SKIP = {"/signup", "/contact", "/community/people/sam-rivera", "/_brand", "/_states", "/docs/*", "/account"}
 DESIGN_MOVED = {"/signup": "/signin/", "/contact": "/download/", "/pricing": "/download/", "/cloud": "/download/"}
 COMPONENT_CSS = """
@@ -301,6 +302,10 @@ def from_design(markup):
             return f'href="https://baboom.archhub.io/{path.split("/")[2]}/index.html'
         return 'href="' + (path.rstrip("/") + "/" if path not in ("", "/") else "/")
     markup = re.sub(r'href="#(/[^"#]*)', route, markup)
+    # Product pictures are drawn in code (docs_visuals.py), never screenshots (founder 2026-11-27).
+    markup = re.sub(r'<div class="shot"><img src="site-assets/(home|canvas|library)\.png"[^>]*\balt="([^"]*)"[^>]*></div>',
+                    lambda m: f'<div class="shot dv-screen" role="img" aria-label="{m[2]}">'
+                              + screen_visual(SCREEN_VISUALS[m[1]]) + '</div>', markup)
     markup = markup.replace('src="site-assets/', 'src="/assets/')
     markup = markup.replace('href="https://api.archhub.io/signin"', f'href="{SIGNIN_URL}"')
     markup = re.sub(r'<nav([^>]*) data-sidenav></nav>', lambda m: f'<nav{m.group(1)}>' + side_nav() + '</nav>', markup)
@@ -365,6 +370,19 @@ def doc_visual(key):
     return "<style>" + found["DOCS_VISUAL_CSS"] + "</style>" + figure if figure else ""
 
 
+def screen_visual(key):
+    """A guide's first code-drawn panel, sized for a product-shot slot on the landing pages."""
+    figure = doc_visual(key)
+    start = figure.index("<div", figure.index("<div class='dv'>") + 1)
+    depth, at = 0, start
+    for tag in re.finditer(r"<div\b|</div>", figure[start:]):
+        depth += 1 if tag[0] == "<div" else -1
+        if depth == 0:
+            at = start + tag.end()
+            break
+    return figure[:figure.index("<div class='dv'>")] + "<div class='dv'>" + figure[start:at] + "</div>"
+
+
 def doc_article(template, index, build_id):
     esc = html.escape
     rows = guides()
@@ -380,7 +398,9 @@ def doc_article(template, index, build_id):
         parts = text.replace("{build}", build_id).split("\n## ")
         body = markdown("\n## ".join(part for offset, part in enumerate(parts)
                                       if not offset or "\n" in part.strip()))
-        body = doc_visual(row[0]) + body
+        figure = doc_visual(row[0])
+        if figure:  # the picture first; the full text one click away
+            body = figure + '<details class="dv-more"><summary>Full text</summary>' + body + '</details>'
         if row[0] == "getting-started":
             issues_url = next(link["url"] for link in load_links() if link["kind"] == "issues")
             body += ('<p><a href="/download/">Download ArchHub</a> · <a href="/account/">Your account</a> · '
@@ -524,7 +544,7 @@ def build_site(output, build_id, installer_url, sha256):
         shutil.copyfile(HERE / "static" / name, output / name)
     assets = output / "assets"
     assets.mkdir(exist_ok=True)
-    for name in ("home", "canvas", "library", "settings", "bbm-wave", "bbm-sprite"):
+    for name in ("bbm-wave", "bbm-sprite"):
         shutil.copyfile(HERE / "assets" / (name + ".png"), assets / (name + ".png"))
     fonts = output / "assets/fonts"
     fonts.mkdir(parents=True, exist_ok=True)

@@ -505,7 +505,9 @@
         "02.TESTS/tests_replica/test_real_app_check_tool.py",
         "03.TOOLS/tools/real_app_check/README.md",
         "03.TOOLS/tools/real_app_check/profile_guard.py",
-        "03.TOOLS/tools/real_app_check/scenarios/settings.mjs"
+        "03.TOOLS/tools/real_app_check/scenarios/settings.mjs",
+        "01.APP/app/secrets_store.py",
+        "02.TESTS/tests_replica/test_cloud_token_vault_migration.py"
       ]
     },
     "PROJECTFOLDERCREATE": {

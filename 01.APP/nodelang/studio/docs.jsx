@@ -844,7 +844,7 @@
     const handleAskBaboom = () => {
       const subject = activeNode ? activeNode.n : active?.title || 'Documentation';
       const prompt = `Explain ${subject} for my task`;
-      u?.setCompanion?.(true);
+      window.ARCHHUB_BABOOM_OPEN?.();  // his panel, in his own desktop window
       if (typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
         window.dispatchEvent(new window.CustomEvent('archhub:ask-baboom', { detail: { topic: subject, prompt } }));
       }

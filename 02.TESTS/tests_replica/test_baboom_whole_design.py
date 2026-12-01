@@ -1,7 +1,7 @@
 """Behavioral courts for BABOOM whole-design alignment (AG-01..AG-08, app.js:1120-1181).
 
 Exercises real offscreen Qt widgets (CompanionWindow, WindowCommands, CompanionFollows)
-and real WebEngine React/DOM execution of studio/companion.jsx + COMPANION_BRIDGE.
+and real DOM execution of COMPANION_BRIDGE; BABOOM's panel is his own desktop window, never the page.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import QEvent, QObject, QPoint, QUrl, Qt
 from PyQt6.QtGui import QEnterEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QLabel, QToolButton, QWidget
 
 import nodelang.baboom_native_companion as native
 from nodelang.baboom_companion_placement import (
@@ -135,56 +135,59 @@ def test_ag01_poses_dnd_moments_and_step_progress_bar(tmp_path, monkeypatch):
 
 def test_ag02_collision_stepping_bottom_left_peek_and_walk(tmp_path, monkeypatch):
     """AG-02: y-24, y-48, x-48, bottom-left fallback, peek on form pages, and 900 ms walk on intra-route moves."""
-    composer = _composer(APP)
-    assert place_baboom_beside_composer(APP, RIGHT, sprite_size=(80, 87), composer=composer) == _beside(APP)
-    # A dock row on the design place (beside the rail) sends him above the right end of the composer.
-    dock_row = Rect(APP.x + 64, APP.y, 268, APP.height)   # the open left dock
+    # With room beside the window he stands outside it, bottom right (the website's place).
+    assert place_baboom_beside_composer(APP, RIGHT, sprite_size=(80, 87), composer=_composer(APP)) == _beside(APP)
+    # The window reaches the screen's right edge: the composer covers its corner, so he lives above its right end.
+    full = Rect(240, 66, RIGHT.right - 240, 900)
+    composer = _composer(full)
+    dock_row = Rect(full.x + 64, full.y, 268, full.height)   # the open left dock
     home = Rect(composer.right - 80, composer.y - 4 - 87, 80, 87)
-    assert place_baboom_beside_composer(APP, RIGHT, sprite_size=(80, 87), composer=composer, busy=(dock_row,)) == home
+    assert place_baboom_beside_composer(full, RIGHT, sprite_size=(80, 87), composer=composer, busy=(dock_row,)) == home
+    corner = Rect(full.right - 20 - 80, full.bottom - 16 - 87, 80, 87)
 
     # 1. Step y-24 when a 20 px control sits at the bottom of home
     low_bar = Rect(home.x, home.bottom - 20, 80, 20)
-    spot_24 = place_baboom_beside_composer(APP, RIGHT, sprite_size=(80, 87), composer=composer, busy=(dock_row, low_bar))
+    spot_24 = place_baboom_beside_composer(full, RIGHT, sprite_size=(80, 87), composer=composer, busy=(dock_row, low_bar))
     assert (spot_24.x, home.y - spot_24.y) == (home.x, 24)
 
     # 2. Step y-48 when a 30 px control covers both home and y-24
     tall_bar = Rect(home.x, home.bottom - 30, 80, 30)
-    spot_48 = place_baboom_beside_composer(APP, RIGHT, sprite_size=(80, 87), composer=composer, busy=(dock_row, tall_bar))
+    spot_48 = place_baboom_beside_composer(full, RIGHT, sprite_size=(80, 87), composer=composer, busy=(dock_row, tall_bar))
     assert (spot_48.x, home.y - spot_48.y) == (home.x, 48)
 
     # 3. Step x-48 when vertical column blocks (0,0), (0,-24), (0,-48) at home.x
     right_col = Rect(home.right - 20, home.y - 60, 30, 160)
-    spot_left48 = place_baboom_beside_composer(APP, RIGHT, sprite_size=(80, 87), composer=composer, busy=(dock_row, right_col))
+    spot_left48 = place_baboom_beside_composer(full, RIGHT, sprite_size=(80, 87), composer=composer, busy=(dock_row, right_col))
     assert (home.x - spot_left48.x, spot_left48.y) == (48, home.y)
 
-    # 4. The whole right side busy: the design place on the left is free
-    right_half = Rect(APP.x + 500, APP.y, APP.width - 500, APP.height)
+    # 4. The whole right side busy: above the left end of the composer is free
+    right_half = Rect(full.x + 500, full.y, full.width - 500, full.height)
     spot_bl, peek_bl = place_baboom_work_area(
-        APP, RIGHT, sprite_size=(80, 87), composer=composer, busy=(right_half,), surface="docs"
+        full, RIGHT, sprite_size=(80, 87), composer=composer, busy=(right_half,), surface="docs"
     )
-    assert spot_bl == _beside(APP) and not peek_bl
+    assert spot_bl == Rect(full.x + 16, composer.y - 4 - 87, 80, 87) and not peek_bl
 
     # 5. Peek mode: on form pages (docs/settings) when ALL candidates overlap, peek=True; on canvas, peek=False
-    full_form = Rect(APP.x, APP.y, APP.width, APP.height)
+    full_form = Rect(full.x, full.y, full.width, full.height)
     _spot_canvas, peek_canvas = place_baboom_work_area(
-        APP, RIGHT, sprite_size=(80, 87), composer=composer, busy=(full_form,), surface="task-file"
+        full, RIGHT, sprite_size=(80, 87), composer=composer, busy=(full_form,), surface="task-file"
     )
     _spot_form, peek_form = place_baboom_work_area(
-        APP, RIGHT, sprite_size=(80, 87), composer=composer, busy=(full_form,), surface="settings"
+        full, RIGHT, sprite_size=(80, 87), composer=composer, busy=(full_form,), surface="settings"
     )
     assert peek_canvas is False
     assert peek_form is True
 
     # 6. Live CompanionWindow: peek tuck/rise on hover + 900 ms walk on intra-route move (skipped on route switch & reduceMotion)
     now = _clock(monkeypatch)
-    court = _with_archhub(tmp_path)
+    court = _with_archhub(tmp_path, app_rect=full)
     window = court.window
     try:
         window._greeting = False
         # Route switch to task-file: initial placement does NOT trigger walk
         now[0] = 5.0
         window.follow_app(
-            APP,
+            full,
             composer,
             (dock_row,),
             (LEFT, RIGHT),
@@ -197,7 +200,7 @@ def test_ag02_collision_stepping_bottom_left_peek_and_walk(tmp_path, monkeypatch
         # Intra-route move after route settles (>1 s): walks for 900 ms and faces left when stepping left
         now[0] = 7.0
         window.follow_app(
-            APP,
+            full,
             composer,
             (dock_row, right_col),
             (LEFT, RIGHT),
@@ -214,7 +217,7 @@ def test_ag02_collision_stepping_bottom_left_peek_and_walk(tmp_path, monkeypatch
         # Reduced motion skips walk on intra-route move
         now[0] = 10.0
         window.follow_app(
-            APP,
+            full,
             composer,
             (),
             (LEFT, RIGHT),
@@ -227,7 +230,7 @@ def test_ag02_collision_stepping_bottom_left_peek_and_walk(tmp_path, monkeypatch
         # Route switch to docs with full-form busy controls: peek keeps him whole at his place, faint until hovered.
         now[0] = 12.0
         window.follow_app(
-            APP,
+            full,
             composer,
             (full_form,),
             (LEFT, RIGHT),
@@ -237,12 +240,12 @@ def test_ag02_collision_stepping_bottom_left_peek_and_walk(tmp_path, monkeypatch
         )
         assert window._peek is True
         assert window._frame.motion == "idle", "no walk across screen on route switch"
-        assert _stands(window) == _beside(APP), "peek never moves him off his place or under the screen edge"
+        assert _stands(window) == corner, "peek never moves him off his place or under the screen edge"
         enter = QEnterEvent(QPoint(10, 10).toPointF(), QPoint(10, 10).toPointF(), QPoint(10, 10).toPointF())
         court.app.sendEvent(window, enter)
-        assert _stands(window) == _beside(APP)
+        assert _stands(window) == corner
         court.app.sendEvent(window, QEvent(QEvent.Type.Leave))
-        assert _stands(window) == _beside(APP)
+        assert _stands(window) == corner
     finally:
         _close(court)
 
@@ -369,20 +372,74 @@ def test_ag06_first_visit_greeting_copy_timing_and_dismiss_button(tmp_path, monk
         _close(court)
 
 
-def test_ag04_ag05_ag08_studio_companion_panel_and_bridge_in_dom():
-    """AG-04, AG-05, AG-08: real esbuild JSX compilation + React 19 + DOM execution of studio/companion.jsx and COMPANION_BRIDGE."""
+def test_ag04_ag05_ag08_baboom_panel_lives_in_his_own_window(tmp_path, monkeypatch):
+    """Founder: nothing of BABOOM inside the app page. A click on him opens his panel in his own desktop window:
+    the website's header and first words, three doors, the thread's last six lines and what waits, each button
+    handed to ArchHub."""
+    _clock(monkeypatch)
+    court = _with_archhub(tmp_path)
+    window = court.window
+    acts = []
+    try:
+        window._greeting = False
+        window.stand_with(court.owner, court.pin, lambda words="": acts.append(("ask", words)),
+                          on_panel=lambda do, **fields: acts.append((do, fields)))
+        panel_data = {"messages": [{"text": "Message %d" % i, "own": i % 2 == 1} for i in range(1, 9)],
+                      "waiting": [{"id": "ap-1", "text": "Publish sheets in Permit set needs your approval.",
+                                   "task": "t1", "node": "step-1"}]}
+        window.follow_app(APP, _composer(APP), (), (LEFT, RIGHT), 0, False,
+                          {"surface": "home", "task": "t1", "dnd": False, "moments": True, "running": None,
+                           "panel": panel_data})
+        _transparent, opaque = _sprite_points(window)
+        QTest.mouseClick(window, Qt.MouseButton.LeftButton, pos=opaque)
+        QTest.qWait(window._quiet_click.interval() + 80)
+        court.app.processEvents()
+        panel = window._panel
+        assert panel is not None and panel.isVisible(), "a click opens his panel"
+        assert panel.isWindow() and panel.parent() is window, "in his own desktop window, not the ArchHub page"
+        assert acts == [], "opening his panel hands nothing to ArchHub"
+        assert window._listening is True, "his ground listens while the panel is open"
+        texts = [label.text() for label in panel.log.findChildren(QLabel)]
+        assert texts[:2] == [native.GREETING_NODE["params"]["welcome"], native.GREETING_NODE["params"]["welcome_ar"]]
+        assert texts[0] == "Welcome! Ask me about ArchHub Canvas, workflows, or BIM standards.", "the website's words"
+        assert texts[2:8] == ["Message %d" % i for i in range(3, 9)], "the thread's last six lines"
+        assert texts[8] == "Publish sheets in Permit set needs your approval."
+        labels = [b.accessibleName() for b in panel.findChildren(QToolButton)]
+        assert labels[:4] == ["Close BABOOM", "Ask BABOOM", "Give BABOOM a task", "Teach me this page"]
+        stood, box = _stands(window), panel.geometry()
+        assert box.bottom() < stood.y and box.right() == stood.right - 1, "above him, right edges aligned"
+
+        panel.teach.click()
+        assert panel.tip.isVisible() and panel.tip.text() == native.baboom_panel_tip("home")
+        panel.ask.click()
+        panel.work.click()
+        approve = next(b for b in panel.findChildren(QToolButton) if b.accessibleName() == "Approve")
+        approve.click()
+        assert acts == [("ask", ""), ("work", {}), ("approve", {"approval_id": "ap-1"})]
+        show = next(b for b in panel.findChildren(QToolButton) if b.accessibleName() == "Show")
+        show.click()
+        court.app.processEvents()
+        assert acts[-1] == ("task", {"task_id": "t1", "node_id": "step-1"})
+        assert not panel.isVisible() and window._listening is False, "Show closes the panel"
+
+        # A menu line with words still points ArchHub's composer at him; a second click closes the panel.
+        window._open_interaction("remember: ")
+        assert acts[-1] == ("ask", "remember: ")
+        window.open_panel()
+        assert panel.isVisible()
+        window._open_interaction()
+        assert not panel.isVisible()
+    finally:
+        _close(court)
+
+
+def test_the_page_feeds_his_panel_and_answers_its_buttons():
+    """COMPANION_BRIDGE (in the page): the panel's lines and reviews go to his window; its buttons come back."""
     import subprocess
 
     repo_root = Path(__file__).resolve().parents[2]
-    companion_path = repo_root / "01.APP" / "nodelang" / "studio" / "companion.jsx"
     node_harness = f"""
-import fs from 'node:fs';
-import esbuild from 'esbuild';
 import {{ JSDOM }} from 'jsdom';
-import React from 'react';
-import ReactDOMClient from 'react-dom/client';
-
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const dom = new JSDOM(`<!doctype html><html><body>
   <div class="dock left"></div>
   <div data-screen="home">
@@ -415,11 +472,7 @@ Object.assign(globalThis, {{
   CustomEvent: window.CustomEvent,
   Event: window.Event,
   KeyboardEvent: window.KeyboardEvent,
-  React,
 }});
-
-const dockEl = document.querySelector('.dock.left');
-dockEl.getBoundingClientRect = () => ({{ left: 64, top: 40, right: 524, bottom: 660, width: 460, height: 620 }});
 
 const composerForm = document.querySelector('[data-design="composer.surface"]');
 const composerTa = document.querySelector('[data-design="composer.msg"]');
@@ -427,23 +480,6 @@ for (const el of [composerForm, composerTa]) {{
   Object.defineProperty(el, 'offsetParent', {{ get: () => document.body }});
   el.getBoundingClientRect = () => ({{ left: 540, top: 620, right: 876, bottom: 684, width: 336, height: 64 }});
 }}
-const origRect = window.HTMLElement.prototype.getBoundingClientRect;
-window.HTMLElement.prototype.getBoundingClientRect = function() {{
-  if (this.classList?.contains('bbm-panel')) {{
-    const rightPx = parseFloat(this.style.right || '24');
-    const bottomPx = parseFloat(this.style.bottom || '172');
-    const width = this.style.maxWidth ? parseFloat(this.style.maxWidth) : 380;
-    return {{
-      width,
-      height: 320,
-      left: window.innerWidth - rightPx - width,
-      right: window.innerWidth - rightPx,
-      top: window.innerHeight - bottomPx - 320,
-      bottom: window.innerHeight - bottomPx,
-    }};
-  }}
-  return origRect.call(this);
-}};
 
 window.__approved = [];
 window.__shown = [];
@@ -455,11 +491,12 @@ document.querySelector('[data-design="composer.to"]').addEventListener('click', 
 
 const listeners = new Set();
 window.__state = {{
-  desktopView: {{ route: 'home', task: 't1' }},
+  desktopView: {{ route: 'home', task: '', homeThread: 't1' }},
   graph: {{ id: 'g1', name: 'Permit workflow', nodes: [{{ id: 'n1', title: 'Export IFC', status: 'Running', progress: 0.72 }}] }},
   tasks: [{{
     id: 't1',
     title: 'Permit set',
+    sessionOpen: true,
     status: 'WIP',
     workflow: [{{ id: 'step-1', title: 'Publish sheets' }}],
     messages: Array.from({{ length: 8 }}, (_, i) => ({{ id: 'm' + (i + 1), who: i % 2 ? 'BABOOM' : 'You', text: 'Message ' + (i + 1) }})),
@@ -479,84 +516,27 @@ window.ArchHubAPI = {{
   approve: async id => {{ window.__approved.push(id); return {{ ok: true }}; }},
   listTasks: async () => window.__state.tasks,
 }};
-window.UI = {{
-  api: window.ArchHubAPI,
-  useData: () => React.useSyncExternalStore(window.ArchHubAPI.subscribe, window.ArchHubAPI.getSnapshot),
-  useApp: () => window.__appCtx,
-  Btn: ({{ p, sm, plain, children, ...rest }}) => React.createElement('button', {{ type: 'button', ...rest }}, children),
-}};
-
-const src = fs.readFileSync({json.dumps(str(companion_path))}, 'utf8');
-const compiled = esbuild.transformSync(src, {{ loader: 'jsx' }}).code;
-(0, eval)(compiled);
-
-function Harness() {{
-  const [open, setOpen] = React.useState(true);
-  const [route, setRoute] = React.useState('home');
-  window.__setOpen = setOpen;
-  window.__setRoute = setRoute;
-  window.__appCtx = {{
-    route,
-    act: fn => fn(),
-    openTaskFile: (tid, face) => {{ window.__shown.push([tid, face]); return Promise.resolve(); }},
-    setSelectedNodeId: nid => window.__shown.push(['node', nid]),
-    go: dest => window.__shown.push(['go', dest]),
-  }};
-  return React.createElement(window.UI.BaboomSprite, {{ open, setOpen, taskId: 't1' }});
-}}
-
-const root = ReactDOMClient.createRoot(document.getElementById('mount'));
-await React.act(async () => {{
-  root.render(React.createElement(Harness));
-}});
-
+window.UI = {{ api: window.ArchHubAPI }};
+window.__opened = 0;
 window.__bridgeSteps = [];
 {{
   const channel = {{ objects: {{ desktopWindow: {{
     companionHome() {{}},
     companionSees() {{}},
     companionStep(d) {{ window.__bridgeSteps.push(d); }},
+    companionOpen() {{ window.__opened++; }},
   }} }} }};
   {COMPANION_BRIDGE}
 }}
-
-const p = document.querySelector('[aria-label="BABOOM companion"]');
-const dockRight = dockEl.getBoundingClientRect().right;
-const panelBox = p.getBoundingClientRect();
-const snapshot = {{
-  hasMini: !!p.querySelector('.bbm-ph .bbm-mini'),
-  title: p.querySelector('.bbm-ph b')?.textContent,
-  subtitle: p.querySelector('.bbm-ph b + span')?.textContent,
-  headButtons: [...p.querySelectorAll('.bbm-ph button')].map(b => b.getAttribute('aria-label')),
-  hasFooter: p.textContent.includes('View in Workshop') || p.textContent.includes('tasks running'),
-  ariaLive: p.querySelector('.bbm-log')?.getAttribute('aria-live'),
-  msgs: [...p.querySelectorAll('.bbm-log > p.bbm-msg')].map(m => [m.textContent, m.lang, m.dir, m.className]),
-  actText: p.querySelector('.bbm-msg.bbm-act span')?.textContent,
-  quick: [...p.querySelectorAll('.pbacts [data-bb]')].map(b => [b.dataset.bb, b.textContent]),
-  tipHidden: p.querySelector('.pbtip')?.hidden,
-  maxWidth: p.style.maxWidth,
-  overlapsLeftDock: panelBox.left < dockRight,
-  bridgeStep: window.__bridgeSteps.at(-1),
-}};
-
-const tips = {{}};
-await React.act(async () => {{ p.querySelector('[data-bb="teach"]').click(); }});
-tips.home = [p.querySelector('.pbtip').hidden, p.querySelector('.pbtip').textContent];
-for (const r of ['task-file', 'docs', 'settings/Appearance']) {{
-  await React.act(async () => {{ window.__setRoute(r); }});
-  tips[r] = p.querySelector('.pbtip').textContent;
-}}
-await React.act(async () => {{ p.querySelector('[data-bb="work"]').click(); }});
-tips.workPlaceholder = composerTa.placeholder;
-tips.focusedComposer = document.activeElement === composerTa;
-tips.scopeClicked = window.__scopeClicked;
-await React.act(async () => {{ p.querySelector('[data-bbmok="ap-1"]').click(); }});
-await React.act(async () => {{ p.querySelector('[data-bbmshow="ap-1"]').click(); }});
-tips.approved = window.__approved;
-tips.shown = window.__shown;
-tips.closedAfterShow = !document.querySelector('[aria-label="BABOOM companion"]');
-
-console.log('RESULT_JSON:' + JSON.stringify({{ snapshot, tips }}));
+await new Promise(resolve => setTimeout(resolve, 10));
+const step = window.__bridgeSteps.at(-1);
+window.ARCHHUB_BABOOM_OPEN();
+window.dispatchEvent(new window.CustomEvent('archhub:baboom-approve', {{ detail: {{ id: 'ap-1' }} }}));
+await new Promise(resolve => setTimeout(resolve, 10));
+console.log('RESULT_JSON:' + JSON.stringify({{
+  panel: step.panel, running: step.running, opened: window.__opened, approved: window.__approved,
+  inPage: !!document.querySelector('[aria-label="BABOOM companion"]'),
+}}));
 process.exit(0);
 """
     proc = subprocess.run(
@@ -571,54 +551,16 @@ process.exit(0);
     assert proc.returncode == 0, f"node failed ({proc.returncode}):\n{proc.stderr}\n{proc.stdout}"
     marker = next(line for line in proc.stdout.splitlines() if line.startswith("RESULT_JSON:"))
     data = json.loads(marker.removeprefix("RESULT_JSON:"))
-    snapshot = data["snapshot"]
-    tips = data["tips"]
-
-    assert snapshot["hasMini"] is True
-    assert snapshot["title"] == "BABOOM"
-    assert snapshot["subtitle"] == "Your ArchHub assistant"
-    assert snapshot["headButtons"] == ["Close BABOOM"], "no extra Brain or Settings buttons in .bbm-ph"
-    assert snapshot["hasFooter"] is False, "no N tasks running / View in Workshop footer"
-    assert snapshot["ariaLive"] == "polite"
-    # 2 welcome lines (EN + AR) + last 6 of the 8 messages (Message 3..Message 8)
-    assert len(snapshot["msgs"]) == 8
-    assert snapshot["msgs"][0][:3] == [
-        "Welcome. Ask me about your work or the standard, or tell me what to do. Type below; I answer here.",
-        "",
-        "",
-    ]
-    assert snapshot["msgs"][1][:3] == [
-        "أهلاً. اسألني عن شغلك أو الستاندرد، أو قولّي أعمل إيه. اكتب تحت وأنا أرد هنا.",
-        "ar",
-        "rtl",
-    ]
-    assert [row[0] for row in snapshot["msgs"][2:]] == [f"Message {i}" for i in range(3, 9)]
-    assert "me" in snapshot["msgs"][2][3] and "me" not in snapshot["msgs"][3][3]
-    assert snapshot["actText"] == "Publish sheets in Permit set needs your approval."
-    assert snapshot["quick"] == [
-        ["ask", "Ask BABOOM"],
-        ["work", "Give BABOOM a task"],
-        ["teach", "Teach me this page"],
-    ]
-    assert snapshot["tipHidden"] is True
-    assert snapshot["maxWidth"] == "336px"
-    assert snapshot["overlapsLeftDock"] is False
-    assert snapshot["bridgeStep"]["running"] == {
-        "session": "Permit set",
-        "step": "Export IFC",
-        "progress": 0.72,
-    }
-
-    assert tips["home"] == [
-        False,
-        "Home is your queue. Pick a row to answer it here; type below to start a task.",
-    ]
-    assert tips["task-file"] == "Click a node to see its properties. Run runs every step; writes wait for your Approve."
-    assert tips["docs"] == "Type a question below and I open the article."
-    assert tips["settings/Appearance"] == 'Type what you want to change below, for example "light theme".'
-    assert tips["workPlaceholder"] == "Say what BABOOM should do. It gets its own task and Canvas"
-    assert tips["focusedComposer"] is True
-    assert tips["scopeClicked"] == 1
-    assert tips["approved"] == ["ap-1"]
-    assert tips["shown"] == [["t1", "canvas"], ["node", "step-1"]]
-    assert tips["closedAfterShow"] is True
+    # The thread's last six lines (own ones marked) and the review that waits, for his own window.
+    assert [row["text"] for row in data["panel"]["messages"]] == [f"Message {i}" for i in range(3, 9)]
+    assert [row["own"] for row in data["panel"]["messages"][:2]] == [True, False]
+    assert data["panel"]["waiting"] == [{"id": "ap-1", "text": "Publish sheets in Permit set needs your approval.",
+                                         "task": "t1", "node": "step-1"}]
+    assert data["running"] == {"session": "Permit set", "step": "Export IFC", "progress": 0.72}
+    assert data["opened"] == 1, "a page's BABOOM control opens his panel in his window"
+    assert data["approved"] == ["ap-1"], "his Approve is the page's own approve"
+    assert data["inPage"] is False, "nothing of BABOOM in the page"
+    # The app keeps only plain, bounded panel data; ids it cannot hand back are dropped.
+    from nodelang.window_commands import _panel
+    kept = _panel({"messages": [{"text": "x" * 900, "own": "yes"}], "waiting": [{"id": "bad id!", "text": "t"}]})
+    assert kept == {"messages": [{"text": "x" * 400, "own": False}], "waiting": []}

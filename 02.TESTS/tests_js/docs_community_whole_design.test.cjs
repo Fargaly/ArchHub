@@ -189,7 +189,7 @@ async function mountStudio(initialState = {}, apiOverrides = {}, initialRoute = 
     win.eval(code + '\n;void 0;');
   }
 
-  let appState = { route: initialRoute, selectedNodeId: null, companion: false };
+  let appState = { route: initialRoute, selectedNodeId: null };
   const appListeners = new Set();
   function setAppState(patch) {
     appState = { ...appState, ...(typeof patch === 'function' ? patch(appState) : patch) };
@@ -206,8 +206,6 @@ async function mountStudio(initialState = {}, apiOverrides = {}, initialRoute = 
     const u = {
       route: appState.route,
       selectedNodeId: appState.selectedNodeId,
-      companion: appState.companion,
-      setCompanion: open => { calls.push(['companion', open]); setAppState({ companion: open }); },
       setSelectedNodeId: id => { calls.push(['selectNode', id]); setAppState({ selectedNodeId: id }); },
       go: route => { calls.push(['go', route]); setAppState({ route }); },
       show: (kind, data) => calls.push(['show', kind, data]),
@@ -316,9 +314,11 @@ test('AG-24, AG-25, AG-26, AG-27: Docs 6-group TOC, search + Enter docsFind, Con
     assert.match(dsideText, /Related/);
     assert.match(dsideText, /Ask BABOOM about First task/);
 
-    // Ask BABOOM button works
+    // Ask BABOOM button opens his panel, in his own desktop window (never in the page)
+    h.win.ARCHHUB_BABOOM_OPEN = () => h.calls.push(['baboom-panel']);
     await h.click(h.doc.querySelector('[data-dask]'));
-    assert.ok(h.calls.some(c => c[0] === 'companion' && c[1] === true));
+    assert.ok(h.calls.some(c => c[0] === 'baboom-panel'));
+    assert.equal(h.doc.querySelector('[aria-label="BABOOM companion"]'), null);
 
     // AG-24: Search placeholder, Enter best match + miss toast, header buttons
     const dq = h.doc.querySelector('#dq');

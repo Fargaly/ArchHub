@@ -660,7 +660,8 @@
   window.UI.SystemMapDialog=SystemMapDialog;
   function SystemMapView({graph,s,u,sel,setSel}) {
     const NW=150,NH=38,col=(x,list)=>list.map((n,i)=>({...n,x,y:24+i*52}));
-    const owners=[...new Map(graph.nodes.map(n=>[n.id,n])).values()].map(n=>({id:n.id,t:n.title,k:n.kind||'Owner',st:'ok',d:'Stored in '+(n.params?.['stored in']||'its owner'),own:n.category,file:n.params?.['stored in']||'',page:SYS_PAGE[n.id]}));
+    // Only the app's own nodes (the route's owners): a user's work never draws on the System graph.
+    const owners=[...new Map(graph.nodes.filter(n=>n.application).map(n=>[n.id,n])).values()].map(n=>({id:n.id,t:n.title,k:n.kind||'Owner',st:'ok',d:'Stored in '+(n.params?.['stored in']||'its owner'),own:n.category,file:n.params?.['stored in']||'',page:SYS_PAGE[n.id]}));
     const presence={working:'Working',idle:'Idle',waiting:'Needs you',stopped:'Not running',unknown:'Status unknown'};
     const agents=col(16,(s.agents||[]).map(a=>({id:'agent:'+a.name,t:a.name,k:'Agent',st:a.gate==='missing'?'warn':['working','idle','waiting'].includes(a.presence)?'ok':'off',
       d:(presence[a.presence]||a.presence||'Status unknown')+' · gates '+(a.gate==='live'?'on':a.gate==='missing'?'missing':'not checked'),own:'Its own app on this PC',file:'',page:'Permissions'})));

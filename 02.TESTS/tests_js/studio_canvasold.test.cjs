@@ -109,8 +109,9 @@ async function mount(t,{raw=fixture(),shell=false,system=false}={}) {
   window.fixtureState=()=>state;window.fixturePublish=publish;
   window.mountFixture=system=>{
    function Fixture(){const [libraryOpen,setLibraryOpen]=R.useState(true),[selectedNodeId,setSelectedNodeId]=R.useState(null);
-    const app={libraryOpen,setLibraryOpen,selectedNodeId,setSelectedNodeId,act:f=>Promise.resolve(f()),show:(kind,data)=>window.fixtureCalls.push({action:'show',kind,data}),go:route=>window.fixtureCalls.push({action:'go',route})};
-    return h(window.UI.Ctx.Provider,{value:app},h(system?window.UI.SystemGraph:window.UI.Canvas));}
+    const app={libraryOpen,setLibraryOpen,selectedNodeId,setSelectedNodeId,act:f=>Promise.resolve(f()),show:(kind,data)=>window.fixtureCalls.push({action:'show',kind,data}),go:route=>window.fixtureCalls.push({action:'go',route}),close:()=>window.fixtureCalls.push({action:'close'})};
+    // system: the design's System graph dialog (Settings › This PC › System graph › Open full map, a86ca877/96bffa5c).
+    return h(window.UI.Ctx.Provider,{value:app},h(system?window.UI.SystemMapDialog:window.UI.Canvas));}
    window.ReactDOM.createRoot(document.getElementById('root')).render(h(Fixture));
   };
  });
@@ -120,7 +121,7 @@ async function mount(t,{raw=fixture(),shell=false,system=false}={}) {
  if(shell)await page.addScriptTag({content:transformSync(read('app.jsx'),{loader:'jsx'}).code});
  else await page.evaluate(system=>window.mountFixture(system),system);
  if(shell){await page.getByRole('button',{name:'Canvas',exact:true}).click();}
- await page.locator(system?'[data-screen="system"]':'.node-canvas').waitFor();
+ await page.locator(system?'.sysmap-dialog':'.node-canvas').waitFor();
  await page.waitForTimeout(180);
  if(shell&&process.env.CANVASOLD_EVIDENCE)await page.screenshot({path:path.join(process.env.CANVASOLD_EVIDENCE,process.env.CANVASOLD_STUDIO?'BEFORE-INSTALLED-CODE.png':'AFTER.png')});
  t.after(()=>assert.deepEqual(errors,[],'no browser errors'));
@@ -201,10 +202,14 @@ test('system nodes are absent from Canvas; Settings System graph groups actual s
  assert.equal(await page.locator('[data-graph-node="revit"]').count(),0);
  assert.equal(await page.locator('[data-graph-node="agents"]').count(),0);
  const system=await mount(t,{system:true});
- assert.equal(await system.locator('[data-system-group]').count(),3);
- for(const id of ['revit','agents','studio'])assert.equal(await system.locator('[data-graph-node="'+id+'"]').count(),1);
- assert.equal(await system.locator('[data-graph-node="level"]').count(),0);
- assert.equal(await system.locator('[data-system-wires] [data-graph-wire="reader-wire"]').count(),1,'actual system relation retains its edge');
+ await system.locator('[data-sysmap-node]').first().waitFor();
+ for(const id of ['revit','agents','studio'])assert.equal(await system.locator('[data-sysmap-node="'+id+'"]').count(),1);
+ for(const id of ['level','filter','text'])assert.equal(await system.locator('[data-sysmap-node="'+id+'"]').count(),0,'user node '+id+' stays off the System graph');
+ assert.equal(await system.locator('.sysmap-wires path').count(),1,'actual system relation retains its edge');
+ await system.locator('[data-sysmap-node="revit"]').click();
+ assert.equal(await system.locator('.sysmap-wires path.on').count(),1,'the selected owner lights its real wire');
+ assert.equal(await system.locator('[data-sysmap-node="agents"]').evaluate(el=>el.classList.contains('dim')),false,'the wired owner stays lit');
+ assert.equal(await system.locator('[data-sysmap-node="studio"]').evaluate(el=>el.classList.contains('dim')),true,'an unwired owner dims');
  if(process.env.CANVASOLD_EVIDENCE)await system.screenshot({path:path.join(process.env.CANVASOLD_EVIDENCE,'SYSTEM.png')});
 });
 
@@ -347,18 +352,27 @@ test('Settings hosts the grouped system graph in the actual shell',async t=>{
  const page=await mount(t,{shell:true});await page.getByRole('button',{name:'Settings',exact:true}).click();
  // Settings > This PC carries the System graph card (ds_settings3 pcCards 'sysgraph'): that page is its door (spec 6).
  await page.getByRole('button',{name:'This PC',exact:true}).click({timeout:1500});
- assert.equal(await page.locator('[data-system-group]').count(),3);
+ const map=page.locator('[data-screen^="settings/"] [data-design="settings.sysgraph"]');
+ await map.locator('[data-sysmap-node]').first().waitFor();
+ for(const id of ['revit','agents','studio'])assert.equal(await map.locator('[data-sysmap-node="'+id+'"]').count(),1,'System graph map belongs to Settings');
  // The Settings sheet shows its own read-only preview of the open file (ds_settings3 Look); the work Canvas is the one outside it.
  assert.equal(await page.locator('.node-canvas:visible').evaluateAll(els=>els.filter(el=>!el.closest('[data-screen^="settings/"]')).length),0);
  assert.equal(await page.locator('.node-canvas').evaluateAll(els=>els.filter(el=>!el.closest('[data-screen^="settings/"]')).length),1,'the previously opened Canvas remains mounted and hidden');
- assert.equal(await page.locator('[data-screen^="settings/"] [data-system-group]').count(),3,'legacy system door still belongs to Settings');
  if(process.env.CANVASOLD_EVIDENCE)await page.screenshot({path:path.join(process.env.CANVASOLD_EVIDENCE,'SETTINGS.png')});
+ // Design: Open full map shows the same live map full size in the System graph dialog.
+ await page.getByRole('button',{name:'Open full map',exact:true}).click();
+ const dialog=page.locator('.sysmap-dialog');
+ await dialog.locator('[data-sysmap-node]').first().waitFor();
+ for(const id of ['revit','agents','studio'])assert.equal(await dialog.locator('[data-sysmap-node="'+id+'"]').count(),1);
+ assert.equal(await dialog.getByRole('button',{name:'Open in Settings',exact:true}).count(),1);
 });
 test('System graph exposes a refused read and retries the same owner',async t=>{
  const raw=fixture();raw.fixtureSystemFailures=1;const page=await mount(t,{raw,system:true});
- assert.match(await page.getByRole('alert').textContent(),/System graph read refused/);
- await page.getByRole('button',{name:'Retry loading system graph'}).click();
- assert.equal(await page.locator('[data-system-group]').count(),3);
+ const alert=page.getByRole('alert');await alert.waitFor();
+ assert.match(await alert.textContent(),/System graph read refused/);
+ await alert.getByRole('button',{name:'Retry',exact:true}).click();
+ await page.locator('[data-sysmap-node]').first().waitFor();
+ for(const id of ['revit','agents','studio'])assert.equal(await page.locator('[data-sysmap-node="'+id+'"]').count(),1);
  assert.equal((await page.evaluate(()=>window.fixtureCalls)).filter(c=>c.action==='readSystemGraph').length,2);
 });
 

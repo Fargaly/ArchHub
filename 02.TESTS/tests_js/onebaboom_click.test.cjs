@@ -101,6 +101,7 @@ test('Ask BABOOM points the composer at him; his panel is fed from the page and 
   assert.equal(await recipient.textContent(),'@Drawing reviewer');
 
   await click();
+  await page.waitForFunction(()=>document.querySelector('[data-design="composer.surface"] .recipient-name')?.textContent==='@BABOOM');
   assert.equal(await recipient.textContent(),'@BABOOM','Ask BABOOM points the composer at him');
   assert.equal(await page.evaluate(()=>document.activeElement.closest('[data-design="composer.surface"]')!==null&&
     document.activeElement.tagName),'TEXTAREA','with the caret in it');

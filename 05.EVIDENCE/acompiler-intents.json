@@ -13078,6 +13078,8 @@
       "scope": [
         "06.CLOUD/cloud_backend/cockpit_assets/admin.html",
         "06.CLOUD/cloud_backend/cockpit_mcp.py",
+        "06.CLOUD/cloud_backend/cockpit_agent.py",
+        "06.CLOUD/cloud_backend/tests/test_cockpit_admin_browser.py",
         "06.CLOUD/cloud_backend/brain_mcp.py",
         "06.CLOUD/cloud_backend/db.py",
         "06.CLOUD/cloud_backend/founder_cockpit.py",

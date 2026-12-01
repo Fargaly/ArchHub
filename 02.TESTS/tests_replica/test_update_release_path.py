@@ -1544,6 +1544,25 @@ def test_review2_helper_and_relaunch_break_away_from_the_job_with_a_fallback(mon
     assert started[0][1] == hidden | breakaway
 
 
+@pytest.mark.parametrize("phase", ["confirmed", "staged", "awaiting_boot", None])
+def test_a_busy_update_lock_never_refuses_a_confirmed_boot(tmp_path, phase):
+    """2026-12-01 14:22, build 20261130-2217: staged.json said "confirmed", the update lock was held by
+    an update check, and startup was refused as "previous installation is unresolved"."""
+    state = tmp_path / "state"
+    (state / "updates").mkdir(parents=True)
+    if phase:
+        qu._marker(state / "updates", {"build_id": "20261130-2217-427baf0", "sha256": "0" * 64, "phase": phase})
+    waits = []
+    with qu._locked(state):   # the maintainer's update check holds the lock
+        boot = qu.begin_update_boot(state, tmp_path / "ArchHub", attempts=3, sleep=waits.append)
+    assert "update operation busy" in boot["reason"]
+    if phase == "awaiting_boot":
+        # A pending install still never boots past an unreconciled payload; the lock is waited out first.
+        assert boot["status"] == "applying" and len(waits) == 3
+    else:
+        assert boot["status"] != "applying" and waits == []
+
+
 def test_review3_failed_setup_is_recorded_and_never_rerun_by_the_next_start(tmp_path):
     release = _build_output(tmp_path / "release", "20260924-0900-abc1234", "2026-09-24T05:00:00Z")
     app = _installed_app(tmp_path / "ArchHub", "20260923-1945-72bcaae", "2026-09-23T15:57:49Z")

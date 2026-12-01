@@ -656,11 +656,35 @@ import socket as _socket
 from nodelang.profile_instance import ProfileInstance
 _profile_instance = ProfileInstance()
 _launch_port_file = Path(state_dir) / "launcher-ipc-port"
+def _install_in_progress(state):
+    """Setup may be running under the holder; unknown counts as running, so it is never stopped."""
+    try:
+        from nodelang.quiet_update import _read_stage_marker
+        return _read_stage_marker(Path(state) / "updates").get("phase") == "applying"
+    except FileNotFoundError:
+        return False
+    except Exception:
+        return True
+
+
+def _hand_to_profile_holder(port, state, arguments):
+    """"forwarded" when the live holder took this launch; "released" when a dead or stuck one is gone.
+
+    A stuck holder still accepts into its socket backlog, so forwarding to it
+    dropped every new start until the founder killed it (2026-12-01 14:22).
+    """
+    if not 1 <= port <= 65535:
+        return ""
+    if not _install_in_progress(state) and _release_unanswering_holder(port, state):
+        return "released"
+    return "forwarded" if _forward_launch_arguments(port, arguments) else ""
+
+
 if _profile_instance.handle is None:
     for _attempt in range(12):
         try:
             _lock_port = int(_launch_port_file.read_text(encoding="ascii"))
-            if 1 <= _lock_port <= 65535 and _forward_launch_arguments(_lock_port, sys.argv[1:]):
+            if _hand_to_profile_holder(_lock_port, state_dir, sys.argv[1:]) == "forwarded":
                 raise SystemExit(0)
         except (OSError, ValueError) as error:
             print("  lock       : existing profile IPC is not ready (%s)" % type(error).__name__, flush=True)

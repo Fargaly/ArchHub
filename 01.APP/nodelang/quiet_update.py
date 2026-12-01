@@ -1458,8 +1458,23 @@ def rollback_staged(state_dir: Path, app_dir: Path) -> dict:
         return _failure(exc, rolled_back=False)
 
 
-def begin_update_boot(state_dir: Path, app_dir: Path) -> dict:
-    """Reserve one boot attempt. An unconfirmed boot stays on the installed build."""
+def begin_update_boot(state_dir: Path, app_dir: Path, *, attempts: int = 10, wait_seconds: float = 0.5,
+                      sleep=time.sleep) -> dict:
+    """Reserve one boot attempt. An unconfirmed boot stays on the installed build.
+
+    A busy update lock (the maintainer's or a closing desktop's update check) is
+    waited out briefly for a pending install and never refuses a confirmed one.
+    """
+    result = {}
+    for _ in range(attempts):
+        result = _begin_update_boot(state_dir, app_dir)
+        if result.get("status") != "applying" or "update operation busy" not in str(result.get("reason", "")):
+            return result
+        sleep(wait_seconds)
+    return result
+
+
+def _begin_update_boot(state_dir: Path, app_dir: Path) -> dict:
     try:
         with _locked(state_dir) as updates:
             _discard_rollback_copy(updates)
@@ -1477,6 +1492,17 @@ def begin_update_boot(state_dir: Path, app_dir: Path) -> dict:
             return data
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         # A pending install must never degrade into a normal startup on error.
+        # An update check holding the lock is not an install: beside a confirmed, staged or
+        # absent marker it never refuses startup (20261130-2217 read it as "unresolved").
+        if "update operation busy" in str(exc):
+            try:
+                phase = _read_stage_marker(Path(state_dir) / "updates").get("phase", "staged")
+            except FileNotFoundError:
+                phase = "none"
+            except (OSError, ValueError):
+                phase = "applying"
+            if phase not in ("applying", "awaiting_boot"):
+                return _failure(exc)
         return {**_failure(exc), "status": "applying"}
 
 

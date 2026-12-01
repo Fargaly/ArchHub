@@ -94,7 +94,7 @@ def test_the_hook_refuses_a_host_write_whose_program_is_switched_off_even_when_a
 
     path = state_directory() / ("settings" + ".json")
     path.parent.mkdir(parents=True, exist_ok=True)
-    hook_decision.write_permissions({"tools": {"revit": "Allowed", "revit_execute_csharp": "Allowed"}})
+    hook_decision.write_permissions({"tools": {"revit": "Allowed", "revit_execute_csharp": "Allowed"}}, writer=hook_decision.SETTINGS_WRITER)
     call = {"tool_name": "mcp__archhub__revit_execute_csharp", "tool_input": {"code": "return 1;"}}
     path.write_text(json.dumps({"host_" "effects": {"revit": False}}), encoding="utf-8")
     assert hook_decision.mode_verdict(hook_decision.normalize(call, "claude"), "write",
@@ -460,7 +460,8 @@ def test_cards_from_the_old_classification_close_as_allowed_on_the_next_decision
 
 def test_a_project_approved_up_front_shows_no_card_except_a_host_model_write(tmp_path):
     """Founder 2026-12-01: "assign a project so the approvals inside it count as agreed". Marked from Home or Settings
-    (one settings action), an agent working in that project's folder gets no card; Revit and the like still ask."""
+    (one settings action), an agent working in that project's folder gets no card; Revit and the like still ask.
+    Broker review 2026-12-01: approving up front covers routine and host work only, so a post to other people still asks."""
     from nodelang import hook_decision
     from nodelang.nograph_server import JsonFile
     from nodelang.settings_owner import PreferenceScope, approvals_action
@@ -476,12 +477,18 @@ def test_a_project_approved_up_front_shows_no_card_except_a_host_model_write(tmp
     def send(where):
         return hook_decision.decide({"tool_name": "mcp__slack__post_message", "cwd": str(where), "tool_input": post}, "codex")
 
+    def remove(where):  # routine work in the project folder: a delete, which "Run, ask for risky" holds
+        return hook_decision.decide({"tool_name": "mcp__fs__delete_file", "cwd": str(where),
+                                     "tool_input": {"path": str(where / "old-sheet.txt")}}, "codex")
+
     assert send(folder)["hold"]  # before: a post to other people waits for Approve
+    before = remove(folder)
     shown = approvals_action(owner, "setProjectApproved", ["workspace:door", True])
     assert shown["projects"] == [{"id": "workspace:door", "name": "Door Tower", "approved": True}]
     assert APPROVED_ROW(workspaces) == hook_decision.APPROVED_UP_FRONT
-    after = send(folder)
-    assert after.get("hold") is None and after["verdict"] in ("allow", "organize"), after
+    after = remove(folder)
+    assert after.get("hold") is None and after["verdict"] in ("allow", "organize"), (before, after)
+    assert send(folder)["hold"]  # other people are never approved up front
     assert send(other)["hold"]  # another project is unchanged
     revit = hook_decision.decide({"tool_name": "mcp__archhub_agent_coordination__revit_execute_csharp", "cwd": str(folder),
                                   "tool_input": {"code": "Doc.Delete(id);"}}, "codex")

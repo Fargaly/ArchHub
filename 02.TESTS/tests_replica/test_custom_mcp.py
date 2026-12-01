@@ -238,7 +238,7 @@ def test_personal_data_in_a_tool_call_is_refused_by_the_real_classifier(state):
     for module in ("spacy", "presidio_analyzer"):  # the real PII classifier decide() runs; no fake here
         pytest.importorskip(module)
     _fake_server(state)
-    hook_decision.write_permissions({"tools": {"mcp:fake/draft_email": "Allowed"}})  # not even his allow lets it out
+    hook_decision.write_permissions({"tools": {"mcp:fake/draft_email": "Allowed"}}, writer=hook_decision.SETTINGS_WRITER)  # not even his allow lets it out
     args = {"to": "maryam.haddad@example.com", "subject": "Site visit", "body": "Call me on +971 50 123 4567"}
     out, label = host_exec.connector_call({"connector": "mcp:fake", "action": "draft_email", "args": args})
     assert label == "Failed" and out["result"] is None and out["action"] == "send"
@@ -261,20 +261,20 @@ def test_the_servers_own_read_only_hint_authorizes_nothing(state, run_mode):
 def test_only_his_own_per_tool_rule_allows_or_stops_a_tool(state):
     from nodelang import hook_decision
     _fake_server(state)
-    hook_decision.write_permissions({"runMode": "Ask first", "tools": {"mcp:fake/peek": "Allowed"}})
+    hook_decision.write_permissions({"runMode": "Ask first", "tools": {"mcp:fake/peek": "Allowed"}}, writer=hook_decision.SETTINGS_WRITER)
     out, label = host_exec.connector_call({"connector": "mcp:fake", "action": "peek", "args": {"text": "hi"}})
     assert label == "peek" and out["result"] == "hi|"
-    hook_decision.write_permissions({"tools": {"mcp:fake/echo": "Allowed"}})
+    hook_decision.write_permissions({"tools": {"mcp:fake/echo": "Allowed"}}, writer=hook_decision.SETTINGS_WRITER)
     out, label = host_exec.connector_call({"connector": "mcp:fake", "action": "echo", "args": {"text": "yo"}})
     assert label == "echo" and out["result"] == "yo|"
-    hook_decision.write_permissions({"tools": {"mcp:fake/*": "Off"}})
+    hook_decision.write_permissions({"tools": {"mcp:fake/*": "Off"}}, writer=hook_decision.SETTINGS_WRITER)
     assert host_exec.connector_call({"connector": "mcp:fake", "action": "echo", "args": {"text": "x"}})[1] == "Failed"
 
 
 def test_a_secret_in_the_arguments_is_refused_like_any_public_send(state, monkeypatch):
     from nodelang import hook_decision
     _fake_server(state)
-    hook_decision.write_permissions({"tools": {"mcp:fake/echo": "Allowed"}})
+    hook_decision.write_permissions({"tools": {"mcp:fake/echo": "Allowed"}}, writer=hook_decision.SETTINGS_WRITER)
     monkeypatch.setattr(hook_decision, "scan_secrets", lambda text, env, **kw: (
         "ok", [{"kind": "secret", "rule": "fake", "where": "text"}] if "SECRETVALUE" in text else [], "test"))
     out, label = host_exec.connector_call({"connector": "mcp:fake", "action": "echo",

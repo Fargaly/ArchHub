@@ -167,16 +167,16 @@ def test_a_host_command_he_set_to_allowed_runs_with_no_card(monkeypatch, pattern
     decision: the command runs at once and no Approve card is made, even with the host_effects switch unset."""
     from nodelang import native_host_tools
     from nodelang.native_agent_mcp import build_server
-    from nodelang.hook_decision import ask_reviews, write_permissions
+    from nodelang.hook_decision import SETTINGS_WRITER, ask_reviews, write_permissions
     calls = []
     monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs: calls.append(args) or {'ok': True})
-    write_permissions({'tools': {pattern: 'Allowed'}})
+    write_permissions({'tools': {pattern: 'Allowed'}}, writer=SETTINGS_WRITER)
     server = build_server(mailbox_call=lambda *args, **kwargs: {})
     answer = asyncio.run(server.call_tool('revit_open_document', {'path': 'synthetic.rvt'}))
     value = answer[1] if isinstance(answer, tuple) else json.loads(answer[0].text)
     assert not value.get('approvalId') and len(calls) == 1 and calls[0][:2] == ('revit', '/open'), value
     assert ask_reviews() == []
-    write_permissions({'tools': {pattern: 'Allowed', 'revit_open*': 'Off'}})  # Off still wins over Allowed: it never runs
+    write_permissions({'tools': {pattern: 'Allowed', 'revit_open*': 'Off'}}, writer=SETTINGS_WRITER)  # Off still wins over Allowed: it never runs
     from mcp.server.fastmcp.exceptions import ToolError
     try:
         asyncio.run(server.call_tool('revit_open_document', {'path': 'synthetic.rvt'}))
@@ -199,10 +199,10 @@ def test_an_explicit_off_switch_beats_an_allowed_rule(monkeypatch, pattern):
     from mcp.server.fastmcp.exceptions import ToolError
     from nodelang import native_host_tools
     from nodelang.native_agent_mcp import build_server
-    from nodelang.hook_decision import ask_reviews, write_permissions
+    from nodelang.hook_decision import SETTINGS_WRITER, ask_reviews, write_permissions
     calls = []
     monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs: calls.append(args) or {'ok': True})
-    write_permissions({'tools': {pattern: 'Allowed'}})
+    write_permissions({'tools': {pattern: 'Allowed'}}, writer=SETTINGS_WRITER)
     _switch('revit', False)
     server = build_server(mailbox_call=lambda *args, **kwargs: {})
     with pytest.raises(ToolError, match='permission is disabled for revit'):

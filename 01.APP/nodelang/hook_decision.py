@@ -42,10 +42,12 @@ from datetime import datetime
 import fnmatch
 import functools
 import hashlib
+import hmac
 import json
 import logging
 import os
 import re
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -1459,7 +1461,7 @@ def _checked_allow(rules) -> list:
 
 def checked_permissions(values) -> dict:
     """The permissions parameters, validated; raises ValueError naming what is wrong."""
-    if type(values) is not dict or set(values) - set(DEFAULT_PERMISSIONS) - {"runMode"}:
+    if type(values) is not dict or set(values) - set(DEFAULT_PERMISSIONS) - {"runMode", TOOLS_SIGNATURE}:
         raise ValueError("Permissions are tool modes, workspace rules and Always-allow rules.")
     legacy = values.get("runMode")
     if legacy is not None and not run_mode_name(legacy):
@@ -1480,11 +1482,46 @@ def checked_permissions(values) -> dict:
             "allow": _checked_allow(values["allow"]), **({"runMode": run_mode_name(legacy)} if legacy else {})}
 
 
+# Tool modes count only when the Studio settings route (setPermissions, behind its session token) wrote them: that
+# route signs them with this install's key, kept in the credential store and never in a settings file. A rule written
+# into the file any other way has no valid signature, so its Allowed is ignored (an unsigned Off or Ask only tightens).
+TOOLS_SIGNATURE = "toolsSignature"
+TOOL_MODES_PROVIDER = "archhub-tool-modes"
+
+
+def _tool_modes_key(create: bool) -> bytes:
+    from app import secrets_store  # noqa: PLC0415 - the one credential owner
+    key = secrets_store.load_api_key(TOOL_MODES_PROVIDER)
+    if (type(key) is not str or len(key) < 32) and create:
+        key = secrets.token_urlsafe(32)
+        secrets_store.save_api_key(TOOL_MODES_PROVIDER, key)
+        key = secrets_store.load_api_key(TOOL_MODES_PROVIDER)
+    if type(key) is not str or len(key) < 32:
+        raise ValueError("The Settings > Hooks key is not in the credential store.")
+    return key.encode("utf-8")
+
+
+def _tools_signature(tools: dict, create: bool = False) -> str:
+    body = json.dumps(tools, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hmac.new(_tool_modes_key(create), body, "sha256").hexdigest()
+
+
+def _signed_tools(tools: dict, signature) -> bool:
+    try:
+        return type(signature) is str and hmac.compare_digest(signature, _tools_signature(tools))
+    except Exception:  # noqa: BLE001 - no readable key: nothing is signed
+        return False
+
+
 def _stored_permissions(path: Path) -> dict:
     try:
-        return checked_permissions(json.loads(path.read_text(encoding="utf-8")))
+        held = json.loads(path.read_text(encoding="utf-8"))
+        values = checked_permissions(held)
     except (OSError, ValueError, TypeError):
         return checked_permissions({})
+    if values["tools"] and not _signed_tools(values["tools"], held.get(TOOLS_SIGNATURE)):
+        values["tools"] = {name: mode for name, mode in values["tools"].items() if mode != "Allowed"}
+    return values
 
 
 def everywhere_run_mode(settings_dir: Path) -> tuple[str, bool]:
@@ -1550,13 +1587,18 @@ def _legacy_tool_modes(settings_dir: Path) -> dict:
             if str(name).strip() and str(mode).casefold() in _LEGACY_TOOL_MODES}
 
 
-def read_permissions(environment=None, path: Path | None = None) -> dict:
+SETTINGS_WRITER = "Settings > Hooks"  # the Studio settings route (setPermissions), behind its session token
+
+
+def read_permissions(environment=None, path: Path | None = None, reader: str = "") -> dict:
     """Settings > Hooks parameters; a missing or broken file is the default (never blocks). runMode is the
-    Everywhere level of the scope chain (settings.json beside this file); runModeLocked its lock."""
+    Everywhere level of the scope chain (settings.json beside this file); runModeLocked its lock.
+    reader SETTINGS_WRITER: only the settings route shows his 0.x tool choices, which its first save signs."""
+    settings_route = reader == SETTINGS_WRITER
     environment = os.environ if environment is None else environment
     path = path or _settings_dir(environment) / "permissions.json"
     values = _stored_permissions(path)
-    if not path.is_file():  # until Settings > Hooks first saves: then that file holds his whole set (a removal sticks)
+    if settings_route and not path.is_file():  # until Settings > Hooks first saves (then a removal sticks)
         values["tools"] = {**_legacy_tool_modes(path.parent), **values["tools"]}
     values.pop("runMode", None)
     values["runMode"], values["runModeLocked"] = everywhere_run_mode(path.parent)
@@ -1569,14 +1611,19 @@ def _set_everywhere(settings_dir: Path, changes: dict) -> None:
     JsonFile(settings_dir / "settings.json", {}).update(changes)
 
 
-def write_permissions(changes, environment=None, path: Path | None = None) -> dict:
+def write_permissions(changes, environment=None, path: Path | None = None, writer: str = "") -> dict:
+    """writer SETTINGS_WRITER: the Studio settings route writes; only it may set tool modes, and it signs them."""
+    settings_route = writer == SETTINGS_WRITER
     environment = os.environ if environment is None else environment
     path = path or _settings_dir(environment) / "permissions.json"
     if type(changes) is not dict:
         raise ValueError("Permissions are a run mode and a list of tool modes.")
     changes = dict(changes)
+    changes.pop(TOOLS_SIGNATURE, None)
+    if "tools" in changes and not settings_route:
+        raise ValueError("Tool modes are set in Settings > Hooks.")
     stored = _stored_permissions(path)
-    if not path.is_file():  # the first save carries his 0.x tool choices into this file
+    if settings_route and not path.is_file():  # the first save carries his 0.x tool choices into this file
         stored["tools"] = {**_legacy_tool_modes(path.parent), **stored["tools"]}
     moved = {}
     if "runMode" in changes:
@@ -1598,6 +1645,8 @@ def write_permissions(changes, environment=None, path: Path | None = None) -> di
             merged[key] = value
         changes = {**changes, "rules": merged}
     values = checked_permissions({**held, **changes})
+    if values["tools"]:  # held tools passed the signature check; new ones came only from the settings route
+        values[TOOLS_SIGNATURE] = _tools_signature(values["tools"], create=True)
     if moved:  # the scope chain first: a refused settings.json write leaves permissions.json as it was
         _set_everywhere(path.parent, moved)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1607,7 +1656,7 @@ def write_permissions(changes, environment=None, path: Path | None = None) -> di
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-    return read_permissions(environment, path)
+    return read_permissions(environment, path, writer)
 
 
 def host_switch(host, environment=None):
@@ -1751,6 +1800,12 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         if any(mode == "Off" and any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)
                for pattern, mode in permissions["tools"].items()):
             return "refuse", "tool-off"
+        # Approved up front covers routine and host work only: other people, the public, money and deploys still ask.
+        if not _draft_call(event["tool"], data):
+            if _leaves_his_account(action, event["tool"], data, event.get("cwd") or ""):
+                return "ask", "review-before-sharing"
+            if _MONEY_OR_DEPLOY.search(action_name) or _MONEY_OR_DEPLOY.search(tool.split("__")[-1]):
+                return "ask", "money-or-deploy"
         connector = str(data.get("connector") or data.get("host") or "") if isinstance(data, dict) else ""
         if ((tool == "host.exec" or (tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)
                 or any(_HOST_MODEL.search(name) for name in names) or _HOST_MODEL.search(connector))

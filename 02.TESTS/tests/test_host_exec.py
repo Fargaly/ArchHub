@@ -51,11 +51,10 @@ def _mode(mode):
     folder = host_exec.hook_decision._settings_dir(os.environ)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "permissions.json"
-    if mode is None:
-        settings = {"runMode": "Accept edits", "tools": {"write": "Allowed"}}
-    else:
-        settings = {"runMode": mode, "tools": {}}
-    path.write_text(json.dumps(settings), encoding="utf-8")
+    # Saved as Settings > Hooks saves it: tool modes count only when the settings route signed them.
+    host_exec.hook_decision.write_permissions({"runMode": "Accept edits" if mode is None else mode,
+                                               "tools": {"write": "Allowed"} if mode is None else {}},
+                                              path=path, writer=host_exec.hook_decision.SETTINGS_WRITER)
 
 
 def _broker(monkeypatch, titles, *, outcome="ok"):

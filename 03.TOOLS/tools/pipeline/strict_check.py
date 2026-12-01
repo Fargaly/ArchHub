@@ -570,12 +570,18 @@ def renamed_sources(root, revision, selected, candidate, compiler_command=None, 
     identities = json.loads(result.stdout)
     if set(identities) != set(paths) or any(not isinstance(value, str) for value in identities.values()):
         raise CompilerFailure("compiler source identity inventory differs")
-    predecessors = {}
+    predecessors, ambiguous = {}, set()
     for path in filter(None, before):
         identity = identities[path]
         if identity in predecessors:
-            raise CompilerFailure("ambiguous original source identity: " + identity)
+            ambiguous.add(identity)
         predecessors[identity] = path
+    # Two unchanged files sharing one identity (docs/X and 04.DOCS/X) pair with nothing in this change;
+    # only an ambiguity that a changed path would be matched against is a refusal.
+    for identity in ambiguous:
+        if any(identities[path] == identity for path in selected):
+            raise CompilerFailure("ambiguous original source identity: " + identity)
+        del predecessors[identity]
     successors = {}
     renamed = {}
     for path in paths:
@@ -584,7 +590,9 @@ def renamed_sources(root, revision, selected, candidate, compiler_command=None, 
             continue
         identity = identities[path]
         if identity in successors:
-            raise CompilerFailure("ambiguous candidate source identity: " + identity)
+            if any(identities[changed] == identity for changed in selected):
+                raise CompilerFailure("ambiguous candidate source identity: " + identity)
+            continue
         successors[identity] = path
         prior = predecessors.get(identity)
         if path in selected and prior in selected and prior != path:

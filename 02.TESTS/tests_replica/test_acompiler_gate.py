@@ -164,6 +164,24 @@ def test_rename_scope_removes_old_path_and_checks_new_path(repository):
     assert strict_check.selected_files(repository) == ["nodelang/old.py", "nodelang/renamed.py"]
 
 
+def test_unrelated_shared_identity_does_not_refuse_a_move(repository, tmp_path):
+    for area in ("docs", "04.DOCS"):
+        (repository / area).mkdir()
+        (repository / area / "LOG.md").write_text(area + "\n", encoding="utf-8")
+    run_git(repository, "add", ".")
+    run_git(repository, "commit", "-qm", "two copies under one identity")
+    identities = tmp_path / "identities.py"
+    identities.write_text("import json,sys\npaths=json.load(sys.stdin)\n"
+                          "print(json.dumps({p:('docs/'+p[8:] if p.startswith('04.DOCS/') else p) for p in paths}))\n", encoding="utf-8")
+    command = [sys.executable, str(identities)]
+    moved = ["archive/old.py", "nodelang/old.py"]
+    assert strict_check.renamed_sources(repository, "HEAD", moved, {"nodelang/old.py": None, "archive/old.py": "old = 'legacy'\n"},
+                                        compiler_command=command) == {}
+    with pytest.raises(strict_check.CompilerFailure, match="ambiguous original source identity: docs/LOG.md"):
+        strict_check.renamed_sources(repository, "HEAD", ["docs/LOG.md", "new.md"], {"docs/LOG.md": None, "new.md": "x\n"},
+                                     compiler_command=command)
+
+
 def test_unknown_language_cannot_disappear_from_scan(repository, tmp_path):
     (repository / "new.unregistered").write_text("execute secret_magic", encoding="utf-8")
     result = strict_check.check_files(repository, ["new.unregistered"], compiler_command=fake_compiler(tmp_path, report()))

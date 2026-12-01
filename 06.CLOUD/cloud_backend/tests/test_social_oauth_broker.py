@@ -118,6 +118,26 @@ def test_whatsapp_phone_identity_comes_from_granted_waba_not_pasted_id(monkeypat
     assert subscribed == ["https://graph.facebook.com/v25.0/123/subscribed_apps"]
 
 
+def test_whatsapp_popup_session_number_reaches_the_dialog_callback(client, monkeypatch):
+    import social_oauth
+    _social3_config(monkeypatch)
+    token = _token_for("session@social3.test")
+    state = urllib.parse.parse_qs(urllib.parse.urlsplit(_social3_start(client, "whatsapp", token).json()["browser_url"]).query)["state"][0]
+    assert client.post("/oauth/whatsapp/session", json={"state": "tampered", "waba_id": "123"}).status_code == 400
+    assert client.post("/oauth/whatsapp/session", json={"state": state, "waba_id": "not-an-id"}).status_code == 400
+    assert client.post("/oauth/whatsapp/session", json={"state": state, "waba_id": "123", "phone_number_id": "456"}).json() == {"ok": True}
+    def fake_graph(url, token):
+        if "/debug_token?" in url:
+            return {"data": {"granular_scopes": []}}  # the dialog grant without target ids
+        assert "/123/phone_numbers?" in url
+        return {"data": [{"id": "456", "display_phone_number": "+123456"}]}
+    monkeypatch.setattr(social_oauth, "_get_json", fake_graph)
+    monkeypatch.setattr(social_oauth, "_post_bearer", lambda url, token: {"success": True})
+    nonce = social_oauth._unsign(state)["n"]
+    hint = social_oauth._WA_SESSIONS.pop(nonce)[1]
+    assert social_oauth._whatsapp_profile("fake-business-token", hint) == {"id": "456", "name": "+123456"}
+
+
 def test_whatsapp_never_guesses_between_multiple_granted_business_phones(monkeypatch):
     import social_oauth
     _social3_config(monkeypatch)

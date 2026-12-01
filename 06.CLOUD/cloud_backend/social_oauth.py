@@ -277,12 +277,15 @@ _instagram: Callable[[str, str], dict] | None = None
 _whatsapp: Callable[[str], dict] | None = None
 
 
-def _whatsapp_profile(token: str) -> dict:
+def _whatsapp_profile(token: str, waba_hint: str = "") -> dict:
     client_id, secret, _redirect = _client("whatsapp")
     debug = _get_json("https://graph.facebook.com/v25.0/debug_token?" + urllib.parse.urlencode({"input_token": token}), client_id + "|" + secret)
     discovered, waba = {}, {}
     accounts = [str(target) for scope in debug.get("data", {}).get("granular_scopes", [])
                 if scope.get("scope") == "whatsapp_business_management" for target in scope.get("target_ids", [])]
+    if waba_hint:
+        # The account Meta's popup reported; read with this token, so only an account it can reach counts.
+        accounts.append(waba_hint)
     if not accounts:
         # A returning Meta sign-in ("has been connected to ArchHub") can skip the number step and grant
         # without target ids: the WhatsApp Business accounts are then read through the user's businesses.
@@ -351,7 +354,7 @@ def _meta_pages(token: str) -> tuple[list[dict], dict[str, dict]]:
     return public_pages, secrets_by_page
 
 
-def exchange_and_profile(provider: str, code: str, *, verifier: str = "") -> dict:
+def exchange_and_profile(provider: str, code: str, *, verifier: str = "", waba_hint: str = "") -> dict:
     client_id, client_secret, redirect = _client(provider)
     def real_exchange(p, c, cid, secret):
         form = {"grant_type": "authorization_code", "code": c, "redirect_uri": redirect,
@@ -379,7 +382,7 @@ def exchange_and_profile(provider: str, code: str, *, verifier: str = "") -> dic
         missing = set(_PUBLISH_PERMISSIONS[provider]) - granted
         if missing:
             raise SocialOAuthError(provider + " permission not granted: " + ", ".join(sorted(missing)))
-    read_profile = _profile or (lambda p, t: (_whatsapp or _whatsapp_profile)(t) if p == "whatsapp" else _get_json(_PROFILE[p], t))
+    read_profile = _profile or (lambda p, t: (_whatsapp_profile(t, waba_hint) if _whatsapp is None else _whatsapp(t)) if p == "whatsapp" else _get_json(_PROFILE[p], t))
     who = read_profile(provider, token)
     if provider == "x":
         who = who.get("data", who)
@@ -478,7 +481,8 @@ def whatsapp_embedded(state: str = "") -> HTMLResponse:
     dialog = _AUTHORIZE["whatsapp"] + "?" + urllib.parse.urlencode({
         "response_type": "code", "client_id": app_id, "redirect_uri": redirect, "state": state,
         "scope": _SCOPES["whatsapp"], "config_id": config_id, "extras": json.dumps(extras, separators=(",", ":"))})
-    settings = json.dumps({"appId": app_id, "configId": config_id, "extras": extras, "dialog": dialog},
+    settings = json.dumps({"appId": app_id, "configId": config_id, "extras": extras, "dialog": dialog, "state": state,
+                           "session": config.PUBLIC_URL.rstrip("/") + "/oauth/whatsapp/session"},
                           separators=(",", ":")).replace("<", "\\u003c")
     document = """<!doctype html><meta charset="utf-8"><title>Connect WhatsApp Business · ArchHub</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -488,7 +492,26 @@ def whatsapp_embedded(state: str = "") -> HTMLResponse:
 <script>
 const settings = SETTINGS;
 const button = document.getElementById('continue');
-function grant() { window.location.assign(settings.dialog); }
+let session = null;
+// Meta posts the attached number (WA_EMBEDDED_SIGNUP, sessionInfoVersion 3); the dialog's grant alone can omit it.
+window.addEventListener('message', function(event) {
+  if (!(event.origin === 'https://facebook.com' || (event.origin.startsWith('https://') && event.origin.endsWith('.facebook.com')))) return;
+  try {
+    const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+    if (data && data.type === 'WA_EMBEDDED_SIGNUP' && data.data && data.data.waba_id) session = data.data;
+  } catch (e) {}
+});
+async function grant(response) {
+  if (!session && !(response && response.authResponse)) {
+    document.getElementById('status').textContent = "Meta's window closed before the number was connected. Press Continue to try again.";
+    return;
+  }
+  if (session) {
+    await fetch(settings.session, {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({state: settings.state, waba_id: String(session.waba_id), phone_number_id: String(session.phone_number_id || '')})}).catch(function() {});
+  }
+  window.location.assign(settings.dialog);
+}
 function connect() {
   if (!window.FB) return;
   FB.login(grant, {config_id: settings.configId, response_type: 'code', override_default_response_type: true, extras: settings.extras});
@@ -501,6 +524,27 @@ window.fbAsyncInit = function() {
 };
 </script><script async defer crossorigin="anonymous" src="https://connect.facebook.net/en_US/sdk.js"></script>""".replace("SETTINGS", settings)
     return HTMLResponse(document, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+# shortcut: in-process, one Fly machine; move to db when the cloud runs more than one machine.
+_WA_SESSIONS: dict[str, tuple[float, str, str]] = {}
+
+
+@router.post("/oauth/whatsapp/session")
+def whatsapp_session(body: dict) -> dict:
+    """Keeps the number Meta's popup reported, keyed by the signed state, until the dialog's callback lands."""
+    try:
+        payload = _unsign(str(body.get("state") or ""))
+    except SocialOAuthError as exc:
+        raise HTTPException(status_code=400, detail={"error": str(exc)})
+    waba, phone = str(body.get("waba_id") or ""), str(body.get("phone_number_id") or "")
+    if payload.get("p") != "whatsapp" or not _GRAPH_ID.fullmatch(waba) or (phone and not _GRAPH_ID.fullmatch(phone)):
+        raise HTTPException(status_code=400, detail={"error": "whatsapp_session_invalid"})
+    now = time.time()
+    for key in [k for k, v in _WA_SESSIONS.items() if v[0] < now]:
+        _WA_SESSIONS.pop(key, None)
+    _WA_SESSIONS[str(payload.get("n"))] = (now + _TTL, waba, phone)
+    return {"ok": True}
 
 
 @router.get("/oauth/{provider}/callback")
@@ -521,7 +565,8 @@ def callback(provider: str, code: str = "", state: str = "", error: str = "", er
             raise SocialOAuthError("state_invalid")
         if error:
             raise SocialOAuthError(_permission_failure(provider, error_description))
-        grant = exchange_and_profile(provider, code, verifier=_pkce(payload) if provider == "x" else "")
+        hint = _WA_SESSIONS.pop(nonce, (0, "", ""))[1] if provider == "whatsapp" else ""
+        grant = exchange_and_profile(provider, code, verifier=_pkce(payload) if provider == "x" else "", waba_hint=hint)
         access_token = grant.pop("access_token")
         encrypted_payload = _fernet().encrypt(
             json.dumps({**grant, "access_token": access_token},

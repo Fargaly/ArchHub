@@ -847,6 +847,7 @@ for(const name of hostSkillActions)api[name]=async(...args)=>{
  if(name==='inspectConnectorBundle')publish({connectorBundle:result});
  await refreshHostSkills();await refreshApprovals();return result;
 };
+const settleCard=(id,status)=>publish({approvals:state.approvals.map(c=>c.id===id?{...c,status}:c)});
 const approveDelegation=api.approve;
 api.approve=async(id,...args)=>{
  const card=state.approvals.find(c=>c.id===id);
@@ -855,6 +856,7 @@ api.approve=async(id,...args)=>{
   const remember=['Project','Session'].includes(args[0]) ? args[0] : '';
   const result=await workshop('answerApproval',[card.approvalKind,id,card.input_digest,'approve',remember]);
   if(result?.status!=='approved')throw Error(result?.error||result?.message||'The held action was not released.');
+  settleCard(id,result.status);  // the owner's answer closes the card at once; the list re-read follows
   if(card.approvalKind==='canvas' && card.path===sessionPath)await pollFile(true);
   await refreshApprovals();return result;
  }
@@ -880,6 +882,7 @@ api.decline=async id=>{
   if(card.approvalKind==='canvas')await flushAutosave();
   const result=await workshop('answerApproval',[card.approvalKind,id,card.input_digest,'deny']);
   if(result?.status!=='declined')throw Error(result?.error||result?.message||'The held action was not refused.');
+  settleCard(id,result.status);
   if(card.approvalKind==='canvas'&&card.path===sessionPath)await pollFile(true);
   await refreshApprovals();return result;
  }

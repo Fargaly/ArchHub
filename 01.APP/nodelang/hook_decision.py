@@ -167,28 +167,53 @@ def _repo_visibility(owner: str, repo: str) -> str:
     return seen.stdout.strip().upper() if seen.returncode == 0 else ""
 
 
+def _cd_target(target: str, folder: str) -> str:
+    """The folder a `cd` moves to; a Git Bash path (/c/Users/...) is the Windows drive path it names."""
+    target = re.sub(r"^/([a-zA-Z])(?=/|$)", r"\1:", target.strip("\"'")) if os.name == "nt" else target.strip("\"'")
+    return target if Path(target).is_absolute() else str(Path(folder or ".") / target)
+
+
+@functools.lru_cache(maxsize=1)
+def _github_login() -> str:
+    """The GitHub account gh is signed in as on this PC (his account); "" when it cannot be read."""
+    try:
+        seen = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True,
+                              creationflags=_NO_WINDOW)  # bounded by the hook entry's own timeout (line 60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return seen.stdout.strip() if seen.returncode == 0 else ""
+
+
 @functools.lru_cache(maxsize=32)  # one decision asks up to three times; GitHub is read once
 def _private_pushes(command: str, cwd: str) -> bool:
-    """True when every publishing command in this line is a git push to a private repository of his.
-    Unknown visibility counts as public: the card stays."""
+    """True when every publishing command in this line is a git push to a repository of his own: one his signed-in
+    GitHub account owns (F1/A14: pushing our own repo is routine work), or a private one. Anything else, or a
+    remote that cannot be read, keeps the card."""
     published, folder = _publishes(command), cwd
     if not published:
         return False
     for part in _commands(command):
         moved = re.match(r"^(?:cd|Set-Location|pushd)\s+(?:/d\s+)?(\S+)$", part, re.I)
         if moved:
-            folder = moved.group(1) if Path(moved.group(1)).is_absolute() else str(Path(folder or ".") / moved.group(1))
+            folder = _cd_target(moved.group(1), folder)
         if part not in published:
             continue
         push = re.match(r"^git((?:\s+-[Cc]\s+\S+)*)\s+push\b(.*)$", part)
         if not push:
             return False
-        here = (re.findall(r"-C\s+(\S+)", push.group(1)) or [folder])[-1]
+        here = Path((re.findall(r"-C\s+(\S+)", push.group(1)) or [folder])[-1] or ".")
+        while not here.exists() and here.parent != here:  # a removed worktree: its repository is the nearest folder left
+            here = here.parent
+        here = str(here)
         words = [w for w in push.group(2).split() if not w.startswith("-") and not re.fullmatch(r"\d?>&?\d?|\S*>\S*", w)]
         remote = words[0] if words else "origin"
         url = remote if "/" in remote or ":" in remote else _git(here, "remote", "get-url", remote)
         repo = _GITHUB.search(url)
-        if not repo or _repo_visibility(repo.group(1), repo.group(2)) != "PRIVATE":
+        if not repo:
+            return False
+        login = _github_login()
+        if not (login and repo.group(1).casefold() == login.casefold()) \
+                and _repo_visibility(repo.group(1), repo.group(2)) != "PRIVATE":
             return False
     return True
 
@@ -451,7 +476,7 @@ def _own_workspace(tool: str, data) -> bool:
     A Workshop message that names a folder is not the file leaving his account.
     """
     name = tool.casefold()
-    if "categorize" in name:
+    if "categorize" in name or name == "senduserfile":  # SendUserFile hands a file to him, the user
         return True
     connector = str(data.get("connector") or "").casefold() if isinstance(data, dict) else ""
     # His own agents and sessions talking to each other (Workshop, Session Link, the desktop app's session messages,
@@ -1922,8 +1947,9 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
     environment = os.environ if environment is None else environment
     _release_draft_cards(environment)
-    if "approval" in payload:
+    if "approval" in payload:  # an Approve click answers at once: the reclassification runs on agents' calls
         return _decide_approval(payload, environment)
+    _release_routine_cards(environment)
     vendor = _ALIAS.get(vendor, vendor)
     event = normalize(payload, vendor)
     action, facts = classify(event, environment)
@@ -2278,13 +2304,15 @@ def _git(folder, *arguments) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def _git_push_payload(command: str, cwd: str) -> dict:
-    """Where a held push goes (repository and branch) and the commits that would leave, read from the repo."""
+def _git_push_payload(command: str, cwd: str, git=True) -> dict:
+    """Where a held push goes (repository and branch) and the commits that would leave, read from the repo.
+    git=False reads only the command's own words (remote and branch) and starts no process."""
+    _git = globals()["_git"] if git else (lambda *arguments: "")
     folder, push = cwd, None
     for part in _commands(command):
         moved = re.match(r"^(?:cd|Set-Location|pushd)\s+(?:/d\s+)?(\S+)$", part, re.I)
         if moved:
-            folder = moved.group(1) if Path(moved.group(1)).is_absolute() else str(Path(folder or ".") / moved.group(1))
+            folder = _cd_target(moved.group(1), folder)
         push = push or re.match(r"^git((?:\s+-[Cc]\s+\S+)*)\s+push\b(.*)$", part)
         if push:
             folder = (re.findall(r"-C\s+(\S+)", push.group(1)) or [folder])[-1]
@@ -2308,9 +2336,10 @@ def _git_push_payload(command: str, cwd: str) -> dict:
     return payload
 
 
-def ask_payload(event, action, data) -> dict:
+def ask_payload(event, action, data, *, git=True) -> dict:
     """The held effect's own content, secrets removed: to (where it goes), text, files, target, run (a command).
-    `missing` names what is absent when the request carried nothing to review."""
+    `missing` names what is absent when the request carried nothing to review. git=False never starts git: a card
+    that is listed or read is never worked out again from the repository (it is stored when the card is made)."""
     from .agent_work import redact
     sources, payload = _payload_sources(data), {"action": action}
 
@@ -2347,7 +2376,7 @@ def ask_payload(event, action, data) -> dict:
     if isinstance(run, str):
         payload["run"] = run
         if any(part.startswith("git") and " push" in part for part in _publishes(run)):
-            payload.update(_git_push_payload(run, str(event.get("cwd") or "")))
+            payload.update(_git_push_payload(run, str(event.get("cwd") or ""), git))
     if not payload.get("what"):  # the one plain line of what it does
         verb = {"send": "Send", "publish": "Post", "write": "Edit", "delete": "Delete"}.get(action, "Run")
         where = payload.get("to") or (Path(payload["target"]).name if payload.get("target") else "")
@@ -2437,7 +2466,8 @@ def _ask_replay(event, action) -> dict:
                 "action": event["tool"], "arguments": data.get("arguments")}
     if event.get("session") == "archhub-remote-relay":
         return {"kind": "remote", "tool": event["tool"], "arguments": data}
-    return {"kind": "permit", "tool": event["tool"], "arguments": data}
+    # cwd: the folder the call ran in, so a later reclassification judges the same repository and folder.
+    return {"kind": "permit", "tool": event["tool"], "arguments": data, "cwd": str(event.get("cwd") or "")}
 
 
 def _ask_path(environment) -> Path:
@@ -2559,7 +2589,8 @@ def _ask_card(row: dict) -> dict:
     payload = row.get('payload')
     if not isinstance(payload, dict) and replay.get('kind') != 'canvas':  # a card held before payloads were kept
         action = next((key for key, title in _ASK_TITLES.items() if title == row.get('title')), 'write')
-        payload = ask_payload({'tool': str(replay.get('tool') or replay.get('action') or '')}, action, replay.get('arguments'))
+        payload = ask_payload({'tool': str(replay.get('tool') or replay.get('action') or '')}, action, replay.get('arguments'),
+                              git=False)
     card.update({key: row[key] for key in ('taskTitle', 'project') if row.get(key)})
     if isinstance(payload, dict):
         card['payload'] ={key: value for key, value in payload.items() if not (key == 'missing' and card['text'])}
@@ -2636,6 +2667,62 @@ def _release_draft_cards(environment):
             ask_apply(row["id"], row.get("input_digest") or "", "approve", environment, decided_by="drafts never ask")
         except ValueError as refused:
             logging.getLogger(__name__).warning("Draft card %s was not released: %s", row["id"], refused)
+
+
+_ROUTINE_RELEASE = "routine work never asks"
+_NO_FOLDER = "archhub-no-recorded-folder"
+
+
+def _release_routine_cards(environment):
+    """Cards made before routine work stopped asking (F1/A14): each pending agent card is judged once more by today's
+    classification and run mode; one that would not ask now is closed as allowed. Each card is judged only once
+    (`rechecked`), so a card that still asks costs nothing on the next decision. Nothing is deleted."""
+    path = _ask_path(environment)
+    if not path.is_file():
+        return
+    permissions = read_permissions(environment)
+    if permissions["runMode"] == "Plan only":
+        return
+    try:
+        rows = [row for row in _read_holds(path)["holds"].values()
+                if row.get("status") == "pending" and not row.get("rechecked")
+                and (row.get("replay") or {}).get("kind") == "permit" and (row.get("replay") or {}).get("tool")]
+    except OSError:
+        return
+    if not rows:
+        return
+    allowed, kept = [], []
+    for row in rows:
+        replay = row["replay"]
+        arguments = replay.get("arguments") if isinstance(replay.get("arguments"), dict) else {}
+        # A card made before the folder was recorded is judged in a folder that does not exist: a push with no cd
+        # of its own names no repository, so it keeps asking rather than being judged against some other repository.
+        cwd = str(replay.get("cwd") or Path(tempfile.gettempdir()) / _NO_FOLDER)
+        event = {"vendor": "", "session": "", "tool": str(replay["tool"]), "input": arguments, "cwd": cwd,
+                 "_session_document": (None, "")}
+        try:
+            action, facts = classify(event, environment)
+            still = action != "read" and (facts["others"] or facts["private"]
+                                          or mode_verdict(event, action, permissions, environment, None))
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            still = True
+        (kept if still else allowed).append(row)
+    for row in allowed:
+        try:
+            ask_apply(row["id"], row.get("input_digest") or "", "approve", environment, decided_by=_ROUTINE_RELEASE)
+        except ValueError as refused:
+            logging.getLogger(__name__).warning("Routine card %s was not released: %s", row["id"], refused)
+    if kept:
+        def mark(file_path):
+            held = _read_holds(file_path)
+            for row in kept:
+                if row["id"] in held["holds"]:
+                    held["holds"][row["id"]]["rechecked"] = True
+            _write_holds(file_path, held)
+        try:
+            _with_ask_file(environment, mark)
+        except OSError:
+            return
 
 
 def settle_approvals(environment, now=None):

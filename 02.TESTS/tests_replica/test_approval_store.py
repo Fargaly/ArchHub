@@ -332,3 +332,83 @@ def test_two_writers_wait_for_each_other_instead_of_failing_at_once():
     finally:
         release.set()
         writer.join()
+
+
+# ---- F1/A14: his own agents' routine work never makes a card; listing cards never runs git ----------------------
+
+OWN_REPO = "https://github.com/Fargaly/ArchHub.git"
+
+
+def _own_repo(monkeypatch, url=OWN_REPO, login="Fargaly"):
+    from nodelang import hook_decision
+    monkeypatch.setattr(hook_decision, "_git", lambda folder, *args: url if "get-url" in args else "")
+    monkeypatch.setattr(hook_decision, "_github_login", lambda: login)
+    monkeypatch.setattr(hook_decision, "_repo_visibility", lambda owner, repo: "PUBLIC")
+    hook_decision._private_pushes.cache_clear()
+
+
+def _bash(command, cwd):
+    from nodelang import hook_decision
+    return hook_decision.decide({"tool_name": "Bash", "cwd": cwd, "tool_input": {"command": command}}, "claude-code")
+
+
+def test_routine_agent_work_in_his_workspace_never_makes_a_card(monkeypatch, tmp_path):
+    from nodelang import hook_decision
+    _own_repo(monkeypatch)
+    for command in ("git push origin HEAD:main", "git fetch -q origin && git rebase origin/main && git push -q origin HEAD:main",
+                    "cd /c/x/.claude/worktrees/gone && git push origin HEAD:main 2>&1 | tail -3",
+                    "git commit -q -F msg.txt", "git tag v1.2.3", "gh workflow run build.yml --ref main"):
+        decision = _bash(command, str(tmp_path))
+        assert decision.get("hold") is None and "review-before-sharing" not in decision["rules"], (command, decision)
+    note = hook_decision.decide({"tool_name": "Write", "cwd": str(tmp_path),
+                                 "tool_input": {"file_path": str(tmp_path / "notes.md"), "content": "x"}}, "codex")
+    assert note.get("hold") is None, note
+    to_him = hook_decision.decide({"tool_name": "SendUserFile", "tool_input": {"files": ["a.png"], "caption": "x"}}, "claude-code")
+    assert to_him.get("hold") is None, to_him
+    assert [c for c in hook_decision.ask_reviews() if c["status"] == "pending"] == []
+
+
+def test_a_push_to_someone_elses_public_repo_still_asks(monkeypatch, tmp_path):
+    _own_repo(monkeypatch, url="https://github.com/someone/else.git")
+    decision = _bash("git push origin main", str(tmp_path))
+    assert decision["rules"] == ["review-before-sharing"] and decision["hold"], decision
+
+
+def test_listing_cards_never_starts_a_process(monkeypatch):
+    import subprocess
+    from nodelang import hook_decision
+    calls, real = [], subprocess.run
+    held = {"revision": 1, "holds": {}}
+    for number in range(25):  # cards held before payloads were stored: the list used to work them out with git
+        identity = "app:ask:old%02d" % number
+        held["holds"][identity] = {"id": identity, "input_digest": "d%02d" % number, "status": "pending", "at": number,
+                                   "title": "Post", "who": "Claude", "summary": "s", "payload": None,
+                                   "replay": {"kind": "permit", "tool": "Bash",
+                                              "arguments": {"command": "cd /c/repo && git push origin HEAD:main"}}}
+    path = hook_decision._ask_path(os.environ)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    hook_decision._write_holds(path, held)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append(a) or real(*a, **k))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: calls.append(a) or (_ for _ in ()).throw(AssertionError("Popen")))
+    cards = hook_decision.ask_reviews()
+    assert len(cards) == 25 and all(card["payload"]["run"] and card["payload"]["to"] == "origin, branch main" for card in cards)
+    assert calls == []
+
+
+def test_cards_from_the_old_classification_close_as_allowed_on_the_next_decision(monkeypatch, tmp_path):
+    from nodelang import hook_decision
+    _own_repo(monkeypatch)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    event = {"tool": "Bash", "input": {"command": "git push origin HEAD:main"}, "vendor": "codex", "session": "s", "cwd": str(repo)}
+    digest = hook_decision._call_digest(event, "publish", "review-before-sharing")
+    old = hook_decision._remember(event, "publish", "review-before-sharing", digest, "old card", os.environ)
+    other = {**event, "input": {"command": "git push origin main"}, "cwd": str(tmp_path / "unknown")}
+    monkeypatch.setattr(hook_decision, "_git", lambda folder, *args: (OWN_REPO if folder == str(repo) else
+                                                                      "https://github.com/someone/else.git") if "get-url" in args else "")
+    kept = hook_decision._remember(other, "publish", "review-before-sharing",
+                                   hook_decision._call_digest(other, "publish", "review-before-sharing"), "foreign push", os.environ)
+    hook_decision._private_pushes.cache_clear()
+    hook_decision.decide({"tool_name": "Read", "tool_input": {"file_path": "x"}}, "codex")
+    assert {card["id"]: card["status"] for card in hook_decision.ask_reviews()} == {old: "approved", kept: "pending"}
+    assert hook_decision.approval_record(os.environ, old)["decided"]["who"] == "routine work never asks"

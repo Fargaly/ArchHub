@@ -111,6 +111,7 @@ def _public_repo(monkeypatch):
     """A repository whose remote is a public GitHub repo (no network, no real git)."""
     monkeypatch.setattr(hook_decision, "_git", lambda folder, *args: "https://github.com/someone/ArchHub-site.git" if "get-url" in args else "")
     monkeypatch.setattr(hook_decision, "_repo_visibility", lambda owner, repo: "PUBLIC")
+    monkeypatch.setattr(hook_decision, "_github_login", lambda: "")  # someone else's repository
     hook_decision._private_pushes.cache_clear()
 
 
@@ -210,3 +211,75 @@ def test_approve_card_payload_rendered(tmp_path, monkeypatch):
     finally:
         client.close()
         server.close()
+
+
+def test_approve_one_click_and_approve_all_on_the_built_studio(tmp_path, monkeypatch):
+    """Founder 2026-12-01: "I press Approve and nothing happens" and "Where is the Approve All button?". The compiled
+    Studio on an isolated Workshop with 25 held cards, 24 of them held before payloads were stored (the git-push path
+    that ran git on every list read). One click closes its card within 1 s, Approve all clears the rest, the row says
+    who, what and where, and no git process starts while the cards are listed and decided."""
+    import subprocess
+    import time
+    from pathlib import Path
+    from test_task_session_roundtrip import _isolate, _Studio
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(['node', '--max-old-space-size=512', '03.TOOLS/packaging/compile_studio.cjs'], cwd=root, check=True,
+                   capture_output=True, timeout=180, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    browser_cache = os.environ.get('PLAYWRIGHT_BROWSERS_PATH', '') or subprocess.check_output(
+        ['node', '-p', "require('node:path').join(require('node:os').userInfo().homedir,'AppData/Local/ms-playwright')"],
+        text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).strip()
+    import shutil
+    import tempfile
+    # Chromium's profile paths run past Windows' 260-character limit under a deep test folder: the browser gets a short one.
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Volatile Environment') as key:
+        short = Path(winreg.QueryValueEx(key, 'LOCALAPPDATA')[0]) / 'Temp'
+    browser_temp = tempfile.mkdtemp(prefix='ah-ok-', dir=short)
+    _isolate(monkeypatch, tmp_path / 'desk')
+    from nodelang.nograph_server import NoGraphServer
+    monkeypatch.setattr(NoGraphServer, '_probe_hosts', staticmethod(lambda: []))
+    state = tmp_path / 'desk' / 'LOCALAPPDATA' / 'ArchHub'
+    state.mkdir()
+    held = {'revision': 1, 'holds': {}}
+    for number in range(24):
+        identity = 'app:ask:legacy%02d' % number
+        held['holds'][identity] = {
+            'id': identity, 'input_digest': 'legacy%02d' % number, 'status': 'pending', 'at': time.time() - 60 + number,
+            'title': 'Post', 'who': 'Claude', 'summary': 'this leaves your account; Review before sharing is on', 'payload': None,
+            'replay': {'kind': 'permit', 'tool': 'Bash', 'arguments': {'command': 'cd %s && git push origin HEAD:main' % root.as_posix()}}}
+    one = 'app:ask:door-tower'
+    held['holds'][one] = {
+        'id': one, 'input_digest': 'door-tower', 'status': 'pending', 'at': time.time(), 'title': 'Post',
+        'who': 'Codex / 00.ARCHUB / session-46753a27a0a5', 'taskTitle': 'Door schedule release', 'summary': 'held',
+        'scope': {'projectName': 'Door Tower'}, 'replay': {'kind': 'permit', 'tool': 'Bash', 'arguments': {'command': 'git push'}},
+        'payload': {'action': 'publish', 'what': 'Push 2 commits to ArchHub main', 'run': 'git push', 'undo': 'No.'}}
+    store = hook_decision._ask_path(os.environ)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    hook_decision._write_holds(store, held)
+    gits, real = [], subprocess.run
+
+    def watched(args, *rest, **options):
+        if 'git' in str(args[0] if isinstance(args, (list, tuple)) else args).lower():
+            gits.append(args)
+        return real(args, *rest, **options)
+
+    server = NoGraphServer(state).start()
+    client = _Studio(server)
+    try:
+        monkeypatch.setattr(subprocess, 'run', watched)
+        result = real(['node', '02.TESTS/tests_js/approve_all_live.cjs'],
+                      input=json.dumps({'url': server.public_url, 'cookie': server._cookie_token, 'browserCache': browser_cache,
+                                        'shots': os.environ.get('ARCHHUB_APPROVE_ALL_SHOTS', ''), 'count': 25, 'one': one,
+                                        'who': 'Codex', 'what': 'Push 2 commits to ArchHub main', 'where': 'Door Tower'}),
+                      cwd=root, capture_output=True, text=True, encoding='utf-8', timeout=300,
+                      env={**os.environ, 'TEMP': browser_temp, 'TMP': browser_temp},
+                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        print(result.stdout)
+        assert result.returncode == 0 and 'APPROVEALL OK' in result.stdout, result.stdout + result.stderr
+        monkeypatch.setattr(subprocess, 'run', real)
+        assert gits == [], gits  # listing and deciding cards started no git
+        assert {card['id']: card['status'] for card in hook_decision.ask_reviews()} == {key: 'approved' for key in held['holds']}
+    finally:
+        client.close()
+        server.close()
+        shutil.rmtree(browser_temp, ignore_errors=True)

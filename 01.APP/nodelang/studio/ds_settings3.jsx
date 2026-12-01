@@ -11,6 +11,7 @@
   "settings.ds_settings3.ApprovalsScope": "ApprovalsScope",
   "settings.ds_settings3.ApprovalsLock": "ApprovalsLock",
   "settings.ds_settings3.ApprovalsRevoke": "ApprovalsRevoke",
+  "settings.ds_settings3.ApprovalsProject": "ApprovalsProject",
   "settings.ds_settings3.ConnectionsAction0": "ConnectionsAction0",
   "settings.ds_settings3.ConnectionsAction1": "ConnectionsAction1",
   "settings.ds_settings3.ConnectionsAction2": "ConnectionsAction2",
@@ -157,7 +158,8 @@
       ["localModels", "Run local models", "Ollama on this PC or the office server. On adds local models to every model choice", "bool", ""],
     ]},
     {area:"Agents", id:"approvals", title:"Approvals", icon:"check", family:"check", wide:false, rows:[
-      ["runMode", "When an agent wants to change something", "Ask me: every write waits for Approve. Run, ask for risky: sends, publishes and deletes still wait. Run without asking: nothing waits. Plan only: agents plan, nothing changes", "seg", ["Ask me", "Run, ask for risky", "Run without asking", "Plan only"]],
+      ["runMode", "When an agent wants to change something", "Ask me: every write waits for Approve. Run, ask for risky: sends, publishes and deletes still wait. Run without asking: nothing waits. Approved up front: you agreed ahead; only writes into Revit, AutoCAD or 3ds Max wait. Plan only: agents plan, nothing changes", "seg", ["Ask me", "Run, ask for risky", "Run without asking", "Approved up front", "Plan only"]],
+      ["approvedProjects", "Projects approved up front", "No approval card appears in these projects, except writes into Revit, AutoCAD or 3ds Max", "list", ""],
       ["approvalScope", "Applies to", "Everywhere is your default. A project or a session can set its own; the narrowest one wins", "seg", ["Everywhere", "This project", "This session"]],
       ["approvalLock", "Lock for this office", "Office admins only. Projects, sessions and agents cannot loosen it", "bool", ""],
       ["approvalRules", "Always allowed", "Made by \"Always allow\" on an Approve card. Revoke and that step asks again", "list", ""],
@@ -1041,7 +1043,8 @@
       ApprovalsMode:mode=>change(()=>api.setApprovals(({User:'Everywhere',Workspace:'Project',Session:'Session'})[settings.settingsScope]||'Everywhere',mode)),
       ApprovalsScope:scope=>change(async()=>{await api.setSettingsScope(scope);return api.readApprovals();}),
       ApprovalsLock:on=>change(()=>api.setApprovalsLock(on)),
-      ApprovalsRevoke:id=>change(()=>api.revokeApprovalRule(id))
+      ApprovalsRevoke:id=>change(()=>api.revokeApprovalRule(id)),
+      ApprovalsProject:({id,on})=>change(()=>api.setProjectApproved(id,on))
     });
     const spec=Object.fromEntries(areaCardSpecs.find(card=>card.id==='approvals').rows.map(row=>[row[0],row]));
     const row=(id,control)=><div className="sheet-property-row" data-kind={spec[id][3]} data-row={id} key={id}>
@@ -1062,7 +1065,11 @@
       {row('approvalRules',approvals.alwaysAllow.length?<div>{approvals.alwaysAllow.map(rule=><div className="spread" key={rule.id}>
         <span>{rule.label} · always allowed in this {String(rule.scope).toLowerCase()} ({rule.ownerName})</span>
         <Btn sm disabled={saving} onClick={event=>runAction('settings.ds_settings3.ApprovalsRevoke',rule.id,event)}>Revoke</Btn></div>)}</div>
-        :<span>Nothing is always allowed. Every step follows the mode above.</span>)}</>;
+        :<span>Nothing is always allowed. Every step follows the mode above.</span>)}
+      {row('approvedProjects',approvals.projects?.length?<div>{approvals.projects.map(project=><div className="spread" key={project.id}>
+        <D.Toggle variant="settings" label={project.name} checked={!!project.approved} disabled={saving||approvals.locked}
+          onCheckedChange={on=>runAction('settings.ds_settings3.ApprovalsProject',{id:project.id,on})}/></div>)}</div>
+        :<span>No projects yet. Add a project folder in Settings › Projects.</span>)}</>;
   }
   // Per-tool modes and workspace rules: parameters of the one decision every agent's hook runs.
   function Permissions({rulesOnly=false}) {

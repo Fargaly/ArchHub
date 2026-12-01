@@ -412,3 +412,52 @@ def test_cards_from_the_old_classification_close_as_allowed_on_the_next_decision
     hook_decision.decide({"tool_name": "Read", "tool_input": {"file_path": "x"}}, "codex")
     assert {card["id"]: card["status"] for card in hook_decision.ask_reviews()} == {old: "approved", kept: "pending"}
     assert hook_decision.approval_record(os.environ, old)["decided"]["who"] == "routine work never asks"
+
+
+def test_a_project_approved_up_front_shows_no_card_except_a_host_model_write(tmp_path):
+    """Founder 2026-12-01: "assign a project so the approvals inside it count as agreed". Marked from Home or Settings
+    (one settings action), an agent working in that project's folder gets no card; Revit and the like still ask."""
+    from nodelang import hook_decision
+    from nodelang.nograph_server import JsonFile
+    from nodelang.settings_owner import PreferenceScope, approvals_action
+    folder, other = tmp_path / "door-tower", tmp_path / "elsewhere"
+    folder.mkdir(), other.mkdir()
+    config = hook_decision._settings_dir(os.environ)
+    workspaces = JsonFile(config / "workspaces.json", {"roots": []})
+    workspaces.write({"roots": [{"root_id": "workspace:door", "label": "Door Tower", "path": str(folder)}]})
+    settings = JsonFile(config / "settings.json", {})
+    owner = PreferenceScope(settings, workspaces)
+    post = {"channel": "general", "text": "Issue sheet is out."}
+
+    def send(where):
+        return hook_decision.decide({"tool_name": "mcp__slack__post_message", "cwd": str(where), "tool_input": post}, "codex")
+
+    assert send(folder)["hold"]  # before: a post to other people waits for Approve
+    shown = approvals_action(owner, "setProjectApproved", ["workspace:door", True])
+    assert shown["projects"] == [{"id": "workspace:door", "name": "Door Tower", "approved": True}]
+    assert APPROVED_ROW(workspaces) == hook_decision.APPROVED_UP_FRONT
+    after = send(folder)
+    assert after.get("hold") is None and after["verdict"] in ("allow", "organize"), after
+    assert send(other)["hold"]  # another project is unchanged
+    revit = hook_decision.decide({"tool_name": "mcp__archhub_agent_coordination__revit_execute_csharp", "cwd": str(folder),
+                                  "tool_input": {"code": "Doc.Delete(id);"}}, "codex")
+    assert revit["rules"] == ["host-effect-approval"] and revit["hold"], revit
+    assert approvals_action(owner, "setProjectApproved", ["workspace:door", False])["projects"][0]["approved"] is False
+    assert send(folder)["hold"]
+
+
+def APPROVED_ROW(workspaces):
+    from nodelang import hook_decision
+    return (workspaces.read()["roots"][0].get("settings") or {}).get(hook_decision.RUN_MODE_ROW)
+
+
+def test_a_card_says_who_asks_what_it_does_and_where_in_plain_words(tmp_path):
+    from nodelang import hook_decision
+    row = {"id": "app:ask:x", "input_digest": "x", "status": "pending", "title": "Post",
+           "who": "Claude Code / 00.ARCHUB / session-693cb81cd9e6", "taskTitle": "Door schedule release",
+           "replay": {"kind": "permit", "tool": "Bash", "arguments": {
+               "command": "cd /c/Users/me/00.ARCHUB/10.PRODUCT/11.ARCHHUB-APP/.claude/worktrees/x && git push origin HEAD:main"}}}
+    card = hook_decision._ask_card(row)
+    assert card["who"] == "Claude Code / 00.ARCHUB" and card["session"] == "Door schedule release"
+    assert card["where"] == "11.ARCHHUB-APP" and card["payload"]["what"] == "Push to origin main"
+    assert hook_decision._ask_card({**row, "scope": {"projectName": "Door Tower"}})["where"] == "Door Tower"

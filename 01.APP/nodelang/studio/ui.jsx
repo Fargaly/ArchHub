@@ -482,7 +482,7 @@
           <div className="fill">
             <div data-design="approval.eyebrow" style={{fontSize: 11, fontWeight: 600, letterSpacing: '0.03em', color: c.status === 'pending' ? warnCol : okCol, marginBottom: 2}}>{c.status === 'pending' ? 'Needs your approval' + (pl && whoLabel ? ' · requested by ' + whoLabel : '') : 'Approval status'}</div>
             <h2 style={{fontSize: 15, margin: 0}}>{pl?.what || c.title}</h2>
-            {pl ? <p className="muted" data-design="approval.context" style={{fontSize: 12, margin: '4px 0 0'}}>{[c.project, taskLabel].filter(Boolean).join(' · ') || 'Not part of a task'}</p> :<p className="muted" style={{fontSize: 12, margin: '4px 0 0'}}>{[taskLabel, whoLabel ? whoLabel + ' asked' : ''].filter(Boolean).join(' · ') || 'Held action'}</p>}
+            {pl ? <p className="muted" data-design="approval.context" style={{fontSize: 12, margin: '4px 0 0'}}>{[whoLabel && 'Asked by ' + whoLabel + (c.session || taskLabel ? ' in session ' + (c.session || taskLabel) : ''), (c.where || c.project) && 'Project: ' + (c.where || c.project)].filter(Boolean).join(' · ') || 'Not part of a task'}</p> :<p className="muted" style={{fontSize: 12, margin: '4px 0 0'}}>{[taskLabel, whoLabel ? whoLabel + ' asked' : ''].filter(Boolean).join(' · ') || 'Held action'}</p>}
           </div>
           <Chip c={c.status === 'pending' ? warnCol : c.status === 'failed' ? errCol : okCol}>{c.status === 'pending' ? 'Needs your OK' : c.status === 'approved' ? 'Released' : word}</Chip>
         </div>

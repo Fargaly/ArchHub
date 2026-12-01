@@ -2514,13 +2514,14 @@ def r_settings_action(s, req):
     scoped_functions = ('readPreferences', 'readEffectivePreferences', 'setAppearance', 'resetAppearance', 'setSettingsScope',
                         'exportPreferences', 'importPreferences', 'resetPreferences',
                         'setKeybinding', 'resetKeybindings')
-    approval_functions = ('readApprovals', 'setApprovals', 'setApprovalsLock', 'revokeApprovalRule')
+    approval_functions = ('readApprovals', 'setApprovals', 'setApprovalsLock', 'revokeApprovalRule', 'setProjectApproved')
     if function in scoped_functions or function in approval_functions or function == 'readControls':
         allowed_args = {'readPreferences': (0,), 'readEffectivePreferences': (0,), 'setAppearance': (2,),
                         'resetAppearance': (1,), 'setSettingsScope': (1, 2, 3), 'exportPreferences': (0, 1),
                         'importPreferences': (1,), 'resetPreferences': (0,), 'setKeybinding': (2,),
                         'resetKeybindings': (0,), 'readControls': (0, 1),
-                        'readApprovals': (0,), 'setApprovals': (2,), 'setApprovalsLock': (1,), 'revokeApprovalRule': (1,)}
+                        'readApprovals': (0,), 'setApprovals': (2,), 'setApprovalsLock': (1,), 'revokeApprovalRule': (1,),
+                        'setProjectApproved': (2,)}
         if type(args) is not list or len(args) not in allowed_args[function]:
             raise Refused('Use the declared arguments for this Settings action.')
         if function == 'setAppearance' and args[1] is None:
@@ -2534,7 +2535,9 @@ def r_settings_action(s, req):
         surface = (body.get('context') or {}).get('surface', 'settings')
         scope_owner.view_scope = None if surface.startswith('settings') else 'Session'
         try:
-            if function not in ('readPreferences', 'readEffectivePreferences', 'exportPreferences', 'readControls', 'readApprovals'):
+            # setProjectApproved names its own project: it needs no Settings destination (Home > Projects calls it too).
+            if function not in ('readPreferences', 'readEffectivePreferences', 'exportPreferences', 'readControls', 'readApprovals',
+                                'setProjectApproved'):
                 expected = (body.get('context') or {}).get('settingsDestination')
                 if expected is None:
                     raise SettingsDestinationChanged('Read Settings and choose its scope before editing.')

@@ -260,13 +260,13 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
                             'digest': digest, 'version': params['bcf_version'], 'output': params['bcf_path'],
                             'version_input': version_input, 'assigned': params.get('_assigned_bcf'), **({'naming_inputs': [original_bcf_params, feeds]} if params['create_only'] else {})}}
     if engine == 'thing.file.write' and not node.get('approvalRequired') and not _RELEASING.get(False):
-        from .hook_decision import (approval_scope, log_decision, mode_verdict,
+        from .hook_decision import (APPROVED_UP_FRONT, approval_scope, log_decision, mode_verdict,
                                     own_folder, read_only_workspace, read_permissions, _settings_dir, _under)
         scope = approval_scope(RUN_DOCUMENT.get() or document, os.environ)
         path = Path(str(params.get('path') or ''))
         event = {'tool': 'Write', 'input': {'path': str(path)}, 'vendor': 'archhub',
                  'session': scope['session'], 'cwd': ''}
-        if (scope['mode'] == 'Run without asking' and path.is_absolute()
+        if (scope['mode'] in ('Run without asking', APPROVED_UP_FRONT) and path.is_absolute()
                 and not _under(path.resolve(), _settings_dir(os.environ))
                 and own_folder(event, os.environ) and not read_only_workspace(event, 'write', os.environ)
                 and mode_verdict(event, 'write', read_permissions(os.environ), os.environ, scope) is None):

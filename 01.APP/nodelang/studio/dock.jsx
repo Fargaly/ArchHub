@@ -769,7 +769,7 @@
       await u.act(() => api.runNode(row.id));
     });
     return <div className="wsb" data-dock-workshop="">
-      <section className="wssec" aria-label="Waiting for you"><span className="eyebrow"><Icon name="shield" size={12} />Waiting for you · {waiting.length}</span>
+      <section className="wssec" aria-label="Waiting for you"><span className="eyebrow"><Icon name="shield" size={12} />Waiting for you · {waiting.length}{waiting.length > 0 && <Btn p sm data-ws-approve-all="" disabled={busy === 'all'} style={{marginLeft: 'auto'}} onClick={event => executeAction('ui.select', () => run('all', () => api.approveAll()), event)}>Approve all</Btn>}</span>
         {waiting.map(card => { const task = taskOf(card), draft = card.draft || card.send;
           const whereLabel = task?.title || (card.path ? card.path.split(/[\\/]/).pop().replace(/\.archhub$/, '') : '');
           const step = card.nodeId && (task?.workflow || []).find(node => node.id === card.nodeId)?.title;
@@ -780,7 +780,7 @@
           <div className="wsch"><Av id={card.who || task?.owner || 'Agent'} size={22} /><b>{whereLabel || what}</b><em>{card.who || task?.owner}</em></div>
           {draft && <dl className="ws-draft"><dt>To</dt><dd>{draft.to || 'No recipient'}{draft.cc ? ' · cc ' + draft.cc : ''}</dd>{draft.subject && <><dt>Subject</dt><dd>{draft.subject}</dd></>}</dl>}
           {draft?.body && (shown === card.id ? <pre className="ws-draft-body" data-ws-draft-body="">{draft.body}</pre> : <p className="soft ws-draft-preview">{draft.body.slice(0, 160)}{draft.body.length > 160 ? '…' : ''}</p>)}
-          <p>{whereLabel && <>{what} · </>}{card.who ? card.who + ' asked' : 'Asked'}{card.summary ? <> · <span className="soft">{card.summary}</span></> : null}</p>
+          <p>{card.payload?.what || what}{card.where ? <> · in <b>{card.where}</b></> : null} · {card.who ? card.who + (card.session ? ' (' + card.session + ')' : '') + ' asked' : 'Asked'}{card.summary ? <> · <span className="soft">{card.summary}</span></> : null}</p>
           <div className="wsca"><Btn p sm disabled={busy === card.id} onClick={event => executeAction('ui.select', () => decide(card, 'approve'), event)}>Approve</Btn>
             <Btn sm disabled={busy === card.id} onClick={event => executeAction('ui.select', () => decide(card, 'decline'), event)}>Reject</Btn>
             <Btn sm ghost aria-expanded={draft ? shown === card.id : undefined} onClick={event => executeAction('ui.select', () => draft ? setShown(shown === card.id ? '' : card.id) : onShow({task, path: card.path, nodeId: card.nodeId, approvalId: card.id}), event)}>{draft && shown === card.id ? 'Hide' : 'Show'}</Btn></div></div>; })}

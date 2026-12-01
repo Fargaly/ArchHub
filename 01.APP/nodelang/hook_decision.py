@@ -1370,7 +1370,11 @@ def _under(path: Path, root: Path) -> bool:
 # D-057: the run mode is one value per level of settings_owner's scope chain (Everywhere > Project > Session, the
 # narrowest wins, a locked Everywhere wins over both). Everywhere lives in settings/settings.json (agents.runMode),
 # a project in its workspaces.json row, a session in its own .archhub file (properties.settings).
-RUN_MODES = ("Ask me", "Run, ask for risky", "Run without asking", "Plan only")
+# "Approved up front": the founder agreed ahead of time ("assign a project so the approvals inside it count as agreed"),
+# so no card appears there except a write into a host model (Revit, AutoCAD, 3ds Max ...), spec 9.6.
+APPROVED_UP_FRONT = "Approved up front"
+RUN_MODES = ("Ask me", "Run, ask for risky", "Run without asking", APPROVED_UP_FRONT, "Plan only")
+_HOST_MODEL = re.compile(r"(revit|acad|autocad|3ds_?max|max_execute|max_render|rhino|blender)", re.I)
 APPROVAL_SETTINGS_NODE = {"id": "settings.approvals", "params": {"run_mode": "Run, ask for risky"}}
 DEFAULT_RUN_MODE = APPROVAL_SETTINGS_NODE["params"]["run_mode"]
 _LEGACY_RUN_MODES = {"Ask first": "Ask me", "Accept edits": "Run, ask for risky"}
@@ -1500,21 +1504,36 @@ def resolve_run_mode(everywhere: str, locked: bool, project: str = "", session: 
     return everywhere, "Everywhere"
 
 
-def approval_scope(document, environment) -> dict:
-    """The run mode deciding for a call in this session file (None: no session), with its level, session and project."""
+def _project_row(rows, project="", path=None):
+    """The registered project (workspaces.json row) by its id, else the one whose folder holds `path` (deepest wins)."""
+    rows = [r for r in rows if isinstance(r, dict)]
+    if project:
+        return next((r for r in rows if r.get("root_id", r.get("id")) == project), None)
+    if path is None:
+        return None
+    holding = [r for r in rows if r.get("path") and _under(Path(path), Path(r["path"]))]
+    return max(holding, key=lambda r: len(str(r["path"])), default=None)
+
+
+def approval_scope(document, environment, path=None) -> dict:
+    """The run mode deciding for a call in this session file (None: no session), with its level, session and project.
+    A call with no session file belongs to the registered project whose folder it works in (`path`)."""
     folder = _settings_dir(environment)
     everywhere, locked = everywhere_run_mode(folder)
     props = (document or {}).get("properties") if isinstance((document or {}).get("properties"), dict) else {}
     own = (props.get("settings") or {}).get(RUN_MODE_ROW) if isinstance(props.get("settings"), dict) else ""
     project = str(props.get("project") or "")
-    held = ""
-    if project and not locked:
-        rows = _json_object(folder / "workspaces.json").get("roots") or []
-        row = next((r for r in rows if isinstance(r, dict) and r.get("root_id", r.get("id")) == project), None)
-        held = ((row or {}).get("settings") or {}).get(RUN_MODE_ROW) if isinstance((row or {}).get("settings"), dict) else ""
+    held, name = "", project
+    if project or path is not None:
+        row = _project_row(_json_object(folder / "workspaces.json").get("roots") or [], project, path)
+        if row:
+            project = str(row.get("root_id", row.get("id")) or project)
+            name = str(row.get("label") or row.get("name") or project)
+            if not locked and isinstance(row.get("settings"), dict):
+                held = row["settings"].get(RUN_MODE_ROW) or ""
     mode, level = resolve_run_mode(everywhere, locked, held, own)
     return {"mode": mode, "level": level, "session": str((document or {}).get("id") or ""), "project": project,
-            "sessionName": str((document or {}).get("title") or ""), "projectName": project}
+            "sessionName": str((document or {}).get("title") or ""), "projectName": name}
 
 
 def read_permissions(environment=None, path: Path | None = None) -> dict:
@@ -1675,6 +1694,15 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     data = event["input"]
     if run == "Plan only" and action != "read":
         return "refuse", "plan-only"
+    if run == APPROVED_UP_FRONT and action != "read":
+        if any(mode == "Off" and any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)
+               for pattern, mode in permissions["tools"].items()):
+            return "refuse", "tool-off"
+        connector = str(data.get("connector") or data.get("host") or "") if isinstance(data, dict) else ""
+        if (tool == "host.exec" or (tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)
+                or any(_HOST_MODEL.search(name) for name in names) or _HOST_MODEL.search(connector)):
+            return "ask", "host-effect-approval"  # a write into a host model still waits for his Approve
+        return None
     if tool == "connector.call" and isinstance(data, dict) and str(data.get("connector") or "").startswith("mcp:"):
         # The person's own MCP server: every call waits for Approve in every run mode, unless his own
         # per-tool rule names it (mcp:<server>/<tool>, wildcards allowed). The server's hints never count.
@@ -2025,7 +2053,7 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
         notes.append("This workspace is read-only for agents (Settings > This PC): %s. Write somewhere else." % locked)
     # The asking session's task and project decide the run mode (Session > Project > Everywhere). A plain read with
     # no tool rule skips the lookup: reads never ask, so the hook stays as fast as before.
-    scope = (approval_scope(session_document(event)[0], environment)
+    scope = (approval_scope(session_document(event)[0], environment, _call_path(event))
              if not rules and (action != "read" or permissions["tools"] or permissions["allow"]) else None)
     mode = None if rules else mode_verdict(event, action, permissions, environment, scope)  # a forbid wins
     hold_id = ""
@@ -2574,17 +2602,44 @@ def approval_record(environment, hold_id):
     return _approval_record(row)
 
 
+def _plain_where(row: dict) -> str:
+    """WHERE a held action lands, in plain words: its project, else the folder it works in (no process started)."""
+    scope = row.get("scope") or {}
+    named = row.get("where") or scope.get("projectName") or row.get("project") or ""
+    if named:
+        return str(named)
+    replay = row.get("replay") or {}
+    arguments = replay.get("arguments") if isinstance(replay.get("arguments"), dict) else {}
+    folder = str(replay.get("cwd") or "")
+    for part in _commands(str(arguments.get("command") or "")):
+        moved = re.match(r"^(?:cd|Set-Location|pushd)\s+(?:/d\s+)?(\S+)$", part, re.I)
+        if moved:
+            folder = _cd_target(moved.group(1), folder)
+    target = arguments.get("file_path") or arguments.get("path") or ""
+    path = Path(str(target)).parent if target else Path(folder) if folder else None
+    if path is None:
+        return ""
+    parts = [p for p in path.parts if p not in ("\\", "/") and not p.endswith(":\\")]
+    if ".claude" in parts:  # an agent worktree: the repository it belongs to
+        parts = parts[:parts.index(".claude")]
+    return parts[-1] if parts else str(path)
+
+
 def _ask_card(row: dict) -> dict:
     continuation = (row.get('replay') or {}).get('payload', {}).get('continuation') or {}
     task = continuation.get('document', {}).get('properties', {}).get('taskContext', {}).get('task')
     card = {"id": row["id"], "delegation": row["id"], "work": row["id"], "input_digest": row["input_digest"],
-            "approvalKind": "ask", "kind": "ask", "title": row.get("title") or "Run", "who": row.get("who") or "This run",
+            "approvalKind": "ask", "kind": "ask", "title": row.get("title") or "Run",
+            "who": re.sub(r"\s*/\s*session-[0-9a-f]{6,}\b", "", str(row.get("who") or "")) or "This run",
             "text": row.get("text") or "", "textLabel": row.get("textLabel") or "", "summary": row.get("summary") or "",
             "description": row.get("summary") or "", "status": row.get("status") or "pending",
             "error": row.get("error") or "", "rows": [], "rubric": {}, "events": [],
             "remember": list((row.get("scope") or {}).get("remember") or []),
             "rememberNames": {"Project": (row.get("scope") or {}).get("projectName") or "",
-                              "Session": (row.get("scope") or {}).get("sessionName") or ""}}
+                              "Session": (row.get("scope") or {}).get("sessionName") or ""},
+            # WHO asks (agent and its session), WHERE it lands: plain words, no ids (founder 2026-12-01).
+            "session": row.get("taskTitle") or (row.get("scope") or {}).get("sessionName") or "",
+            "where": _plain_where(row)}
     replay = row.get('replay') or {}
     payload = row.get('payload')
     if not isinstance(payload, dict) and replay.get('kind') != 'canvas':  # a card held before payloads were kept

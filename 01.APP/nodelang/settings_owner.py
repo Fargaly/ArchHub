@@ -1844,7 +1844,8 @@ class SettingsDestinationChanged(ValueError):
 def approvals_action(owner, function, args):
     from .hook_decision import approval_scope, read_permissions, revoke_rule
 
-    sizes = {'readApprovals': 0, 'setApprovals': 2, 'setApprovalsLock': 1, 'revokeApprovalRule': 1}
+    from .hook_decision import APPROVED_UP_FRONT
+    sizes = {'readApprovals': 0, 'setApprovals': 2, 'setApprovalsLock': 1, 'revokeApprovalRule': 1, 'setProjectApproved': 2}
     if not isinstance(args, list) or len(args) != sizes[function]:
         raise ValueError('Use the declared arguments for this Approvals action.')
     path = owner.settings.path.with_name('permissions.json')
@@ -1869,12 +1870,34 @@ def approvals_action(owner, function, args):
         apply_office_policy(updated, office['role'], owner.settings)
     elif function == 'revokeApprovalRule':
         revoke_rule(args[0], path=path)
+    elif function == 'setProjectApproved':
+        # "Approve up front" on one project (Home > Projects or Settings > Approvals): that project's own run mode, the
+        # same Project level of the scope chain setApprovals writes; off returns it to whatever Everywhere says.
+        project, on = args
+        if type(project) is not str or type(on) is not bool:
+            raise ValueError('Name the project and whether it is approved up front.')
+        from .canvas_documents import locked
+        with owner.workspaces.lock, locked(owner.workspaces.path):
+            held = owner.workspaces.read()
+            row = next((r for r in held.get('roots') or [] if r.get('root_id', r.get('id')) == project), None)
+            if row is None:
+                raise ValueError('That project is not registered any more. Refresh and retry.')
+            settings = dict(row.get('settings') or {})
+            if on:
+                settings[RUN_MODE_ROW] = APPROVED_UP_FRONT
+            elif settings.get(RUN_MODE_ROW) == APPROVED_UP_FRONT:
+                settings.pop(RUN_MODE_ROW)
+            row['settings'] = settings
+            owner.workspaces.write(held)
     values = read_permissions(path=path)
     selected = owner.selected()
+    projects = [{'id': r.get('root_id', r.get('id')), 'name': r.get('label') or r.get('name') or r.get('root_id', r.get('id')),
+                 'approved': (r.get('settings') or {}).get(RUN_MODE_ROW) == APPROVED_UP_FRONT}
+                for r in owner.workspaces.read().get('roots') or [] if r.get('root_id', r.get('id'))]
     return {**approval_scope(owner.document, None), 'locked': values['runModeLocked'],
             'canLock': owner.settings.read().get('officePolicy', {}).get('admin') is True,
             'selectedMode': owner.effective(selected).get(RUN_MODE_ROW, values['runMode']),
-            'modes': list(RUN_MODES), 'alwaysAllow': values['allow']}
+            'modes': list(RUN_MODES), 'alwaysAllow': values['allow'], 'projects': projects}
 
 
 class PreferenceScope:

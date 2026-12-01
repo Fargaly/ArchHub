@@ -1299,7 +1299,18 @@ api.connectorActions=connector=>settingsAction('connectorActions',[connector]);
 api.connectorPreview=(connector,action,args)=>settingsAction('connectorPreview',[{connector,action,args}]);
 api.setPermissions=values=>settingsAction('setPermissions',[values]);
 // D-056: the run mode at Everywhere / Project / Session, the lock, and the remembered Always-allow rules.
-api.readApprovals=()=>settingsAction('readApprovals');
+const withProjects=result=>{if(Array.isArray(result?.projects))publish({approvedProjects:result.projects});return result;};
+api.readApprovals=()=>settingsAction('readApprovals').then(withProjects);
+// "Approve up front": a project marked approved shows no card again, except a write into a host model.
+api.setProjectApproved=(project,on)=>settingsAction('setProjectApproved',[project,on]).then(withProjects);
+// Approve all: every pending card, one at a time through the same Approve, then one list read.
+api.approveAll=async()=>{
+ const pending=state.approvals.filter(card=>card.status==='pending').filter((card,index,all)=>all.findIndex(row=>(row.input_digest||row.id)===(card.input_digest||card.id))===index);
+ const failed=[];
+ for(const card of pending){try{await api.approve(card.id);}catch(error){failed.push((card.payload?.what||card.title)+': '+error.message);}}
+ if(failed.length)throw Error(failed.length+' of '+pending.length+' could not be approved. '+failed[0]);
+ return {ok:true,approved:pending.length};
+};
 api.setApprovals=(level,value)=>settingsAction('setApprovals',[level,value]);
 api.setApprovalsLock=on=>settingsAction('setApprovalsLock',[on]);
 api.revokeApprovalRule=id=>settingsAction('revokeApprovalRule',[id]);

@@ -1067,6 +1067,7 @@
     const projects = [...new Set(all.map(projOf))];
     const agents = [...new Set(all.map(agentOf).filter(Boolean))];
     const pending = (s.approvals || []).filter(c => c.status === 'pending');
+    React.useEffect(() => { if (!s.approvedProjects && api.readApprovals) api.readApprovals().catch(() => {}); }, []);  // which projects are approved up front
     const proposals = (s.suggestions || []).filter(x => x && (x.text || x.title));
     const P = {
       sessions: [['title', 'Title', 'text', 'Sessions'], ['project', 'Project', ['All', ...projects], 'All'], ['state', 'State', ['All', 'Needs you', 'Running', 'Planned', 'Done'], 'All'], ['agent', 'Agent', ['All', ...agents], 'All'],
@@ -1092,7 +1093,7 @@
     const ctx = (e, items) => { e.preventDefault(); e.stopPropagation(); setMenu({x: e.clientX, y: e.clientY, items}); };
     // --- the Sessions block ---
     const Row = ({r, b, kid}) => { const st = stateOf(r), held = rows.heldOf(r), fl = failedOf(r), who = agentOf(r) || 'No agent', show = pv(b, 'show'), on = sel === r.id, steps = stepsOf(r), nk = kidsOf(r).length;
-      const sub = held ? <><b>{held.who || who}</b> asks to <b>{String(held.payload?.what || held.title || 'run a step').toLowerCase()}</b></> : fl ? <><b>{(failedStep(r) || {}).title || 'A step'}</b> failed</> :
+      const sub = held ? <><b>{held.who || who}</b>{held.session && held.session !== titleOf(r) ? <> ({held.session})</> : null} asks to <b>{String(held.payload?.what || held.title || 'run a step').toLowerCase()}</b>{held.where ? <> in <b>{held.where}</b></> : null}</> : fl ? <><b>{(failedStep(r) || {}).title || 'A step'}</b> failed</> :
         st === 'run' ? who + ': working' + (steps.length ? ', step ' + (steps.filter(k => k === 'done').length + 1) + ' of ' + steps.length : '') : st === 'done' ? who + ': all ' + steps.length + ' steps done' : who + ': ' + steps.length + ' step' + (steps.length === 1 ? '' : 's') + ' planned, not started';
       const why = held ? held.summary || held.why || '' : fl ? reasonOf(r) : '';
       const acts = held ? <span className="hbacts"><Btn p sm plain data-hbok={held.id} onClick={ev => executeAction('ui.select', () => approve(held.id), ev)}><Icon name="check" size={13} /> Approve</Btn><Btn sm plain data-hbno={held.id} onClick={ev => executeAction('ui.select', () => reject(held.id), ev)}>Reject</Btn></span>
@@ -1132,14 +1133,18 @@
       const item = r => <React.Fragment key={r.id}>{Row({r, b})}{kids(r).length ? <div className="hbkids" role="group">{kids(r).sort(cmp).map(k => Row({r: k, b, kid: true}))}</div> : null}</React.Fragment>;
       const groups = grp === 'None' ? [[null, '', null, null, top]] : grp === 'Project' ? projects.map(p => [p, p, null, 'folder', top.filter(r => projOf(r) === p)]) : grp === 'Agent' ? agents.map(a => [a, a, null, 'user', top.filter(r => agentOf(r) === a)])
         : HB_ST.map(([k, l, c, ic]) => [k, l, c, ic, top.filter(r => ['need', 'run', 'plan', 'done'][roll(r)] === k)]);
-      return <div role="tree" aria-label={pv(b, 'title')}>{groups.map(([k, l, c, ic, rs]) => k === null ? rs.map(item) : rs.length || (k === 'need' && !stF) ? <section className="hbgrp" key={k} data-hbgrp={k}><h3 className="hbgh" style={c ? {'--k': 'var(--color-' + c + ')'} : undefined}><Icon name={ic} size={13} /><span>{l}</span><em>{rs.length}</em></h3>{rs.length ? rs.map(item) : <p className="hbnone"><Icon name="check" size={13} /> Nothing waits for you.</p>}</section> : null)}</div>; };
+      const okAll = pending.length ? <div className="hbr4 hbokall"><span className="hbr2"><b>{pending.length}</b> waiting for your approval</span><span className="fill" /><Btn p sm plain data-hbokall="" onClick={ev => executeAction('ui.select', () => u.act(() => api.approveAll()), ev)}><Icon name="check" size={13} /> Approve all</Btn></div> : null;
+      return <div role="tree" aria-label={pv(b, 'title')}>{okAll}{groups.map(([k, l, c, ic, rs]) => k === null ? rs.map(item) : rs.length || (k === 'need' && !stF) ? <section className="hbgrp" key={k} data-hbgrp={k}><h3 className="hbgh" style={c ? {'--k': 'var(--color-' + c + ')'} : undefined}><Icon name={ic} size={13} /><span>{l}</span><em>{rs.length}</em></h3>{rs.length ? rs.map(item) : <p className="hbnone"><Icon name="check" size={13} /> Nothing waits for you.</p>}</section> : null)}</div>; };
     const Zero = () => <div className="hbzero"><span className="hbzi"><Icon name="canvas" size={26} /></span><h2>What do you need?</h2><p>Say it in the box below. ArchHub starts a session with its own canvas and thread, and lists it here.</p></div>;
     // --- the side blocks ---
     const Projects = ({b}) => { if (!projects.length) return <div className="hbempty sm"><Icon name="folder" size={20} /><b>No projects yet</b><p>A project appears when its first session starts.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => u.go('settings/Projects'), ev)}>Add a project folder</Btn></div>;
       const show = pv(b, 'show'), need = p => all.filter(r => projOf(r) === p && stateOf(r) === 'need').length;
       return projects.slice().sort((a, c) => pv(b, 'sort') === 'Name' ? a.localeCompare(c) : need(c) - need(a)).map(p => { const ts = all.filter(r => projOf(r) === p), cnt = k => ts.filter(r => stateOf(r) === k).length, team = [...new Set(ts.map(agentOf).filter(Boolean))], on = !!sessBlock && pv(sessBlock, 'project') === p;
         const scope = () => sessBlock ? setP(sessBlock, 'project', on ? undefined : p) : u.setToast('Add a Sessions block to filter by project.');
-        return <article className={'hbpj' + (on ? ' on' : '')} key={p} data-hbproj={p} onContextMenu={ev => ctx(ev, [[on ? 'Show every project in Sessions' : 'Show only ' + p + ' in Sessions', scope], ['Open its canvases', () => ts[0] && open(ts[0])], ['Project settings', () => u.go('settings/Projects')]])}>
+        const ws = (s.workspaces || []).find(w => [w.id, w.root_id, w.label, w.name].includes(p)), wid = ws && (ws.root_id || ws.id);
+        const upFront = (s.approvedProjects || []).find(x => x.id === wid)?.approved;
+        const approveUpFront = () => u.act(() => api.setProjectApproved(wid, !upFront));
+        return <article className={'hbpj' + (on ? ' on' : '')} key={p} data-hbproj={p} onContextMenu={ev => ctx(ev, [[on ? 'Show every project in Sessions' : 'Show only ' + p + ' in Sessions', scope], ['Open its canvases', () => ts[0] && open(ts[0])], ...(wid ? [[upFront ? 'Stop approving ' + p + ' up front' : 'Approve everything in ' + p + ' up front', approveUpFront]] : []), ['Project settings', () => u.go('settings/Projects')]])}>
           <div className="hbpjh"><span className="hbpji"><Icon name="folder" size={14} /></span><span className="hbpjt"><button type="button" className="hbpjn" aria-pressed={on} onClick={ev => executeAction('ui.select', scope, ev)}>{p}</button>{show.includes('Canvases') ? <span className="hbpjf"><span className="hbfile">{ts.length} canvas{ts.length === 1 ? '' : 'es'}</span></span> : null}</span>
             {show.includes('Team') ? <span className="hbavs"><window.UI.Av id={s.profile?.name || 'You'} size={22} />{team.map(x => <window.UI.Av key={x} id={x} size={22} />)}</span> : null}</div>
           {show.includes('Counts') ? <div className="hbpjb">{[['plan', 'Planned', 'ink-soft'], ['run', 'Running', 'accent'], ['need', 'Needs you', 'warn'], ['done', 'Done', 'ok']].map(([k, l, c]) => <button type="button" key={k} className={'hbpc' + (cnt(k) ? '' : ' z')} style={{'--k': 'var(--color-' + c + ')'}} title={'Show ' + l.toLowerCase() + ' in ' + p}

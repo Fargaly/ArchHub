@@ -98,7 +98,9 @@ STRUCTURAL_DEPLOYS = [
 def test_a_deploy_in_any_spelling_or_wrapper_asks(tmp_path, monkeypatch, command):
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert decision["verdict"] == "ask" and decision.get("hold"), decision
-    assert "money-or-deploy" in decision["rules"], decision
+    # A release or package publish to the public now reads as a publish in every spelling (gh -R x release create,
+    # yarn npm publish), so like `gh release create` it may ask through Review before sharing first; never no card.
+    assert set(decision["rules"]) & {"money-or-deploy", "review-before-sharing"}, decision
 
 
 @pytest.mark.parametrize("script, body, command", [

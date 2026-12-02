@@ -126,10 +126,17 @@ _SHELL = re.compile(r"^(bash|powershell|shell|exec_command|run_shell_command|loc
 _UNTRUSTED = re.compile(r"(webfetch|websearch|web_fetch|web_search|fetch|browser|navigate|get_page_text|"
                         r"read_page|inbox|get_message|get_thread|slack_read|search_threads)", re.I)
 _SEND_TOOL = re.compile(r"(send|post_message|publish|upload|share|create_draft|deploy|create_comment|"
-                        r"reply|notion-create|notion-update|create_pages|tweet|categorize)", re.I)
+                        r"reply|notion-create|notion-update|create_pages|tweet|categorize|forward(?![._]draft)|"
+                        r"schedule_?message|scheduled_message|invite)", re.I)
+# The keys a call names its people in; an address there that is not his reaches someone outside his account.
+_RECIPIENT_KEYS = ("to", "cc", "bcc", "recipient", "recipients", "attendee", "attendees", "invitees", "participants",
+                   "guests", "emails", "email")
 _SCREEN_TOOL = re.compile(r"computer-use__(?!screenshot$|zoom$|cursor_position$|list_granted_applications$)", re.I)
+# git's global options before its subcommand: -C dir, -c k=v, --git-dir x, --no-pager, -P, --git-dir=x, ...
+_GIT_GLOBALS = (r"(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace|config-env|super-prefix)\s+\S+|"
+                r"-{1,2}[A-Za-z][\w-]*(?:=\S+)?))*")
 _PUBLISH_CMD = re.compile(
-    r"\bgit(?:\s+-[Cc]\s+\S+)*\s+push\b|\bgh\s+(pr|issue|release|gist|repo)\s+(create|edit|comment|upload)\b|"
+    r"\bgit" + _GIT_GLOBALS + r"\s+push\b|\bgh\s+(pr|issue|release|gist|repo)\s+(create|edit|comment|upload)\b|"
     r"\bgh\s+api\b.*-X\s*(POST|PUT|PATCH)|\bnpm\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b|"
     r"\bcurl\b.*\s(-d|--data\S*|-F|--form|-T|--upload-file|-X\s*(POST|PUT|PATCH))\b|"
     r"\bInvoke-(WebRequest|RestMethod)\b.*-(Method\s+(Post|Put|Patch)|Body|InFile)\b|\bscp\b", re.I)
@@ -172,6 +179,7 @@ def _program(part: str) -> str:
     if not match:
         return part
     name = re.split(r"[\\/]", match.group(2).strip("\"'"))[-1]
+    name = name.rstrip(". ") or name  # Windows drops trailing dots: git.exe. runs git.exe
     name = re.sub(r"\.(exe|cmd|bat|ps1|com)$", "", name, flags=re.I)
     return match.group(1) + name + part[match.end():]
 
@@ -216,13 +224,20 @@ def _private_pushes(command: str, cwd: str) -> bool:
     published, folder = _publishes(command), cwd
     if not published:
         return False
+    # Every command the tokeniser finds publishing (nested shells, variables and substitutions included) is a plain git
+    # push the checks below read; any other publish keeps the card.
+    for body in _reads(command):
+        for argv in _resolve(_lines(body)):
+            head = next((w for w in argv if not re.fullmatch(r"\w+=.*|sudo|env|time|command|&", w)), "")
+            if _runs(argv, cwd, 1, _publish_leaf) and _program_name(head) != "git":
+                return False
     for part in _commands(command):
         moved = re.match(r"^(?:cd|Set-Location|pushd)\s+(?:/d\s+)?(\S+)$", part, re.I)
         if moved:
             folder = _cd_target(moved.group(1), folder)
         if part not in published:
             continue
-        push = re.match(r"^git((?:\s+-[Cc]\s+\S+)*)\s+push\b(.*)$", part)
+        push = re.match(r"^git(" + _GIT_GLOBALS + r")\s+push\b(.*)$", part)
         if not push:
             return False
         here = Path((re.findall(r"-C\s+(\S+)", push.group(1)) or [folder])[-1] or ".")
@@ -617,7 +632,7 @@ def classify(event: dict, environment) -> tuple[str, dict]:
     if _SCREEN_TOOL.search(tool):
         return "screen", facts
     if _SHELL.match(tool):
-        if _publishes(command):
+        if _publishes(command) or (command and _publish_text(command, event.get("cwd") or "")):
             return "publish", facts
         if _deletes_files(command):
             return "delete", facts
@@ -629,6 +644,9 @@ def classify(event: dict, environment) -> tuple[str, dict]:
         return "read", facts
     if _LEAVES.match(tool) or _SEND_TOOL.search(tool):
         return "send", facts
+    if any(_EMAIL_ADDR.search(value) for part in _call_parts(data) for key in _RECIPIENT_KEYS
+           for value in _strings(part.get(key))):
+        return "send", facts  # create_event with attendees, any call that names an outside address: a send
     return "other", facts
 
 
@@ -1821,6 +1839,14 @@ def own_folder(event: dict, environment) -> bool:
 # other people ask through Review before sharing; his own MCP server's unlisted tools through mcp-tool-approval.
 _MONEY_OR_DEPLOY = re.compile(r"(^|[_.\-])(pay|payment|payout|checkout|charge|purchase|refund|transfer_funds|"
                               r"buy|place_order|deploy|deployment|create_release|promote)([_.\-]|$)", re.I)
+# Spending a balance (a rental, an order, an invoice, points redeemed, an ad budget) asks too, unless the call only
+# reads; so does a call that carries an amount of money in its arguments.
+_SPEND = re.compile(r"(^|[_.\-])(rent|lease|order|orders|spend|invoice|bill|billing|subscribe|subscription|redeem|"
+                    r"budget|campaign|ads?|donate|withdraw|bid|book|booking|reserve|reservation|top_?up)([_.\-]|$)", re.I)
+_READ_VERB = re.compile(r"(^|[_.\-])(get|list|read|search|show|find|view|retrieve|describe|fetch|query|count|status|"
+                        r"estimate|quote|simulate|preview|explore|check|lookup|history)([_.\-]|$)", re.I)
+_MONEY_KEYS = frozenset({"amount", "price", "budget", "daily_budget", "lifetime_budget", "bid_amount", "unit_amount",
+                         "cost", "total_price"})
 # The same deploys typed into a shell, judged on tokens, never on positions in the raw line: every command the line
 # runs (shell wrappers, -EncodedCommand, eval/iex, sudo/env/npx prefixes, here-docs fed to a shell) is split into
 # words, its program named plainly (no quotes, path, .exe/.cmd/.bat/.ps1 or case), then its words classified.
@@ -1828,10 +1854,53 @@ _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish", "ash"})
 _PWSH = frozenset({"pwsh", "powershell", "powershell_ise"})
 _WRAPPERS = frozenset({"sudo", "doas", "env", "nohup", "time", "timeout", "nice", "command", "exec", "xargs", "npx",
                        "pnpx", "bunx", "call", "start", "start-process", "saps", "wsl", "runas", "gsudo", "watch",
-                       "builtin", "stdbuf", "ionice", "chronic", "caffeinate", "invoke-command", "icm"})
+                       "builtin", "stdbuf", "ionice", "chronic", "caffeinate", "invoke-command", "icm", "uvx",
+                       "corepack"})
 _EVALS = frozenset({"eval", "iex", "invoke-expression"})
 _SOURCE = frozenset({".", "source"})
-_RUNNERS = frozenset({"exec", "dlx", "x"})  # npm exec / pnpm dlx / bun x run another program
+# A subcommand that runs another program: npm exec, pnpm dlx, bun x, uv run / uv tool run, pipx run, poetry run, ...
+_RUNNER_SUBS = {"npm": {"exec", "x"}, "pnpm": {"dlx", "exec"}, "yarn": {"dlx", "exec"}, "bun": {"x"},
+                "uv": {"run", "tool"}, "pipx": {"run"}, "poetry": {"run"}, "pdm": {"run"}, "hatch": {"run"},
+                "rye": {"run"}, "conda": {"run"}, "mamba": {"run"}}
+# Cloud CLIs and the words (or name:segments) that put something live.
+_DEPLOY_VERBS = {"fly": {"deploy"}, "flyctl": {"deploy"}, "firebase": {"deploy"}, "wrangler": {"deploy", "publish"},
+                 "railway": {"up", "deploy", "redeploy"}, "gcloud": {"deploy"}, "az": {"deploy", "up"},
+                 "heroku": {"deploy", "promote", "rollback"}, "amplify": {"publish", "push"},
+                 "doctl": {"create-deployment"}, "cdk": {"deploy"}, "sam": {"deploy"}, "serverless": {"deploy"},
+                 "sls": {"deploy"}, "pulumi": {"up", "update"}, "cf": {"push"}, "eb": {"deploy"},
+                 "kamal": {"deploy", "redeploy"}}
+_STRIPE_WRITES = frozenset({"create", "update", "delete", "post", "capture", "confirm", "refund", "pay", "cancel",
+                            "finalize", "void", "reverse", "approve", "send"})
+# A program computed at run time (an unknown $VAR, $(...) output) is judged on its words.
+_COMPUTED = "$__computed__"
+_DEPLOY_WORDS = frozenset({"deploy", "publish", "upload", "push", "release", "apply", "promote", "redeploy", "--prod",
+                           "--production"})
+_PYTHON = re.compile(r"pyw?|python[w\d.]*")
+_INTERPRETER = re.compile(r"pyw?|python[w\d.]*|node(?:js)?|deno|bun|ruby|perl|php|rscript")
+_CODE_FLAGS = frozenset({"-c", "-e", "-p", "-r", "-E", "--eval", "--print", "eval"})
+_SPAWNS = re.compile(r"subprocess|os\.(?:system|popen|exec|spawn)|child_process|\bexec(?:Sync|File\w*)?\s*\(|"
+                     r"\bspawn(?:Sync)?\s*\(|\bsystem\s*\(|popen|Deno\.(?:run|Command)|Bun\.spawn|shell_exec|"
+                     r"passthru|`|%x[({]|Process\.Start", re.I)
+_CODE_WRITES = re.compile(r"\.(?:post|put|patch)\s*\(|method\s*[=:]\s*['\"](?:post|put|patch|delete)['\"]|"
+                          r"urlopen\s*\([^()]*\bdata\s*=|urlopen\s*\(\s*[^,()]+,\s*(?!timeout)|"
+                          r"Request\s*\([^()]*\bdata\s*=|request\s*\(\s*['\"](?:post|put|patch|delete)['\"]", re.I)
+_LITERAL = re.compile(r"'((?:\\.|[^'\\])*)'|\"((?:\\.|[^\"\\])*)\"|`([^`]*)`")
+_HTTP_WRITES = frozenset({"post", "put", "patch", "delete"})
+_CURL_VALUE_SHORT = frozenset("ABbcCDeEHKmoPQrtuUwxyYz")
+_GIT_VALUE_FLAGS = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"})
+_GH_VALUE_FLAGS = frozenset({"-r", "--repo", "-x", "--method", "-f", "--field", "--raw-field", "-h", "--header", "-b",
+                             "--body", "-t", "--title", "--input", "-q", "--jq", "-l", "--label", "-a", "--assignee",
+                             "-m", "--milestone", "-p", "--project", "--base", "--head", "--body-file"})
+_GH_NOUNS = frozenset({"pr", "issue", "release", "gist", "repo"})
+_GH_WRITES = frozenset({"create", "edit", "comment", "upload", "review", "merge", "close", "reopen", "delete", "rename",
+                        "archive", "transfer", "lock", "unlock", "ready"})
+# Programs whose words are data when piped into a shell; the shell runs what they print.
+_PRODUCERS = frozenset({"echo", "printf", "write-output", "write-host", "cat", "type", "gc", "get-content", "base64",
+                        "certutil", "rev"})
+_DECODERS = re.compile(r"base64|frombase64string|b64decode|atob|certutil", re.I)
+_ANSI_C = re.compile(r"\$'((?:\\.|[^'\\])*)'")
+_CONCAT = re.compile(r"\(\s*((?:'[^']*'|\"[^\"$`]*\")(?:\s*\+\s*(?:'[^']*'|\"[^\"$`]*\"))*)\s*\)")
+_VAR = re.compile(r"\$\{?([A-Za-z_]\w*)\}?|%([A-Za-z_]\w*)%")
 _SCRIPT_EXT = re.compile(r"\.(ps1|psm1|sh|bash|zsh|ksh|bat|cmd)$", re.I)
 _PWSH_VALUE_FLAGS = ("-executionpolicy", "-windowstyle", "-workingdirectory", "-configurationname", "-outputformat",
                      "-inputformat", "-version", "-psconsolefile", "-settingsfile", "-custompipename")
@@ -1840,15 +1909,118 @@ _LOCAL_KUBE = re.compile(r"^(docker-desktop|docker-for-desktop|minikube|kind-.*|
                          r"microk8s|orbstack|localhost.*)$", re.I)
 _KNOWN = _SHELLS | _PWSH | _WRAPPERS | _EVALS | _SOURCE | {
     "cmd", "npm", "pnpm", "yarn", "bun", "fly", "flyctl", "firebase", "vercel", "netlify", "gh", "twine", "cargo",
-    "terraform", "tofu", "kubectl", "docker", "podman"}
+    "terraform", "tofu", "kubectl", "docker", "podman", "git", "curl", "wget", "irm", "iwr", "invoke-restmethod",
+    "invoke-webrequest", "scp", "surge", "aws", "stripe", "python", "pythonw", "py", "node", "deno", "ruby", "perl",
+    "php"} | set(_DEPLOY_VERBS) | set(_RUNNER_SUBS)
 _HEREDOC_LINE = re.compile(r"\b(bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd)(\.exe)?\b", re.I)
 
 
 def _program_name(token: str) -> str:
-    """flyctl from C:\\tools\\flyctl.EXE, "fly", {fly, fl^y; vercel from vercel@latest; netlify from netlify-cli."""
+    """flyctl from C:\\tools\\flyctl.EXE, "fly", {fly, fl^y, flyctl.exe. (Windows drops trailing dots and spaces);
+    vercel from vercel@latest; netlify from netlify-cli."""
     name = re.split(r"[\\/]", token.strip().strip("'\"{}()[]!@$,`"))[-1].replace("^", "").lower()
+    name = name.rstrip(". ") or name
     name = re.sub(r"(-cli|-tools)$", "", re.sub(r"@[^@]*$", "", re.sub(r"\.(exe|cmd|bat|ps1|com)$", "", name)))
     return name
+
+
+def _ansi_c(match) -> str:
+    """bash $'\\x66ly' is the word fly."""
+    try:
+        text = match.group(1).encode("latin-1", "backslashreplace").decode("unicode_escape")
+    except (UnicodeError, ValueError):
+        text = match.group(1).replace("\\", "")
+    return "'" + text.replace("'", "") + "'"
+
+
+def _concat(match) -> str:
+    """PowerShell ('fl'+'y') is the word fly."""
+    words = "".join(a or b for a, b in re.findall(r"'([^']*)'|\"([^\"]*)\"", match.group(1)))
+    return " '" + words.replace("'", "") + "' "  # a word of its own: f('x') never glues x onto f
+
+
+def _substitutions(text: str) -> list:
+    """(start, end, body) of every $(...) and `...` command substitution."""
+    found, i = [], 0
+    while i < len(text):
+        if text.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            found.append((i, j, text[i + 2:j - 1 if not depth else j]))
+            i = j
+        elif text[i] == "`" and text.find("`", i + 1) > 0:
+            j = text.find("`", i + 1)
+            found.append((i, j + 1, text[i + 1:j]))
+            i = j + 1
+        else:
+            i += 1
+    return found
+
+
+def _output(body: str) -> str:
+    """What a substitution prints when plain to see (echo/printf words); otherwise a program computed at run time."""
+    lines = list(dict.fromkeys(map(tuple, _lines(body))))  # _lines reads twice (bash and Windows escapes)
+    if len(lines) == 1 and _program_name(lines[0][0]) in ("echo", "printf", "write-output", "write-host"):
+        return " ".join(word for word in lines[0][1:] if not re.fullmatch(r"-[neE]+", word))
+    return _COMPUTED
+
+
+def _reads(text: str) -> list:
+    """The line as bash and PowerShell would run it: ANSI-C quotes, ${IFS} and ('a'+'b') read as their words; then
+    once more with every $(...) and `...` replaced by what it prints."""
+    base = _CONCAT.sub(_concat, re.sub(r"\$\{IFS\}|\$IFS\b", " ", _ANSI_C.sub(_ansi_c, text)))
+    out, last = [], 0
+    for start, end, body in _substitutions(base):
+        out += [base[last:start], _output(body)]
+        last = end
+    swapped = "".join(out) + base[last:]
+    return [base] if swapped == base else [base, swapped]
+
+
+def _split(value: str) -> list:
+    try:
+        return shlex.split(value) or [""]
+    except ValueError:
+        return value.split() or [""]
+
+
+def _resolve(commands: list) -> list:
+    """Each command with the variables and aliases this line set replaced by their values: c=fly; $c deploy,
+    $f = 'flyctl'; & $f deploy, alias f=flyctl; f deploy, Set-Alias f flyctl. An unknown $VAR stays as it is."""
+    names, aliases, out = {}, {}, []
+
+    def _expand(token):
+        found = _VAR.fullmatch(token)
+        name = found and (found.group(1) or found.group(2))
+        return _split(names[name]) if name in names else [token]
+
+    for argv in commands:
+        argv = [word for token in argv for word in _expand(token)]
+        if not argv:
+            continue
+        head = argv[0].lower()
+        words = argv[1:] if head in ("export", "set", "declare", "local", "typeset", "readonly") else argv
+        if words and all(re.fullmatch(r"[A-Za-z_]\w*=.*", word, re.S) for word in words):
+            names.update(word.split("=", 1) for word in words)
+        assigned = re.fullmatch(r"\$(?:\w+:)?(\w+)(=.*)?", argv[0], re.S)
+        if assigned and assigned.group(2):
+            names[assigned.group(1)] = " ".join([assigned.group(2)[1:]] + argv[1:])
+        elif assigned and len(argv) > 2 and argv[1] == "=":
+            names[assigned.group(1)] = " ".join(argv[2:])
+        if head == "alias":
+            aliases.update((k.lower(), v) for k, _, v in (word.partition("=") for word in argv[1:] if "=" in word))
+        if head in ("set-alias", "sal", "new-alias", "nal"):
+            plain = [word for word in argv[1:] if not word.startswith("-")]
+            if len(plain) >= 2:
+                aliases[plain[0].lower()] = plain[1]
+        for _ in range(4):
+            if argv[0].lower() not in aliases:
+                break
+            argv = _split(aliases[argv[0].lower()]) + argv[1:]
+        out.append(argv)
+    return out
 
 
 def _lines(text: str) -> list:
@@ -1878,8 +2050,11 @@ def _lines(text: str) -> list:
     return reads
 
 
-def _deploy_script(token: str, cwd: str, depth: int = 0) -> bool:
-    """A script file whose name or body (when it exists and is under 64 KB) says deploy or publish, or runs a deploy."""
+def _script_runs(token: str, cwd: str, depth: int, leaf) -> bool:
+    """A script file whose name or body (when it exists and is under 64 KB) says deploy or publish, or runs a deploy.
+    Only deploys are judged inside script files: running his own script that pushes stays his own work."""
+    if leaf is not _deploy_leaf:
+        return False
     if re.search(r"deploy|publish", Path(token.replace("\\", "/")).name, re.I):
         return True
     path = Path(token) if Path(token).is_absolute() else Path(cwd or ".") / token
@@ -1890,6 +2065,59 @@ def _deploy_script(token: str, cwd: str, depth: int = 0) -> bool:
     except OSError:
         return True  # a script that is there but cannot be read is never waved through
     return False
+
+
+def _npm_script_deploys(script: str, cwd: str, depth: int) -> bool:
+    """npm run <script>: its name says deploy/publish/release, or its package.json body runs a deploy."""
+    if re.search(r"deploy|publish|release", script, re.I):
+        return True
+    try:
+        scripts = json.loads((Path(cwd or ".") / "package.json").read_text(encoding="utf-8")).get("scripts")
+    except (OSError, ValueError, AttributeError):
+        return False
+    body = scripts.get(script) if isinstance(scripts, dict) else None
+    return isinstance(body, str) and _deploy_text(body, cwd, depth)
+
+
+def _code(args: list):
+    """The code an interpreter one-liner runs (python -c, node -e, deno eval, ...), else None."""
+    return next((args[i + 1] for i, arg in enumerate(args[:-1]) if arg in _CODE_FLAGS), None)
+
+
+def _b64(word: str) -> str:
+    """The text a base64 word decodes to (UTF-8 or UTF-16), else ""."""
+    if len(word) < 8 or not re.fullmatch(r"[A-Za-z0-9+/_-]+={0,2}", word):
+        return ""
+    try:
+        raw = base64.b64decode(word + "=" * (-len(word) % 4), altchars=b"-_" if re.search(r"[-_]", word) else None)
+    except ValueError:
+        return ""
+    for codec in ("utf-8", "utf-16-le"):
+        try:
+            text = raw.decode(codec)
+        except UnicodeDecodeError:
+            continue
+        if text.strip() and all(ch.isprintable() or ch.isspace() for ch in text):
+            return text
+    return ""
+
+
+def _reads_stdin(argv: list) -> bool:
+    """A command that runs what is piped or redirected into it: a shell with no script, iex with no argument, xargs."""
+    name, args = _program_name(argv[0]), argv[1:]
+    if name == "xargs":
+        return True
+    if name in _EVALS:
+        return not args
+    if name in _SHELLS:
+        return "-" in args or "-s" in args or not any(
+            re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", arg) or not arg.startswith(("-", "+")) for arg in args)
+    if name in _PWSH:
+        return "-" in args or not any(not arg.startswith(("-", "/")) or arg.lower().lstrip("-/")[:1] in ("c", "f", "e")
+                                      for arg in args)
+    if name == "cmd":
+        return not any(arg.lower() in ("/c", "/k", "/r") for arg in args)
+    return name == "source" and args[:1] in (["/dev/stdin"], ["-"])
 
 
 def _kube_local(args: list) -> bool:
@@ -1910,13 +2138,29 @@ def _kube_local(args: list) -> bool:
     return bool(_LOCAL_KUBE.match(context))
 
 
-def _deploy_argv(argv: list, cwd: str, depth: int) -> bool:
-    """One command, as words, deploys: fly deploy, vercel --prod, a deploy script, or a shell that runs one."""
-    while argv and (re.fullmatch(r"\w+=.*|\$[\w:]+", argv[0]) or argv[0] in ("=", "{", "}", "!", "$", "@", "if", "then",
-                                                                               "else", "elif", "do", "while", "until")):
-        argv = argv[1:]  # VAR=x, $x =, { ... }, ! and shell keywords run the command after them
+def _wrapped(argv: list, cwd: str, depth: int, leaf) -> bool:
+    """The program a wrapper or runner starts: its first plain word, or any known program or script after it."""
+    first = next((index for index, arg in enumerate(argv) if index and not arg.startswith("-")
+                  and not re.fullmatch(r"\w+=.*", arg)), None)
+    return any(_runs(argv[index:], cwd, depth, leaf) for index in range(1, len(argv)) if index == first
+               or _program_name(argv[index]) in _KNOWN or _SCRIPT_EXT.search(argv[index]))
+
+
+def _runs(argv: list, cwd: str, depth: int, leaf) -> bool:
+    """One command, as words, does what leaf judges (a deploy, a publish), itself or through any shell, wrapper,
+    runner, eval or interpreter one-liner it starts."""
+    while argv:
+        if re.fullmatch(r"\w+=.*|\$[\w:]+=.*", argv[0], re.S) or argv[0] in (
+                "=", "{", "}", "!", "$", "@", "if", "then", "else", "elif", "do", "while", "until"):
+            argv = argv[1:]  # VAR=x, { ... }, ! and shell keywords run the command after them
+        elif re.fullmatch(r"\$[\w:]+", argv[0]) and argv[1:2] in (["="], ["+="]):
+            argv = argv[2:]  # $x = <command>
+        else:
+            break
     if not argv:
         return False
+    if "$" in argv[0] or re.fullmatch(r"%\w+%", argv[0]):
+        return leaf(_COMPUTED, argv[1:], cwd, depth)  # $X deploy, $(which fly) deploy: the program is computed
     name, args = _program_name(argv[0]), argv[1:]
     low = [arg.lower() for arg in args]
     if name in _SHELLS:
@@ -1924,14 +2168,14 @@ def _deploy_argv(argv: list, cwd: str, depth: int) -> bool:
         while index < len(args):
             arg = args[index]
             if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", arg):  # -c, -lc, -ec, -xec: the next word is the script
-                return index + 1 >= len(args) or _deploy_text(args[index + 1], cwd, depth)
+                return index + 1 >= len(args) or _text_runs(args[index + 1], cwd, depth, leaf)
             if arg in ("-o", "+o", "--rcfile", "--init-file"):
                 index += 2
                 continue
             if not arg.startswith(("-", "+")):
-                return _deploy_script(arg, cwd, depth)  # bash x.sh
+                return _script_runs(arg, cwd, depth, leaf)  # bash x.sh
             index += 1
-        return False  # reads its commands from stdin: see the pipe rule in _deploy_text
+        return False  # reads its commands from stdin: see the pipe rule in _text_runs
     if name in _PWSH:
         index = 0
         while index < len(args):
@@ -1944,39 +2188,85 @@ def _deploy_argv(argv: list, cwd: str, depth: int) -> bool:
                     script = base64.b64decode(rest[0], validate=False).decode("utf-16-le")
                 except (IndexError, ValueError):
                     return True  # code that cannot be read is never waved through
-                return _deploy_text(script, cwd, depth)
+                return _text_runs(script, cwd, depth, leaf)
             if len(arg) >= 2 and "-command".startswith(arg):
-                return _deploy_text(" ".join(rest), cwd, depth)
+                return _text_runs(" ".join(rest), cwd, depth, leaf)
             if len(arg) >= 2 and "-file".startswith(arg):
-                return bool(rest) and _deploy_script(rest[0], cwd, depth)
+                return bool(rest) and _script_runs(rest[0], cwd, depth, leaf)
             if arg in _PWSH_VALUE_SHORT or (len(arg) >= 3 and any(flag.startswith(arg) for flag in _PWSH_VALUE_FLAGS)):
                 index += 2
                 continue
             if not arg.startswith("-"):  # pwsh x.ps1 runs a file; powershell "fly deploy" runs a command
-                return _deploy_script(args[index], cwd, depth) or _deploy_text(" ".join(args[index:]), cwd, depth)
+                return _script_runs(args[index], cwd, depth, leaf) or _text_runs(" ".join(args[index:]), cwd, depth,
+                                                                                 leaf)
             index += 1
         return False
     if name == "cmd":
         for index, arg in enumerate(low):
             if arg in ("/c", "/k", "/r"):
-                return _deploy_text(" ".join(args[index + 1:]), cwd, depth)
+                return _text_runs(" ".join(args[index + 1:]), cwd, depth, leaf)
         return False
     if name in _EVALS:
-        return _deploy_text(" ".join(args), cwd, depth)
-    if name in _SOURCE:
-        return bool(args) and _deploy_script(args[0], cwd, depth)
+        return _text_runs(" ".join(args), cwd, depth, leaf)
+    if name in _SOURCE:  # . ./x.ps1 runs a file; PowerShell . <command> runs the command
+        return bool(args) and (_script_runs(args[0], cwd, depth, leaf) or _runs(args, cwd, depth, leaf))
+    if name == "env":  # env -S "fly deploy" splits its string into a command
+        for index, arg in enumerate(args):
+            if arg == "-S" or arg == "--split-string" or arg.startswith(("--split-string=", "-S")):
+                head = arg.split("=", 1)[1] if "=" in arg else arg[2:] if arg.startswith("-S") else ""
+                return _text_runs(" ".join(([head] if head else []) + args[index + 1:]), cwd, depth, leaf)
     if name in _WRAPPERS:  # sudo -u x fly deploy, npx vercel --prod, Start-Process flyctl -ArgumentList deploy
-        first = next((index for index, arg in enumerate(argv) if index and not arg.startswith("-")
-                      and not re.fullmatch(r"\w+=.*", arg)), None)
-        return any(_deploy_argv(argv[index:], cwd, depth) for index in range(1, len(argv)) if index == first
-                   or _program_name(argv[index]) in _KNOWN or _SCRIPT_EXT.search(argv[index]))
-    if re.fullmatch(r"py|python[\d.]*", name) and "-m" in args:  # python -m twine upload
-        return _deploy_argv(args[args.index("-m") + 1:], cwd, depth)
+        return _wrapped(argv, cwd, depth, leaf)
+    if name in _RUNNER_SUBS:  # npm exec -- fly deploy, uv run twine upload, uv tool run twine upload
+        subs = _RUNNER_SUBS[name]
+        at = next((index for index, arg in enumerate(low) if arg in subs), None)
+        if at is not None:
+            rest = args[at + 1:]
+            rest = rest[1:] if rest[:1] and rest[0].lower() in subs else rest
+            rest = rest[rest.index("--") + 1:] if "--" in rest else rest
+            if _wrapped(["_"] + rest, cwd, depth, leaf):
+                return True
+    if _PYTHON.fullmatch(name) and "-m" in args:  # python -m twine upload
+        return _runs(args[args.index("-m") + 1:], cwd, depth, leaf)
+    code = _code(args) if _INTERPRETER.fullmatch(name) else None
+    # python -c "subprocess.run(['fly','deploy'])": its string literals as commands. Deploys only, like script files:
+    # a one-liner that runs his own git push stays his own work (test_approve_payload).
+    if code and leaf is _deploy_leaf and _SPAWNS.search(code):
+        literals = [next(group for group in found.groups() if group is not None) for found in _LITERAL.finditer(code)]
+        if any(_text_runs(" ".join(literals[index:]), cwd, depth, leaf) or _text_runs(literal, cwd, depth, leaf)
+               for index, literal in enumerate(literals)):
+            return True
+    if leaf(name, args, cwd, depth):
+        return True
+    if _SCRIPT_EXT.search(argv[0]) or "/" in argv[0].replace("\\", "/"):
+        return _script_runs(argv[0], cwd, depth, leaf)  # ./x.sh, C:\ops\x.ps1, & ./x.ps1
+    return False
+
+
+def _deploy_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
+    """A program and its words put something live: fly deploy, vercel --prod, npm publish, a deploy npm script."""
+    low = [arg.lower() for arg in args]
+    plain = [arg for arg in low if not arg.startswith("-")]
+    if name == _COMPUTED:
+        return any(arg in _DEPLOY_WORDS for arg in low)
     if name in ("npm", "pnpm", "yarn", "bun"):
-        runner = next((index for index, arg in enumerate(low) if arg in _RUNNERS), None)
-        return "publish" in low or (runner is not None and _deploy_argv(args[runner + 1:], cwd, depth))
-    if name in ("fly", "flyctl", "firebase"):
-        return "deploy" in low
+        if "publish" in low:
+            return True
+        script = plain[1] if plain[:1] in (["run"], ["run-script"]) and len(plain) > 1 else (
+            plain[0] if name != "npm" and plain else "")
+        return bool(script) and _npm_script_deploys(script, cwd, depth)
+    if name in _DEPLOY_VERBS:
+        verbs = _DEPLOY_VERBS[name]
+        return any(arg in verbs or set(re.split(r"[:/]", arg)) & verbs for arg in plain)
+    if name == "surge":
+        return not set(plain) & {"login", "logout", "whoami", "list", "token", "help"} and "--help" not in low
+    if name == "aws":
+        verb = next((arg for arg in plain if arg in ("cp", "sync", "mv")), None)
+        source = plain[plain.index(verb) + 1] if verb and plain.index(verb) + 1 < len(plain) else ""
+        return any("deploy" in arg for arg in plain) or "public-read" in plain or bool(
+            "s3" in plain and verb and not source.startswith("s3://") and any(arg.startswith("s3://") for arg in plain))
+    if name == "stripe":
+        return bool(set(plain) & _STRIPE_WRITES)
     if name == "vercel":
         return any(arg.startswith("--prod") or arg == "--target=production" for arg in low) or "promote" in low or (
             "--target" in low and "production" in low)
@@ -1994,29 +2284,156 @@ def _deploy_argv(argv: list, cwd: str, depth: int) -> bool:
         return "apply" in low and not _kube_local(args)
     if name in ("docker", "podman"):
         return "push" in low or "--push" in low
-    if _SCRIPT_EXT.search(argv[0]) or "/" in argv[0].replace("\\", "/"):
-        return _deploy_script(argv[0], cwd, depth)  # ./x.sh, C:\ops\x.ps1, & ./x.ps1
+    return False
+
+
+def _curl_writes(args: list) -> bool:
+    """curl sends data: -d/-F/-T in any spelling (-dx=1, -sd), --data*/--json/--form/--upload-file, or a write method."""
+    for index, arg in enumerate(args):
+        method = None
+        if arg.startswith("--"):
+            key, _, value = arg.partition("=")
+            if key.startswith(("--data", "--json", "--form", "--upload-file")):
+                return True
+            if key == "--request":
+                method = value or (args[index + 1] if index + 1 < len(args) else "")
+        elif arg.startswith("-") and len(arg) > 1:
+            for at, flag in enumerate(arg[1:], 1):
+                if flag in "dFT":
+                    return True
+                if flag == "X":
+                    method = arg[at + 1:] or (args[index + 1] if index + 1 < len(args) else "")
+                    break
+                if flag in _CURL_VALUE_SHORT:
+                    break
+        if method is not None and method.lower() in _HTTP_WRITES:
+            return True
+    return False
+
+
+def _web_writes(args: list) -> bool:
+    """Invoke-RestMethod / Invoke-WebRequest (irm, iwr) send: -Method Post|Put|Patch|Delete in any spelling
+    (-Method:Post, -Meth Post), or -Body / -InFile / -Form."""
+    for index, arg in enumerate(args):
+        if not arg.startswith("-") or len(arg) < 3:
+            continue
+        key, _, value = arg[1:].lower().partition(":")
+        if len(key) >= 2 and ("method".startswith(key) or "custommethod".startswith(key)):
+            if (value or (args[index + 1] if index + 1 < len(args) else "")).lower() in _HTTP_WRITES:
+                return True
+        if (len(key) >= 2 and "body".startswith(key)) or (len(key) >= 3 and ("infile".startswith(key)
+                                                                             or "form".startswith(key))):
+            return True
+    return False
+
+
+def _gh_writes(low: list) -> bool:
+    """gh writes to GitHub: gh api with a write method or fields (-f/-F/--input), or pr/issue/release/gist/repo
+    create, edit, comment, review, merge, ..."""
+    plain, index = [], 0
+    while index < len(low):
+        arg = low[index]
+        if arg.startswith("-"):
+            index += 2 if arg in _GH_VALUE_FLAGS and "=" not in arg else 1
+            continue
+        plain.append(arg)
+        index += 1
+    if plain[:1] == ["api"]:
+        for index, arg in enumerate(low):
+            method = (low[index + 1] if index + 1 < len(low) else "") if arg in ("-x", "--method") else \
+                arg[2:] if arg.startswith("-x") else arg.split("=", 1)[1] if arg.startswith("--method=") else None
+            if method is not None:
+                return method in _HTTP_WRITES
+        return any(arg in ("-f", "--field", "--raw-field", "--input") or arg.startswith(("--field=", "--raw-field=",
+                                                                                         "--input="))
+                   or re.fullmatch(r"-f\S+", arg) for arg in low)
+    return len(plain) > 1 and plain[0] in _GH_NOUNS and plain[1] in _GH_WRITES
+
+
+def _publish_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
+    """A program and its words push, post or upload: git push (any global flags), gh writes, curl/wget/irm/iwr
+    sending data, npm publish, twine upload, cargo publish, scp, an interpreter one-liner that POSTs."""
+    low = [arg.lower() for arg in args]
+    if name == "git":
+        index = 0
+        while index < len(args) and args[index].startswith("-"):
+            index += 2 if args[index] in _GIT_VALUE_FLAGS else 1
+        return index < len(args) and low[index] == "push"
+    if name == "gh":
+        return _gh_writes(low)
+    if name in ("npm", "pnpm", "yarn", "bun"):
+        return "publish" in low
+    if name in ("twine", "cargo"):
+        return ("upload" if name == "twine" else "publish") in low
+    if name == "scp":
+        return True
+    if name == "curl":
+        return _curl_writes(args) or _web_writes(args)
+    if name == "wget":
+        return any(arg.startswith(("--post-data", "--post-file", "--body-data", "--body-file")) for arg in low) or any(
+            (arg.split("=", 1)[1] if arg.startswith("--method=") else low[index + 1] if arg == "--method"
+             and index + 1 < len(low) else "") in _HTTP_WRITES for index, arg in enumerate(low))
+    if name in ("invoke-restmethod", "invoke-webrequest", "irm", "iwr"):
+        return _web_writes(args)
+    if _INTERPRETER.fullmatch(name):
+        code = _code(args)
+        return bool(code and _CODE_WRITES.search(code))
+    return False
+
+
+def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
+    """Some command this shell text runs does what leaf judges, at any depth of shell wrappers, through variables,
+    aliases, command substitution, and text (or base64) piped or redirected into a shell, iex or xargs."""
+    if depth > 8:
+        return True  # wrappers nested this deep are never waved through
+    for body in _reads(text):
+        commands = _resolve(_lines(body))
+        if any(_runs(argv, cwd, depth + 1, leaf) for argv in commands):
+            return True
+        # echo "fly deploy" | bash, bash <<< "fly deploy", 'fly deploy' | iex, echo deploy | xargs fly, echo <b64> |
+        # base64 -d | bash: what reaches a command that runs its input is the words of the other commands
+        if any(_reads_stdin(argv) for argv in commands):
+            words = []
+            for argv in commands:
+                if not _reads_stdin(argv):
+                    words += [w for w in argv[1:] if not w.startswith("-")] if _program_name(argv[0]) in _PRODUCERS \
+                        else argv
+            payloads = [" ".join(words)] + [_b64(word) for word in words]
+            payloads += [" ".join([w for w in argv[1:] if not w.startswith("-")] + words) for argv in commands
+                         if _program_name(argv[0]) == "xargs"]
+            if any(payload and _text_runs(payload, cwd, depth + 1, leaf) for payload in payloads):
+                return True
+        if _DECODERS.search(body) and any(_text_runs(decoded, cwd, depth + 1, leaf) for decoded in
+                                          (_b64(word) for argv in commands for word in argv) if decoded):
+            return True
     return False
 
 
 def _deploy_text(text: str, cwd: str = "", depth: int = 0) -> bool:
-    """Some command this shell text runs deploys, at any depth of shell wrappers."""
-    if depth > 8:
-        return True  # wrappers nested this deep are never waved through
-    commands = _lines(text)
-    if any(_deploy_argv(argv, cwd, depth + 1) for argv in commands):
-        return True
-    # echo "fly deploy" | bash: a shell reading stdin runs what was echoed into it
-    if any(argv and (_program_name(argv[0]) in _SHELLS | _PWSH | {"cmd", "iex", "invoke-expression"}) for argv in commands):
-        return any(_deploy_text(" ".join(argv[1:]), cwd, depth + 1) for argv in commands
-                   if argv and _program_name(argv[0]) in ("echo", "printf", "write-output", "write-host", "cat", "type"))
-    return False
+    """Some command this shell text runs deploys."""
+    return _text_runs(text, cwd, depth, _deploy_leaf)
+
+
+def _publish_text(text: str, cwd: str = "") -> bool:
+    """Some command this shell text runs pushes, posts or uploads."""
+    return _text_runs(text, cwd, 0, _publish_leaf)
+
+
+def _spends(name: str) -> bool:
+    return bool(_SPEND.search(name)) and not _READ_VERB.search(name)
 
 
 def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
-    """A payment or deploy, whether named by the tool or typed as a shell command (D-056: always asks)."""
-    named = str(data.get("mcp_tool") or "") if isinstance(data, dict) else ""  # mcp:<server>/<tool>
-    if any(_MONEY_OR_DEPLOY.search(name) for name in (action_name, tool.split("__")[-1], re.split(r"[/:]", named)[-1])):
+    """A payment, a spend or a deploy, whether named by the tool (or the op it dispatches), carried as an amount in its
+    arguments, or typed as a shell command (D-056: always asks)."""
+    held = data if isinstance(data, dict) else {}
+    named = str(held.get("mcp_tool") or "")  # mcp:<server>/<tool>
+    ops = [held[key] for key in ("op", "operation") if isinstance(held.get(key), str)]
+    if any(_MONEY_OR_DEPLOY.search(name) or _spends(name)
+           for name in (action_name, tool.split("__")[-1], re.split(r"[/:]", named)[-1], *ops)):
+        return True
+    if not (_SHELL.match(tool) or _WRITE.match(tool)) and any(
+            str(key).lower() in _MONEY_KEYS for part in _call_parts(held) for key in part):
         return True
     command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
     command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
@@ -2740,7 +3157,7 @@ def _git_push_payload(command: str, cwd: str, git=True) -> dict:
         moved = re.match(r"^(?:cd|Set-Location|pushd)\s+(?:/d\s+)?(\S+)$", part, re.I)
         if moved:
             folder = _cd_target(moved.group(1), folder)
-        push = push or re.match(r"^git((?:\s+-[Cc]\s+\S+)*)\s+push\b(.*)$", part)
+        push = push or re.match(r"^git(" + _GIT_GLOBALS + r")\s+push\b(.*)$", part)
         if push:
             folder = (re.findall(r"-C\s+(\S+)", push.group(1)) or [folder])[-1]
             break

@@ -12502,6 +12502,7 @@
         "02.TESTS/tests/test_ask_card.py",
         "02.TESTS/tests_replica/test_approval_store.py",
         "02.TESTS/tests/test_approval_scope.py",
+        "02.TESTS/tests/test_approval_bypasses.py",
         "02.TESTS/tests_js/approval_scope_names_live.cjs",
         "02.TESTS/tests/test_host_exec.py",
         "02.TESTS/tests_replica/test_custom_mcp.py",

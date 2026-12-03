@@ -2,6 +2,14 @@
 
 ## Next build
 
+## 20261203-1323-81342e1
+
+- Published build 20261203-1323-81342e1 (source 81342e1).
+- Installer SHA-256: `7b2d5f4b2b9c77905bf318bc4c36ac836ba889fbc1565a20ed42fe19a059813a`.
+- Built at 2026-12-03T09:23:09Z.
+
+Source: 81342e10.
+
 ## 20261130-2217-427baf0
 
 - Published build 20261130-2217-427baf0 (source 427baf0).

@@ -13581,6 +13581,15 @@
         "../14.DOCS/DECISIONS.md",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "TESTRED4": {
+      "source": "Coordinator session-3333a03fcbb6 2026-12-03 (F426 follow-up): fix the four tests that fail on main: the connector evidence table missing 17 engines, the studio boot read_document fake missing shared=, and the office-policy fake that did not model the GET before PUT.",
+      "scope": [
+        "01.APP/nodelang/connector_operation_evidence.py",
+        "02.TESTS/tests_replica/test_one_library_catalogue.py",
+        "02.TESTS/tests_replica/test_account_cloud_rows.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

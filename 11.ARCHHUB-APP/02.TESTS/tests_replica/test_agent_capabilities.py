@@ -22,10 +22,18 @@ PAGE = """<!doctype html><html><head><title>Fixture page</title></head><body>
 
 
 @pytest.fixture
-def page(tmp_path):
-    path = tmp_path / 'page.html'
-    path.write_text(PAGE, encoding='utf-8')
-    return path.as_uri()
+def page(tmp_path, monkeypatch):
+    """The page over http on this PC, under a name only the pinned address resolves (file: is refused)."""
+    import functools
+    import http.server
+    import threading
+    (tmp_path / 'page.html').write_text(PAGE, encoding='utf-8')
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(computer_tools, '_public_address', lambda host: '127.0.0.1' if host == 'fixture.test' else None)
+    yield 'http://fixture.test:%d/page.html' % server.server_address[1]
+    server.shutdown()
 
 
 @pytest.fixture
@@ -85,6 +93,36 @@ def test_browse_and_desktop_are_library_nodes_and_agent_tools():
     assert rows['browse_read']['read_only'] and rows['desktop_read']['read_only']
     assert rows['browse_act']['approve'] and rows['desktop_act']['approve'], 'acts go through the Approve card'
     assert 'skill_adopt' in rows and 'skill_teach' in rows
+
+
+def test_browse_refuses_local_and_file_addresses_redacts_and_counts_as_untrusted(monkeypatch):
+    """Finding 2: no file: or private host, page text redacted, and browse output feeds the lethal-trifecta rule."""
+    from nodelang.hook_decision import _untrusted_content
+    for url in ('file:///C:/Windows/win.ini', 'http://127.0.0.1:8765/', 'http://localhost/x', 'ftp://example.org/'):
+        with pytest.raises(ValueError):
+            browse_page({'url': url, 'action': 'read'})
+    secret = 'to' + 'ken=' + 'abcdefghijklmnop1234'
+    seen = []
+    monkeypatch.setattr(computer_tools, '_public_address', lambda host: '93.184.216.34')
+    monkeypatch.setattr(computer_tools, '_browse', lambda *a: seen.append(a) or {
+        'ok': True, 'title': 'T', 'text': 'key ' + secret, 'snapshot': secret, 'items': [secret]})
+    out, _label = browse_page({'url': 'https://example.org/', 'action': 'read'})
+    assert seen[0][-2:] == ('example.org', '93.184.216.34'), 'the browser is pinned to the checked address'
+    assert 'abcdefghijklmnop1234' not in json.dumps(out)
+    assert _untrusted_content('browse_read') and _untrusted_content('mcp__archhub__browse_page')
+
+
+def test_an_agent_cannot_set_desktop_quiet_time_below_the_default(monkeypatch):
+    seen, tools = [], {}
+
+    class Server:
+        def tool(self, name):
+            return lambda fn: tools.setdefault(name, fn)
+    monkeypatch.setattr(computer_tools, 'desktop_control', lambda params: seen.append(params) or ({'out': {}}, ''))
+    computer_tools.register_computer_tools(Server())
+    tools['desktop_act']('w', 'e', 'invoke', idle_seconds=30)
+    tools['desktop_act']('w', 'e', 'invoke', idle_seconds=600)
+    assert [p['idle_seconds'] for p in seen] == [120, 600]
 
 
 def test_desktop_lists_windows_and_never_acts_while_the_person_works(monkeypatch, released):

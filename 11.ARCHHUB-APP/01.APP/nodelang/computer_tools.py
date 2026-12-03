@@ -14,6 +14,7 @@ agent through the archhub-agent MCP connector.
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Mapping
@@ -21,7 +22,8 @@ from typing import Mapping
 ACTING = {'browse.page': frozenset({'click', 'fill'}), 'desktop.control': frozenset({'invoke', 'set_text'})}
 BROWSE_ACTIONS = ('read', 'extract', 'click', 'fill')
 DESKTOP_ACTIONS = ('windows', 'read', 'invoke', 'set_text')
-_SCHEMES = re.compile(r'\A(https?|file):', re.I)
+_SCHEMES = re.compile(r'\Ahttps?://', re.I)
+AGENT_IDLE_FLOOR = 120  # seconds; only the person (a canvas node) may set Desktop's quiet time lower
 
 
 def needs_approval(engine, params) -> bool:
@@ -49,7 +51,30 @@ def _int(params, key, default, low, high):
 
 
 # ------------------------------------------------------------------ Browse --
-def _browse(url, action, selector, text, timeout_ms, max_chars):
+def _public_address(host):
+    """The one public address a page host resolves to (agent_parity_tools' SSRF check), or ''."""
+    from .agent_parity_tools import _public_address as public
+    return public(host)
+
+
+def _is_ip(host):
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _allowed(url, host):
+    """Every request the page makes: http(s) to the pinned host, or to another host that is public."""
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    if parts.scheme not in ('http', 'https') or not parts.hostname:
+        return False
+    return parts.hostname == host or bool(_public_address(parts.hostname))
+
+
+def _browse(url, action, selector, text, timeout_ms, max_chars, host='', pinned=''):
     try:
         from playwright.sync_api import Error as PlaywrightError, sync_playwright
     except ImportError:
@@ -58,14 +83,19 @@ def _browse(url, action, selector, text, timeout_ms, max_chars):
         browser, tried = None, []
         for channel in ('msedge', 'chrome', None):  # the installed browser first: nothing is downloaded
             try:
-                browser = playwright.chromium.launch(headless=True, **({'channel': channel} if channel else {}))
+                # The page host resolves to the address already checked (no second lookup, no DNS rebinding).
+                rules = [] if not pinned or _is_ip(host) else [
+                    '--host-resolver-rules=MAP %s %s' % (host, '[%s]' % pinned if ':' in pinned else pinned)]
+                browser = playwright.chromium.launch(headless=True, args=rules,
+                                                     **({'channel': channel} if channel else {}))
                 break
             except PlaywrightError as error:
                 tried.append('%s: %s' % (channel or 'chromium', str(error).splitlines()[0][:120]))
         if browser is None:
             return {'ok': False, 'error': 'No browser could start headless (%s).' % '; '.join(tried)}
         try:
-            page = browser.new_page()
+            page = browser.new_context(service_workers='block').new_page()
+            page.route('**/*', lambda route: route.continue_() if _allowed(route.request.url, host) else route.abort())
             page.goto(url, timeout=timeout_ms, wait_until='domcontentloaded')
             target = page.locator(selector).first if selector else None
             if action == 'click':
@@ -73,6 +103,8 @@ def _browse(url, action, selector, text, timeout_ms, max_chars):
                 page.wait_for_load_state('domcontentloaded', timeout=timeout_ms)
             elif action == 'fill':
                 target.fill(text, timeout=timeout_ms)
+            if not _allowed(page.url, host):  # a redirect hop is not routed: its answer never goes back
+                return {'ok': False, 'action': action, 'url': url, 'error': 'The page moved to an address that is not public.'}
             items = page.locator(selector).all_inner_texts()[:200] if action == 'extract' else []
             body = page.locator('body')
             return {'ok': True, 'action': action, 'url': page.url, 'title': page.title(),
@@ -92,8 +124,13 @@ def browse_page(params: Mapping[str, object], feeds: Mapping[str, object] | None
     url = str(feeds.get('url') or params.get('url') or '').strip()
     action = str(params.get('action') or 'read')
     selector = str(params.get('selector') or '').strip()
+    from urllib.parse import urlsplit
     if not _SCHEMES.match(url):
-        raise ValueError('Give an http, https or file address.')
+        raise ValueError('Give an http or https address.')
+    host = urlsplit(url).hostname or ''
+    pinned = _public_address(host) if host else ''
+    if not pinned:
+        raise ValueError('Not a public web address: %s' % (host or url))
     if action not in BROWSE_ACTIONS:
         raise ValueError('action must be one of %s' % ', '.join(BROWSE_ACTIONS))
     if action != 'read' and not selector:
@@ -105,7 +142,9 @@ def browse_page(params: Mapping[str, object], feeds: Mapping[str, object] | None
     # Playwright's sync API refuses to run inside an asyncio loop (the MCP server's): give it its own thread.
     with ThreadPoolExecutor(1, thread_name_prefix='archhub-browse') as pool:
         out = pool.submit(_browse, url, action, selector, str(params.get('text') or ''), timeout_ms,
-                          max_chars).result(timeout=timeout_ms / 1000 * 4 + 30)
+                          max_chars, host, pinned).result(timeout=timeout_ms / 1000 * 4 + 30)
+    from .agent_work import redact
+    out = redact(out)  # page text goes to a model: no credential shape leaves here
     return {'out': out, 'text': out.get('text', ''), 'snapshot': out.get('snapshot', ''),
             'items': out.get('items', [])}, ('%s %s' % (action, out.get('title') or url))[:120]
 
@@ -250,8 +289,9 @@ def register_computer_tools(server) -> None:
     @server.tool(name='desktop_act')
     def desktop_act(window: str, element: str, action: str, text: str = '', idle_seconds: int | None = None) -> dict:
         """Invoke or set the text of one control (action invoke or set_text). Waits for the Approve card; never while the person works."""
+        quiet = max(AGENT_IDLE_FLOOR, int(idle_seconds or 0))  # an agent never shortens the person's quiet time
         out, _label = desktop_control({**DESKTOP_PARAMS, 'action': action, 'window': window, 'element': element,
-                                       'text': text, **_given(idle_seconds=idle_seconds)})
+                                       'text': text, 'idle_seconds': quiet})
         return out['out']
 
     @server.tool(name='skill_adopt')

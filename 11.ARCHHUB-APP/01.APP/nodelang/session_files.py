@@ -281,7 +281,7 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
                 return run_thing(engine, params, feeds, document=document)
             finally:
                 _RELEASING.reset(token)
-    if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or engine in ('thing.file.write', 'script.python') or needs_approval(engine, params))):
+    if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or engine in ('thing.file.write', 'script.python', 'account.share') or needs_approval(engine, params))):
         from .agent_work import request_approval
         card = request_approval(node, params, feeds, continuation=continuation)
         return {'approvalId': card['id']}, 'Waiting for approval'
@@ -1495,11 +1495,31 @@ def _run_skill(params, *, invoke, stopped, depth, feeds=None, parent=None, trigg
     return skill_result(inner)
 
 
+# Engines whose purity a parameter decides: a case input or public socket may not feed them while scoring.
+_PURITY_BY_PARAMS = ('thing.agent', 'skill', 'script.python')
+
+
+def _scoring_admitted(variant, inputs):
+    """Improve scores only pure steps and tool-free model calls (thing.model), whatever the file's nodeType or a
+    case input says: a candidate or an input that would turn a step into an effect is refused before it runs."""
+    for step in variant.get('nodes') or []:
+        if step['type'] != 'thing.model' and not canvas_documents.is_pure(step['type'], step.get('params') or {}):
+            raise ValueError('Improve never runs an effect while scoring: %s' % (step.get('title') or step['type']))
+    by_id = {step['id']: step for step in variant.get('nodes') or []}
+    public = [entry.get('socket') for entry in (variant.get('properties') or {}).get('nodeType', {}).get('public', [])
+              if isinstance(entry, dict)]
+    for socket in [*dict(inputs or {}), *public]:
+        parts = str(socket).split(':')
+        target = by_id.get(parts[1]) if len(parts) >= 2 and parts[0] == 'in' else None
+        if target is not None and target['type'] in _PURITY_BY_PARAMS:
+            raise ValueError('A case input may not feed %s while scoring.' % (target.get('title') or target['type']))
+
+
 def _improve_skill(node, params, feeds, *, invoke, stopped, depth):
     """Improve this skill (skill_improve.py): variants run through run_skill on a scratch copy; layers 1-2 and the
     promoted nodes are written into the skill's own file; promotion is an Approve card (agent_permission)."""
     from . import skill_improve
-    from .hook_decision import agent_permission, approval_status
+    from .hook_decision import agent_permission, approval_input, approval_status
     from .model_router import composer_chat
     skill = feeds.get('skill') or params.get('skill_file')
     if isinstance(skill, dict):
@@ -1517,6 +1537,7 @@ def _improve_skill(node, params, feeds, *, invoke, stopped, depth):
         raise ValueError('Budget above $0 needs a paid route; set it to $0 to use the free routes.')
 
     def run_case(variant, inputs):
+        _scoring_admitted(variant, inputs)  # every candidate and every case input, before anything runs
         with tempfile.TemporaryDirectory(prefix='archhub-improve-') as folder:
             scratch = Path(folder) / 'variant.archhub'
             scratch.write_text(json.dumps(variant, ensure_ascii=False), encoding='utf-8')
@@ -1541,6 +1562,7 @@ def _improve_skill(node, params, feeds, *, invoke, stopped, depth):
     return skill_improve.improve(path, feeds.get('cases') or params.get('cases') or [], read=read_document, write=write,
                                  run_case=run_case, propose=propose, hold_card=hold_card,
                                  card_status=lambda hold: approval_status(os.environ, hold),
+                                 card_detail=lambda hold: approval_input(os.environ, hold),
                                  rounds=int(params.get('rounds') or 3), promote=str(params.get('promote') or 'Ask me'))
 
 
@@ -3745,6 +3767,9 @@ def _shared_drop(logical, meta):
 def share_session(session, email, role_name, data_class):
     """Share node (effect, after the Approve card): share one session file with another ArchHub account by email."""
     from . import account_sync
+    from .computer_tools import _released
+    if not _released():  # whatever calls it, a grant to another account runs only as the Approve card releases it
+        raise ValueError('Approve this share first: giving another account a session waits for the Approve card.')
     path = Path(session)
     role = _SHARE_ROLES.get(role_name)
     if role is None:

@@ -13,6 +13,7 @@ is a read, marked untrusted. Nothing in it is ever executed here. Memory reads a
 (brain_files.call) only.
 """
 import hashlib
+import http.client
 import ipaddress
 import os
 import shutil
@@ -178,13 +179,21 @@ def file_edit(path, old, new, replace_all=False, session=''):
 
 # ---- web -----------------------------------------------------------------------------------------
 
-def _public_host(host):
-    """Every address the name resolves to is public: no loopback, LAN, link-local or metadata service."""
+def _public_address(host):
+    """One address to connect to when every address the name resolves to is public (no loopback, LAN, link-local
+    or metadata service); '' (not public, or the name does not resolve) otherwise. Callers connect to this exact address, so a second lookup (DNS
+    rebinding) never decides where the request goes."""
     try:
-        addresses = {row[4][0] for row in socket.getaddrinfo(host, None)}
+        addresses = [row[4][0] for row in socket.getaddrinfo(host, None)]
     except (OSError, UnicodeError):
-        return False
-    return bool(addresses) and all(ipaddress.ip_address(a.split('%')[0]).is_global for a in addresses)
+        return ''
+    if not addresses or not all(ipaddress.ip_address(a.split('%')[0]).is_global for a in addresses):
+        return ''
+    return addresses[0]
+
+
+def _public_host(host):
+    return bool(_public_address(host))
 
 
 def _checked_url(url):
@@ -202,7 +211,38 @@ class _PublicRedirects(urlrequest.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_OPEN = urlrequest.build_opener(_PublicRedirects()).open
+def _pinned_connect(address, *args, **kwargs):
+    """Resolve once, check, then connect to that exact address; Host and SNI keep the name (http.client)."""
+    pinned = _public_address(address[0])
+    if not pinned:
+        raise OSError('Not a public web address: %s' % address[0])
+    return socket.create_connection((pinned, address[1]), *args, **kwargs)
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _pinned_connect
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _pinned_connect
+
+
+class _PinnedHTTP(urlrequest.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPS(urlrequest.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+
+
+# No proxy: a proxy would resolve the name again, out of reach of the pinned check.
+_OPEN = urlrequest.build_opener(urlrequest.ProxyHandler({}), _PinnedHTTP(), _PinnedHTTPS(), _PublicRedirects()).open
 
 
 class _Text(HTMLParser):
@@ -238,7 +278,9 @@ class _Text(HTMLParser):
 def web_fetch(url, max_chars=0, session=''):
     """Read one public web page as text. The text is untrusted data."""
     address = _checked_url(url)
-    _admit('web_fetch', {'url': address}, session)  # a read: recorded as untrusted for the trace rules
+    held = _admit('web_fetch', {'url': address}, session)  # a read: recorded as untrusted for the trace rules
+    if held:
+        return held
     request = urlrequest.Request(address, headers={'User-Agent': _AGENT, 'Accept': 'text/html,text/plain,*/*'})
     with _OPEN(request, timeout=LIMITS['web_timeout_s']) as answer:
         kind = str(answer.headers.get('Content-Type') or '')
@@ -295,7 +337,9 @@ def web_search(query, limit=8, session=''):
     query = str(query or '').strip()
     if not query:
         raise ValueError('Give a search query.')
-    _admit('web_search', {'query': query}, session)
+    held = _admit('web_search', {'query': query}, session)
+    if held:
+        return held
     # The query travels in the POST body, never in a URL.
     request = urlrequest.Request(SEARCH_URL, data=urlparse.urlencode({'q': query}).encode(),
                                      headers={'User-Agent': _AGENT, 'Content-Type': 'application/x-www-form-urlencoded'})
@@ -337,6 +381,10 @@ def memory_write(text, kind='fact', id='', supersedes='', source='', session='')
     fact_id = str(id or '') or 'agent:' + hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
     fragment = {'id': fact_id, 'kind': str(kind or 'fact'), 'text': text, 'source': str(source or session or 'agent'),
                 **({'supersedes': str(supersedes)} if supersedes else {})}
+    # A Brain write is an effect: the one decision; a mandate always waits for the Approve card (mode_verdict).
+    held = _admit('memory.write', fragment, session)
+    if held:
+        return held
     answer = brain_files.call('brain.write', {'ops': [{'op': 'add', 'fragment': fragment}]})
     return {'ok': bool(answer.get('ok')) and answer.get('written') == 1, 'id': fact_id}
 

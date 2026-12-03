@@ -124,7 +124,7 @@ _REMOTE_READS = frozenset({
 _LEAVES = re.compile(r"^(host\.exec|connector\.call|canvas\.run)$", re.I)
 _WRITE = re.compile(r"^(write|edit|multiedit|notebookedit|apply_patch|write_file|replace|patch)$", re.I)
 _SHELL = re.compile(r"^(bash|powershell|shell|exec_command|run_shell_command|local_shell)$", re.I)
-_UNTRUSTED = re.compile(r"(webfetch|websearch|web_fetch|web_search|fetch|browser|navigate|get_page_text|"
+_UNTRUSTED = re.compile(r"(webfetch|websearch|web_fetch|web_search|fetch|browse|navigate|get_page_text|"
                         r"read_page|inbox|get_message|get_thread|slack_read|search_threads)", re.I)
 _SEND_TOOL = re.compile(r"(send|post_message|publish|upload|share|create_draft|deploy|create_comment|"
                         r"reply|notion-create|notion-update|create_pages|tweet|categorize|forward(?![._]draft)|"
@@ -2686,6 +2686,9 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     if action != "read" and host_switched_off(names | {
             str(data.get("host") or data.get("connector") or "") if isinstance(data, dict) else ""}, environment):
         return "refuse", "host-off"  # his program switch Off beats every Allowed rule and every run mode
+    # The tool's own decision (agent_parity_tools.memory_write), so a vendor hook on the MCP call adds no second card.
+    if tool == "memory.write" and isinstance(data, dict) and str(data.get("kind") or "") == "mandate":
+        return "ask", "mandate-approval"  # a mandate binds every later agent: always his Approve, in every run mode
     if run == APPROVED_UP_FRONT and action != "read":
         if any(mode == "Off" and any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)
                for pattern, mode in permissions["tools"].items()):
@@ -3231,6 +3234,7 @@ _REASONS = {"risky-action": "this action sends, publishes, or deletes",
             "mcp-tool-approval": "a tool of your own MCP server can change or send something outside ArchHub",
             "ask-first": "Ask me is the run mode here and this deletes, publishes, sends or works outside your folders",
             "money-or-deploy": "payments and deploys always wait for your Approve",
+            "mandate-approval": "a mandate in the Brain binds every agent, so it always waits for your Approve",
             "approval-store": "agents may not change ArchHub's approval or permission files; ArchHub writes them itself",
             "decision-unavailable": "ArchHub could not decide this change, so it is held"}
 
@@ -3644,6 +3648,14 @@ def approval_status(environment, hold_id):
     Raises OSError when the file cannot be read right now: that is unknown, never a denial; read again."""
     environment = os.environ if environment is None else environment
     return (_read_holds(_ask_path(environment))["holds"].get(hold_id) or {}).get("status")
+
+
+def approval_input(environment, hold_id):
+    """The input an agent permission card was asked with, as stored in the approval file (None when not there)."""
+    environment = os.environ if environment is None else environment
+    replay = (_read_holds(_ask_path(environment))["holds"].get(hold_id) or {}).get("replay") or {}
+    arguments = replay.get("arguments") if isinstance(replay.get("arguments"), dict) else {}
+    return arguments.get("input")
 
 
 def approval_record(environment, hold_id):

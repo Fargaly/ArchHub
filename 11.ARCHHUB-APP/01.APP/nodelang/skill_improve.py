@@ -22,6 +22,31 @@ def _digest(document) -> str:
     return hashlib.sha256(json.dumps(document['nodes'], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def _nodes_digest(nodes) -> str:
+    return hashlib.sha256(json.dumps(nodes, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def only_parameter_edits(document, nodes):
+    """The candidate is the document changed only through apply_edit's rule (existing editable parameters, same
+    types); anything else (a node added, removed, retyped or rewired) raises ValueError."""
+    if not isinstance(nodes, list) or len(nodes) != len(document['nodes']):
+        raise ValueError('The candidate adds or removes nodes.')
+    allowed = {(row['node'], row['param']) for row in editable(document)}
+    variant = document
+    for old, new in zip(document['nodes'], nodes):
+        if not isinstance(new, dict) or {k: v for k, v in old.items() if k != 'params'} \
+                != {k: v for k, v in new.items() if k != 'params'} \
+                or set(old.get('params') or {}) != set(new.get('params') or {}):
+            raise ValueError('The candidate changes more than parameters.')
+        for key, value in new['params'].items():
+            if value != old['params'][key]:
+                if (old['id'], key) not in allowed:
+                    raise ValueError('The candidate changes a parameter the proposer may not edit.')
+                variant = apply_edit(variant, {'node': old['id'], 'param': key, 'value': value})
+    if variant['nodes'] != nodes:
+        raise ValueError('The candidate is not the approved edit.')
+
+
 def _passed(output, expect) -> bool:
     return str(expect).casefold() in json.dumps(output, default=str, ensure_ascii=False).casefold()
 
@@ -35,7 +60,8 @@ def editable(document) -> list:
     """What the proposer may change: one existing parameter of one node (text, number or yes/no)."""
     return [{'node': node['id'], 'title': node.get('title') or node['type'], 'param': key, 'value': value}
             for node in document['nodes'] for key, value in (node.get('params') or {}).items()
-            if type(value) in (str, int, float, bool) and key not in ('session_file', 'skill', 'setting')]
+            if type(value) in (str, int, float, bool)
+            and key not in ('session_file', 'skill', 'setting', 'reference', 'kind', 'code')]  # these decide purity
 
 
 def apply_edit(document, edit):
@@ -43,6 +69,8 @@ def apply_edit(document, edit):
     node = next((n for n in variant['nodes'] if n['id'] == edit.get('node')), None)
     if node is None or edit.get('param') not in (node.get('params') or {}):
         raise ValueError('The edit names no parameter of this skill.')
+    if not any(row['node'] == node['id'] and row['param'] == edit['param'] for row in editable(document)):
+        raise ValueError('The edit names a parameter the proposer may not change.')
     old = node['params'][edit['param']]
     new = edit.get('value')
     if type(old) is bool and type(new) is not bool or type(old) is str and type(new) is not str \
@@ -75,12 +103,13 @@ def _prompt(document, knowledge, sample) -> str:
             + '\n\nRun traces:\n' + json.dumps(sample, ensure_ascii=False, default=str))
 
 
-def improve(path, cases, *, read, write, run_case, propose, hold_card, card_status,
+def improve(path, cases, *, read, write, run_case, propose, hold_card, card_status, card_detail=None,
             rounds=3, promote='Ask me', now=time.time):
     """One Run of the node. Returns ({'best': path, 'report': rows}, display).
 
     read/write: the session_files owner. run_case(document, inputs) -> output. propose(prompt) -> text (the model
     route). hold_card(title, detail) -> {'id', 'digest'}: an Approve card. card_status(id) -> its status.
+    card_detail(id) -> the detail the card was asked with, read from the approval store (never the skill file).
     """
     if not isinstance(cases, list) or not cases or not all(isinstance(c, dict) and 'expect' in c for c in cases):
         raise ValueError('Wire cases: a list of {inputs, expect}.')
@@ -107,6 +136,15 @@ def improve(path, cases, *, read, write, run_case, propose, hold_card, card_stat
             return {'best': str(path), 'report': [{'variant': 'proposed', 'decision': 'Waiting for your approval'}]}, \
                 'Waiting for approval'
         candidate, knowledge['card'], knowledge['candidate'] = knowledge.get('candidate') or {}, None, None
+        bound = (card_detail(held['id']) or {}) if card_detail and status in ('approved', 'releasing') else {}
+        try:  # the nodes promoted are the nodes the card named, and still only parameter edits
+            if not bound.get('promotes') or _nodes_digest(candidate.get('nodes')) != bound['promotes'] \
+                    or candidate.get('digest') != bound['promotes']:
+                raise ValueError('changed since its Approve card')
+            only_parameter_edits(document, candidate['nodes'])
+        except (ValueError, KeyError, TypeError) as unbound:
+            if status in ('approved', 'releasing'):
+                status = 'refused: ' + str(unbound)
         if status in ('approved', 'releasing') and candidate.get('base') == _digest(document):
             knowledge['previous'] = document['nodes']   # one step back stays in the file
             knowledge['wiki']['impact'].append({'at': now(), 'decision': 'Promoted', 'val': candidate.get('val')})
@@ -167,11 +205,13 @@ def improve(path, cases, *, read, write, run_case, propose, hold_card, card_stat
         if kept:
             best_doc, best = variant, val_score
     if best > baseline and promote == 'Ask me':
+        promotes = _nodes_digest(best_doc['nodes'])
         card = hold_card('Replace skill "%s" with its improved version' % document['title'],
                          {'skill': str(path), 'held-out score before': baseline, 'after': best,
-                          'edits': [r['edit'] for r in knowledge['wiki']['impact'][-int(rounds):] if r.get('decision') == 'Accepted']})
+                          'edits': [r['edit'] for r in knowledge['wiki']['impact'][-int(rounds):] if r.get('decision') == 'Accepted'],
+                          'promotes': promotes})
         knowledge['card'] = card
-        knowledge['candidate'] = {'base': _digest(document), 'nodes': best_doc['nodes'], 'val': best}
+        knowledge['candidate'] = {'base': _digest(document), 'nodes': best_doc['nodes'], 'val': best, 'digest': promotes}
         report.append({'variant': 'best', 'score': best, 'decision': 'Waiting for your approval'})
     save(None, 'improve: traces and wiki recorded')
     return {'best': str(path), 'report': report}, '%d%% → %d%% on held-out cases' % (round(baseline * 100), round(best * 100))

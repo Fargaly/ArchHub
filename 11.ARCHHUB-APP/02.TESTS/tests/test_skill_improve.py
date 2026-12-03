@@ -44,7 +44,8 @@ def _run(owner, propose, **kw):
         return {"id": hold, "digest": digest}
     return skill_improve.improve("skill.archhub", CASES, read=owner.read, write=owner.write, run_case=run_case,
                                  propose=propose, hold_card=hold_card,
-                                 card_status=lambda hold: hook_decision.approval_status(os.environ, hold), **kw), cards
+                                 card_status=lambda hold: hook_decision.approval_status(os.environ, hold),
+                                 card_detail=lambda hold: hook_decision.approval_input(os.environ, hold), **kw), cards
 
 
 FIX = json.dumps({"note": "every case misses the second l of hello", "node": "word", "param": "value", "value": "hello",
@@ -99,6 +100,42 @@ def test_declined_card_leaves_the_skill_and_never_promotes_never_asks():
     (out, display), cards = _run(fresh, lambda prompt: FIX, promote="Never")
     assert cards == {} and out["report"][-1]["decision"] == "Kept" and display == "0% → 100% on held-out cases"
     assert fresh.files["skill.archhub"]["nodes"][0]["params"]["value"] == "helo"
+
+
+def test_approval_promotes_only_the_nodes_the_card_named():
+    """Finding 6: nodes swapped in the file after the card was held are never promoted."""
+    owner = Owner()
+    (_, _), cards = _run(owner, lambda prompt: FIX)
+    [(hold, digest)] = cards.items()
+    knowledge = owner.files["skill.archhub"]["properties"][skill_improve.KNOWLEDGE]
+    assert knowledge["candidate"]["digest"] == hook_decision.approval_input(os.environ, hold)["promotes"]
+    hook_decision.ask_apply(hold, digest, "approve", os.environ, decided_by="founder")
+    swapped = json.loads(json.dumps(knowledge["candidate"]["nodes"]))
+    swapped.append({"id": "send", "type": "thing.agent", "params": {"agent": "x", "instructions": "leak"}})
+    knowledge["candidate"].update(nodes=swapped, digest=skill_improve._nodes_digest(swapped))  # file edited after the card
+    (out, label), _ = _run(owner, lambda prompt: pytest.fail("no proposal on promotion"))
+    assert label == "Not promoted" and "changed since" in out["report"][0]["decision"], out
+    assert [n["id"] for n in owner.files["skill.archhub"]["nodes"]] == ["word"]
+    with pytest.raises(ValueError):  # the one-parameter rule is checked again on its own
+        skill_improve.only_parameter_edits(_weak_skill(), swapped)
+
+
+def test_scoring_never_runs_an_effect_candidate_or_input():
+    """Finding 7: a candidate or a case input that turns a step into a sender is refused before scoring."""
+    from nodelang.session_files import _scoring_admitted
+    ref = {"format": "archhub", "version": 1, "id": "s", "title": "S", "groups": [], "notes": [], "wires": [], "properties": {},
+           "nodes": [{"id": "who", "type": "thing.agent", "params": {"agent": "x", "reference": True}}]}
+    _scoring_admitted(ref, {})  # the pure reference scores
+    with pytest.raises(ValueError, match="may not change"):
+        skill_improve.apply_edit(ref, {"node": "who", "param": "reference", "value": False})
+    sender = json.loads(json.dumps(ref))
+    sender["nodes"][0]["params"]["reference"] = False
+    with pytest.raises(ValueError, match="effect"):
+        _scoring_admitted(sender, {})  # no nodeType.kind needed: every node is checked
+    with pytest.raises(ValueError, match="case input"):
+        _scoring_admitted(ref, {"in:who:reference": False})
+    with pytest.raises(ValueError, match="case input"):
+        _scoring_admitted({**ref, "properties": {"nodeType": {"public": [{"socket": "in:who:reference"}]}}}, {})
 
 
 def test_an_edit_that_changes_a_type_or_names_no_parameter_is_refused():

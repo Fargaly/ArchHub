@@ -86,8 +86,13 @@ def _session(title, folder=None):
 
 def _share(path, role='Editor', data_class='Not client data'):
     """The Share session node's engine, as the Approve card releases it."""
-    return library_engines.share_session_engine(
-        {'session': str(path), 'email': 'colleague@qa.test', 'role': role, 'data_class': data_class}, {})
+    from nodelang.hook_decision import _RELEASING
+    token = _RELEASING.set(True)
+    try:
+        return library_engines.share_session_engine(
+            {'session': str(path), 'email': 'colleague@qa.test', 'role': role, 'data_class': data_class}, {})
+    finally:
+        _RELEASING.reset(token)
 
 
 def _edit(path, title):
@@ -100,6 +105,23 @@ def test_the_share_node_is_an_effect_behind_the_approve_card():
     assert item['approvalRequired'] is True and item['effect'] is True
     assert 'account.share' not in library_engines.PURE_LIBRARY_ENGINES
     assert {'session', 'email', 'role', 'data_class'} <= {row['id'] for row in item['paramDefs']}
+
+
+def test_a_share_always_waits_for_the_approve_card_even_without_the_flag(pcs):
+    """Finding 1: a share node with no approvalRequired flag still holds; the engine itself refuses unreleased."""
+    from nodelang.enforce import guard_effect
+    pcs('owner@qa.test')
+    path = _session('Unflagged share')[1]
+    with pytest.raises(ValueError, match='Approve'):
+        library_engines.share_session_engine({'session': str(path), 'email': 'colleague@qa.test', 'role': 'Editor',
+                                              'data_class': 'Not client data'}, {})
+    doc = session_files.new_document('Share it')
+    doc['nodes'] = [{'id': 's', 'type': 'account.share', 'title': 'Share', 'position': {'x': 0, 'y': 0},
+                     'params': {'session': str(path), 'email': 'colleague@qa.test', 'role': 'Editor',
+                                'data_class': 'Not client data'}}]
+    ran = session_files.SessionFiles().dispatch({'action': 'run', 'document': doc}, invoke=guard_effect)
+    assert ran['results']['s']['status'] == 'Waiting for approval' and ran.get('approvalId'), ran
+    assert not pcs.cloud.items, 'nothing reached the account before Approve'
 
 
 def test_a_shared_session_lands_in_the_colleagues_sessions_folder_and_not_on_their_own_account(pcs):

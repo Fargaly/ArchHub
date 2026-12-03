@@ -166,6 +166,53 @@ def test_fetched_content_never_triggers_an_effect(tmp_path, monkeypatch):
     assert ran == [] and "shell.run" in answer["text"]
 
 
+def test_web_fetch_and_search_honour_a_hold_and_never_go_out(tmp_path, monkeypatch):
+    """Finding 4: a held web call returns the pending card and fetches nothing."""
+    _isolate(monkeypatch, tmp_path)
+    from nodelang import agent_parity_tools as tools
+    card = {"ok": False, "status": "Waiting for approval", "approvalId": "app:ask:x"}
+    monkeypatch.setattr(tools, "_admit", lambda *a, **k: card)
+    monkeypatch.setattr(tools, "_public_host", lambda host: True)
+    monkeypatch.setattr(tools, "_OPEN", lambda *a, **k: pytest.fail("nothing is fetched while held"))
+    assert tools.web_fetch("https://example.org/page") == card
+    assert tools.web_search("archhub") == card
+
+
+def test_web_connects_to_the_address_it_checked_never_a_second_lookup(tmp_path, monkeypatch):
+    """Finding 5: DNS rebinding. The connection goes to the checked address; a lookup that turns private refuses."""
+    _isolate(monkeypatch, tmp_path)
+    from nodelang import agent_parity_tools as tools
+    answers = iter([["93.184.216.34"], ["127.0.0.1"]])
+    monkeypatch.setattr(tools.socket, "getaddrinfo",
+                        lambda host, *a, **k: [(2, 1, 6, "", (ip, 0)) for ip in next(answers)])
+    dialled = []
+
+    def dial(address, *a, **k):
+        dialled.append(address)
+        raise OSError("stop here")
+    monkeypatch.setattr(tools.socket, "create_connection", dial)
+    with pytest.raises(OSError):
+        tools._OPEN(tools.urlrequest.Request("http://example.org/"), timeout=5)
+    assert dialled == [("93.184.216.34", 80)], "the exact checked address, Host stays example.org"
+    with pytest.raises(OSError):
+        tools._OPEN(tools.urlrequest.Request("http://example.org/"), timeout=5)
+    assert len(dialled) == 1, "a lookup that turned private never connects"
+
+
+def test_memory_write_goes_through_the_decision_and_a_mandate_always_holds(tmp_path, monkeypatch):
+    """Finding 3: memory.write is admitted like every effect; kind mandate always waits for the Approve card."""
+    _isolate(monkeypatch, tmp_path)
+    from nodelang import agent_parity_tools as tools, brain_files
+    monkeypatch.setattr(brain_files, "call", lambda *a, **k: pytest.fail("nothing is written before Approve"))
+    held = tools.memory_write("Never push on Fridays.", kind="mandate")
+    assert held["status"] == "Waiting for approval" and held["approvalId"], held
+    seen = []
+    monkeypatch.setattr(tools, "_admit", lambda tool, data, session='', cwd='': seen.append((tool, data)) or None)
+    monkeypatch.setattr(brain_files, "call", lambda op, args: {"ok": True, "written": 1})
+    assert tools.memory_write("A plain fact.")["ok"] is True
+    assert seen and seen[0][0] == "memory.write" and seen[0][1]["kind"] == "fact"
+
+
 # ---- memory --------------------------------------------------------------------------------------
 
 def test_memory_write_then_search_through_the_brain_owner(tmp_path, monkeypatch):

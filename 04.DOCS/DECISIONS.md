@@ -752,3 +752,11 @@ Request: F426. Founder 2026-12-03: "ما انا عملت كده مرة" (I alrea
 Prior art: WhatsApp Desktop -> "Load older messages" asks the phone for an older batch per chat (historySyncOnDemandRequest); Baileys fetchMessageHistory -> the same request from a linked device, with the batch arriving as messaging-history.set.
 
 Replaces: the second link with syncFullHistory. The link restored from the account (whatsapp-link/session.json) with no scan. whatsapp.load_history queues one history row per chat in the existing outbox of link.sqlite3, so no new store is created. The store runs in WAL mode with a busy timeout, because the first live run hit "database is locked" when the app queued while the bridge wrote.
+
+## D-060 — WhatsApp chat names on the linked device
+
+Request: F426. Founder 2026-12-03 asked for three chats by name: "عبد الرحمن عصام وفرغول" and "انستنكت". When asked for a hint he answered "مستحيل" (impossible): ArchHub has to find chats by the names on his phone. Later: "متعملش لوك انا عاوزك شايف كل حاجة" (don't lock anything, I want you to see everything).
+
+Prior art: WhatsApp Desktop -> contact names arrive through app-state sync (contactAction) and group subjects through the group list; Baileys -> resyncAppState emits contacts.upsert with fullName, and groupFetchAllParticipating returns subjects.
+
+Replaces: nothing exists. A names table in the same link.sqlite3 maps a phone JID or LID to a name. The bridge resets app-state versions once, only while no contact name is held, so the phone sends a full snapshot. Live: 25 group names, the full address book, and "Abdulrahman Essam" found. keep_only narrows the store to chosen chats, and an empty list restores every chat. Narrowing deletes the other chats' stored copies (the phone keeps them). A chat with no stored message has no anchor for paging back until a new message arrives.

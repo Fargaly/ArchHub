@@ -631,6 +631,12 @@ def _register_work_tools(server):
         from .whatsapp_link import send
         return send(chat_id, "", kind="read", ref=message_id)
 
+    @server.tool(name="whatsapp.chats", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
+    def whatsapp_chats(query: str = "") -> dict[str, object]:
+        """Find WhatsApp chats by contact name, group name or number (the phone's own contact names). Gives chat_id for the other whatsapp tools."""
+        from .whatsapp_link import chats
+        return {"ok": True, "chats": chats(query)}
+
     @server.tool(name="whatsapp.load_history", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
     def whatsapp_load_history(chat_id: str = "") -> dict[str, object]:
         """Fetch older WhatsApp messages from the user's phone: one batch per chat (all chats when chat_id is empty). Call again for more. Sends nothing to contacts."""

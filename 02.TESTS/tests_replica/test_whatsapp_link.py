@@ -34,6 +34,19 @@ def test_linked_messages_filter_and_cursor(tmp_path):
     assert whatsapp_link.status(tmp_path)["state"] == "not_linked"
 
 
+def test_chats_by_name_and_keep_only(tmp_path):
+    _store(tmp_path)
+    with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
+        db.execute("CREATE TABLE names (jid TEXT PRIMARY KEY, name TEXT)")
+        db.execute("INSERT INTO names VALUES ('1203630@g.us', 'فرغول')")
+        db.execute(whatsapp_link._OUTBOX)
+    assert [c["chat_id"] for c in whatsapp_link.chats("فرغول", root=tmp_path)] == ["1203630@g.us"]
+    assert [c["chat_id"] for c in whatsapp_link.chats("Omar", root=tmp_path)] == ["201000000001@s.whatsapp.net"]
+    kept = whatsapp_link.keep_only(["1203630@g.us"], root=tmp_path)
+    assert kept["dropped"] == 2 and len(whatsapp_link.messages(root=tmp_path)["messages"]) == 1
+    assert whatsapp_link.keep_only([], root=tmp_path) == {"ok": True, "chats": [], "dropped": 0}
+
+
 def test_no_store_reports_not_linked(tmp_path):
     answer = whatsapp_link.messages(root=tmp_path)
     assert answer == {"ok": False, "state": "not_linked", "messages": [], "next": 0}

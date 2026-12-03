@@ -3,11 +3,11 @@
 // messages go to one ArchHub-owned SQLite file (node:sqlite, no native build). It acts only on
 // 'approved' outbox rows (send, reply, react, mark read) that nodelang/whatsapp_link writes.
 // Usage: node link.mjs <state-dir>   (state-dir holds auth/, link.sqlite3, status.json, qr.png)
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import makeWASocket, { Browsers, DisconnectReason, useMultiFileAuthState } from '@whiskeysockets/baileys';
+import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, DisconnectReason, useMultiFileAuthState } from '@whiskeysockets/baileys';
 
 // The link node's typed parameters (milliseconds).
 const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000 } };
@@ -33,6 +33,15 @@ for (const column of ['kind TEXT', 'ref TEXT', 'ref_from_me INTEGER']) {
 }
 const nextApproved = db.prepare(
   "SELECT seq, chat, text, kind, ref, ref_from_me FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1");
+db.exec('CREATE TABLE IF NOT EXISTS names (jid TEXT PRIMARY KEY, name TEXT)');
+const nameOf = db.prepare('INSERT INTO names (jid, name) VALUES (?, ?) ON CONFLICT(jid) DO UPDATE SET name = excluded.name');
+function keepNames(list, field) {
+  for (const item of list || []) {
+    const name = item?.[field] || item?.name || item?.notify || item?.verifiedName;
+    // A contact can be addressed by phone JID or by its LID; chats use either, so both get the name.
+    for (const jid of [item?.id, item?.lid, item?.phoneNumber]) if (jid && name) nameOf.run(jid, String(name).slice(0, 200));
+  }
+}
 const quotedText = db.prepare('SELECT text FROM messages WHERE id = ?');
 const oldestIn = db.prepare('SELECT id, from_me, ts FROM messages WHERE chat = ? AND ts > 0 ORDER BY ts LIMIT 1');
 const claim = db.prepare("UPDATE outbox SET state = 'sending' WHERE seq = ? AND state = 'approved'");
@@ -59,10 +68,18 @@ function textOf(m) {
     || (inner.videoMessage ? '[video]' : '') || '';
 }
 
+// The user's chosen chats (allow.json from nodelang/whatsapp_link.keep_only); none = every chat.
+function allowed() {
+  try { return new Set(JSON.parse(readFileSync(join(dir, 'allow.json'), 'utf8')).chats || []); }
+  catch (error) { if (error?.code !== 'ENOENT') console.error('allow.json unreadable:', error.message); return new Set(); }
+}
+
 function keep(list) {
+  const only = allowed();
   for (const m of list || []) {
     const text = textOf(m);
     if (!m?.key?.id || !text || m.key.remoteJid === 'status@broadcast') continue;
+    if (only.size && !only.has(m.key.remoteJid)) continue;
     insert.run(m.key.id, m.key.remoteJid || '', m.key.participant || m.key.remoteJid || '', m.pushName || '',
       m.key.fromMe ? 1 : 0, Number(m.messageTimestamp || 0), text.slice(0, 8000));
   }
@@ -75,7 +92,13 @@ async function connect() {
     syncFullHistory: true, logger: (await import('pino')).default({ level: 'silent' }) });
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('messages.upsert', ({ messages }) => keep(messages));
-  sock.ev.on('messaging-history.set', ({ messages }) => keep(messages));
+  sock.ev.on('messaging-history.set', ({ messages, chats, contacts }) => {
+    keep(messages); keepNames(chats, 'name'); keepNames(contacts, 'name');
+  });
+  sock.ev.on('contacts.upsert', (list) => keepNames(list, 'name'));
+  sock.ev.on('contacts.update', (list) => keepNames(list, 'name'));
+  sock.ev.on('chats.upsert', (list) => keepNames(list, 'name'));
+  sock.ev.on('groups.upsert', (list) => keepNames(list, 'subject'));
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
     if (qr) {
       await QRCode.toFile(join(dir, 'qr.png'), qr, { width: 420, margin: 2 });
@@ -83,7 +106,21 @@ async function connect() {
       writeFileSync(join(dir, 'qr.html'), PAGE);
       status('scan', { qr: join(dir, 'qr.html') });
     }
-    if (connection === 'open') { status('linked', { me: sock.user?.name || '' }); live = sock; }
+    if (connection === 'open') {
+      status('linked', { me: sock.user?.name || '' }); live = sock;
+      // Group subjects, so a chat can be found by its name.
+      sock.groupFetchAllParticipating().then((groups) => keepNames(Object.values(groups), 'subject'))
+        .catch((error) => console.error('group names unavailable:', error?.message || error));
+      // The phone's contact names reach a linked device through app-state sync (contactAction).
+      // With no contact name held yet, drop the saved versions once so the phone sends a full snapshot.
+      const fresh = !db.prepare("SELECT 1 FROM names WHERE jid NOT LIKE '%@g.us' LIMIT 1").get();
+      const reset = fresh
+        ? state.keys.set({ 'app-state-sync-version': Object.fromEntries(ALL_WA_PATCH_NAMES.map((n) => [n, null])) })
+        : Promise.resolve();
+      reset.then(() => sock.resyncAppState(ALL_WA_PATCH_NAMES, fresh))
+        .then(() => console.error('contact names held:', db.prepare("SELECT COUNT(*) AS n FROM names WHERE jid NOT LIKE '%@g.us'").get().n))
+        .catch((error) => console.error('contact names unavailable:', error?.message || error));
+    }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
       if (code === DisconnectReason.loggedOut) { status('logged_out'); process.exit(0); }

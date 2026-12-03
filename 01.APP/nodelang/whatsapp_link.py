@@ -108,8 +108,9 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
         if done.returncode:
             return {"state": "failed", "error": "Installing the WhatsApp link failed: " + done.stderr[-300:]}
     detached = getattr(subprocess, "DETACHED_PROCESS", 0) | hidden
-    subprocess.Popen([node, str(bridge / "link.mjs"), str(home)], cwd=bridge, creationflags=detached,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    with open(home / "bridge.log", "ab") as log:  # the bridge's warnings, for diagnosis; no message text
+        subprocess.Popen([node, str(bridge / "link.mjs"), str(home)], cwd=bridge, creationflags=detached,
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
     return {"state": "starting"}
 
 
@@ -241,6 +242,44 @@ def load_history(chat_id: str = "", root: Optional[Path] = None) -> dict:
         db.executemany("INSERT INTO outbox (chat, text, state, created, kind) VALUES (?, '', 'approved', ?, 'history')",
                        [(chat, int(time.time())) for chat in chats if "@" in chat])
     return {"ok": True, "state": "queued", "queued": len(chats)}
+
+
+def keep_only(chat_ids: list, root: Optional[Path] = None) -> dict:
+    """The user's choice of chats: the bridge stores only these from now on, and the rest leave this PC's store.
+
+    An empty list keeps every chat again. The phone keeps every chat either way.
+    """
+    home = link_directory(root)
+    wanted = sorted({c for c in chat_ids if isinstance(c, str) and "@" in c})
+    (home / "allow.json").write_text(json.dumps({"chats": wanted}), encoding="utf-8")
+    dropped = 0
+    if wanted:
+        with sqlite3.connect(home / "link.sqlite3", timeout=_P["store_timeout"]) as db:
+            marks = ",".join("?" * len(wanted))
+            dropped = db.execute(f"DELETE FROM messages WHERE chat NOT IN ({marks})", wanted).rowcount
+            db.execute(f"UPDATE outbox SET state = 'cancelled' WHERE state = 'approved' AND chat NOT IN ({marks})", wanted)
+    return {"ok": True, "chats": wanted, "dropped": dropped}
+
+
+def cancel_pending(kind: str = "history", root: Optional[Path] = None) -> int:
+    """Drop queued outbox rows of one kind that the bridge has not started (the user changed their mind)."""
+    with sqlite3.connect(link_directory(root) / "link.sqlite3", timeout=_P["store_timeout"]) as db:
+        return db.execute("UPDATE outbox SET state = 'cancelled' WHERE kind = ? AND state = 'approved'", (kind,)).rowcount
+
+
+def chats(query: str = "", root: Optional[Path] = None) -> list:
+    """Chats whose number or any sender name contains `query`, newest first, with message counts."""
+    store = link_directory(root) / "link.sqlite3"
+    needle = "%" + str(query or "")[:120] + "%"
+    with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
+        named = bool(db.execute("SELECT 1 FROM sqlite_master WHERE name = 'names'").fetchone())
+        title = "(SELECT name FROM names WHERE jid = m.chat)" if named else "''"
+        rows = db.execute(f"SELECT m.chat, {title}, GROUP_CONCAT(DISTINCT m.name), COUNT(*), MAX(m.ts) FROM messages m"
+                          f" GROUP BY m.chat HAVING m.chat LIKE ? OR GROUP_CONCAT(DISTINCT m.name) LIKE ?"
+                          f" OR IFNULL({title}, '') LIKE ? ORDER BY MAX(m.ts) DESC LIMIT 50",
+                          (needle, needle, needle)).fetchall()
+    return [{"chat_id": chat, "title": title_ or "", "senders": [n for n in (names or "").split(",") if n],
+             "messages": count, "last": last} for chat, title_, names, count, last in rows]
 
 
 def messages(contact: str = "", since: int = 0, limit: int = 50, root: Optional[Path] = None) -> dict:

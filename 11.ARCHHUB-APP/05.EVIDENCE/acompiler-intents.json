@@ -13474,9 +13474,6 @@
     "CLOUDHEADERS": {
       "source": "Self-audit res-095 (task cceeb493): archhub.io and api.archhub.io send no security headers (medium). Every response gets HSTS, nosniff, Referrer-Policy, X-Frame-Options, Permissions-Policy and a Content-Security-Policy built from what the pages load; the cloud app adds them in one middleware, the website's Caddy serves the same values.",
       "scope": [
-        "../13.COCKPIT-CLOUD/cloud_backend/main.py",
-        "../13.COCKPIT-CLOUD/cloud_backend/tests/test_every_response_carries_security_headers.py",
-        "../12.WEBSITE/build_site.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     }

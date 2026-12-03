@@ -113,6 +113,13 @@ fn merge_registry(bytes: &[u8]) -> Result<Value, String> {
         .as_object()
         .ok_or("intent authority requires an intents object")?;
     for (id, entry) in entries {
+        // D-062: 12-15 sit outside the compiler root, which analyses no file there (the publication
+        // scan covers them). A `../` scope can never match, so drop it rather than refuse the whole
+        // registry: one such entry at HEAD otherwise blocks every commit, including its own repair.
+        let mut entry = entry.clone();
+        if let Some(scope) = entry["scope"].as_array_mut() {
+            scope.retain(|v| !v.as_str().is_some_and(|s| s.starts_with("../")));
+        }
         if id.trim().is_empty()
             || !entry["source"]
                 .as_str()
@@ -126,7 +133,7 @@ fn merge_registry(bytes: &[u8]) -> Result<Value, String> {
         if rules["intents"].get(id).is_some() {
             return Err(format!("intent `{id}` replaces compiled authority"));
         }
-        rules["intents"][id] = entry.clone();
+        rules["intents"][id] = entry;
     }
     Ok(rules)
 }

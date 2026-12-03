@@ -315,6 +315,8 @@ def test_an_admin_locking_publishes_the_offices_values(pcs, monkeypatch):
         sent.append((method, path, body))
         if path == '/v1/companies/mine':
             return {'companies': [{'id': 'c1', 'is_current': True, 'role': 'admin'}]}
+        if method == 'GET':  # the office's current policy, read before the PUT so its run-mode lock is kept
+            return {'locked': False, 'values': {}}
         return {'locked': body['locked'], 'values': body['values']}
     monkeypatch.setattr(settings_owner, 'cloud_call', cloud)
     settings_owner.preference_scope().change({'Account.Office policy': settings_owner.OFFICE_LOCKED})

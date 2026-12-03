@@ -73,7 +73,7 @@ def test_the_studio_boot_reads_the_shipped_starters_without_opening_any_saved_fi
         write_document(str(sessions_directory() / f"saved-{index}.archhub"), new_document(f"Saved {index}"))
     reads = []
     real = session_files.read_document
-    monkeypatch.setattr(session_files, "read_document", lambda path: reads.append(path) or real(path))
+    monkeypatch.setattr(session_files, "read_document", lambda path, **kw: reads.append(path) or real(path, **kw))
     server = SimpleNamespace(_hosts=SimpleNamespace(get=lambda: []))
 
     starters = r_node_library(server, SimpleNamespace(query={"starters": ["1"]}))["templates"]

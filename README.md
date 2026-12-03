@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="01.APP/nodelang/data/website/favicon.svg" alt="ArchHub Logo" width="120" />
+  <img src="11.ARCHHUB-APP/01.APP/nodelang/data/website/favicon.svg" alt="ArchHub Logo" width="120" />
   <h1>ArchHub</h1>
   <p><b>Visual node workspace where people and AI agents wire workflows across Revit, AutoCAD, Excel, PDFs, and desktop tools.</b></p>
   <p>
@@ -14,7 +14,7 @@ ArchHub is a provider-agnostic visual node application where you can wire parame
 
 > **Local-first**. Save and share Canvas workflows as `.archhub` files. Private settings and Workshop conversation history live in your ArchHub profile.
 
-<img src="01.APP/nodelang/data/website/og.png" alt="ArchHub Canvas Preview" width="100%" />
+<img src="11.ARCHHUB-APP/01.APP/nodelang/data/website/og.png" alt="ArchHub Canvas Preview" width="100%" />
 
 ---
 
@@ -42,25 +42,25 @@ ArchHub is built with a clean separation of concerns. To run the desktop app fro
    ```
 2. Navigate to the desktop application source:
    ```bash
-   cd ArchHub/01.APP/nodelang
+   cd ArchHub/11.ARCHHUB-APP/01.APP/nodelang
    ```
-3. Read the [Source Documentation](04.DOCS/README.md) for environment setup and commands.
+3. Read the [Source Documentation](14.DOCS/README.md) for environment setup and commands.
 
 ### Repository Structure
 
-- **[01.APP/nodelang](01.APP/nodelang/)** — Desktop source code
-- **[06.CLOUD/cloud_backend](06.CLOUD/cloud_backend/)** — Cockpit and cloud backend services
-- **[03.TOOLS](03.TOOLS/)** — Build, installer, compiler tools, and the website exporter
-- **[02.TESTS](02.TESTS/)** — Automated test suite
-- **[05.EVIDENCE](05.EVIDENCE/)** — Cryptographic and build evidence
+- **[11.ARCHHUB-APP](11.ARCHHUB-APP/)** — Desktop app: source (01.APP), tests (02.TESTS), build and compiler tools (03.TOOLS), evidence (05.EVIDENCE)
+- **[12.WEBSITE](12.WEBSITE/)** — The archhub.io website generator
+- **[13.COCKPIT-CLOUD](13.COCKPIT-CLOUD/)** — Cockpit and cloud backend services
+- **[14.DOCS](14.DOCS/)** — Product documentation, specification and decisions
+- **[15.RELEASES](15.RELEASES/)** — Installer, release tooling and the changelog
 
 ## Documentation & Contributing
 
 - [Contribution Guidelines](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md)
 - [ArchHub license and commercial use](LICENSE.md)
-- [Node Catalogue Reference](04.DOCS/CATALOGUE.md)
-- [Desktop App Source Documentation](04.DOCS/README.md)
+- [Node Catalogue Reference](14.DOCS/CATALOGUE.md)
+- [Desktop App Source Documentation](14.DOCS/README.md)
 
 ### Important Links
 

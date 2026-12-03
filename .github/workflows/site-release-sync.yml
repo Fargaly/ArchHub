@@ -1,6 +1,6 @@
 name: Sync public changelog from GitHub releases
 
-# Keeps CHANGELOG.md (and therefore the baked changelog fallback) aligned with
+# Keeps 15.RELEASES/CHANGELOG.md (and therefore the baked changelog fallback) aligned with
 # every published installer. The live homepage/download card already follows
 # /download.json → releases/latest without a redeploy; this job stops the
 # repository changelog from drifting after the next release.
@@ -57,27 +57,27 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Rewrite CHANGELOG.md from published releases
+      - name: Rewrite 15.RELEASES/CHANGELOG.md from published releases
         if: github.event_name != 'workflow_run' || steps.published.outputs.confirmed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python 03.TOOLS/packaging/website/sync_changelog.py
-      - name: Propagate the release to every surface (Cockpit version here; area READMEs on the release machine)
+        run: python 12.WEBSITE/sync_changelog.py
+      - name: Propagate the release to every surface (Cockpit version)
         if: github.event_name != 'workflow_run' || steps.published.outputs.confirmed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python 03.TOOLS/packaging/website/release_surfaces.py write
+        run: python 12.WEBSITE/release_surfaces.py write
       - name: Commit when the changelog moved
         if: github.event_name != 'workflow_run' || steps.published.outputs.confirmed == 'true'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          if git diff --quiet -- CHANGELOG.md 06.CLOUD/cloud_backend/fly.toml; then
+          if git diff --quiet -- 15.RELEASES/CHANGELOG.md 13.COCKPIT-CLOUD/cloud_backend/fly.toml; then
             echo "CHANGELOG.md already matches published releases."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md 06.CLOUD/cloud_backend/fly.toml
+          git add 15.RELEASES/CHANGELOG.md 13.COCKPIT-CLOUD/cloud_backend/fly.toml
           git commit -m "CHANGELOG and Cockpit version: sync from the published GitHub release"
           git push origin "HEAD:$DEFAULT_BRANCH"

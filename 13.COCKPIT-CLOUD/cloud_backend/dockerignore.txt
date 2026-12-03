@@ -1,0 +1,23 @@
+# Repository-root context; admit only relay runtime and its shared defaults.
+**
+!13.COCKPIT-CLOUD/
+!13.COCKPIT-CLOUD/cloud_backend/
+!13.COCKPIT-CLOUD/cloud_backend/*.py
+!13.COCKPIT-CLOUD/cloud_backend/requirements.txt
+!13.COCKPIT-CLOUD/cloud_backend/cockpit_assets/
+!13.COCKPIT-CLOUD/cloud_backend/cockpit_assets/**
+!11.ARCHHUB-APP/
+!11.ARCHHUB-APP/01.APP/
+!11.ARCHHUB-APP/01.APP/nodelang/
+!11.ARCHHUB-APP/01.APP/nodelang/openrouter_defaults.py
+# Static product library imports for the watch label export.
+!11.ARCHHUB-APP/01.APP/nodelang/library_engines.py
+!11.ARCHHUB-APP/01.APP/nodelang/stem_graph_evaluation.py
+!11.ARCHHUB-APP/01.APP/nodelang/nodeslib_v2_engines.py
+!11.ARCHHUB-APP/01.APP/nodelang/enforce.py
+!11.ARCHHUB-APP/01.APP/nodelang/clean_office_adapter.py
+!11.ARCHHUB-APP/01.APP/nodelang/decision_engines.py
+!11.ARCHHUB-APP/01.APP/nodelang/user_paths.py
+!11.ARCHHUB-APP/01.APP/nodelang/hook_decision.py
+!11.ARCHHUB-APP/01.APP/nodelang/host_exec.py
+!11.ARCHHUB-APP/01.APP/nodelang/node_params.py

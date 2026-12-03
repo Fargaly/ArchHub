@@ -1,41 +1,40 @@
 *.py[cod]
 *.pyc
 target/
-/.venv/
+/11.ARCHHUB-APP/.venv/
 .coverage
 .mypy_cache/
 .pytest_cache/
-/.cache/
+/11.ARCHHUB-APP/.cache/
 .ruff_cache/
 __pycache__/
 build/
 coverage/
 dist/
 domain_sessions/
-05.EVIDENCE/build_current_evidence.py
-05.EVIDENCE/current-evidence.json
-05.EVIDENCE/junit-*.xml
-05.EVIDENCE/junit-parts/
+11.ARCHHUB-APP/05.EVIDENCE/build_current_evidence.py
+11.ARCHHUB-APP/05.EVIDENCE/current-evidence.json
+11.ARCHHUB-APP/05.EVIDENCE/junit-*.xml
+11.ARCHHUB-APP/05.EVIDENCE/junit-parts/
 grand_sweep_ledger.json
 grandmap.session.json
-03.TOOLS/infrastructure/generated/
+11.ARCHHUB-APP/03.TOOLS/infrastructure/generated/
 node_modules/
-/01.APP/nodelang/studio/compiled/
-03.TOOLS/packaging/website/offer.json
-06.CLOUD/public_site/.git/
+/11.ARCHHUB-APP/01.APP/nodelang/studio/compiled/
+12.WEBSITE/offer.json
+12.WEBSITE/.git/
 self-hosting-map.html
 test-results/
-02.TESTS/tests_replica/test_authority_coherence.py
-03.TOOLS/packaging/website/offer.json
+11.ARCHHUB-APP/02.TESTS/tests_replica/test_authority_coherence.py
 
 # WSGOV2: generated/private material is never new public source.
 # Ignore rules do not remove files already tracked or clean old history.
-/05.EVIDENCE/
-/node-language/05.EVIDENCE/
-/20.CLIENTS/
-/60.PERSONAL/
-/70.HANDOFFS/
-/80.BABOOM/
+/11.ARCHHUB-APP/05.EVIDENCE/
+/11.ARCHHUB-APP/node-language/05.EVIDENCE/
+/11.ARCHHUB-APP/20.CLIENTS/
+/11.ARCHHUB-APP/60.PERSONAL/
+/11.ARCHHUB-APP/70.HANDOFFS/
+/11.ARCHHUB-APP/80.BABOOM/
 **/proof_bbc4/
 .env
 .env.*
@@ -50,10 +49,14 @@ Financial_Plan.xlsx
 signature_AFargaly*
 
 # Generated website payload; rebuild with nodelang.site_export.
-/06.CLOUD/public_site/site-export.json
+/12.WEBSITE/site-export.json
 
 # Packed connector runtime: built by 03.TOOLS/packaging/pack_runtime.py in the release payload step
-/01.APP/packed/
+/11.ARCHHUB-APP/01.APP/packed/
 
 # TESTISO disposable profiles and verification output.
-/.cache/testiso*
+/11.ARCHHUB-APP/.cache/testiso*
+
+# Workspace registers (generated from disk by 00.GOVERNANCE) stay out of the public tree.
+/REGISTER.md
+/1[1-5].*/REGISTER.md

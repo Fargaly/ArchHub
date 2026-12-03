@@ -10,7 +10,7 @@ on:
         required: false
         type: string
       mode:
-        description: 'release (build and publish) and build (installer and Goose artifacts) need every supported Autodesk SDK and stop at once on a runner without them (build the full installer with 03.TOOLS/installer/build_release.ps1 on the CAD-capable Windows host); on hosted windows-2025 use goose (engine only) or check (Goose cargo check only); verify-published installs the pinned public release'
+        description: 'release (build and publish) and build (installer and Goose artifacts) need every supported Autodesk SDK and stop at once on a runner without them (build the full installer with 15.RELEASES/installer/build_release.ps1 on the CAD-capable Windows host); on hosted windows-2025 use goose (engine only) or check (Goose cargo check only); verify-published installs the pinned public release'
         required: false
         type: choice
         options: [release, check, build, goose, verify-published]
@@ -73,7 +73,7 @@ jobs:
           ref: ${{ github.sha }}
           path: selected
           persist-credentials: false
-          sparse-checkout: 03.TOOLS/packaging/windows/goose-pin.json
+          sparse-checkout: 15.RELEASES/windows/goose-pin.json
           sparse-checkout-cone-mode: false
       - name: Read the check budget from the goose.source node
         id: budget
@@ -81,7 +81,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $minutes = (Get-Content -Raw selected/03.TOOLS/packaging/windows/goose-pin.json | ConvertFrom-Json).params.check_timeout_minutes
+          $minutes = (Get-Content -Raw selected/15.RELEASES/windows/goose-pin.json | ConvertFrom-Json).params.check_timeout_minutes
           if ($minutes -isnot [long] -and $minutes -isnot [int]) { throw 'goose.source check_timeout_minutes must be a whole number.' }
           if ($minutes -lt 1) { throw 'goose.source check_timeout_minutes must be positive.' }
           "minutes=$minutes" >> $env:GITHUB_OUTPUT
@@ -109,7 +109,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          python selected/03.TOOLS/packaging/windows/build_goose.py --check --source (Join-Path $env:RUNNER_TEMP 'goose-src') --archhub-rev $env:GITHUB_SHA
+          python selected/15.RELEASES/windows/build_goose.py --check --source (Join-Path $env:RUNNER_TEMP 'goose-src') --archhub-rev $env:GITHUB_SHA
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             [Console]::Error.WriteLine("goose-cli cargo check failed on the pinned source with ArchHub patches (exit $code).")
@@ -158,7 +158,7 @@ jobs:
           package-manager-cache: false
       - name: Install locked Studio build dependencies
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'goose' }}
-        working-directory: selected
+        working-directory: selected/11.ARCHHUB-APP
         shell: pwsh
         run: npm ci --no-audit --no-fund
       - name: Use the Python that runs the release court and the update check
@@ -169,7 +169,7 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'goose' }}
         shell: pwsh
         run: |
-          python -m pip install --disable-pip-version-check -r selected/requirements.txt pytest
+          python -m pip install --disable-pip-version-check -r selected/11.ARCHHUB-APP/requirements.txt pytest
           if ($LASTEXITCODE -ne 0) { throw 'Release court dependencies did not install.' }
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           if (-not (Test-Path -LiteralPath $iscc)) {
@@ -180,9 +180,9 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'goose' }}
         shell: pwsh
         run: |
-          $missing = python -E -s -B selected/03.TOOLS/packaging/windows/check_update_offer.py --missing-host-sdks $env:ProgramFiles
+          $missing = python -E -s -B selected/15.RELEASES/windows/check_update_offer.py --missing-host-sdks $env:ProgramFiles
           if ($LASTEXITCODE -ne 0) {
-            throw "This runner lacks the Autodesk SDKs a stable installer needs: $missing. Build the full installer on the CAD-capable Windows host (03.TOOLS/installer/build_release.ps1); on a hosted runner use mode goose for the engine only."
+            throw "This runner lacks the Autodesk SDKs a stable installer needs: $missing. Build the full installer on the CAD-capable Windows host (15.RELEASES/installer/build_release.ps1); on a hosted runner use mode goose for the engine only."
           }
       - name: Supply the runner's Rust toolchain to the ArchHub compiler
         shell: pwsh
@@ -419,11 +419,11 @@ jobs:
           SOURCE_REVISION: ${{ steps.source.outputs.revision }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $probe = 'import sys,runpy;owner=runpy.run_path("selected/01.APP/nodelang/host_artifact_review.py");owner["load_review"](sys.argv[1],source_revision=sys.argv[2],bridges_root="selected/01.APP/bridges")'
+          $probe = 'import sys,runpy;owner=runpy.run_path("selected/11.ARCHHUB-APP/01.APP/nodelang/host_artifact_review.py");owner["load_review"](sys.argv[1],source_revision=sys.argv[2],bridges_root="selected/11.ARCHHUB-APP/01.APP/bridges")'
           python -c $probe $env:BROKER_REVIEW_PATH $env:SOURCE_REVISION
           if ($LASTEXITCODE -ne 0) { throw 'Independent broker review does not decide these source bytes.' }
           $build = Join-Path $env:RUNNER_TEMP 'goose-build'
-          python selected/03.TOOLS/packaging/windows/build_goose.py --source (Join-Path $env:RUNNER_TEMP 'goose-src') --output $build --archhub-rev $env:SOURCE_REVISION
+          python selected/15.RELEASES/windows/build_goose.py --source (Join-Path $env:RUNNER_TEMP 'goose-src') --output $build --archhub-rev $env:SOURCE_REVISION
           if ($LASTEXITCODE -ne 0) { throw 'Goose did not build from its pinned source.' }
           "GOOSE_BUILD_PATH=$build" >> $env:GITHUB_ENV
       - name: Use Setup's Python for the packed connector runtime
@@ -451,11 +451,11 @@ jobs:
           $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
           if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw 'The selected Visual Studio x64 setup is missing.' }
           # The compiler packager imports this checkout's x64 setup for both Cargo and dumpbin.
-          $msvc = Join-Path $env:GITHUB_WORKSPACE 'selected/03.TOOLS/tools/archhub-compiler/target/msvc'
+          $msvc = Join-Path $env:GITHUB_WORKSPACE 'selected/11.ARCHHUB-APP/03.TOOLS/tools/archhub-compiler/target/msvc'
           New-Item -ItemType Directory -Force -Path $msvc | Out-Null
           Set-Content -LiteralPath (Join-Path $msvc 'setup_x64.bat') -Encoding ascii -Value @('@echo off', ('call "{0}"' -f $vcvars))
           try {
-            ./selected/03.TOOLS/installer/build_release.ps1 `
+            ./selected/15.RELEASES/installer/build_release.ps1 `
               -BuildId $env:BUILD_ID -RuntimePythonPath $env:RUNTIME_PYTHON_PATH `
               -GooseBuildPath $env:GOOSE_BUILD_PATH -BrokerReviewPath $env:BROKER_REVIEW_PATH `
               -OutputDirectory "$env:GITHUB_WORKSPACE/release-output"
@@ -492,7 +492,7 @@ jobs:
           compression-level: 0
       - name: Prove Office round-trips in the built Goose
         if: ${{ github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'release') }}
-        working-directory: selected
+        working-directory: selected/11.ARCHHUB-APP
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -503,7 +503,7 @@ jobs:
         if: ${{ github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'release') }}
         shell: pwsh
         run: |
-          ./selected/03.TOOLS/packaging/windows/publish_release.ps1 `
+          ./selected/15.RELEASES/windows/publish_release.ps1 `
             -ReleaseDirectory "$env:GITHUB_WORKSPACE/release-output" `
             -ExpectedSourceRevision '${{ steps.source.outputs.revision }}' -DryRun
       - name: Retain exact installer and metadata for review
@@ -527,7 +527,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          python -B selected/03.TOOLS/tools/real_app_check/profile_guard.py --profile "$env:RUNNER_TEMP/archhub-offer-check" selected/03.TOOLS/packaging/windows/check_update_offer.py release-output --expected-revision '${{ steps.source.outputs.revision }}'
+          python -B selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check/profile_guard.py --profile "$env:RUNNER_TEMP/archhub-offer-check" selected/15.RELEASES/windows/check_update_offer.py release-output --expected-revision '${{ steps.source.outputs.revision }}'
           if ($LASTEXITCODE -ne 0) { throw 'Build-only Setup failed the stable release check. Use goose mode for a runtime-only artifact.' }
           Copy-Item -LiteralPath (Join-Path $env:GOOSE_BUILD_PATH 'goose.exe'), (Join-Path $env:GOOSE_BUILD_PATH 'receipt.json') -Destination release-output
           Copy-Item -LiteralPath (Join-Path $env:GOOSE_BUILD_PATH 'LICENSE') -Destination release-output/goose-LICENSE.txt
@@ -585,7 +585,7 @@ jobs:
           python-version: '3.12'
       - name: Install the update parser's runtime
         shell: pwsh
-        run: python -m pip install --disable-pip-version-check -r selected/requirements.txt
+        run: python -m pip install --disable-pip-version-check -r selected/11.ARCHHUB-APP/requirements.txt
       - name: Download this run's exact build artifact
         if: ${{ github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'release') }}
         uses: actions/download-artifact@v8
@@ -606,7 +606,7 @@ jobs:
           if ($manifest.build_id -cne $env:BUILD_ID) { throw 'Downloaded artifact is not this run''s build.' }
           # One reconciliation and publish path for CI and local builds: bytes,
           # updater readability, newer than live latest, free tag, pushed source.
-          ./selected/03.TOOLS/packaging/windows/publish_release.ps1 `
+          ./selected/15.RELEASES/windows/publish_release.ps1 `
             -ReleaseDirectory release-output -ExpectedSourceRevision $env:SOURCE_REVISION `
             -Repository $env:GH_REPO
 
@@ -861,16 +861,16 @@ jobs:
                   $prior = Get-Content -Raw (Join-Path $env:VERIFY_EVIDENCE 'previous-install.json') | ConvertFrom-Json
                   if ($prior.user_sid -cne $sid -or $prior.installed_root -ine $app) { throw 'The Windows user or install directory changed.' }
                 }
-                & (Join-Path $app '.venv/Scripts/python.exe') -I -B selected/03.TOOLS/tools/real_app_check/upgrade_persistence.py $phase $pin.build
+                & (Join-Path $app '.venv/Scripts/python.exe') -I -B selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check/upgrade_persistence.py $phase $pin.build
                 if ($LASTEXITCODE -ne 0) { throw "Installed owner persistence check failed during $phase." }
               }
               if (-not $previous) {
                 # The shipped update controller: same build answers up to date; a newer build still waits for busy work.
-                & (Join-Path $app '.venv/Scripts/python.exe') -I -B selected/03.TOOLS/tools/real_app_check/update_controller_check.py 2>&1 | Tee-Object -FilePath (Join-Path $env:VERIFY_EVIDENCE 'update-controller.json')
+                & (Join-Path $app '.venv/Scripts/python.exe') -I -B selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check/update_controller_check.py 2>&1 | Tee-Object -FilePath (Join-Path $env:VERIFY_EVIDENCE 'update-controller.json')
                 if ($LASTEXITCODE -ne 0) { throw 'Installed update controller check failed.' }
               }
               if ($previous -and $env:VERIFY_PREVIOUS_CANVAS -eq 'true') {
-                $witness = 'selected/03.TOOLS/tools/real_app_check'
+                $witness = 'selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check'
                 $savedPath = $env:PATH
                 try {
                   $env:PATH = (Join-Path $app 'runtime') + [IO.Path]::PathSeparator + $savedPath
@@ -899,7 +899,7 @@ jobs:
             throw 'The selected Windows installer must complete before the DWG check.'
           }
           $python = Join-Path $receipt.installed_root '.venv/Scripts/python.exe'
-          & $python -I -B selected/03.TOOLS/tools/real_app_check/installed_dwg.py | Tee-Object -FilePath (Join-Path $env:VERIFY_EVIDENCE 'dwg-results.log')
+          & $python -I -B selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check/installed_dwg.py | Tee-Object -FilePath (Join-Path $env:VERIFY_EVIDENCE 'dwg-results.log')
           if ($LASTEXITCODE -ne 0) { throw 'The installed DWG export check failed.' }
       - name: Verify Publish PDF with the installed node engine
         if: ${{ inputs.verify_pdf }}
@@ -911,7 +911,7 @@ jobs:
             throw 'The selected Windows installer must complete before the PDF check.'
           }
           $python = Join-Path $receipt.installed_root '.venv/Scripts/python.exe'
-          & $python -I -B selected/03.TOOLS/tools/real_app_check/installed_pdf.py | Tee-Object -FilePath (Join-Path $env:VERIFY_EVIDENCE 'pdf-results.log')
+          & $python -I -B selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check/installed_pdf.py | Tee-Object -FilePath (Join-Path $env:VERIFY_EVIDENCE 'pdf-results.log')
           if ($LASTEXITCODE -ne 0) { throw 'The installed PDF check failed.' }
       - name: Check out the pinned optional-sign-in release witness
         if: steps.pins.outputs.ui_contract == 'stable-optional-sign-in'
@@ -932,7 +932,7 @@ jobs:
           $state = Get-Content -Raw $receipt | ConvertFrom-Json
           $app = Join-Path $env:LOCALAPPDATA 'ArchHub'
           $env:PATH = (Join-Path $app 'runtime') + [IO.Path]::PathSeparator + $env:PATH
-          $witness = 'selected/03.TOOLS/tools/real_app_check'
+          $witness = 'selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check'
           if ($env:VERIFY_UI_CONTRACT -ceq 'stable-optional-sign-in') {
             $contract = Get-Content -Raw (Join-Path $env:VERIFY_EVIDENCE 'ui-contract.json') | ConvertFrom-Json
             $revision = git -C stable-witness rev-parse HEAD
@@ -941,7 +941,7 @@ jobs:
             $scenario = Join-Path stable-witness $relative
             $original = (Get-FileHash -LiteralPath $scenario -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
             if ($original -cne '4118811518c8bef64cc2a27ccc16327a97cfa577af0f50f88899da33fd2c60c0') { throw 'Unexpected original stable Settings witness' }
-            $delta = (Resolve-Path 'selected/03.TOOLS/tools/real_app_check/stable-settings-readiness.patch' -ErrorAction Stop).Path
+            $delta = (Resolve-Path 'selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check/stable-settings-readiness.patch' -ErrorAction Stop).Path
             git -c core.autocrlf=false -C stable-witness apply --unidiff-zero --include=$relative -- $delta
             if ($LASTEXITCODE -ne 0) { throw 'Stable Settings readiness correction could not be applied' }
             $effective = (Get-FileHash -LiteralPath $scenario -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
@@ -976,7 +976,7 @@ jobs:
               $receipt.installed_build -cne $env:PUBLISHED_BUILD) { throw 'The pinned stable installation did not complete.' }
           $app = $receipt.installed_root
           $env:PATH = (Join-Path $app 'runtime') + [IO.Path]::PathSeparator + $env:PATH
-          $witness = 'selected/03.TOOLS/tools/real_app_check'
+          $witness = 'selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check'
           $out = Join-Path $env:VERIFY_EVIDENCE 'f38'
           & (Join-Path $app '.venv/Scripts/python.exe') -B (Join-Path $witness 'real_app_check.py') --app $app --out $out --verify-warm-close --boot-seconds 90 --probe-seconds 90
           $status = $LASTEXITCODE
@@ -997,7 +997,7 @@ jobs:
           $optional = $env:VERIFY_UI_CONTRACT -ceq 'stable-optional-sign-in'
           $scenario = 'settings.mjs'
           if ('${{ inputs.verify_operations }}' -eq 'true' -and $env:VERIFY_UI_CONTRACT -ceq 'gated') { $scenario = 'settings_right_click.mjs' }
-          $inventory = node --input-type=module -e "import {steps} from './selected/03.TOOLS/tools/real_app_check/scenarios/$scenario'; console.log(JSON.stringify(steps))"
+          $inventory = node --input-type=module -e "import {steps} from './selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check/scenarios/$scenario'; console.log(JSON.stringify(steps))"
           if ($LASTEXITCODE -ne 0) { throw 'Could not read the declared installed checks.' }
           $names = @($inventory | ConvertFrom-Json)
           if (-not $names.Count -or @($names | Where-Object {$_ -isnot [string] -or -not $_.Trim()}).Count -or
@@ -1045,7 +1045,7 @@ jobs:
           if ($admission.result -ceq 'PASS' -and $admission.got.privateContentAbsent -eq $true) {
             'Signed-in Canvas Tools: NOT EXERCISED (installed sign-in gate observed).' | Tee-Object -FilePath $log
           }
-          & $python -I -B selected/03.TOOLS/tools/real_app_check/installed_operations.py selected/02.TESTS/tests_replica/fixtures/flow_import | Tee-Object -Append -FilePath $log
+          & $python -I -B selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check/installed_operations.py selected/11.ARCHHUB-APP/02.TESTS/tests_replica/fixtures/flow_import | Tee-Object -Append -FilePath $log
           if ($LASTEXITCODE -ne 0) { throw 'Installed operation verification failed; see operations-results.log.' }
       - name: Report Canvas acceptance on the previous installed build
         if: ${{ always() && inputs.verify_previous_canvas }}

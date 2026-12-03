@@ -200,7 +200,7 @@ def test_a_choice_missing_its_value_is_refused_not_stored(pcs):
         settings_owner.preference_scope().change({'Account.Access ends': 'When the project ends'})
     with pytest.raises(ValueError, match='office server folder'):
         settings_owner.preference_scope().change({'Account.Sync .archhub files': 'Office server'})
-    assert _rows()['accessEnds']['value'] == 'Never' and _rows()['syncFiles']['value'] == 'Off'
+    assert _rows()['accessEnds']['value'] == 'Never' and _rows()['syncFiles']['value'] == 'ArchHub account'
 
 
 def test_office_server_folder_set_in_the_row_moves_the_sessions_folder(pcs, tmp_path):
@@ -330,3 +330,120 @@ def test_a_member_cannot_lock_the_office(pcs, monkeypatch):
     with pytest.raises(ValueError, match='Only an office owner or admin'):
         settings_owner.preference_scope().change({'Account.Office policy': settings_owner.OFFICE_LOCKED})
     assert _rows()['policyLock']['value'] == settings_owner.OFFICE_OPEN
+
+
+# F426 (D-051 NEWPC-PORTABILITY): the rest of the work moves with the account, and nothing is overwritten.
+from nodelang import workshop_mailbox, workshop_tasks  # noqa: E402
+
+
+def _task(task_id, title, status='open', owner=None, session=''):
+    with workshop_mailbox.application_history() as history:
+        workshop_tasks._write(history, "INSERT INTO workshop_tasks(id,title,status,owner,created_by,created_at,updated_at,"
+                              "session_path,revision) VALUES(?,?,?,?,?,?,?,?,1)",
+                              (task_id, title, status, owner, 'qa', '2026-12-03T10:00:00', '2026-12-03T10:00:00',
+                               session or None))
+
+
+def _tasks():
+    with workshop_mailbox.application_history(read_only=True) as history:
+        workshop_tasks._ensure(history)
+        return {row[0]: row[1:] for row in history._db.execute(
+            "SELECT id,title,status,owner,archived,session_path FROM workshop_tasks")}
+
+
+@pytest.fixture
+def every(pcs, monkeypatch):
+    monkeypatch.setattr(workshop_tasks, 'follow_tasks_to_account', lambda delay=0: None)  # the test restores by hand
+    settings_owner.register_settings_sync()
+    workshop_tasks.register_tasks_sync()
+    yield pcs
+    account_sync._NAMESPACES.pop('tasks/', None)
+
+
+def test_new_pc_gets_files_by_default_with_no_setting(every):
+    every('A')
+    document = _session('Default follows')[0]
+    account_sync.pull_and_restore('sessions/')
+    assert 'sessions/' + document['id'] + '.archhub' in every.cloud.items
+
+
+def test_registered_workspaces_move_and_a_missing_folder_shows_unavailable(every, tmp_path):
+    every('A')
+    folder = tmp_path / 'Project X'
+    folder.mkdir()
+    settings_owner._workspaces_file().write({'roots': [
+        {'root_id': 'workspace:1', 'label': 'Project X', 'path': str(folder), 'privacy': 'private',
+         'state': 'registered', 'available': True, 'identity': [1, 2], 'readOnly': True},
+        {'root_id': 'workspace:2', 'label': 'Old disk', 'path': str(tmp_path / 'gone'), 'privacy': 'private',
+         'state': 'registered', 'available': True}]})
+    account_sync.pull_and_restore('settings/')
+    every('B')
+    account_sync.pull_and_restore('settings/')
+    roots = {row['root_id']: row for row in settings_owner._workspaces_file().read()['roots']}
+    assert roots['workspace:1']['readOnly'] is True and roots['workspace:1']['available'] is True
+    assert 'identity' not in roots['workspace:1']  # which disk holds it is the other PC's
+    assert roots['workspace:2']['available'] is False
+
+
+def test_an_unsent_local_edit_goes_up_and_is_never_overwritten(every):
+    every('A')
+    settings_owner._workspaces_file().write({'roots': [{'root_id': 'workspace:1', 'label': 'First', 'path': 'C:/x'}]})
+    account_sync.pull_and_restore('settings/')
+    settings_owner._workspaces_file().write({'roots': [{'root_id': 'workspace:1', 'label': 'Renamed', 'path': 'C:/x'}]})
+    assert account_sync.pull_and_restore('settings/')['settings/']['uploaded'] == 1  # the edit whose follow was missed
+    assert settings_owner._workspaces_file().read()['roots'][0]['label'] == 'Renamed'
+    every('B')
+    account_sync.pull_and_restore('settings/')
+    assert settings_owner._workspaces_file().read()['roots'][0]['label'] == 'Renamed'
+
+
+def test_tasks_move_with_their_session_and_a_claim_stays_on_its_pc(every):
+    every('A')
+    document, path = _session('Tower massing')
+    _task('t1', 'Tower massing', status='claimed', owner='agent-on-A', session=str(path))
+    _task('t2', 'Facade study', status='done')
+    account_sync.pull_and_restore()
+    every('B')
+    account_sync.pull_and_restore()
+    held = _tasks()
+    assert held['t1'][:3] == ('Tower massing', 'open', None)  # A's agent is not on B
+    assert held['t2'][1] == 'done'
+    assert held['t1'][4] == str(session_files.sessions_directory() / 'Tower massing.archhub')
+    assert session_files.read_document(held['t1'][4])['id'] == document['id']
+
+
+def test_a_task_removed_on_one_pc_is_archived_not_deleted_on_the_other(every):
+    every('A')
+    _task('t3', 'Old option')
+    account_sync.pull_and_restore('tasks/')
+    every('B')
+    account_sync.pull_and_restore('tasks/')
+    every('A')
+    account_sync.delete('tasks/t3.json')
+    every('B')
+    assert account_sync.pull_and_restore('tasks/')['tasks/']['dropped'] == 1
+    assert _tasks()['t3'][3] == 1
+
+
+def test_a_wrapped_secret_opens_only_for_its_account_on_any_pc(every, monkeypatch):
+    keys = {'qa': b'k' * 32, 'other': b'o' * 32}
+    owner = {'name': 'qa'}
+    monkeypatch.setattr(account_sync, '_account', lambda: owner['name'])
+    every.cloud.wrap = lambda: (200, {'key_b64': base64.b64encode(keys[owner['name']]).decode()})
+    original = every.cloud.__class__.__call__
+    monkeypatch.setattr(every.cloud.__class__, '__call__', lambda self, method, url, bearer=None, body=None:
+                        self.wrap() if url.endswith('/v1/account-sync/wrap-key') else original(self, method, url, bearer, body))
+    account_sync._WRAP_KEYS.clear()
+    every('A')
+    sealed = account_sync.wrap(b'link key bytes')
+    assert b'link key bytes' not in sealed
+    every('B')
+    account_sync._WRAP_KEYS.clear()  # another PC: a new process asks the account again
+    assert account_sync.unwrap(sealed) == b'link key bytes'
+    owner['name'] = 'other'
+    with pytest.raises(ValueError, match='another account'):
+        account_sync.unwrap(sealed)
+    monkeypatch.setattr(account_sync._cloud, '_session', lambda _o: (None, ''))  # signed out
+    account_sync._WRAP_KEYS.clear()
+    with pytest.raises(account_sync.KeyUnavailable):
+        account_sync.wrap(b'x')

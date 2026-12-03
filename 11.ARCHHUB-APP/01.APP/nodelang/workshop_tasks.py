@@ -135,7 +135,15 @@ def _ensure(history):
 def _write(history, sql, values):
     with history._transaction(write=True):
         _ensure(history)
-        return history._db.execute(sql, values).rowcount == 1
+        changed = history._db.execute(sql, values).rowcount == 1
+    if changed and _ACCOUNT_PREFIX in _registered():
+        follow_tasks_to_account()
+    return changed
+
+
+def _registered():
+    from . import account_sync
+    return account_sync._NAMESPACES
 
 
 def _locked(history, task):
@@ -226,6 +234,8 @@ def _update(history, task, revision, statement, *, holder=None):
         expected = row["revision"] if revision is None else int(revision)
         sql, values = statement(expected)
         if history._db.execute(sql, values).rowcount == 1:
+            if _ACCOUNT_PREFIX in _registered():
+                follow_tasks_to_account()
             return True
         again = _locked(history, task)
         if again is None:
@@ -3224,3 +3234,93 @@ def _done_check(task, row):
     canvas_documents.edit(path, 'Done check', 'done check passed' if passed else 'done check failed', change, solve_changed=False)
     if not passed:
         raise TaskCheckFailed(task, reason, blocked=outcome['blocked'])
+
+
+# D-051 (F426): tasks follow the ArchHub account, so every task moves to another PC with nothing lost.
+# The live claim (owner, lease, seats, write lock) is an agent on this PC and stays here; a claimed task
+# arrives as open. The task's .archhub file travels in the sessions/ namespace; the task names it by file name.
+_ACCOUNT_PREFIX = "tasks/"
+_ACCOUNT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,150}")
+_ACCOUNT_FIELDS = ("id", "title", "status", "result", "created_by", "created_at", "updated_at", "purpose", "project",
+                   "archived", "revision", "outcome", "parent_id", "acceptance", "archive_previous", "archive_revision")
+_FOLLOW_TIMER = []
+
+
+def _account_record(row):
+    record = dict(zip(_ACCOUNT_FIELDS, row[:-1]))
+    record["status"] = "open" if record["status"] == "claimed" else record["status"]
+    record["session"] = os.path.basename(row[-1].replace("\\", "/")) if row[-1] else ""
+    return record
+
+
+def _account_items():
+    from . import account_sync
+    from .workshop_mailbox import application_history
+    with application_history(read_only=True) as history:
+        _ensure(history)
+        rows = history._db.execute("SELECT " + ",".join(_ACCOUNT_FIELDS) + ",session_path FROM workshop_tasks").fetchall()
+    return {_ACCOUNT_PREFIX + row[0] + ".json": ({}, account_sync.canonical(_account_record(row)))
+            for row in rows if _ACCOUNT_ID.fullmatch(row[0] or "")}
+
+
+def _account_cache(logical, content):
+    """The account's copy of one task lands in this PC's Workshop; a live claim here is kept."""
+    from .session_files import sessions_directory
+    from .workshop_mailbox import application_history
+    record = json.loads(content)
+    if not _ACCOUNT_ID.fullmatch(str(record.get("id") or "")) or _ACCOUNT_PREFIX + record["id"] + ".json" != logical:
+        raise ValueError("The account item does not match its task id")
+    if record.get("status") not in ("open", "done") or not str(record.get("title") or "").strip():
+        raise ValueError("The account item is not a task")
+    name = os.path.basename(str(record.get("session") or ""))
+    values = {field: record.get(field) for field in _ACCOUNT_FIELDS}
+    values["archived"], values["revision"] = int(values["archived"] or 0), int(values["revision"] or 0)
+    values["created_by"] = values["created_by"] or "account"
+    values["created_at"] = values["created_at"] or _now()
+    values["updated_at"] = values["updated_at"] or _now()
+    values["session_path"] = str(sessions_directory() / name) if name.endswith(".archhub") else None
+    columns = list(values)
+    with application_history() as history:
+        with history._transaction(write=True):
+            _ensure(history)
+            history._db.execute(
+                "INSERT INTO workshop_tasks(" + ",".join(columns) + ") VALUES(" + ",".join("?" * len(columns)) + ") "
+                "ON CONFLICT(id) DO UPDATE SET " + ",".join(c + "=excluded." + c for c in columns if c not in ("id", "status")) +
+                ", status=CASE WHEN workshop_tasks.status='claimed' AND excluded.status='open' THEN 'claimed' "
+                "ELSE excluded.status END", [values[c] for c in columns])
+
+
+def _account_drop(logical, meta):
+    """Removed on another PC: archived here (restorable), never deleted."""
+    from .workshop_mailbox import application_history
+    task = logical[len(_ACCOUNT_PREFIX):-len(".json")]
+    with application_history() as history:
+        _write(history, "UPDATE workshop_tasks SET archived=1, lease_until=NULL, revision=revision+1, updated_at=? "
+                        "WHERE id=? AND archived=0", (_now(), task))
+
+
+def register_tasks_sync():
+    """The tasks/ namespace of the account-sync owner (idempotent), next to settings/ and sessions/."""
+    from . import account_sync
+    account_sync.register(_ACCOUNT_PREFIX, items=_account_items, cache=_account_cache, drop=_account_drop,
+                          conflict_copies=False)
+
+
+def follow_tasks_to_account(delay=20.0):
+    """A burst of task writes reaches the account once, a few seconds later (inert when signed out)."""
+    if _FOLLOW_TIMER:
+        return
+    from . import account_sync
+
+    def send():
+        _FOLLOW_TIMER.clear()
+        try:
+            account_sync.pull_and_restore(_ACCOUNT_PREFIX)
+        except Exception as missed:  # an unreached account is carried at the next follow or sign-in
+            import logging
+            logging.getLogger(__name__).warning("tasks not yet on the ArchHub account (%s); retried at the next "
+                                                "change or sign-in", type(missed).__name__)
+    timer = threading.Timer(delay, send)
+    timer.daemon = True
+    _FOLLOW_TIMER.append(timer)
+    timer.start()

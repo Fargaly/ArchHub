@@ -346,6 +346,8 @@ class NoGraphServer:
             migrate_tool_modes()
         except (OSError, ValueError, ImportError) as error:
             logging.getLogger(__name__).warning('Tool modes not migrated: %s', type(error).__name__)
+        from .workshop_tasks import register_tasks_sync
+        register_tasks_sync()
         try:
             apply_network_settings()
         except (OSError, ValueError) as error:  # an unreadable settings file keeps direct connections
@@ -2831,6 +2833,14 @@ def r_settings_action(s, req):
 
 
 def r_workspace_roots(s, req):
+    answer = _workspace_roots(s, req)
+    if _action(req, 'list')[0] not in ('list', 'browse'):
+        from .settings_owner import follow_settings_files
+        follow_settings_files()  # D-051: registered workspaces follow the account
+    return answer
+
+
+def _workspace_roots(s, req):
     from .workspace_roots_catalogue import create_project_folder, project_folder_layout, read_project_template, folder_identity, project_register, REGISTER_REFERENCES, register_reference, register_files, issued_destination
     action, body = _action(req, 'list')
     if action == 'browse':

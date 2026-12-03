@@ -438,3 +438,41 @@ def _removed(user_id: str, logical_path: str) -> bool:
     with _manifest(_root(user_id)) as con:
         head = con.execute("SELECT deleted FROM items WHERE logical_path = ?", (logical_path,)).fetchone()
     return bool(head and head["deleted"])
+
+
+def wrap_key(user_id: str) -> bytes:
+    """The account's own 32-byte wrap key (F426): random, made once, kept sealed beside that account's items.
+
+    The desktop wraps secrets with it before they leave the PC (a WhatsApp link key), so an item never carries
+    its key in the clear and only this account opens it on any PC. Never logged, never in a URL.
+    """
+    path = _root(user_id) / "wrap.key"
+    if not path.is_file():
+        try:
+            handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            handle = None  # another worker made it first: read theirs
+        if handle is not None:
+            with os.fdopen(handle, "wb") as out:
+                out.write(_fernet().encrypt(os.urandom(32)))
+                out.flush()
+                os.fsync(out.fileno())
+    try:
+        key = _fernet().decrypt(path.read_bytes())
+    except (OSError, InvalidToken) as exc:
+        raise SyncKeyUnavailable("account wrap key unreadable") from exc
+    if len(key) != 32:
+        raise SyncKeyUnavailable("account wrap key unreadable")
+    return key
+
+
+@router.post("/v1/account-sync/wrap-key")
+def wrap_key_route(authorization: str | None = Header(None)) -> JSONResponse:
+    """The signed-in account's wrap key. POST and no-store, so it never sits in a URL or a cache."""
+    user = _user(authorization)
+    try:
+        key = wrap_key(user["id"])
+    except SyncKeyUnavailable as exc:
+        raise _unavailable(exc)
+    return JSONResponse({"ok": True, "key_b64": base64.b64encode(key).decode("ascii")},
+                        headers={"Cache-Control": "no-store"})

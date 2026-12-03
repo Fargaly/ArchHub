@@ -1430,7 +1430,7 @@ DECLARED_ROWS = (
     _declared('Account', 'Brain and cloud sync', 'Memories in each request', 'brainContext', 'number', 8, control='range', min=0, max=50),
     _declared('Account', 'Brain and cloud sync', 'Brain follows your account', 'syncBrain', 'boolean', True),
     _declared('Account', 'Brain and cloud sync', 'Settings follow your account', 'syncSettings', 'boolean', True),
-    _declared('Account', 'Brain and cloud sync', 'Sync .archhub files', 'syncFiles', 'choice', 'Off',
+    _declared('Account', 'Brain and cloud sync', 'Sync .archhub files', 'syncFiles', 'choice', 'ArchHub account',
               options=['Off', 'ArchHub account', 'Office server', 'OneDrive', 'Google Drive']),
     # The office server folder Sync .archhub files moves the Sessions folder into (set in that row, beside its choice).
     _declared('Account', 'Brain and cloud sync', 'Office server folder', 'officeServer', 'text', '',
@@ -1650,6 +1650,7 @@ def workspace_access(function, args, workspaces):
             else:
                 row.pop('readOnly', None)
             workspaces.write(held)
+        follow_settings_files()
     elif function != 'readWorkspaceAccess':
         raise ValueError('Use a declared workspace access action.')
     rows = workspaces.read().get('roots', [])
@@ -2185,15 +2186,57 @@ def follow_settings_to_account(held):
     threading.Thread(target=account_sync.put, args=(_SYNC_PATH, content), name='settings-sync', daemon=True).start()
 
 
+_WORKSPACES_PATH = 'settings/workspaces.json'
+_ROOT_PC_FIELDS = ('available', 'identity')  # whether and which disk holds the folder is this PC's
+
+
+def _workspaces_file():
+    from .nograph_server import JsonFile
+    from .session_files import profile_directory
+    return JsonFile(profile_directory() / 'settings/workspaces.json', {'roots': []})
+
+
+def _synced_roots(held):
+    rows = [{k: v for k, v in row.items() if k not in _ROOT_PC_FIELDS} for row in held.get('roots', []) if isinstance(row, dict)]
+    return {'roots': sorted(rows, key=lambda row: str(row.get('root_id')))}
+
+
 def _sync_items():
     from . import account_sync
     held = _settings_file().read()
-    return {_SYNC_PATH: ({}, account_sync.canonical(_synced(held)))} if held.get('syncSettings', True) else {}
+    if not held.get('syncSettings', True):
+        return {}
+    return {_SYNC_PATH: ({}, account_sync.canonical(_synced(held))),
+            _WORKSPACES_PATH: ({}, account_sync.canonical(_synced_roots(_workspaces_file().read())))}
+
+
+def _cache_workspaces(content):
+    """The account's registered workspaces replace this PC's list; a folder this PC lacks shows unavailable."""
+    store = _workspaces_file()
+    with store.lock:
+        held = store.read()
+        local = {row.get('root_id'): row for row in held.get('roots', []) if isinstance(row, dict)}
+        roots = []
+        for row in json.loads(content).get('roots', []):
+            kept = {k: v for k, v in local.get(row.get('root_id'), {}).items() if k == 'identity'}
+            roots.append({**row, **kept, 'available': Path(str(row.get('path') or '')).is_dir()})
+        store.write({**held, 'roots': roots})
+
+
+def follow_settings_files():
+    """A saved workspace change goes to the account (inert when signed out)."""
+    from . import account_sync
+    threading.Thread(target=account_sync.pull_and_restore, args=('settings/',), name='settings-sync', daemon=True).start()
 
 
 def _sync_cache(path, content):
     settings = _settings_file()
-    if path != _SYNC_PATH or not settings.read().get('syncSettings', True):
+    if not settings.read().get('syncSettings', True):
+        return
+    if path == _WORKSPACES_PATH:
+        _cache_workspaces(content)
+        return
+    if path != _SYNC_PATH:
         return
     rows = {row['storageKey']: row['id'] for row in preference_settings(settings=_PreferenceValues({}))['appearanceSettings']}
     admitted = {}
@@ -2274,7 +2317,7 @@ def account_effects(held, changes, keys, settings):
     office_changed = 'Account.Office server folder' in changes
     if 'Account.Sync .archhub files' in changes or office_changed:
         from .session_files import apply_files_sync
-        previous = held.get('syncFiles', 'Off')
+        previous = held.get('syncFiles', 'ArchHub account')
         choice = (changes.get('Account.Sync .archhub files') if 'Account.Sync .archhub files' in changes else previous) or 'Off'
         office = (changes['Account.Office server folder'] if office_changed else held.get('officeServer')) or ''
         if choice != previous or (office_changed and choice == 'Office server'):  # a new office folder moves it again

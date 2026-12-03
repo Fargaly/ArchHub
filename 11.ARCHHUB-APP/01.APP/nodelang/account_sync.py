@@ -231,6 +231,11 @@ def _restore(prefix, hooks, heads, state):
         if held and hashlib.sha256(held[1]).hexdigest() == row["sha256"]:
             state["base"][path] = row["sha256"]
             continue
+        if held and state["base"].get(path) == row["sha256"]:
+            # Only this PC changed since the last agreement (its follow never reached the account): send, never overwrite.
+            if _upload(path, held[1], state):
+                counts["uploaded"] += 1
+            continue
         if hooks["conflicts"] and held and state["base"].get(path) not in (None, row["sha256"]) and \
                 hashlib.sha256(held[1]).hexdigest() != state["base"][path]:
             # Both sides changed since the last agreement: the account's head wins (LWW); this PC's copy goes up
@@ -263,3 +268,48 @@ def restore_in_background():
         except Exception as missed:
             _LOG.warning("account restore did not finish (%s); retried at the next sign-in", type(missed).__name__)
     threading.Thread(target=work, name="archhub-account-restore", daemon=True).start()
+
+
+class KeyUnavailable(RuntimeError):
+    """Signed out, or the account's wrap key could not be reached: nothing is wrapped or unwrapped."""
+
+
+_WRAP_KEYS: dict = {}  # account -> 32-byte key, this process only; the account service holds the key
+_WRAP_MAGIC, _WRAP_AAD = b"AW1", b"archhub-account-wrap-1"
+
+
+def _wrap_key():
+    account = _account()
+    with _LOCK:
+        if account and account in _WRAP_KEYS:
+            return _WRAP_KEYS[account]
+        code, answer = _call("POST", "/v1/account-sync/wrap-key")
+        try:
+            key = base64.b64decode(answer["key_b64"], validate=True) if code == 200 else b""
+        except (KeyError, TypeError, ValueError):
+            key = b""
+        if not account or len(key) != 32:
+            raise KeyUnavailable("account wrap key unavailable")
+        _WRAP_KEYS[account] = key
+        return key
+
+
+def wrap(data: bytes) -> bytes:
+    """Seal bytes with the signed-in account's own key (AES-256-GCM); only that account opens them, on any PC."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = os.urandom(12)
+    return _WRAP_MAGIC + nonce + AESGCM(_wrap_key()).encrypt(nonce, bytes(data), _WRAP_AAD)
+
+
+def unwrap(blob: bytes) -> bytes:
+    """Open bytes sealed by wrap() for the signed-in account; another account's or tampered bytes raise."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    blob = bytes(blob)
+    if not blob.startswith(_WRAP_MAGIC) or len(blob) < len(_WRAP_MAGIC) + 12 + 16:
+        raise ValueError("not an account-wrapped value")
+    nonce = blob[len(_WRAP_MAGIC):len(_WRAP_MAGIC) + 12]
+    try:
+        return AESGCM(_wrap_key()).decrypt(nonce, blob[len(_WRAP_MAGIC) + 12:], _WRAP_AAD)
+    except InvalidTag:
+        raise ValueError("this value was wrapped by another account or changed") from None

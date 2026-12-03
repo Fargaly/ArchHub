@@ -61,3 +61,14 @@ def test_a_full_account_refuses_new_versions_and_keeps_every_old_one(client, mon
     assert account_sync.read_item(uid, "notes/a.txt")[1] == b"version one " * 20
     # The same bytes again add no new version, so they are not refused.
     assert _put(client, token, "notes/a.txt", gzip.compress(b"version one " * 20)).status_code == 200
+
+
+def test_the_wrap_key_is_per_account_stable_and_never_cached(client):
+    first, second = _token("wrap-a@sync.test"), _token("wrap-b@sync.test")
+    one = client.post("/v1/account-sync/wrap-key", headers={"Authorization": "Bearer " + first})
+    again = client.post("/v1/account-sync/wrap-key", headers={"Authorization": "Bearer " + first})
+    other = client.post("/v1/account-sync/wrap-key", headers={"Authorization": "Bearer " + second})
+    assert one.status_code == 200 and one.headers["cache-control"] == "no-store"
+    assert len(base64.b64decode(one.json()["key_b64"])) == 32
+    assert one.json()["key_b64"] == again.json()["key_b64"] != other.json()["key_b64"]
+    assert client.post("/v1/account-sync/wrap-key").status_code == 401

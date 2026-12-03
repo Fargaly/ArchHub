@@ -13590,6 +13590,13 @@
         "02.TESTS/tests_replica/test_account_cloud_rows.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "NOTICEDEDUPE": {
+      "source": "Founder 2026-12-03: the Workshop overlap notifier sent the same 'Your work overlaps at c:/users/fargaly/00.archub' notice every 1-3 minutes for hours between two sessions, each followed by an escalation. A workspace or project root is not an overlap; one notice per pair and path set per hour; a 'No reply needed' notice is never chased; a session's cwd never replaces its declared paths.",
+      "scope": [
+        "01.APP/nodelang/workshop_mailbox.py",
+        "02.TESTS/tests/test_workshop_overlap_notice.py"
+      ]
     }
   }
 }

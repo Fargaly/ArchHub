@@ -1233,10 +1233,10 @@
       <button type="button" className="dx-quiet" data-home-floor-toggle="" aria-pressed={floorOpen} onClick={ev => executeAction('ui.select', () => setFloorOpen(v => !v), ev)}>This PC</button>
       <button type="button" className="dx-quiet" data-home-customise-btn="" aria-pressed={cust} onClick={ev => executeAction('ui.select', () => setCust(!cust), ev)}>Customise Home</button>
       <span className="fill" />
-      <button type="button" className="dx-quiet" data-home-history="" aria-pressed={stateFilter === 'Done'} title="Finished sessions" onClick={ev => executeAction('ui.select', () => sessionsBlock && setP(sessionsBlock, 'state', stateFilter === 'Done' ? undefined : 'Done'), ev)}>Session history</button>
+      <button type="button" className="dx-quiet" data-home-history="" aria-pressed={stateFilter === 'Done'} onClick={ev => executeAction('ui.select', () => sessionsBlock && setP(sessionsBlock, 'state', stateFilter === 'Done' ? undefined : 'Done'), ev)}>Session history</button>
       <div className="home-map-kind" role="group" aria-label="Saved document filter">
         <button type="button" className="dx-quiet" data-home-kind="all" aria-pressed={stateFilter === 'All'} onClick={ev => executeAction('ui.select', () => sessionsBlock && edit(n => { const x = n.blocks.find(y => y.id === sessionsBlock.id); ['project', 'state', 'agent'].forEach(k => delete x.p[k]); }), ev)}>All</button>
-        <button type="button" className="dx-quiet" data-home-kind="workflow" title="Workflows and skills are in the Library" onClick={ev => executeAction('ui.select', () => dockRef.current?.show('library'), ev)}>Workflows</button></div>
+        <button type="button" className="dx-quiet" data-home-kind="workflow" onClick={ev => executeAction('ui.select', () => dockRef.current?.show('library'), ev)}>Workflows</button></div>
     </div></div>;
     const inspectorWidth = (s.settings || []).find(row => row.id === 'Appearance.Inspector width')?.value ?? 320;
     return <div className="dx-home-root" data-screen="home" data-home-page="" data-home-board="">

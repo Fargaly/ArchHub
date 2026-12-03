@@ -136,18 +136,24 @@ async def carry(request: Request) -> Response:
     body = await request.body() if request.method == "POST" else b""
     if len(body) > REQUEST_LIMIT:
         return JSONResponse({"ok": False, "error": "This request is too large to send to your PC."}, status_code=413)
+    import offline_studio  # T4: the Studio its PC last served, when no PC answers
     pc = _pick_pc(request, user)
     if not pc:
-        return _offline(request, user, "ArchHub is not open on any of your PCs.")
+        return offline_studio.serve(user, request) or _offline(request, user, "ArchHub is not open on any of your PCs.")
     path = request.url.path + ("?" + request.url.query if request.url.query else "")
     headers = {k: v for k, v in request.headers.items() if k.lower() in PASS_IN}
     from starlette.concurrency import run_in_threadpool
     call = _queue(_account(user), pc, request.method, path, headers, body)
     row = await run_in_threadpool(_wait, call, WAIT_S)
     if row.get("status") != "done":
-        return _offline(request, user, "Your PC did not answer in time." if row.get("status") == "claimed"
-                        else "ArchHub is not open on that PC.")
+        return offline_studio.serve(user, request) or _offline(
+            request, user, "Your PC did not answer in time." if row.get("status") == "claimed" else "ArchHub is not open on that PC.")
     out = {k: v for k, v in json.loads(row["answer_headers"] or "{}").items() if k.lower() in PASS_OUT}
+    try:
+        offline_studio.keep(user, request.method, request.url.path, int(row["answer_status"] or 502),
+                            json.loads(row["answer_headers"] or "{}"), row["answer_body"] or b"")
+    except (OSError, ValueError):  # a full or unwritable shell store never fails the answer itself
+        pass
     response = Response(content=row["answer_body"] or b"", status_code=int(row["answer_status"] or 502), headers=out)
     if request.query_params.get("pc") == pc:
         response.set_cookie(PC_COOKIE, pc, httponly=True, secure=True, samesite="lax", path="/")

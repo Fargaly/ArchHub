@@ -16,6 +16,16 @@ let canvas=null, session=null, commands=null, renewing=null, scopeEpoch=0, accou
 let graphNavigation=Promise.resolve(), requestedGraph=null;
 let refreshTimer=null, refreshInFlight=false, taskRefreshInFlight=null, ready=false, accountSignInPending=false;
 const nativeReview=Boolean(window.ARCHHUB_NATIVE_APPROVAL);
+// No PC online (phone T4): the cloud serves the Studio its PC last served (offline_studio.py) with boot {offline:true}.
+// The account is checked by the cloud, chat answers on the cloud model, and everything else says it waits for a PC.
+const pcOffline=window.ARCHHUB_BOOT?.offline===true;
+const OFFLINE_NOTE='Your PC is offline. Chat answers on the cloud model; anything that changes your files or programs waits until ArchHub is open on a PC.';
+async function offlineAccess(){
+ let response;try{response=await fetch('/v1/me',{cache:'no-store'});}catch{return {admitted:false,state:'unavailable'};}
+ if(!response.ok)return {admitted:false,state:'signed_out'};
+ const me=await response.json();notice(OFFLINE_NOTE);
+ return {admitted:true,state:'admitted',subject:'account:'+String(me.email||'').toLowerCase(),email:me.email||null};
+}
 let desktopAccess={admitted:false,state:'pending',subject:null,email:null,ready:false},desktopSubject=null,desktopCheck=null,desktopGeneration=0,lockedSnapshot=null;
 const suspendedDesktop=new Map(),desktopWaiters=new Set();
 const desktopRoutes=new Set(['/api/universal/desktop-access','/api/universal/cloud-signin','/api/universal/cloud-signout','/api/window-command','/api/universal/window-command']);
@@ -55,7 +65,7 @@ async function refreshDesktopAccess(force=false){
      :'Sign-in failed. Choose Retry to sign in again.';
     showDesktopAccess({signingIn:accountSignInPending,notice});
    }
-   const answer=await request('/api/universal/desktop-access');if(generation!==desktopGeneration)return desktopAccess;
+   const answer=pcOffline?await offlineAccess():await request('/api/universal/desktop-access');if(generation!==desktopGeneration)return desktopAccess;
    if(answer.admitted!==true||answer.state!=='admitted'||typeof answer.subject!=='string'||!answer.subject){lockDesktop(['signed_out','session_invalid'].includes(answer.state)?answer.state:'unavailable');return desktopAccess;}
    const switching=Boolean(desktopSubject&&desktopSubject!==answer.subject);
    if(switching)lockDesktop('switching');
@@ -111,6 +121,7 @@ const normalise=data=>data && (data.canvas_root||data.root) && Array.isArray(dat
  ? {...data,root:data.scope?.current||data.root||data.canvas_root,graph_id:data.graph_id||data.application_root,
     nodes:data.nodes.map(n=>({...n,properties:Array.isArray(n.params)?n.params:n.properties||[]}))} : data;
 async function signIn() {
+ if(pcOffline)throw Error('Your PC is offline. This waits until ArchHub is open on a PC.');
  const descriptor=window.ARCHHUB_AUTHORITY;
  const response=await fetch('/api/universal/session',{method:'POST',headers:{'Content-Type':'application/json','X-ArchHub-Sign-In':'1',
  ...(descriptor?.canvas_key?{'X-ArchHub-Canvas-Key':descriptor.canvas_key}:{})},body:'{}'});
@@ -155,7 +166,7 @@ async function request(path,body=undefined,readRetry=true,signal=undefined,epoch
    // A refused write is never replayed. Only the next deliberate action uses the renewed session.
    if(body===undefined)return request(path,undefined,false,signal);}
  }
- if(!response.ok||data.ok===false){const error=Error(data.error||data.reason||'The backend refused this action.');error.status=response.status;error.response=data;throw error;}
+ if(!response.ok||data.ok===false){const error=Error(response.headers.get('X-ArchHub-PC')==='offline'?'Your PC is offline. This waits until ArchHub is open on a PC.':data.error||data.reason||'The backend refused this action.');error.status=response.status;error.response=data;throw error;}
  if(acknowledgementMode&&body.control!=='app:control:canvas:remove-member'&&!Array.isArray(data.nodes)){
   if(data.projection_mode!==acknowledgementMode||!Number.isInteger(data.committed_revision))throw Error('The canvas acknowledgement needs reconciliation. Refresh and retry.');
   const latest=await request('/api/universal/canvas');
@@ -187,10 +198,12 @@ async function streamChat(prompt,agent,replyTo,task,extra) {
  requireDesktop();const streamAccount=accountEpoch;
  const generation=++composerGeneration;let answer='',who='Routing',steps=[];
  publish({composerAnswer:{answer:'',provider:'Routing',model:'Free model'}});
+ if(pcOffline)return cloudChat(prompt,generation,streamAccount);
  let response;try{response=await fetch('/api/router/chat',{method:'POST',headers:{'Content-Type':'application/json',
   'X-ArchHub-Session':session?.token||'','X-ArchHub-CSRF':session?.csrf||'','X-ArchHub-Desktop-Subject':desktopSubject||'',
   'X-ArchHub-Canvas-Key':window.ARCHHUB_AUTHORITY?.canvas_key||''},body:JSON.stringify({prompt,agent,...(extra||{}),...(replyTo?{reply_to:replyTo}:{}),...(task?{task}:{})})});}catch(cause){throw Error('ArchHub did not respond. Check the result before retrying.',{cause});}
  if(streamAccount!==accountEpoch)throw Error('The account changed while this request was in flight.');
+ if(response.headers.get('X-ArchHub-PC')==='offline')return cloudChat(prompt,generation,streamAccount);  // the account's PC went away mid-session (studio_tunnel)
  if(!response.ok){const result=await response.json();if(result.code==='desktop_access_required')lockDesktop(result.state||'unavailable');throw Error(result.error||'The model request was refused.');}
  if(streamAccount!==accountEpoch||!desktopAdmitted()){await response.body.cancel();throw desktopError();}
  const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',result;
@@ -204,6 +217,28 @@ async function streamChat(prompt,agent,replyTo,task,extra) {
    }}if(done)break;}
  }finally{reader.releaseLock();}
  if(!result)throw Error('The model reply did not complete.');
+ return result;
+}
+// No PC online: the same turn on the account's cloud model (offline_studio /v1/offline/chat, the /v1/chat/completions
+// proxy). It cannot change files or programs, and the answer says where it came from.
+async function cloudChat(prompt,generation,streamAccount) {
+ const shown=answer=>({provider:'Cloud model',model:'Free model',answer,steps:[],offline:true,note:OFFLINE_NOTE});
+ publish({composerAnswer:shown('')});
+ let response;try{response=await fetch('/v1/offline/chat',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:prompt})});}
+ catch(cause){throw Error('ArchHub did not respond. Check your connection and retry.',{cause});}
+ if(!response.ok){const refused=await response.text(),detail=(/^\s*\{/.test(refused)?JSON.parse(refused).detail:refused)||{};throw Error(detail.reason||(typeof detail==='string'?detail:'')||'The cloud model did not answer. Retry when your PC is online.');}
+ const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',answer='';
+ try{for(;;){const {done,value}=await reader.read();if(streamAccount!==accountEpoch){await reader.cancel();throw desktopError();}pending+=decoder.decode(value||new window.Uint8Array(),{stream:!done});
+  let split;while((split=pending.indexOf('\n'))>=0){const line=pending.slice(0,split).trim();pending=pending.slice(split+1);
+   if(!line.startsWith('data:')||line==='data: [DONE]')continue;
+   let data;try{data=JSON.parse(line.slice(5));}catch{continue;}
+   if(data.error)throw Error(data.error.message||String(data.error));
+   const delta=data.choices?.[0]?.delta?.content||'';if(delta){answer+=delta;if(generation===composerGeneration)publish({composerAnswer:shown(answer)});}
+  }if(done)break;}
+ }finally{reader.releaseLock();}
+ if(!answer)throw Error('The cloud model reply did not complete.');
+ const result={ok:true,request_id:'',applied:[],...shown(answer)};
+ if(generation===composerGeneration)publish({composerAnswer:result});
  return result;
 }
 function nodeDto(n) {
@@ -2201,7 +2236,7 @@ try{
 let reportedEditState=null, reportedEditFile=null, editSeq=0, saveFailed=false;
 function currentEditState(){return {unsaved:!!(localDirty||saveConflict||saveFailed),file:sessionPath||''};}
 function reportEditState(force=false){
- if(resolvingSaveConflict)return;  // the Keep/Discard resolution reports for itself (resolveSaveConflict)
+ if(resolvingSaveConflict||pcOffline)return;  // the Keep/Discard resolution reports for itself (resolveSaveConflict); no PC to tell
  const {unsaved,file}=currentEditState();  // localDirty stays true until a save is acknowledged
  if(!force&&unsaved===reportedEditState&&file===reportedEditFile)return;
  // Opening another file first saves this one (adoptFile flushes; an unresolved conflict refuses the switch).
@@ -2928,6 +2963,7 @@ api.ready=(async()=>{
  session=window.ARCHHUB_BOOT;
  try {const saved=typeof sessionStorage==='undefined'?null:JSON.parse(sessionStorage.getItem('archhub.studio.session')||'null');session=session?{...session,lastGraphId:saved?.lastGraphId}:saved;}
  catch {notice('The saved browser session could not be read. Reconnecting this window.');}
+ if(pcOffline)session={...session,token:'offline',csrf:'offline'};  // no PC to sign in to; the cloud checks the account
  if((!session?.token||!session?.csrf)&&!window.ARCHHUB_AUTHORITY?.canvas_key)await signIn();else window.__archhubSession=session;
  await refreshDesktopAccess();
  let opened=null;while(opened===null){await waitForDesktop();try{opened=await loadDesktop();}catch(error){if(desktopAdmitted())throw error;}}return opened;
@@ -2966,5 +3002,6 @@ api.sessionSetting=(path,id)=>sessionModel('setting',{path,id});
 api.approveSessionRun=(path,run)=>sessionModel('approve-run',{path,run}).then(data=>data.outcome);
 // SESSION MODEL end
 // Settings load on their existing screen; Canvas boot reads only its file.
+api.pcOffline=pcOffline;  // no PC online: the composer asks the cloud model and makes no session (sessions live on a PC)
 window.ArchHubAPI=Object.freeze(api);
 })();

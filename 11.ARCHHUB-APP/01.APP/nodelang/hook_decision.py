@@ -3547,7 +3547,7 @@ def _hold_node_status(row, status):
 
 def _ask_replay(event, action) -> dict:
     data = event["input"] if isinstance(event["input"], dict) else {}
-    if event['tool'] == 'canvas.run':
+    if event['tool'] == 'canvas.run' and isinstance(data.get('node'), dict):  # a node card; a relay run is 'remote'
         return {'kind': 'canvas', 'payload': data}
     if data.get("connector") and "arguments" in data:
         return {"kind": "connector", "connector": str(data.get("connector") or ""),

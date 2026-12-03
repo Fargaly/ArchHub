@@ -2006,3 +2006,12 @@ button.hbli{grid-template-columns:28px minmax(0,1fr)}
   [data-screen="task-file"] .dx-workspace:not([data-task-face=canvas]) .dock .dslot[aria-label=Thread]{flex:1 1 auto!important;height:auto!important;max-height:none!important}
   .app-window .v22g-composer-dock,.app-window .dx-home-root[data-screen="task-file"]>.v22g-composer-dock,.app-window .dx-home-root[data-screen="task-file"]>.v22g-composer-dock.moved{position:fixed!important;top:auto!important;left:12px!important;right:12px!important;bottom:76px!important;width:auto!important;min-width:0!important;max-width:none!important;transform:none!important}
 }
+/* phone T3: Canvas at max-width:760px (one Studio on every device; the shell and Home are the T2 block). The canvas takes
+   the width, the Library stays behind "+ Add node", and the Inspector opens as a bottom sheet over the canvas. */
+@media (max-width:760px){
+ .canvas-panes{position:relative}
+ .canvas-panes #canvas-library,.canvas-panes .pane-splitter{display:none!important}
+ .canvas-panes #canvas-work{flex:1 1 100%!important;min-width:0!important}
+ .canvas-panes #canvas-inspection{position:absolute!important;left:0;right:0;top:auto!important;bottom:0;height:auto!important;max-height:58%!important;flex:none!important;z-index:20;overflow:auto;border-top:1px solid var(--color-line);border-radius:12px 12px 0 0;background:var(--color-bg-panel);box-shadow:0 -8px 28px rgba(0,0,0,.45)}
+ [data-canvas-topbar]{left:8px!important;right:8px!important}
+}

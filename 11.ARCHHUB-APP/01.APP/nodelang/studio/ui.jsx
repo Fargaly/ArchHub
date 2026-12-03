@@ -312,13 +312,13 @@
           return;
         }
         const t = await u.act(() => {
-          if(u.route==='home'&&!taskId&&!onSent)return api.createTask(message);
+          if(u.route==='home'&&!taskId&&!onSent&&!api.pcOffline)return api.createTask(message);
           if ((!taskId || agent !== 'BABOOM') && typeof api.apiRouterChat === 'function') return api.sendChatTurn(turn, undefined, taskId || undefined);
           return api.sendToBaboom(message, {taskId, scope: u.selectedNodeId || s.graph.id});
         });
         if (!t) restore();
         if (t) {
-          if(u.route==='home'&&!taskId&&!onSent){
+          if(u.route==='home'&&!taskId&&!onSent&&!api.pcOffline){
             // BABOOM or a chat agent: a start opens its session only once it answered; a refused start leaves nothing behind
             // (the server archives the empty session), Home stays, the typed text comes back and the refusal is the toast
             const answered=await u.act(()=>api.sendChatTurn({...turn,fresh:true},undefined,t.taskId));   // fresh: this session was made for this start

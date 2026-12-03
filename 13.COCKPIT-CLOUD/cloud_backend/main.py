@@ -193,6 +193,8 @@ import social_oauth  # noqa: E402  (cloud-owned LinkedIn/Meta publisher app brok
 app.include_router(social_oauth.router)
 import account_sync  # noqa: E402  (D-051 one per-account sync owner; connections first)
 app.include_router(account_sync.router)
+import offline_studio  # noqa: E402  (T4: the Studio and chat with no PC online)
+app.include_router(offline_studio.router)
 
 # ArchHub on any device: the account's own Studio, carried from one of its PCs (studio_tunnel.py).
 import studio_tunnel  # noqa: E402

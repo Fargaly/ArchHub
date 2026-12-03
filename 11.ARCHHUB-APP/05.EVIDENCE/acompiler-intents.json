@@ -13611,6 +13611,17 @@
         "02.TESTS/tests_replica/test_account_share.py",
         "02.TESTS/tests_replica/test_agent_capabilities.py"
       ]
+    },
+    "HOOKWINDOWLESS": {
+      "source": "Coordinator 2026-12-03: shell windows keep flashing on the founder's screen while ArchHub runs; every agent tool call ran ArchHub's hook under the console python.exe (~24 shells per 18 s across 7 sessions). Register every agent hook with the windowless pythonw, migrate existing entries on update, and gate the release so a console window cannot ship again.",
+      "scope": [
+        "01.APP/nodelang/workshop_config.py",
+        "01.APP/nodelang/native_agent_hooks.py",
+        "01.APP/nodelang/assistant_registration.py",
+        "02.TESTS/tests_replica/test_app_never_pops_a_console.py",
+        "02.TESTS/tests_replica/test_codex_hook_powershell.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

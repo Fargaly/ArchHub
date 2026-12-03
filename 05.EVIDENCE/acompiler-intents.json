@@ -12504,6 +12504,7 @@
         "02.TESTS/tests/test_approval_scope.py",
         "02.TESTS/tests/test_approval_bypasses.py",
         "02.TESTS/tests_js/approval_scope_names_live.cjs",
+        "02.TESTS/tests_replica/test_guard_own_scratch.py",
         "02.TESTS/tests_js/studio_canvasold.test.cjs",
         "01.APP/nodelang/baboom_companion_process.py",
         "01.APP/nodelang/baboom_native_companion.py",

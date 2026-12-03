@@ -1940,6 +1940,21 @@ button.hbli{grid-template-columns:28px minmax(0,1fr)}
 .hb.cust .hbb{outline:1px dashed color-mix(in srgb,var(--color-accent) 35%,transparent);outline-offset:2px}
 @media (max-width:1500px){.hb{padding:14px 16px 12px}}
 .dx-home-root[data-home-board]{position:relative;display:block;width:100%;height:100%;min-height:0;overflow:hidden}.dx-home-root[data-home-board]>.hb{width:100%;box-sizing:border-box}
+/* Home keeps the app layout: strip, left dock, board, right dock (founder 2026-12-03: the rails never go). */
+.dx-home-root[data-home-board]>.dx-home{width:100%;height:100%}.dx-workspace.home-docked{padding:0;gap:0}.home-docked>.v22g-strip{flex:none}.home-docked>.dockws{flex:1;min-height:0}
+.hb-stage{position:relative;flex:1;min-width:0;min-height:0;overflow:hidden}.hb-stage>.hb{width:100%;box-sizing:border-box}
+.home-inspector{padding:16px;display:grid;gap:8px;align-content:start}.home-inspector h2{margin:0;font-size:18px}.home-inspector p{margin:0}
+.home-map-bar>button[aria-pressed=true]{background:var(--v22g-accent-soft);color:var(--color-ink)}
+.home-map-bar .hm-dot{display:inline-block;width:6px;height:6px;border-radius:50%;flex:none}.home-map-bar .hm-dot.run{background:var(--color-accent)}.home-map-bar .hm-dot.wait{background:var(--color-warn)}
+.home-map-kind{display:flex;gap:2px}.home-map-kind>button{width:auto;padding:0 10px;white-space:nowrap}.home-map-kind>button[aria-pressed=true]{background:var(--v22g-accent-soft);color:var(--color-ink)}
+.home-map-bar{padding:4px 10px 4px 12px;height:40px;min-height:40px;flex-wrap:nowrap;column-gap:6px;max-width:100%;box-sizing:border-box;overflow:hidden}
+.home-map-bar>button:is([data-home-filter],[data-home-history],[data-home-river-toggle],[data-home-floor-toggle],[data-home-customise-btn]){width:auto;padding:0 8px;gap:5px;white-space:nowrap;flex:none}
+.home-map-bar .home-bar-stat{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 5px;font-size:12px;color:var(--color-ink-soft);white-space:nowrap;flex:none}.home-map-bar .home-bar-stat b{color:var(--color-ink);font-weight:600}
+.home-river .eyebrow,.home-floor .eyebrow{font:600 10.5px var(--type-family-ui);letter-spacing:.06em;text-transform:uppercase;color:var(--color-ink-muted)}
+.home-river,.home-floor{position:relative;z-index:11;display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:6px 12px;background:var(--color-bg-panel);border-bottom:1px solid var(--color-line-soft);font-size:11.5px;flex:none}
+.home-river-track{position:relative;flex:1;min-width:220px;height:22px;border-radius:6px;background:var(--color-bg-soft);display:flex;align-items:center;padding:0 8px;gap:8px;overflow:hidden}
+.home-river-now{padding:1px 6px;border-radius:4px;background:var(--color-accent-soft);color:var(--color-accent-hi);font-weight:600;font-size:10.5px}
+.home-floor-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;background:var(--color-bg-soft);border:1px solid var(--color-line-soft);color:var(--color-ink)}.home-floor-chip i{width:6px;height:6px;border-radius:50%;background:var(--color-ok);display:inline-block}
 .hb .fill{flex:1}.hb button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .hbib{width:26px;height:26px;display:grid;place-items:center;border-radius:6px;color:var(--color-ink-muted)!important}.hbib:hover,.hbib.on{color:var(--color-ink)!important;background:var(--color-bg-hover)!important}
 .hbfield{flex:1;min-width:120px;height:28px;padding:0 8px;border:1px solid var(--color-line);border-radius:6px;background:var(--color-bg-panel);color:var(--color-ink)}

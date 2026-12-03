@@ -5,6 +5,30 @@ the installed build, run isolated on a hidden Windows desktop, with one screensh
 what was asked, what the real window did, and the screenshot. Courts are review evidence, never done
 evidence. Every agent uses this one tool, including F212 VERSIONSMOKE. Studio uses raw page CDP; native folder dialogs (the visible #32770 window) are driven with window messages on the rig desktop.
 
+## Release gate: layout court (no waiver)
+
+After the everything crawl of a candidate, the gate runs, against the last good build's crawl folder and the design shots:
+
+```
+python -B 03.TOOLS/tools/real_app_check/layout_court.py <last good crawl dir> <candidate crawl dir> --band-limit 20 --design <design shots dir> --out layout-court.json
+```
+
+A screen that loses a layout region (header, rail, left dock, right dock, strip), a working control, or whose fixed
+bands differ from the last good build past the limit is a FAIL. The gate verdict is FAIL while this court fails; a
+triage sheet or `crawl_compare --removed` cannot turn it into PASS (81342e1 shipped Home without both docks that way).
+A removal the founder asked for lands as a new last good build only after he sees it.
+
+Then the cross-surface stage, so the app, archhub.io, its docs, Notion and the Cockpit move together:
+
+```
+python -B 03.TOOLS/tools/real_app_check/surface_court.py --out surface-court.json
+```
+
+It opens archhub.io (home, download, changelog, getting-started docs) and the Cockpit admin page in headless Chrome (0 page errors,
+no status >= 400, the Cockpit sends a visitor to sign-in) and runs `12.WEBSITE/release_surfaces.py check` (changelog,
+website download and changelog, website docs, in-app docs, Notion, Cockpit version against the released BUILD_ID).
+Any FAIL holds the release.
+
 ## Run
 
 ```

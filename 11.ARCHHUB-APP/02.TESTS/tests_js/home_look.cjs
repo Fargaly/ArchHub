@@ -27,6 +27,17 @@ const {chromium} = require('playwright');
       const board = page.locator('[data-home-board]');
       await board.waitFor();
       const status = board.locator('[data-home-status]');
+      // The app layout never leaves Home (founder 2026-12-03): strip on top, left dock, right dock, each a real drawn region.
+      const region = async selector => { const box = await page.locator(selector).first().boundingBox(); return box && box.width > 40 && box.height > 30 ? box : null; };
+      await page.locator('[data-home-board] .dock.left:not(.empty)').first().waitFor();
+      const marks = {strip: await region('[data-home-board] .home-map-bar'), 'left dock': await region('[data-home-board] .dock.left:not(.empty)'), 'right dock': await region('[data-home-board] .dock.right:not(.empty)')};
+      for (const [name, box] of Object.entries(marks)) assert.ok(box, 'Home keeps its ' + name + at);
+      if (width === 1920) {
+        assert.ok(marks['left dock'].x < 120 && marks['left dock'].width >= 200, 'left dock on the left' + at);
+        assert.ok(marks['right dock'].x + marks['right dock'].width > width - 8 && marks['right dock'].width >= 240, 'right dock on the right' + at);
+        assert.ok(marks.strip.y < 100 && marks.strip.width > 1000, 'strip across the top' + at);
+        console.log('LANDMARKS ' + input.mode + ' ' + JSON.stringify(marks));
+      }
       if (input.mode === 'empty') {
         await status.filter({hasText: 'Nothing is open yet'}).waitFor();
         await board.getByRole('heading', {name: 'What do you need?'}).waitFor();

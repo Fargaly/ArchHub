@@ -28,6 +28,9 @@ RELEASE_API = "https://api.github.com/repos/Fargaly/ArchHub/releases/latest"
 OFFER_URL = "https://archhub.io/download.json"
 RELEASE_RECORD = "https://github.com/Fargaly/ArchHub/releases/download/%s/release.json"
 UPDATE_FEED_NODE = {'id': 'update.feed', 'params': {'request_seconds': 15, 'gh_seconds': 5}}
+# agent_run_wait_seconds: an agent's own run on the install's python (a hook, a watcher) gets this long from its
+# start before Setup stops it. deferred_retry_seconds: a deferred install is tried again this soon, logged each time.
+UPDATE_INSTALL_NODE = {'id': 'update.install', 'params': {'agent_run_wait_seconds': 60, 'deferred_retry_seconds': 60}}
 ASSET_NAME = "ArchHub-Setup-0.exe"
 _BUILD_RE = re.compile(r"(?m)^BUILD_ID:[ \t]*([A-Za-z0-9._-]{1,128})[ \t]*\r?$")
 _SHA_RE = re.compile(r"(?m)^SHA256 " + re.escape(ASSET_NAME)
@@ -1043,19 +1046,25 @@ def _process_chain(process):
 
 
 def _agent_transport(chain, root=None):
-    """None for ArchHub's own processes; "supervised" or "unsupervised" for an agent-hosted connector.
+    """None for ArchHub's own processes. For an agent's process: "supervised" or "unsupervised" when it is
+    an ArchHub connector (native_agent_mcp), "agent_run" for any other one-shot run the agent started.
 
     Agents start ArchHub's connector through mcp_supervisor (ArchHub-Runtime, outside the install).
     It pauses its child while Setup's .archhub-installing marker exists and reconnects after, so the
-    agent keeps its connection. An agent-hosted process without that supervisor would just be cut.
+    agent keeps its connection. A connector without that supervisor would just be cut, so it defers.
+    Anything else an agent runs on the install's python (a pre-tool hook such as hook_decision.py on every
+    tool call, or the agent's own script) is not a connection: with several agents one was almost always
+    alive, and deferring on it held build 20261203-1323 staged for hours. It gets a bounded wait, then stops.
     """
     commands = " ".join(command for _exe, command in chain)
     # Hosts outside the install only: BABOOM's own goose.exe ships inside it and is ArchHub's.
     hosted = any(Path(exe).name.lower() in _AGENT_HOSTS and _owned_executable(exe, root) is None
                  for exe, _command in chain[1:]) if root is not None else False
-    if not (hosted or "native_agent_mcp" in commands or "mcp_supervisor" in commands):
-        return None
-    return "supervised" if any("mcp_supervisor" in command for _exe, command in chain[1:]) else "unsupervised"
+    if any("mcp_supervisor" in command for _exe, command in chain[1:]):
+        return "supervised"
+    if "native_agent_mcp" in commands:
+        return "unsupervised"
+    return "agent_run" if hosted else None
 
 
 def _install_processes(root, process_iter=None, session_zero=None):
@@ -1103,6 +1112,8 @@ def preflight_refusal(app_dir: Path, *, desktop_pids, process_iter=None, can_ter
         transport = _agent_transport(chain_of(process), root)
         if transport == "unsupervised":
             return _UNSUPERVISED_TRANSPORT
+        # An agent run is the user's own process (stoppable after its bounded wait); a hook that ends between
+        # the scan and this query must not read as "refused termination" and hold the build.
         if transport is None and not can_terminate(pid):
             return "runtime process %d refused termination" % pid
     return ""
@@ -1127,8 +1138,18 @@ def hold_auto_install(state_dir: Path, reason: str) -> bool:
         return False
 
 
+AGENT_RUN_WAIT_SECONDS = UPDATE_INSTALL_NODE["params"]["agent_run_wait_seconds"]
+
+
+def _started(process):
+    try:
+        return float(process.create_time())
+    except Exception:  # noqa: BLE001 - unreadable start: give it the whole wait
+        return time.time()
+
+
 def stop_runtime_processes(app_dir: Path, *, process_iter=None, wait_seconds: float = 5.0,
-                           session_zero=None, chain_of=None) -> list:
+                           session_zero=None, chain_of=None, agent_wait_seconds: float = AGENT_RUN_WAIT_SECONDS) -> list:
     """Stop every other process started from the install folder before the installer copies.
 
     A leftover executable under the install folder held a file, the silent replace failed
@@ -1137,7 +1158,8 @@ def stop_runtime_processes(app_dir: Path, *, process_iter=None, wait_seconds: fl
     A supervisor outside the install folder, including agent connectors, is not stopped
     and is not a reason to refuse the update. An agent-hosted connector is never stopped:
     a supervised one is paused by its own supervisor during Setup; an unsupervised one
-    defers the whole update, before anything is stopped.
+    defers the whole update, before anything is stopped. Any other agent run on the install's python
+    (a hook, a watcher script) may finish within agent_wait_seconds of its own start, then is stopped.
     """
     import psutil
     session_zero = session_zero or _session_zero
@@ -1145,7 +1167,7 @@ def stop_runtime_processes(app_dir: Path, *, process_iter=None, wait_seconds: fl
     root = Path(app_dir).resolve()
     updater = psutil.Process()
     ancestors = [ancestor.pid for ancestor in updater.parents()]
-    candidates = []
+    candidates, agent_runs = [], []
     for process, pid, executable in _install_processes(root, process_iter, session_zero):
         if pid == updater.pid:
             continue
@@ -1161,6 +1183,13 @@ def stop_runtime_processes(app_dir: Path, *, process_iter=None, wait_seconds: fl
             raise ValueError(_UNSUPERVISED_TRANSPORT)  # nothing has been stopped yet
         if transport is None:
             candidates.append(process)
+        elif transport == "agent_run":
+            agent_runs.append(process)
+    if agent_runs:
+        # A hook ends in about a second; a long-running watcher is past its wait and is stopped at once.
+        remaining = max(_started(p) for p in agent_runs) + agent_wait_seconds - time.time()
+        _gone, alive = psutil.wait_procs(agent_runs, timeout=max(0.0, min(agent_wait_seconds, remaining)))
+        candidates.extend(alive)
     stopped = []
     for process in candidates:
         try:
@@ -1809,6 +1838,9 @@ def _reopen_after_update(state: Path, app_dir: Path, build_id: str, *, sleep, tr
     return False
 
 
+DEFERRED_RETRY_SECONDS = UPDATE_INSTALL_NODE["params"]["deferred_retry_seconds"]
+
+
 def maintain(app_dir: Path, opener=urllib.request.urlopen, *, sleep=time.sleep) -> int:
     """Check on start and every N minutes. Install when the desktop is not open.
 
@@ -1839,6 +1871,11 @@ def maintain(app_dir: Path, opener=urllib.request.urlopen, *, sleep=time.sleep) 
                             return 0
                         append_update_log(state, "update: error installed build did not confirm Studio boot; installer retained")
                         return 1
+                    if connector_install_deferred(str(applied.get("reason") or "")):
+                        # An agent's connection clears in seconds to minutes: not a 30-minute silence.
+                        append_update_log(state, "update: %s; retry in %ds" % (applied["reason"], DEFERRED_RETRY_SECONDS))
+                        sleep(DEFERRED_RETRY_SECONDS)
+                        continue
                     if applied.get("status") in ("failed", "unavailable") or "fail" in str(applied.get("reason") or "").lower():
                         append_update_log(state, "update: error %s" % applied.get("reason"))
         except Exception as exc:
@@ -1860,11 +1897,16 @@ def hand_off(app_dir: Path, *, relaunch: bool, tray: bool = False, expect=None, 
     from nodelang.canvas_triggers import TRIGGER_NODE
 
     poll = TRIGGER_NODE["params"]["file_poll_floor_seconds"]
-    waited, applied = 0.0, {}
+    waited, applied, logged_deferral = 0.0, {}, False
     while True:
         if not _desktop_running():
             applied = apply_staged(state, app_dir, stop_runtime=stop_runtime_processes, expect=expect)
-            if applied.get("reason") != _LAUNCHER_HOLDS_INSTALL:
+            deferred = connector_install_deferred(str(applied.get("reason") or ""))
+            if deferred and waited < wait_seconds:
+                if not logged_deferral:  # once, not every second of the wait
+                    append_update_log(state, "update: %s; retrying for up to %ds" % (applied["reason"], wait_seconds))
+                    logged_deferral = True
+            elif applied.get("reason") != _LAUNCHER_HOLDS_INSTALL:
                 break
         if waited >= wait_seconds:
             append_update_log(state, "update: desktop still open after %ds; install waits for the next start"

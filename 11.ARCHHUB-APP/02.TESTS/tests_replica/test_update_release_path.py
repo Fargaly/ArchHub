@@ -33,7 +33,7 @@ from nodelang import quiet_update as qu
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location(
-    "check_update_offer", ROOT / "03.TOOLS/packaging" / "windows" / "check_update_offer.py")
+    "check_update_offer", ROOT / "../15.RELEASES/windows/check_update_offer.py")
 offer_check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(offer_check)
 
@@ -1176,9 +1176,9 @@ def test_repository_is_passed_through_and_only_the_updaters_repository_is_readab
                       latest_reader=lambda: None, live_manifest=lambda r: manifests.append(r) or OLDER_LIVE())
     assert manifests == ["Fargaly/ArchHub"]
     assert seen and all(u.startswith("https://api.github.com/repos/Fargaly/ArchHub/") for u in seen)
-    publish = (ROOT / "03.TOOLS/packaging" / "windows" / "publish_release.ps1").read_text(encoding="utf-8")
+    publish = (ROOT / "../15.RELEASES/windows/publish_release.ps1").read_text(encoding="utf-8")
     assert "'--repository', $Repository" in publish
-    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / "../.github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "-Repository $env:GH_REPO" in workflow
 
 
@@ -1801,6 +1801,110 @@ def test_an_unsupervised_agent_transport_still_keeps_the_studio_open_and_retries
     assert restarts == ["closed the Studio"]
 
 
+_BASH = r"C:\Program Files\Git\usr\bin\bash.exe"
+
+
+def _agent_run_chain(app, script):
+    """Live shape 2026-12-03: the install's python running a script, started by bash, started by claude.exe."""
+    python = str(app / ".venv" / "Scripts" / "python.exe")
+    return [(python, '"%s" %s --vendor claude' % (python, script)), (_BASH, "bash -c ..."), (_HOSTS["claude"], "claude")]
+
+
+def test_a_pre_tool_hook_run_never_defers_the_update(tmp_path, monkeypatch):
+    """Build 20261203-1323 stayed staged from 14:29: every agent tool call runs hook_decision.py on the
+    install's python, so with several agents one was always alive and read as an unsupervised connector."""
+    import psutil
+
+    app, _state = _held_fixture(tmp_path)
+    hook = _fake_process(2000000401, str(app / ".venv" / "Scripts" / "python.exe"))
+    hook.create_time.return_value = time.time()
+    chain = _agent_run_chain(app, (app / "nodelang" / "hook_decision.py").as_posix())
+    assert qu.preflight_refusal(app, desktop_pids=set(), process_iter=lambda _a: [hook],
+                                can_terminate=lambda _pid: pytest.fail("queried termination rights"),
+                                chain_of=lambda _p: chain) == ""
+    waits = []
+    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout=None: waits.append(timeout) or (list(procs), []))
+    assert qu.stop_runtime_processes(app, process_iter=lambda _a: [hook], session_zero=lambda _pid: False,
+                                     chain_of=lambda _p: chain) == []
+    assert waits and 0 < waits[0] <= qu.AGENT_RUN_WAIT_SECONDS   # it was let finish, not cut
+    hook.terminate.assert_not_called()
+
+
+@pytest.mark.parametrize("age", [0.0, 3600.0])
+def test_an_agents_own_script_on_the_install_python_defers_at_most_the_bounded_wait(tmp_path, monkeypatch, age):
+    """An agent's watcher (wa_watch.py) on the install's python held the update the same way. It gets at most
+    AGENT_RUN_WAIT_SECONDS from its own start, then is stopped; Setup goes ahead."""
+    import psutil
+
+    app = tmp_path / "ArchHub"
+    script = _fake_process(2000000402, str(app / ".venv" / "Scripts" / "python.exe"))
+    script.create_time.return_value = time.time() - age
+    chain = _agent_run_chain(app, "C:/Users/x/scratch/wa_watch.py")
+    assert qu.preflight_refusal(app, desktop_pids=set(), process_iter=lambda _a: [script],
+                                can_terminate=lambda _pid: True, chain_of=lambda _p: chain) == ""
+    waits = []
+
+    def still_running(procs, timeout=None):
+        waits.append(timeout)
+        return ([], list(procs)) if len(waits) == 1 else (list(procs), [])
+    monkeypatch.setattr(psutil, "wait_procs", still_running)
+    assert qu.stop_runtime_processes(app, process_iter=lambda _a: [script], session_zero=lambda _pid: False,
+                                     chain_of=lambda _p: chain) == [2000000402]
+    assert 0 <= waits[0] <= qu.AGENT_RUN_WAIT_SECONDS
+    assert (waits[0] == 0) == (age > qu.AGENT_RUN_WAIT_SECONDS)   # a long-running watcher is not waited on again
+    script.terminate.assert_called_once()
+
+
+def test_a_supervised_connector_still_pauses_and_reconnects_around_setup(tmp_path, monkeypatch):
+    import psutil
+
+    app, state = _held_fixture(tmp_path)
+    connector = _fake_process(2000000403, str(app / ".venv" / "Scripts" / "python.exe"))
+    chain = _transport_chain(app, "claude")
+    assert qu.preflight_refusal(app, desktop_pids=set(), process_iter=lambda _a: [connector],
+                                can_terminate=lambda _pid: pytest.fail("queried termination rights"),
+                                chain_of=lambda _p: chain) == ""
+    monkeypatch.setattr(psutil, "wait_procs", lambda *a, **k: pytest.fail("waited on the connector"))
+    drained, seen = [], []
+
+    def drain(directory, attempt):
+        drained.append(attempt)
+        qu.drain_connectors(directory, attempt, acknowledgements=lambda *_a: [])
+
+    def setup(argv, **_options):
+        seen.append((qu._runtime_connectors(app) / qu.DRAIN_REQUEST).is_file())   # paused while Setup runs
+        return SimpleNamespace(returncode=1)
+
+    qu.apply_staged(state, app, runner=setup, drain=drain,
+                    stop_runtime=lambda d: qu.stop_runtime_processes(d, process_iter=lambda _a: [connector],
+                                                                     session_zero=lambda _pid: False,
+                                                                     chain_of=lambda _p: chain))
+    assert drained and seen == [True]
+    assert not (qu._runtime_connectors(app) / qu.DRAIN_REQUEST).exists()       # reconnected after Setup
+    connector.terminate.assert_not_called()
+    connector.kill.assert_not_called()
+
+
+def test_a_deferred_install_is_retried_within_a_minute_and_logged(tmp_path, monkeypatch):
+    sleeps, lines = [], []
+    monkeypatch.setattr(qu, "_claim_maintainer", lambda _app: True)
+    monkeypatch.setattr(qu, "state_directory", lambda: tmp_path)
+    monkeypatch.setattr(qu, "_desktop_running", lambda: False)
+    monkeypatch.setattr(qu, "check_for_update", lambda *a, **k: {"staged": True, "status": "staged"})
+    monkeypatch.setattr(qu, "apply_staged", lambda *a, **k: {"applied": False, "status": "failed",
+                                                             "reason": qu._UNSUPERVISED_TRANSPORT})
+    monkeypatch.setattr(qu, "append_update_log", lambda _state, line: lines.append(line))
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            raise SystemExit
+    with pytest.raises(SystemExit):
+        qu.maintain(tmp_path / "ArchHub", sleep=sleep)
+    assert sleeps == [qu.DEFERRED_RETRY_SECONDS] * 2 and qu.DEFERRED_RETRY_SECONDS <= 120
+    assert lines[0].startswith("update: deferred: ") and lines[0].endswith("retry in %ds" % qu.DEFERRED_RETRY_SECONDS)
+
+
 def test_a_refusal_inside_the_installer_step_also_holds_the_build(tmp_path):
     app, state = _held_fixture(tmp_path)
 
@@ -2256,7 +2360,7 @@ if ($mode -eq 'create') { $options.CreatePreview=$true } else { $options.Promote
 
 def test_verify_published_budget_has_a_default():
     """An omitted verify_minutes made fromJSON('') fail before the Windows job started."""
-    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / "../.github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     block = workflow[workflow.index("      verify_minutes:"):workflow.index("\npermissions:")]
     assert "options: ['15', '20', '25', '30']" in block
     # An omitted budget falls back to the first allowed one in both the job limit and the step check.
@@ -2266,7 +2370,7 @@ def test_verify_published_budget_has_a_default():
 
 def test_clean_windows_verify_checks_the_installed_update_controller():
     """e988 eb8390bd: the published-installer run clicks and re-reads the shipped update controller."""
-    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / "../.github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "real_app_check/update_controller_check.py" in workflow
     assert "archhub-verify-published/update-controller.json" in workflow   # uploaded beside install.json
     assert (ROOT / "03.TOOLS/tools/real_app_check/update_controller_check.py").is_file()

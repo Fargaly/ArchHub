@@ -47,7 +47,9 @@ FILES = ("ArchHub-Setup-0.exe", "release.json", "release-notes.md",
 STABLE_HOST_YEARS = {"revit": (2020, 2023, 2024, 2025, 2027), "autocad": (2026,)}
 # Count the same source inventory the build compiler consumes, not an old
 # hand-maintained count that rejects every newly compiled installer.
-_compiler = (ROOT / "packaging/compile_studio.cjs").read_text(encoding="utf-8")
+_compiler = next(path for path in (ROOT / "packaging/compile_studio.cjs",  # installed; the repository after PRODUCT-LAYOUT:
+                                   ROOT / "11.ARCHHUB-APP/03.TOOLS/packaging/compile_studio.cjs")
+                 if path.is_file()).read_text(encoding="utf-8")
 STUDIO_FILES = len(re.findall(r"""["'][^"']+\.jsx?["']""", _compiler.split("const names = [", 1)[1].split("];", 1)[0]))
 _UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 

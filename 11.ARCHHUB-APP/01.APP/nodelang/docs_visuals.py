@@ -217,8 +217,8 @@ DOCS_VISUALS = {
         "<div class='dv-seg'><span>Screen</span><span class='on'>Tray</span><span>Hidden</span></div>"
         "<p>Starts in the tray. Screen is a small sprite that yields to your work.</p></div>"
         "<div class='dv-card'><h4><svg class='dv-i' viewBox='0 0 24 24'><path d='M4 5h16v11H9l-5 4z M8 9h8 M8 12h5'/></svg>Talk to it</h4>"
-        "<ol class='dv-steps'><li><span>Click BABOOM</span></li><li><span>Type in the composer</span></li><li><span>Reply in its panel</span></li></ol>"
-        "<p>BABOOM sits beside the composer while ArchHub is open.</p></div>"
+        "<ol class='dv-steps'><li><span>Click BABOOM</span></li><li><span>His window opens</span></li><li><span>Ask, task or teach</span></li></ol>"
+        "<p>His panel is his own window, bottom right, outside ArchHub.</p></div>"
         "</div>"
         "<ul class='dv-rows'>"
         "<li><svg class='dv-i' viewBox='0 0 24 24'><path d='M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12 M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0'/></svg><div><b>Reads your programs</b><span>Connected program state, no direct writes.</span></div></li>"
@@ -265,7 +265,8 @@ DOCS_VISUALS = {
         "<div class='dv'><div class='dv-fig'><div class='dv-modes'>"
         "<div><b>Ask me</b><small>Every write waits</small><div class='dv-gate'><span class='w'>Writes</span><span class='w'>Sends</span><span class='w'>Deletes</span></div></div>"
         "<div class='on'><b>Run, ask for risky</b><small>The default</small><div class='dv-gate'><span>Writes</span><span class='w'>Sends out</span><span class='w'>Deletes</span></div></div>"
-        "<div><b>Run without asking</b><small>Nothing waits</small><div class='dv-gate'><span>Writes</span><span>Sends</span><span>Deletes</span></div></div>"
+        "<div><b>Run without asking</b><small>Money and deploys still ask</small><div class='dv-gate'><span>Writes</span><span>Sends</span><span>Deletes</span></div></div>"
+        "<div><b>Approved up front</b><small>Agreed ahead; public, money, deploys ask</small><div class='dv-gate'><span>Writes</span><span class='w'>Sends out</span><span>Deletes</span></div></div>"
         "<div><b>Plan only</b><small>Agents plan, nothing changes</small><div class='dv-gate'><span class='r'>Writes</span><span class='r'>Sends</span><span class='r'>Deletes</span></div></div>"
         "</div><div class='dv-legend'><span><span class='dv-gate'><span class='w'>Waits</span></span>for your Approve</span><span><span class='dv-gate'><span>Runs</span></span>without a card</span>"
         "<span><span class='dv-gate'><span class='r'>Refused</span></span>never happens</span></div>"
@@ -276,7 +277,7 @@ DOCS_VISUALS = {
         "<span class='dv-tick'><i><svg class='dv-i' viewBox='0 0 24 24'><path d='m5 12 4 4L20 5'/></svg></i>Always allow in this project</span>"
         "<div class='dv-btns'><span class='dv-b p'>Approve</span><span class='dv-b'>Ask why</span><span class='dv-b'>Reject</span></div></div>"
         "<div class='dv-card'><h4><svg class='dv-i' viewBox='0 0 24 24'><path d='M3 5h7l2 3h9v13H3z M9 14l2 2 4-4'/></svg>Approve a project up front</h4>"
-        "<div class='dv-btns'><span class='dv-chip'>Applies to: This project</span><span class='dv-chip a'>Run without asking</span></div>"
+        "<div class='dv-btns'><span class='dv-chip'>Applies to: This project</span><span class='dv-chip a'>Approved up front</span></div>"
         "<p>Or tick Always allow on one card: that tool and target stop asking in this project.</p>"
         "<p>Revoke under Always allowed and it asks again.</p></div></div>"
         "<div class='dv-fig'><div class='dv-ladder'>"
@@ -317,7 +318,7 @@ DOCS_VISUALS = {
     ),
     "brain": (
         "<div class='dv'><ul class='dv-rows'>"
-        "<li><svg class='dv-i' viewBox='0 0 24 24'><path d='M7 18h11a5 5 0 0 0 0-10 7 7 0 0 0-13-1 5 5 0 0 0 2 11'/></svg><div><b>Cloud sync not active yet</b><span>Settings, Account, Brain and cloud sync shows its state.</span></div></li>"
+        "<li><svg class='dv-i' viewBox='0 0 24 24'><path d='M7 18h11a5 5 0 0 0 0-10 7 7 0 0 0-13-1 5 5 0 0 0 2 11'/></svg><div><b>Brain follows your account</b><span>Same account, same Brain on every PC. Client facts stay here.</span></div></li>"
         "<li><svg class='dv-i' viewBox='0 0 24 24'><path d='M5 3h10l4 4v14H5z M14 3v5h5'/></svg><div><b>Your work stays in files</b><span>Each session is its own .archhub file.</span></div></li>"
         "</ul></div>"
     ),

@@ -6,7 +6,7 @@ Run from the repository root (stdlib only):
 
 Set GH_TOKEN in the environment to use the authenticated GitHub API quota.
 
-Keeps the empty ``## Next build`` slot, writes every published stable build as a
+Keeps the ``## Next build`` slot and its hand-written notes, writes every published stable build as a
 heading (newest first), and preserves older hand-written entries that are not
 on GitHub. Release bodies that only carry the Build block become honest
 published-build rows. Changes, known gaps and verification scope are copied
@@ -148,6 +148,18 @@ def existing_entries(text: str) -> dict[str, str]:
     return found
 
 
+def hand_written(block: str) -> bool:
+    """An entry whose first bullet is a user-facing change, not the generated Published build row."""
+    first = next((line for line in block.splitlines() if line.startswith("- ")), "")
+    return bool(first) and not first.startswith("- Published build")
+
+
+def next_build_notes(text: str) -> str:
+    """The hand-written notes under ## Next build, kept across every sync."""
+    match = re.search(r"(?ms)^## Next build[ \t]*\r?\n(.*?)(?=^## |\Z)", text)
+    return match.group(1).strip() if match else ""
+
+
 def sync(token: str | None = None) -> str:
     releases = fetch_releases(token)
     if not releases:
@@ -161,12 +173,16 @@ def sync(token: str | None = None) -> str:
         if identity in seen or not BUILD_HEADING.fullmatch(f"## {identity}"):
             continue
         seen.add(identity)
-        # Prefer the GitHub release body for builds GitHub still lists.
-        written.append(entry_from_release(release))
+        # Prefer the GitHub release body for builds GitHub still lists, unless that body carries only the Build
+        # block and CHANGELOG.md already holds the hand-written user-facing notes for that build.
+        kept = preserved.get(identity)
+        bare = not release_bullets(release.get("body") or "")
+        written.append(kept if bare and kept and hand_written(kept) else entry_from_release(release))
     for identity, block in preserved.items():
         if identity not in seen:
             written.append(block if block.endswith("\n") else block + "\n")
-    updated = "# Changelog\n\n## Next build\n\n" + "\n".join(written)
+    notes = next_build_notes(current)
+    updated = "# Changelog\n\n## Next build\n\n" + (notes + "\n\n" if notes else "") + "\n".join(written)
     if not updated.endswith("\n"):
         updated += "\n"
     if updated != current:

@@ -63,8 +63,15 @@ separately consented, granted, and receipted.
 ### Native companion
 
 The Windows companion is a disposable projection. It uses the packaged
-transparent BABOOM sprite atlas, derives placement from the graph frame, avoids
-the foreground window, and has no local task or conversation store.
+transparent BABOOM sprite atlas, sits at the bottom right of the screen outside
+the ArchHub window (commit 47f199027, 2026-12-01), avoids the foreground window,
+and has no local task or conversation store. BABOOM's conversation panel belongs
+to that desktop window, never to the Studio page: opening BABOOM from the Studio
+(right-click > BABOOM) shows his window, and the panel there offers ask, give a
+task and teach this page, his replies and what waits for approval.
+
+The presence requirements below predate the NOGRAPH change (D-014); where they
+say "graph identity" read "the one signed-in account".
 
 #### Presence requirements before native release
 

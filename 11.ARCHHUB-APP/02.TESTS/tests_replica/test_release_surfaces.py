@@ -36,6 +36,18 @@ def test_changelog_entry_keeps_notes_written_above_the_build_block():
     assert "Published build" not in entry
 
 
+def test_sync_keeps_next_build_notes_and_hand_written_entries(tmp_path, monkeypatch):
+    log = tmp_path / "CHANGELOG.md"
+    log.write_text("# Changelog\n\n## Next build\n\n- Phone approvals.\n\n## 20261124-1422-7a222b2\n\n"
+                   "- Approve all on Home.\n- Published build 20261124-1422-7a222b2 (source 7a222b2).\n", encoding="utf-8")
+    monkeypatch.setattr(rs.sync_changelog, "CHANGELOG", log)
+    monkeypatch.setattr(rs.sync_changelog, "fetch_releases", lambda token=None: RELEASES)
+    text = rs.sync_changelog.sync()
+    assert text.index("- Phone approvals.") < text.index("## 20261125-1227-0d3464c")
+    assert "- Approve all on Home." in text  # a bare Build-block release keeps the hand-written notes
+    assert "- WhatsApp Business supports inbox reads for linked numbers." in text
+
+
 def test_foreign_builds_flags_other_builds_only():
     rel = rs.released(RELEASES)
     text = "The November 20 stable build (9d03226d) differs from 20261124-0344-a4980b0; this is 20261125-1227-0d3464c (0d3464c7)."

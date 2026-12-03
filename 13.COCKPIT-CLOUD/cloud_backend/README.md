@@ -3,8 +3,9 @@ Cloud API and cockpit service source.
 # ArchHub Cloud — Backend
 
 FastAPI service that powers the **Solo / Studio / Firm** paid tiers
-of ArchHub. The desktop client (in `../app/cloud_client.py`) talks
-to this; this talks to Anthropic / OpenAI / Google + Stripe + Resend.
+of ArchHub. The desktop app (sibling folder `../../11.ARCHHUB-APP`, mainly
+`01.APP/nodelang/account_sync.py`, `cloud_relay.py` and `cloud_signin.py`) talks
+to this; this talks to the model providers, billing and email.
 
 The [ArchHub Proprietary License](../../LICENSE.md) applies to ArchHub-owned
 material in this revision of the public backend source, except where a separate
@@ -16,27 +17,22 @@ license remain in effect.
 
 ## What it does
 
-7 endpoints (mirrors `docs/BACKEND_SPEC.md`):
+Routes by group (the full list is `main.py` plus the routers it includes):
 
 ```
-GET  /v1/auth/google/start  Google consent URL (the one sign-in)
-GET  /v1/auth/google/callback  Google returns here; mints a one-time code
-POST /v1/auth/exchange      PKCE code → bearer token
-GET  /v1/me                 plan + remaining quota
-POST /v1/chat/completions   OpenAI-compatible proxy with quota
-POST /v1/billing/checkout   Stripe Checkout URL
-GET  /v1/billing/portal     Stripe Customer Portal URL
-POST /v1/webhooks/stripe    subscription lifecycle events
-```
-
-Plus three convenience routes:
-
-```
-GET  /signin                one "Continue with Google" button
-GET  /auth/return           Google return → desktop loopback / browser finisher
-GET  /healthz               liveness for Fly.io / Cloud Run
-POST /v1/brain/sync         per-user brain replica delta push (Track D §5)
-DELETE /v1/brain/sync       GDPR right-to-erasure for the replica
+Sign-in      GET /signin · GET /auth/return · GET /v1/auth/google/start · GET /v1/auth/google/callback
+             POST /v1/auth/exchange · POST /v1/auth/refresh · POST /v1/auth/logout
+Account      GET /v1/me · GET /v1/devices · POST /v1/devices/heartbeat · POST /v1/devices/{id}/sign-out
+Account sync GET /v1/account-sync/manifest · PUT /v1/account-sync/item · GET /v1/account-sync/blob/{sha256}
+             POST /v1/account-sync/connection/{entry} · POST /v1/account-sync/wrap-key   (account_sync.py, D-051/D-065)
+Phone        GET /m (the Approve-on-phone page) · GET /v1/phone/approvals · PATCH /v1/phone/approvals
+Brain        POST|DELETE /v1/brain/sync · GET /v1/brain/facts|search|stats · /v1/memory/*
+Models       GET /v1/models · POST /v1/chat/completions (OpenAI-compatible, with quota)
+Billing      GET /v1/offer · GET /v1/billing/plans · POST /v1/billing/checkout · GET /v1/billing/portal
+             POST /v1/webhooks/stripe · POST /v1/webhooks/polar
+Community    /v1/community/* · marketplace and companies routers
+Cockpit      /founder/* (founder_cockpit.py) · POST /v1/feedback
+Health       GET /healthz · GET /readyz
 ```
 
 ### Brain replica — privacy contract (BRAIN-FIRST)

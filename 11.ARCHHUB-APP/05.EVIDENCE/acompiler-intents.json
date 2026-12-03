@@ -13543,6 +13543,18 @@
         "02.TESTS/tests_replica/test_surface_court.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "AGENTPARITY": {
+      "source": "Founder 2026-12-03: model-agnostic means every capability of any model is available to any model, and ArchHub's built-in agent is universal and provider-agnostic. A parity audit found ArchHub owns no shell, file read/edit, web search/fetch or memory tool (F367 BRAIN-TOOLS). ArchHub now owns them on the archhub MCP, as canvas nodes, and for the native agent, admitted by hook_decision.",
+      "scope": [
+        "01.APP/nodelang/agent_parity_tools.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/canvas_documents.py",
+        "01.APP/nodelang/command_registry.py",
+        "02.TESTS/tests/test_agent_parity_tools.py",
+        "02.TESTS/tests_replica/test_command_registry.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

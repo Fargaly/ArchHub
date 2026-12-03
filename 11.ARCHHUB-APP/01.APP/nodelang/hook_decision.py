@@ -3981,6 +3981,12 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
                 _with_ask_file(environment, place)
             except OSError as busy:  # the card still shows; only Review on the node is missing
                 logging.getLogger(__name__).warning("Held effect %s lost its node link: %s", saved["id"], busy)
+    if saved["new"]:
+        try:  # the account's phones hear that something needs him (Web Push, studio_tunnel.notify_phone)
+            from .studio_tunnel import notify_phone
+            notify_phone("needs", (session[1].get("title") or _ASK_TITLES.get(action, "Run")))
+        except Exception as missed:  # noqa: BLE001 - the card is saved; only the phone note is missing
+            logging.getLogger(__name__).warning("Held effect %s: phone not told: %s", saved["id"], missed)
     return saved["id"]
 
 

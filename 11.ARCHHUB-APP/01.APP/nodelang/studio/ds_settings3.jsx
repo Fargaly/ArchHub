@@ -593,8 +593,10 @@
     const [chosen,setChosen]=React.useState('');
     const open=(label,action)=><Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:action},event)}>{label}</Btn>;
     const live={
-      // Design: Pair a phone = open archhub.io/m on the phone and sign in with the same account (identity = account).
-      phone:<span className="sheet-account-state" data-design="settings.phone" title={'Sign in there with '+(s.profile?.email||'this account')}>Open api.archhub.io/m</span>,
+      // Design: Pair a phone = open the account's Studio on the phone and sign in with the same account (identity = account).
+      // Opened that way (window.ARCHHUB_REMOTE), this row turns on notifications for that phone.
+      phone:window.ARCHHUB_REMOTE?<Btn sm data-design="settings.phone" onClick={event=>executeAction('projects.controls.activate',{handler:()=>window.archhubPhonePush().then(()=>u.toast?.('This phone gets notifications.'))},event)}>Notify this phone</Btn>
+        :<span className="sheet-account-state" data-design="settings.phone" title={'Sign in there with '+(s.profile?.email||'this account')}>Open api.archhub.io/studio</span>,
       mcp:<ToolServers/>,
       cockpit:<CockpitServer/>,
       // Design: Add a provider opens a dialog; keys go to Windows Credential Manager through My secrets.

@@ -233,6 +233,7 @@ class NoGraphServer:
         _SERVER = self
         self.thread = None
         self.cloud_relay = None
+        self.studio_tunnel = None  # ArchHub on any device: this Studio opened from the account (studio_tunnel.py)
         self.workshop_injection = None
         self._relay_lock = threading.Lock()
         # Who holds the relay and the trigger service: taken briefly by close() and by the warm-up when it hands over
@@ -459,6 +460,14 @@ class NoGraphServer:
         with self._relay_lock:
             if self._closing.is_set():
                 return None  # closing: no relay is started or attached any more
+            if self.studio_tunnel is None:
+                try:  # the account's phone and browsers open this same Studio (phone train T2)
+                    from .studio_tunnel import start_studio_tunnel
+                    made_tunnel = start_studio_tunnel(self)
+                    if made_tunnel is not None:
+                        self._own('studio_tunnel', made_tunnel)
+                except Exception as refused:  # noqa: BLE001 - the PC Studio stays up without it
+                    print('  studio tunnel: not started -- %s' % refused, flush=True)
             held = self.cloud_relay
             if held is not None and not restart and not held._stop.is_set():
                 return held
@@ -493,6 +502,7 @@ class NoGraphServer:
         with self._owned_lock:  # after this, the warm-up attaches nothing (_own closes what it makes)
             triggers, self.triggers = getattr(self, 'triggers', None), None
             relay, self.cloud_relay = self.cloud_relay, None
+            tunnel, self.studio_tunnel = self.studio_tunnel, None
             injection, self.workshop_injection = self.workshop_injection, None
         if injection is not None:
             try:
@@ -501,6 +511,8 @@ class NoGraphServer:
                 print('  workshop   : injection did not stop -- %s' % stuck, flush=True)
         if triggers is not None:
             triggers.close()
+        if tunnel is not None:
+            tunnel.close()
         if relay is not None:
             try:
                 relay.close(timeout_seconds=RELAY_NODE['params']['close_timeout_seconds'])
@@ -709,9 +721,10 @@ class NoGraphServer:
                     denied = local_browser_admission_error(self.headers, owner.port)
                     if denied:
                         raise Refused(denied, 403)
-                    if method == 'GET' and path == '/favicon.ico':
+                    if method == 'GET' and path in ('/favicon.ico', '/favicon.svg'):  # .svg: the phone app icon
                         from .site_export import BRAND_DIR
-                        owner._send_bytes(self, (BRAND_DIR / 'favicon.ico').read_bytes(), 'image/x-icon')
+                        owner._send_bytes(self, (BRAND_DIR / path[1:]).read_bytes(),
+                                          'image/x-icon' if path.endswith('.ico') else 'image/svg+xml')
                         return
                     if method == 'GET' and (path in ('/', '/studio', '/studio/') or path.startswith('/studio/')):
                         owner._studio(self, parsed)

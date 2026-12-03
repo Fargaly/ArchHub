@@ -420,7 +420,13 @@ def put_item(body: dict, authorization: str | None = Header(None)) -> dict:
         answer = write_item(owner_id, owner_path, content, base_sha256=base, device_id=device)
         return {**answer, "logical_path": path}
     try:
+        before = read_item(user["id"], path) if path.startswith("tasks/") else None
         answer = write_item(user["id"], path, content, base_sha256=base, device_id=device)
+        if path.startswith("tasks/"):  # a task that just finished is pushed to the account's phones
+            import threading
+            import phone_push
+            threading.Thread(target=phone_push.task_changed, daemon=True,
+                             args=(user["id"], before[1] if before else None, content)).start()
         if content is None and path.startswith(_CONNECTIONS):
             _keep_refresh(user["id"], path[len(_CONNECTIONS):].removesuffix(".json"), None)
         return answer

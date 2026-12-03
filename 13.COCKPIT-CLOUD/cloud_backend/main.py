@@ -100,6 +100,8 @@ WEB_SESSION_COOKIE = "archhub_session"
 WEB_ACCOUNT_URL = "https://archhub.io/account/"
 # Approve on phone: the account's phone page, served here so the session cookie is same-origin (phone_page.py).
 WEB_PHONE_URL = "https://api.archhub.io/m"
+# ArchHub on any device: the account's Studio, carried from one of its PCs (studio_tunnel.py).
+WEB_STUDIO_URL = "https://api.archhub.io/studio/"
 
 
 # Sent on every response (self-audit res-095). The CSP lists what the pages
@@ -193,6 +195,12 @@ import social_oauth  # noqa: E402  (cloud-owned LinkedIn/Meta publisher app brok
 app.include_router(social_oauth.router)
 import account_sync  # noqa: E402  (D-051 one per-account sync owner; connections first)
 app.include_router(account_sync.router)
+
+# ArchHub on any device: the account's own Studio, carried from one of its PCs (studio_tunnel.py).
+import studio_tunnel  # noqa: E402
+app.include_router(studio_tunnel.router)
+import phone_push  # noqa: E402  (Web Push to the account's phones)
+app.include_router(phone_push.router)
 
 
 # Feed the cockpit's in-process error ring from unhandled server errors.
@@ -1677,7 +1685,7 @@ const AFTER = __AFTER__;
 """ + _GOOGLE_SIGNIN_JS + """
 </script></body></html>"""
     # ?next=account (the website's sign-in links) lands on archhub.io/account/.
-    after = _json.dumps(WEB_ACCOUNT_URL if next == "account" else WEB_PHONE_URL if next == "phone" else "")
+    after = _json.dumps(WEB_ACCOUNT_URL if next == "account" else WEB_PHONE_URL if next == "phone" else WEB_STUDIO_URL if next == "studio" else "")
     return HTMLResponse(content=html.replace("__DESKTOP__", desktop)
                         .replace("__AFTER__", after))
 

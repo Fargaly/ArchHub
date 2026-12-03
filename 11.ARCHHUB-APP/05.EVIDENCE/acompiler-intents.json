@@ -13646,6 +13646,7 @@
         "02.TESTS/tests/test_phone_approve_live.py",
         "02.TESTS/tests/test_settings_declared_rows.py",
         "02.TESTS/tests_js/phone_studio_live.cjs",
+      "02.TESTS/tests_replica/test_nograph_cloud_reach.py",
         "02.TESTS/tests_js/phone_approve_live.cjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]

@@ -2,7 +2,7 @@
   "name": "archhub-whatsapp-link",
   "private": true,
   "type": "module",
-  "description": "Read-only WhatsApp linked-device bridge: stores the user's incoming messages in an ArchHub file. Never sends.",
+  "description": "WhatsApp linked-device bridge: stores the user's messages in an ArchHub file and acts (send, react, mark read) only for the user's own request: his message in his channel chat, his own 🤖 reaction, or his Approve on a card.",
   "main": "link.mjs",
   "engines": { "node": ">=22.5" },
   "dependencies": {

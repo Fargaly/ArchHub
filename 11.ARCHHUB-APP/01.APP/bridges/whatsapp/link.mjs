@@ -65,7 +65,7 @@ async function useSealedAuthState(folder) {
 }
 
 // The link node's typed parameters (milliseconds).
-const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, askEmoji: '🤖' } };
+const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, askEmoji: '🤖' } };
 const PARAMS = NODE.params;
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
@@ -87,11 +87,11 @@ db.exec(`CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMEN
 // kind: text (ref = message quoted), react (text = emoji, ref = message), read (ref = message),
 // history (page back one batch in this chat).
 const present = new Set(db.prepare('PRAGMA table_info(outbox)').all().map((row) => row.name));
-for (const column of ['kind TEXT', 'ref TEXT', 'ref_from_me INTEGER']) {
+for (const column of ['kind TEXT', 'ref TEXT', 'ref_from_me INTEGER', 'trigger TEXT']) {
   if (!present.has(column.split(' ')[0])) db.exec('ALTER TABLE outbox ADD COLUMN ' + column);
 }
 const nextApproved = db.prepare(
-  "SELECT seq, chat, text, kind, ref, ref_from_me FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1");
+  "SELECT seq, chat, text, kind, ref, ref_from_me, trigger FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1");
 db.exec('CREATE TABLE IF NOT EXISTS names (jid TEXT PRIMARY KEY, name TEXT)');
 const nameOf = db.prepare('INSERT INTO names (jid, name) VALUES (?, ?) ON CONFLICT(jid) DO UPDATE SET name = excluded.name');
 function keepNames(list, field) {
@@ -187,7 +187,9 @@ async function connect() {
       status('scan', { qr: join(dir, 'qr.html') });
     }
     if (connection === 'open') {
-      status('linked', { me: sock.user?.name || '' }); live = sock;
+      // The founder's own identities, read from these credentials: only they can authorize an action.
+      for (const jid of [sock.user?.id, sock.user?.lid]) if (jid) founderIds.add(bare(jid));
+      status('linked', { me: sock.user?.name || '', me_ids: [...founderIds] }); live = sock;
       // Group subjects, so a chat can be found by its name.
       sock.groupFetchAllParticipating().then((groups) => keepNames(Object.values(groups), 'subject'))
         .catch((error) => warn('group names unavailable:', error?.message || error));
@@ -210,14 +212,38 @@ async function connect() {
   });
 }
 
-// One outbox action at a time, at human pace. Only nodelang/whatsapp_link writes 'approved' rows:
-// on the user's own instruction (whatsapp.send / react / read) or their Approve on a card.
+// Authorization, checked again here before anything leaves (spec §9.7): a row acts only for the founder's
+// own request — his Approve on a card ("card:<id>", verified by nodelang's card owner), his own 🤖 reaction
+// on that chat, or his own message in his channel chat — within the trigger window. The sender is the
+// identity WhatsApp reports for the message, never anything written in message text.
+const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
+const founderIds = new Set((process.env.ARCHHUB_WA_FOUNDER_IDS || '').split(',').filter(Boolean).map(bare));
+const CHANNEL = process.env.ARCHHUB_WA_CHANNEL || '';
+const channelDb = process.env.ARCHHUB_WA_MAIN_DB && process.env.ARCHHUB_WA_MAIN_DB !== join(dir, 'link.sqlite3')
+  ? new DatabaseSync(process.env.ARCHHUB_WA_MAIN_DB, { readOnly: true }) : db;
+const askOf = db.prepare('SELECT chat, ts FROM asks WHERE id = ?');
+const saidOf = channelDb.prepare('SELECT chat, sender, from_me, ts, text FROM messages WHERE id = ?');
+function authorized(row) {
+  if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
+  const trigger = row.trigger || '';
+  if (trigger.startsWith('card:')) return true;
+  if (!trigger) return false;
+  const now = Date.now() / 1000;
+  const ask = askOf.get(trigger);
+  if (ask && ask.chat === row.chat && now - ask.ts <= NODE.params.triggerWindowS) return true;
+  const said = saidOf.get(trigger);
+  return Boolean(said && CHANNEL && said.chat === CHANNEL && (said.from_me || founderIds.has(bare(said.sender)))
+    && !said.text.startsWith(NODE.params.askEmoji) && now - said.ts <= NODE.params.triggerWindowS);
+}
+
+// One outbox action at a time, at human pace, and only for an authorized row.
 let live = null;
 let busy = false;
 setInterval(async () => {
   if (!live || busy) return;
   const row = nextApproved.get();
   if (!row || claim.run(row.seq).changes !== 1) return;
+  if (!authorized(row)) { finish.run('refused', null, 'not asked for by the user', row.seq); return; }
   busy = true;
   try {
     const key = row.ref ? { remoteJid: row.chat, id: row.ref, fromMe: !!row.ref_from_me } : null;

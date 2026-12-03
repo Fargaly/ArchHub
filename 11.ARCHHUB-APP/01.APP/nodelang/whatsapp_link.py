@@ -21,7 +21,7 @@ _SOURCE = Path(__file__).resolve().parent.parent / "bridges" / "whatsapp"
 # The WhatsApp link node's typed parameters (seconds); every wait in this owner reads them.
 WHATSAPP_LINK_NODE = {"id": "whatsapp.link", "params": {
     "probe_timeout": 10, "download_timeout": 120, "install_timeout": 600, "resume_delay": 20,
-    "store_timeout": 10, "read_timeout": 5, "send_poll": 1}}
+    "store_timeout": 10, "read_timeout": 5, "send_poll": 1, "trigger_window": 1800}}
 _P = WHATSAPP_LINK_NODE["params"]
 
 
@@ -148,15 +148,23 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
     bridge = home / "bridge"
     bridge.mkdir(parents=True, exist_ok=True)
     import os
-    env = {**os.environ, "ARCHHUB_WA_KEY": link_key(home)}  # handed to the bridge only; never on a command line
+    env = {**os.environ, "ARCHHUB_WA_KEY": link_key(home),  # handed to the bridge only; never on a command line
+           "ARCHHUB_WA_FOUNDER_IDS": ",".join(sorted(founder_jids())), "ARCHHUB_WA_CHANNEL": channel(),
+           "ARCHHUB_WA_MAIN_DB": str(link_directory() / "link.sqlite3")}
     for name in ("link.mjs", "package.json"):
         shutil.copyfile(source / name, bridge / name)
+    # Shipped as .txt (the compiler would read a .json lockfile as configuration); npm needs its real name.
+    shutil.copyfile(source / "package-lock.json.txt", bridge / "package-lock.json")
     hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    if not (bridge / "node_modules" / "@whiskeysockets" / "baileys").exists():
-        done = subprocess.run([*npm, "install", "--omit=dev", "--no-audit", "--no-fund"], cwd=bridge,
+    lock = (source / "package-lock.json.txt").read_bytes()
+    stamp = bridge / "node_modules" / ".archhub-lock"
+    if not stamp.is_file() or stamp.read_bytes() != lock:
+        # npm ci installs exactly the shipped lockfile (versions and integrity hashes), or fails.
+        done = subprocess.run([*npm, "ci", "--omit=dev", "--no-audit", "--no-fund"], cwd=bridge,
                               capture_output=True, text=True, timeout=_P["install_timeout"], creationflags=hidden)
         if done.returncode:
             return {"state": "failed", "error": "Installing the WhatsApp link failed: " + done.stderr[-300:]}
+        stamp.write_bytes(lock)
     detached = getattr(subprocess, "DETACHED_PROCESS", 0) | hidden
     # The bridge's own warnings only (it silences library console output, which can carry key bytes).
     with open(home / "bridge.log", "wb") as log:
@@ -219,9 +227,15 @@ def _session_items(root: Optional[Path] = None) -> dict:
         if (auth / "creds.json").is_file():
             files = {p.name: p.read_text(encoding="utf-8") for p in sorted(auth.glob("*.json"))}
             record = {"format": "archhub-whatsapp-link-1", "files": files}
-            if (home / "auth.key").is_file():
-                # Sealed files need their key on the other PC; the account item itself is encrypted at rest.
-                record["key"] = link_key(home)
+            wrap = getattr(account_sync, "wrap", None)
+            if (home / "auth.key").is_file() and wrap is not None:
+                # Never the key next to the data: only a copy wrapped by the account's own key (F426).
+                import base64
+                try:
+                    record["wrapped_key"] = base64.b64encode(wrap(bytes.fromhex(link_key(home)))).decode("ascii")
+                except Exception as unavailable:  # account_sync.KeyUnavailable: signed out or unreachable
+                    import logging
+                    logging.getLogger(__name__).warning("WhatsApp link key not on the account: %s", type(unavailable).__name__)
             items[path] = ({}, account_sync.canonical(record))
     return items
 
@@ -233,7 +247,11 @@ def _session_cache(path: str, content: bytes, root: Optional[Path] = None) -> No
     home = link_directory(_link_for(path, root))
     auth = home / "auth"
     auth.mkdir(parents=True, exist_ok=True)
-    if record.get("key"):
+    if record.get("wrapped_key"):
+        import base64
+        from . import account_sync
+        link_key(home, account_sync.unwrap(base64.b64decode(record["wrapped_key"])).hex())
+    elif record.get("key"):  # items written before the account-bound wrap (D-063); replaced on next upload
         link_key(home, str(record["key"]))
     for name, text in record["files"].items():
         if Path(name).name != name or not name.endswith(".json"):
@@ -278,12 +296,72 @@ _OUTBOX = ("CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCRE
            " state TEXT, message_id TEXT, error TEXT, created INTEGER)")
 
 
+def founder_jids(base: Optional[Path] = None) -> set:
+    """The founder's own WhatsApp identities (phone JID and LID of every linked number), as the bridges read
+    them from their own credentials. Only these can authorize an outgoing action."""
+    ids = set()
+    for link_root in _links(base).values():
+        ids.update(status(link_root).get("me_ids") or [])
+    return ids
+
+
+def channel(base: Optional[Path] = None) -> str:
+    try:
+        return json.loads((link_directory(base) / "channel.json").read_text(encoding="utf-8")).get("chat", "")
+    except (OSError, ValueError):
+        return ""
+
+
+def set_channel(chat_id: str, base: Optional[Path] = None) -> dict:
+    """The founder's channel chat: his own messages there instruct the agent (his choice, 2026-12-03)."""
+    if "@" not in chat_id:
+        raise ValueError("a WhatsApp chat id")
+    (link_directory(base) / "channel.json").write_text(json.dumps({"chat": chat_id}), encoding="utf-8")
+    return {"ok": True, "chat": chat_id}
+
+
+def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Optional[float] = None) -> bool:
+    """True only for an action the founder himself asked for (spec §9.7, broker review 2026-12-03):
+    - "card:<id>": his Approve on that exact reply card (social_surface sets it while dispatching);
+    - an ask id: his own 🤖 reaction, for that chat, within trigger_window;
+    - a message id: his own message (from one of his JIDs, as WhatsApp reports the sender, never message
+      text) in his channel chat, within trigger_window, and not an agent's 🤖 reply.
+    Text from anyone else can never authorize anything."""
+    import time
+    if not trigger:
+        return False
+    if trigger.startswith("card:"):
+        from .social_surface import SocialSurface
+        try:
+            row = SocialSurface()._post(trigger[len("card:"):])
+        except (KeyError, ValueError, OSError):
+            return False
+        return row.get("operation") == "whatsapp.reply" and row.get("status") == "dispatching" \
+            and row.get("inputs", {}).get("chat") == chat_id
+    now = time.time() if now is None else now
+    jids, chan = founder_jids(base), channel(base)
+    for link_root in _links(base).values():
+        store = link_directory(link_root) / "link.sqlite3"
+        if not store.exists():
+            continue
+        with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            ask = db.execute("SELECT chat, ts FROM asks WHERE id = ?", (trigger,)).fetchone() if "asks" in tables else None
+            if ask and ask[0] == chat_id and now - ask[1] <= _P["trigger_window"]:
+                return True
+            said = db.execute("SELECT chat, sender, from_me, ts, text FROM messages WHERE id = ?", (trigger,)).fetchone()
+            if said and chan and said[0] == chan and (said[2] or said[1] in jids) \
+                    and not said[4].startswith("🤖") and now - said[3] <= _P["trigger_window"]:
+                return True
+    return False
+
+
 def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = None, *,
-         kind: str = "text", ref: str = "", ref_from_me: bool = False) -> dict:
+         kind: str = "text", ref: str = "", ref_from_me: bool = False, trigger: str = "") -> dict:
     """Act from the user's linked WhatsApp: kind text (ref = message to quote), react (text = emoji), read.
 
-    Callers: the user's own instruction to an agent (whatsapp.send/react/read) or their Approve on a
-    card (social_surface.apply). The bridge performs outbox rows and writes back the result.
+    Only an authorized trigger (see authorized) approves the row; any other text request is held on the
+    Approve card, and react/read without one are refused. The bridge checks the trigger again.
     """
     import time
     if kind not in ("text", "react", "read", "history") or not isinstance(chat_id, str) or "@" not in chat_id:
@@ -293,15 +371,23 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
         return {"ok": False, "state": "refused", "reason": "Text, or the message_id to react to or mark read, is missing."}
     if status(root).get("state") != "linked":
         return {"ok": False, "state": "not_linked", "reason": "Link WhatsApp first; nothing was sent."}
+    if kind != "history" and not authorized(trigger, chat_id):
+        if kind != "text":
+            return {"ok": False, "state": "refused", "reason": "Only the user's own message or 🤖 reaction can ask for this."}
+        from .social_surface import SocialSurface
+        card = SocialSurface().prepare_whatsapp_reply(chat_id, text)
+        return {"ok": False, "state": "held_for_approval", "card": card["id"],
+                "reason": "Waiting for the user's Approve in ArchHub; nothing was sent."}
     store = link_directory(root) / "link.sqlite3"
     with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
         db.execute(_OUTBOX)
-        for column in ("kind TEXT", "ref TEXT", "ref_from_me INTEGER"):
+        for column in ("kind TEXT", "ref TEXT", "ref_from_me INTEGER", "trigger TEXT"):
             if column.split()[0] not in {row[1] for row in db.execute("PRAGMA table_info(outbox)")}:
                 db.execute("ALTER TABLE outbox ADD COLUMN " + column)
-        seq = db.execute("INSERT INTO outbox (chat, text, state, created, kind, ref, ref_from_me)"
-                         " VALUES (?, ?, 'approved', ?, ?, ?, ?)",
-                         (chat_id, str(text or "")[:4000], int(time.time()), kind, ref or None, int(ref_from_me))).lastrowid
+        seq = db.execute("INSERT INTO outbox (chat, text, state, created, kind, ref, ref_from_me, trigger)"
+                         " VALUES (?, ?, 'approved', ?, ?, ?, ?, ?)",
+                         (chat_id, str(text or "")[:4000], int(time.time()), kind, ref or None, int(ref_from_me),
+                          trigger or None)).lastrowid
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:

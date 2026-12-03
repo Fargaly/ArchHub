@@ -21,12 +21,15 @@ in `nodelang/host_bridge_auth.py` (the one client that calls them),
 `whatsapp/link.mjs` is not a host listener. It links the user's WhatsApp the
 way WhatsApp Desktop does: the user scans a QR in WhatsApp > Linked devices.
 It is adapted from Baileys (MIT) and stores messages in `<state>/whatsapp/link.sqlite3`.
-It sends only outbox rows that the Approve card wrote after the user approved
-(`nodelang/whatsapp_link.py`, `social_surface.apply`). It needs Node.js 22.5 or newer,
-and its packages are installed into `<state>/whatsapp/bridge` on first link.
-The link credentials follow the ArchHub account (account-sync `whatsapp-link/`),
-so a new PC needs no new scan. Agents use `whatsapp.link`, `whatsapp.reply`
-and the `linked` part of `social.whatsapp_messages` (D-058).
+It sends, reacts or marks read only for the user's own request. That is his message,
+from one of his own numbers, in his channel chat; his own 🤖 reaction on that chat; or his
+Approve on a card. `nodelang/whatsapp_link.authorized` checks this, the bridge checks it
+again before anything leaves, and any other request waits on the Approve card
+(`social_surface`). Packages are pinned by the shipped lockfile (`package-lock.json.txt`) and installed with
+`npm ci` into `<state>/whatsapp/bridge`. Node is the system's 22.5+, or the official
+build pinned by SHA-256. Credentials are sealed at rest (AES-256-GCM, key under DPAPI)
+and follow the ArchHub account (account-sync `whatsapp-link/`), so a new PC needs no
+new scan (D-058..D-064).
 
 Provenance of the .NET and Max sources: `sources/PROVENANCE.md`, licence
 `sources/NOTICE.txt`, remaining build work `sources/BUILD-PROPOSAL.md`.

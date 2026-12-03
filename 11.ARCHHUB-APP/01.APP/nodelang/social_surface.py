@@ -695,7 +695,7 @@ class SocialSurface:
             if row.get("operation") == "whatsapp.reply":
                 from .whatsapp_link import send
                 self._set_post(root, status="dispatching")
-                sent = send(row["inputs"]["chat"], row["inputs"]["text"])
+                sent = send(row["inputs"]["chat"], row["inputs"]["text"], trigger="card:" + root)
                 if sent.get("ok"):
                     self._set_post(root, status="posted", receipt={"message_id": sent["id"]})
                 else:

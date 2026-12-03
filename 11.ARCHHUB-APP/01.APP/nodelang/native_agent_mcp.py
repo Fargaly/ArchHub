@@ -614,26 +614,26 @@ def _register_work_tools(server):
         return answer
 
     @server.tool(name="whatsapp.send", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_send(chat_id: str, text: str, quote_message_id: str = "") -> dict[str, object]:
-        """Send a message from the user's linked WhatsApp NOW. Use only when the user told you, in their own words, what to send and to whom; otherwise use whatsapp.reply (Approve card). chat_id and quote_message_id come from social.whatsapp_messages (linked)."""
+    def whatsapp_send(chat_id: str, text: str, trigger: str, quote_message_id: str = "") -> dict[str, object]:
+        """Send from the user's linked WhatsApp. trigger = the id of the user's OWN request: his message in his channel chat, or the ask_id of his 🤖 reaction (whatsapp.asks). The code checks that the user himself wrote it, recently, for this chat; otherwise the text waits on his Approve card and nothing is sent."""
         from .whatsapp_link import send
-        return send(chat_id, text, ref=quote_message_id)
+        return send(chat_id, text, ref=quote_message_id, trigger=trigger)
 
     @server.tool(name="whatsapp.react", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_react(chat_id: str, message_id: str, emoji: str, message_from_me: bool = False) -> dict[str, object]:
-        """React to one WhatsApp message with an emoji ("" removes the reaction), on the user's instruction."""
+    def whatsapp_react(chat_id: str, message_id: str, emoji: str, trigger: str, message_from_me: bool = False) -> dict[str, object]:
+        """React to one WhatsApp message ("" removes it). trigger = the user's own request id, as for whatsapp.send; refused without it."""
         from .whatsapp_link import send
-        return send(chat_id, emoji, kind="react", ref=message_id, ref_from_me=message_from_me)
+        return send(chat_id, emoji, kind="react", ref=message_id, ref_from_me=message_from_me, trigger=trigger)
 
     @server.tool(name="whatsapp.mark_read", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_mark_read(chat_id: str, message_id: str) -> dict[str, object]:
-        """Mark a WhatsApp message (and the chat up to it) as read, on the user's instruction."""
+    def whatsapp_mark_read(chat_id: str, message_id: str, trigger: str) -> dict[str, object]:
+        """Mark a WhatsApp message read. trigger = the user's own request id, as for whatsapp.send; refused without it."""
         from .whatsapp_link import send
-        return send(chat_id, "", kind="read", ref=message_id)
+        return send(chat_id, "", kind="read", ref=message_id, trigger=trigger)
 
     @server.tool(name="whatsapp.asks", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
     def whatsapp_asks() -> dict[str, object]:
-        """Messages the user marked with a 🤖 reaction: answer each one in its own chat (whatsapp.send with quote_message_id = message_id, text starting with 🤖), then whatsapp.ask_done."""
+        """Messages the user marked with a 🤖 reaction: answer each in its own chat with whatsapp.send(trigger = ask_id, quote_message_id = message_id, text starting with 🤖), then whatsapp.ask_done."""
         from .whatsapp_link import asks
         return {"ok": True, "asks": asks()}
 

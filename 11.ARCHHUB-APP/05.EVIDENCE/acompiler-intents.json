@@ -13538,6 +13538,7 @@
     "RAILSKEPT": {
       "source": "Founder 2026-12-03 (WhatsApp): \"why did you remove the right and left rails from the app\" + \"didn't I say we never break anything\" + \"why do we make good new work and break the old?\". Home keeps the strip, left dock and right dock around the approved board; the release gate's layout court fails any screen that loses a region or control of the last good build.",
       "scope": [
+        "01.APP/nodelang/studio/api.js",
         "01.APP/nodelang/studio/ds_home2.jsx",
         "01.APP/nodelang/studio/style.css",
         "02.TESTS/tests_js/home_look.cjs",

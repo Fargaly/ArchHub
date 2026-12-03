@@ -2025,10 +2025,10 @@ def api_agent_task_claim(body: Optional[AgentTaskClaimReq] = None,
     addressed to it (kind app / app-execute). {task: null} when idle."""
     import app_relay
     body = body or AgentTaskClaimReq()
-    # A Workshop step or a phone approval is claimed only by an app that names it: an app that
+    # A Workshop step is claimed only by an app that names it: an app that
     # predates it would read its JSON as a BABOOM instruction.
     kinds = (tuple(k for k in body.kinds if k in app_relay.APP_KINDS)
-             or tuple(k for k in app_relay.APP_KINDS if k not in (app_relay.WORKSHOP_CALL, app_relay.APPROVAL_CALL)))
+             or tuple(k for k in app_relay.APP_KINDS if k != app_relay.WORKSHOP_CALL))
     # Only what this signed-in app account queued reaches this desktop. A
     # multi-founder deployment is not a shared session namespace.
     account = (founder.get("email") or "").strip().lower()

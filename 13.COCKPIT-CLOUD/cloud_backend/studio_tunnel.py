@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 import uuid
 
@@ -27,7 +28,18 @@ REQUEST_LIMIT = 2 * 1024 * 1024
 ANSWER_LIMIT = 12 * 1024 * 1024
 WAIT_S = 60.0            # a Studio request waits this long for its PC (the chat route streams a model answer)
 CLAIM_WAIT_S = 25.0      # a PC's long poll
-TICK_S = 0.05
+TICK_S = 0.25  # the longest a waiter sleeps; in one process a new call or answer wakes it at once
+_CHANGED = threading.Condition()
+
+
+def _changed() -> None:
+    with _CHANGED:
+        _CHANGED.notify_all()
+
+
+def _nap() -> None:
+    with _CHANGED:
+        _CHANGED.wait(TICK_S)
 # Only these request headers travel: the Studio's own ones. The account cookie never does.
 PASS_IN = ("content-type", "accept", "x-archhub-session", "x-archhub-csrf", "x-archhub-desktop-subject",
            "x-archhub-sign-in", "x-archhub-canvas-key")
@@ -75,6 +87,7 @@ def _queue(account: str, device: str, method: str, path: str, headers: dict, bod
         con.execute("INSERT INTO studio_calls (id, account, device, created_at, method, path, headers, body, status) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued')",
                     (call, account, device, time.time(), method, path, json.dumps(headers), body))
+    _changed()
     return call
 
 
@@ -91,7 +104,7 @@ def _wait(call: str, wait_s: float) -> dict | None:
                 # Never run later: a call nobody took is withdrawn, one taken but unanswered is dropped.
                 con.execute("DELETE FROM studio_calls WHERE id = ?", (call,))
                 return {"status": row["status"] if row else "gone"}
-        time.sleep(TICK_S)
+        _nap()
 
 
 def _offline(request: Request, user: dict, why: str) -> Response:
@@ -146,6 +159,12 @@ for _prefix in ("/studio", "/studio/{rest:path}", "/assets/{rest:path}", "/favic
 router.add_api_route("/api/{rest:path}", carry, methods=["GET", "POST"], include_in_schema=False)
 
 
+@router.get("/m", include_in_schema=False)
+def phone_link() -> RedirectResponse:
+    """The phone link given out before (api.archhub.io/m) opens the one Studio."""
+    return RedirectResponse("/studio/", status_code=308)
+
+
 # --- The PC side: outbound only, with the account's own token --------------------------------------------------------
 def _bearer_user(authorization: str | None) -> dict:
     if not authorization or not authorization.lower().startswith("bearer "):
@@ -179,7 +198,7 @@ def claim(body: dict, authorization: str | None = Header(None)) -> JSONResponse:
                     "body_b64": base64.b64encode(row["body"] or b"").decode("ascii")}})
         if time.monotonic() >= deadline:
             return JSONResponse({"ok": True, "call": None})
-        time.sleep(TICK_S)
+        _nap()
 
 
 @router.post("/v1/studio-tunnel/{call}/answer")
@@ -198,4 +217,5 @@ def answer(call: str, body: dict, authorization: str | None = Header(None)) -> J
                            "answer_body = ? WHERE id = ? AND account = ? AND status = 'claimed'",
                            (int((body or {}).get("status") or 502), json.dumps(headers), content, call,
                             _account(user))).rowcount
+    _changed()
     return JSONResponse({"ok": bool(done)})

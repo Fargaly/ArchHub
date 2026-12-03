@@ -30,6 +30,8 @@ class _Cloud(BaseHTTPRequestHandler):
         if self.path == cloud_relay.CLAIM_PATH:
             _Cloud.claims.append(body)
             payload = {"task": _Cloud.tasks.pop(0) if _Cloud.tasks else None}
+        elif self.path.startswith("/v1/studio-tunnel/"):  # the Studio tunnel's own long poll: nothing for it here
+            payload = {"ok": True, "call": None}
         else:
             _Cloud.results.append((self.path, body))
             payload = {"ok": True}

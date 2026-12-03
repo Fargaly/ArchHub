@@ -478,13 +478,12 @@ class NoGraphServer:
                     print('  cloud relay: old worker did not stop -- %s' % stuck, flush=True)
             try:
                 from .cloud_relay import HOST_EFFECT, HOST_READ, McpWorkshopAgents, start_cloud_relay
-                from .hook_decision import phone_call  # Approve on phone: the same Ask cards, from archhub.io
                 from .workshop_mailbox import profile_database
                 agents = McpWorkshopAgents(mailbox_path=profile_database())
                 made = start_cloud_relay(
                     state_dir=self.state_dir, respond=lambda _text: {}, execute=lambda _text: {},
                     app_kinds=(HOST_READ, HOST_EFFECT), workshop_caller=agents.call,
-                    approval_caller=phone_call, desktop_access=self.desktop_access)
+                    desktop_access=self.desktop_access)
             except Exception as refused:  # noqa: BLE001
                 print('  cloud relay: not started -- %s' % refused, flush=True)
                 made = None
@@ -2585,8 +2584,6 @@ def r_settings_action(s, req):
                 if args[0] in ('Connections.Proxy', 'Connections.Work offline'):
                     from .settings_owner import apply_network_settings
                     apply_network_settings()
-                if args[0] == 'Connections.Ask on the phone':
-                    s.ensure_cloud_relay(restart=True)  # the phone reaches this PC only through the account relay
                 return {'ok': True, 'result': changed}
             if function == 'setKeybinding':
                 if len(args) != 2 or 'Keyboard.' + str(args[0]) not in scope_owner.keyboard:

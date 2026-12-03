@@ -1967,3 +1967,38 @@ button.hbli{grid-template-columns:28px minmax(0,1fr)}
 .hbmenu-scrim{position:fixed;inset:0;z-index:60}.hbmenu{position:fixed;min-width:220px;padding:4px;border:1px solid var(--color-line);border-radius:9px;background:var(--color-bg-raised);box-shadow:0 8px 24px rgba(0,0,0,.35);display:grid}
 .hbmenu button{text-align:left;padding:6px 10px;border-radius:6px;font-size:13px;color:var(--color-ink);background:none;border:0;cursor:pointer}.hbmenu button:hover{background:var(--color-bg-hover)}.hbmenu hr{border:0;border-top:1px solid var(--color-line-soft);margin:4px 0}
 .hbgrid{padding-bottom:96px}
+
+/* phone T2: Home + thread at max-width:760px (design source archhub-directions, phone layout) */
+@media (max-width:760px){
+  body,.app-window{min-width:0!important;overflow-x:hidden}
+  .app-window>header{flex-wrap:nowrap!important;overflow:hidden}
+  .app-window>div:has(>nav.app-rail){grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr) auto}
+  .app-window>div:has(>nav.app-rail)>:not(nav){grid-row:1;min-width:0}
+  .app-window nav.app-rail{grid-row:2;flex-direction:row!important;height:auto!important;width:100%!important;padding:4px 8px calc(4px + env(safe-area-inset-bottom))!important;border-right:0!important;border-top:1px solid var(--color-line-soft);justify-content:space-around;overflow:visible!important}
+  .app-window nav.app-rail>.fill{display:none}
+  .app-window nav.app-rail>button[aria-label="Docs"]{display:none!important}
+  .app-window nav.app-rail>button[aria-label="Your account"]{flex:none!important;width:52px!important}
+  .app-window>header [data-design="header.status"],.app-window>header [data-design="header.agents"],.app-window>header [data-design="header.receipts"],
+  .app-window>header [data-design="header.tray"],.app-window>header [data-design="header.pc"],.app-window>header [data-design="header.search"]{display:none!important}
+  .app-window nav.app-rail>*{flex:1 1 0!important;width:auto!important;max-width:96px}
+  .dx-home-root[data-home-board]{min-width:0;overflow-x:hidden}
+  .hb{min-width:0;padding:14px 16px 0!important}
+  .hbtop>button,.hbtop>.fill{display:none!important}
+  /* Home on the phone is the list of sessions (design: list, then the selected one's thread); the other blocks stay on the PC Home */
+  .hbgrid{display:block!important;overflow-y:auto;padding-bottom:120px}
+  .hbgrid>.hbb:not(.hbb-sessions){display:none!important}
+  .hbgrid>.hbb-sessions{height:auto!important;min-height:0;min-width:0}
+  .hbrow,.hbrx,.hbr1{min-width:0}
+  .hbr1 .hbtag{display:none}
+  .hb-composer{left:16px!important;right:16px!important;bottom:76px!important;width:auto!important;max-width:none!important;transform:none!important}
+  /* a session opened from the phone Home is its thread: the Thread panel alone, full width (the Canvas face is T3's) */
+  .dx-workspace:not([data-task-face=canvas]) .dockws{display:flex!important}
+  .dx-workspace:not([data-task-face=canvas]) .dockws>:not(.dock:has(.dslot[aria-label=Thread])):not(.pool){display:none!important}
+  .dx-workspace:not([data-task-face=canvas]) .dockws>.dock:has(.dslot[aria-label=Thread]),
+  .dx-workspace:not([data-task-face=canvas]) .dock:has(.dslot[aria-label=Thread])>.dstack,
+  .dx-workspace:not([data-task-face=canvas]) .dslot[aria-label=Thread]{width:100%!important;min-width:0!important;flex:1 1 auto!important;max-width:none!important}
+  .dx-workspace:not([data-task-face=canvas]) .dx-msg-actions{display:none!important}
+  .dx-workspace:not([data-task-face=canvas]) .dock .dslot:not([aria-label=Thread]),.dx-workspace:not([data-task-face=canvas]) .dock .ssash{display:none!important}
+  .dx-workspace:not([data-task-face=canvas]) .dock .dslot[aria-label=Thread]{flex:1 1 auto!important;height:auto!important;max-height:none!important}
+  .app-window .v22g-composer-dock,.app-window .dx-home-root[data-screen="task-file"]>.v22g-composer-dock,.app-window .dx-home-root[data-screen="task-file"]>.v22g-composer-dock.moved{position:fixed!important;top:auto!important;left:12px!important;right:12px!important;bottom:76px!important;width:auto!important;min-width:0!important;max-width:none!important;transform:none!important}
+}

@@ -22,8 +22,7 @@ HOST_READ = "host-read"
 HOST_EFFECT = "host-effect"
 WORKSHOP_CALL = "workshop-call"
 SESSION_CALL = "session-call"
-APPROVAL_CALL = "approval-call"
-APP_KINDS = ("app", "app-execute", HOST_READ, HOST_EFFECT, WORKSHOP_CALL, SESSION_CALL, APPROVAL_CALL)
+APP_KINDS = ("app", "app-execute", HOST_READ, HOST_EFFECT, WORKSHOP_CALL, SESSION_CALL)
 # One agent_tasks.directive holds 2000 characters; a longer step is refused
 # here rather than cut into JSON the app cannot read.
 DIRECTIVE_LIMIT = 2000
@@ -199,30 +198,3 @@ def session_call(method: str, params: dict, *, actor: str,
     if db.expire_agent_task(task["id"], "device_offline: no running ArchHub app claimed this session request"):
         raise DeviceOffline("device_offline: ArchHub is not open and signed in, so sessions are unavailable")
     raise TimeoutError("your ArchHub app took this session request but has not answered yet")
-
-
-def approval_call(method: str, params: dict, *, actor: str,
-                  wait_s: Optional[float] = None) -> object:
-    """Approve on phone: list or answer this account's pending Ask cards, answered by its running application.
-
-    The cloud keeps no approval: the cards and the decision stay in the app's one approvals file (hook_decision).
-    """
-    account = str(actor or "").strip().lower()
-    directive = json.dumps({"account": account, "method": str(method), "params": dict(params or {})},
-                           sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    if len(directive) > DIRECTIVE_LIMIT:
-        raise ValueError("this approval request is too long for one relay task")
-    task = db.enqueue_agent_task(directive=directive, created_by=account, kind=APPROVAL_CALL)
-    row = wait_for(task["id"], wait_s=wait_s) or task
-    status = str(row.get("status") or "queued")
-    result = str(row.get("result") or "")
-    if status == "done":
-        try:
-            return json.loads(result)
-        except ValueError:
-            raise RuntimeError("your ArchHub app answered with unreadable data") from None
-    if status == "failed":
-        raise RuntimeError("your ArchHub app refused: " + (result or "no reason given"))
-    if db.expire_agent_task(task["id"], "device_offline: no running ArchHub app claimed this approval request"):
-        raise DeviceOffline("device_offline: ArchHub is not open and signed in on your PC")
-    raise TimeoutError("your ArchHub app took this approval request but has not answered yet")

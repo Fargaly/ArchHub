@@ -1019,6 +1019,8 @@
   const HB_ST = [['need', 'Needs you', 'warn', 'bell'], ['run', 'Running', 'accent', 'play'], ['plan', 'Planned', 'ink-soft', 'clock'], ['done', 'Done', 'ok', 'check']];
   const HB_SK = {'Needs you': 'need', Running: 'run', Planned: 'plan', Done: 'done'}, HB_O = {need: 0, run: 1, plan: 2, done: 3};
   const boardOf = layout => layout?.board?.v === 3 && Array.isArray(layout.board.blocks) ? layout.board : HB_DEF();
+  // Design (archhub-directions app.js): at phone width Home is a list, and a session opens on its thread.
+  const PHONE = () => window.matchMedia('(max-width:760px)').matches;
   function HomeBoard() {
     const s = useData(), u = useApp();
     const [layout, setLayout] = React.useState(() => heldHome().homeLayout || s.homeLayout || null);
@@ -1113,7 +1115,7 @@
       const bar = show.includes('Progress') && st !== 'need' && steps.some(k => k !== 'unreported' && k !== 'next') ? <span className="hbbar" aria-label={steps.filter(k => k === 'done').length + ' of ' + steps.length + ' steps done'}>{steps.map((k, i) => <i key={i} className={'k-' + (k === 'working' ? 'running' : k === 'error' ? 'failed' : k === 'awaiting' ? 'approval' : k)} />)}</span> : null;
       const more = !kid && nk && pv(b, 'subs') === 'Hidden' ? <span className="hbtag">{nk} subsession{nk === 1 ? '' : 's'}</span> : null, low = acts || bar;
       return <div key={r.id} className={'hbrow s-' + st + (kid ? ' kid' : '') + (on ? ' on' : '') + (show.includes('Agent') ? '' : ' noav')} data-hbrow={r.id} data-home-task={String(r.id).startsWith('approval:') ? undefined : r.id} data-home-session-path={r.sessionPath || undefined} data-home-state={HB_ST.find(x => x[0] === st)[1]} role="treeitem" aria-level={kid ? 2 : 1} aria-expanded={on} tabIndex={0}
-        onClick={ev => { if (!ev.target.closest('button,.hbpeek')) executeAction('ui.select', () => pick(r.id), ev); }}
+        onClick={ev => { if (!ev.target.closest('button,.hbpeek')) executeAction('ui.select', () => (PHONE() && !String(r.id).startsWith('approval:') && !r.fileOnly ? u.openTaskFile(r.id, 'workshop') : pick(r.id)), ev); }}
         onDoubleClick={ev => { if (!ev.target.closest('button,.hbpeek')) executeAction('ui.select', () => open(r), ev); }}
         onKeyDown={ev => { if (ev.target !== ev.currentTarget) return; if (ev.key === 'Enter') open(r); else if (ev.key === ' ') { ev.preventDefault(); pick(r.id); } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); const all2 = [...ev.currentTarget.closest('[data-hbb]').querySelectorAll('[data-hbrow]')], j = all2.indexOf(ev.currentTarget); all2[j + (ev.key === 'ArrowDown' ? 1 : -1)]?.focus(); } }}
         onContextMenu={ev => ctx(ev, [[on ? 'Close it here' : 'Open it here', () => pick(r.id)], ['Open canvas', () => open(r)], ...(held ? [['-'], ['Approve: ' + (held.payload?.what || held.title || 'this step'), () => approve(held.id)], ['Reject', () => reject(held.id)]] : []), ...(fl ? [['-'], ['Retry', () => retry(r)]] : []), ['-'],

@@ -15,9 +15,9 @@ import base64
 import json
 import re
 import threading
+import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from concurrent.futures import ThreadPoolExecutor
 
 from .hook_decision import _PRIVATE_PATH
 
@@ -27,7 +27,7 @@ ANSWER_PATH = "/v1/studio-tunnel/%s/answer"
 # The tunnel's behaviour is one node's parameters (studio.tunnel), never a literal in the code below.
 TUNNEL_NODE = {'id': 'studio.tunnel', 'params': {'replay_timeout_seconds': 55.0, 'claim_wait_seconds': 25,
                'claim_timeout_seconds': 40.0, 'answer_timeout_seconds': 30.0, 'notify_timeout_seconds': 15.0,
-               'offline_retry_seconds': 15.0, 'workers': 4}}
+               'offline_retry_seconds': 15.0, 'workers': 6}}
 PRIVATE_TEXT = "a private folder (open ArchHub on the PC to see it)"
 # The Studio's own paths; anything else is not this tunnel's to replay.
 _ALLOWED = re.compile(r"^/(studio(/.*)?|assets/.*|api/.*|favicon\.svg)$")
@@ -57,24 +57,25 @@ class StudioTunnel:
         self.studio_url, self.secrets, self.session, self.device_id = studio_url, secrets, session, device_id
         self.opener = opener or urlopen
         self._stop = threading.Event()
-        self._pool = ThreadPoolExecutor(max_workers=TUNNEL_NODE["params"]["workers"], thread_name_prefix="studio-tunnel")
-        self._thread = None
+        self._lanes = []
         self.answered, self.last_error = 0, ""
 
-    # -- the loop: one long poll at a time; each call answered on its own worker --------------------------------
+    # -- a few lanes, each one long poll then its own replay, so a slow call never holds the others ------------
     def start(self):
-        self._thread = threading.Thread(target=self.run_forever, name="studio-tunnel", daemon=True)
-        self._thread.start()
+        for lane in range(TUNNEL_NODE["params"]["workers"]):
+            thread = threading.Thread(target=self.run_forever, name="studio-tunnel-%d" % lane, daemon=True)
+            thread.start()
+            self._lanes.append(thread)
         return self
 
     def close(self, timeout_seconds=6.0):
         self._stop.set()
-        self._pool.shutdown(wait=False, cancel_futures=True)
-        if self._thread is not None:
-            self._thread.join(timeout_seconds)
+        for thread in self._lanes:
+            thread.join(timeout_seconds / max(1, len(self._lanes)))
 
     def run_forever(self):
         while not self._stop.is_set():
+            asked = time.monotonic()
             try:
                 call = self.claim()
             except Exception as missed:  # noqa: BLE001 - offline or signed out: wait, then ask again
@@ -82,10 +83,11 @@ class StudioTunnel:
                 self._stop.wait(TUNNEL_NODE["params"]["offline_retry_seconds"])
                 continue
             if call is None:
-                if self.session() is None:
+                # Signed out, or a cloud that answered at once instead of holding the poll: wait before asking again.
+                if self.session() is None or time.monotonic() - asked < 1.0:
                     self._stop.wait(TUNNEL_NODE["params"]["offline_retry_seconds"])
                 continue
-            self._pool.submit(self.answer, call)
+            self.answer(call)
 
     def _cloud(self, path, body, timeout):
         held = self.session()

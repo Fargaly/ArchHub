@@ -38,9 +38,6 @@ HOST_READ = "host-read"
 # McpWorkshopAgents. Claimed only when this app can answer it.
 WORKSHOP_CALL = "workshop-call"
 SESSION_CALL = "session-call"
-# Approve on phone: {account, method: list|decide, params} from the account's archhub.io phone page. It is the
-# signed-in person answering his own Ask card, so it goes to the approvals owner, never through decide() again.
-APPROVAL_CALL = "approval-call"
 HOST_EFFECT = "host-effect"
 APP_KINDS = ("app", "app-execute", HOST_READ, HOST_EFFECT)
 # What a remote host read may run: the SAME local read functions the host
@@ -488,7 +485,6 @@ class CloudRelay:
         session_loader: Optional[Callable[[], Optional[Mapping[str, str]]]] = None,
         workshop_caller: Optional[Callable[[object, object, object], object]] = None,
         session_caller: Optional[Callable[[object, object, object, object], object]] = None,
-        approval_caller: Optional[Callable[[object, object], object]] = None,
         session_path: Optional[Path] = None,
         consent: Optional[Callable[[], bool]] = None,
         host_reader: Optional[Callable[[object, object], object]] = None,
@@ -525,7 +521,6 @@ class CloudRelay:
         self.session_loader = session_loader
         self.workshop_caller = workshop_caller
         self.session_caller = session_caller
-        self.approval_caller = approval_caller
         self.app_kinds = tuple(k for k in app_kinds if k in APP_KINDS)
         self.session_path = session_path
         # Settings > Account withdraws cloud publish consent by deleting its
@@ -601,8 +596,7 @@ class CloudRelay:
                 return None
         kinds = (list(self.app_kinds) +
                  ([WORKSHOP_CALL] if callable(self.workshop_caller) else []) +
-                 ([SESSION_CALL] if callable(self.session_caller) else []) +
-                 ([APPROVAL_CALL] if callable(self.approval_caller) else []))
+                 ([SESSION_CALL] if callable(self.session_caller) else []))
         claimed = self._call(CLAIM_PATH, {"claimed_by": self.claimed_by, "kinds": kinds})
         task = claimed.get("task")
         if not isinstance(task, Mapping) or not task.get("id"):
@@ -615,8 +609,6 @@ class CloudRelay:
             return self._answer_workshop_call(task)
         if task.get("kind") == SESSION_CALL:
             return self._answer_session_call(task)
-        if task.get("kind") == APPROVAL_CALL:
-            return self._answer_approval_call(task)
         utterance = str(task.get("directive") or "").strip()
         execute = task.get("kind") == "app-execute"
         handled = None
@@ -738,27 +730,6 @@ class CloudRelay:
             ok, text = True, bounded_json(held if held is not None else self.session_caller(
                 account, request.get("method"), request.get("params"), request_id))
         except Exception as exc:
-            ok, text = False, "%s: %s" % (type(exc).__name__, exc)
-        self._call(RESULT_PATH % str(task["id"]), {"ok": ok, "result": text[:8000]})
-        self.answered += 1
-        return {"task": str(task["id"]), "ok": ok, "result": text}
-
-    def _answer_approval_call(self, task: Mapping[str, object]) -> dict:
-        """List or answer this account's pending Ask cards from its phone page; the approvals owner decides."""
-        try:
-            if not callable(self.approval_caller):
-                raise PermissionError("this app does not answer the phone")
-            self._require_desktop_access()
-            request = json.loads(str(task.get("directive") or ""))
-            if not isinstance(request, Mapping):
-                raise ValueError("a phone call is {account, method, params}")
-            # The cloud hands this app only tasks its own account queued; this is the second, local check.
-            from .cloud_session import signed_in_cloud_account
-            signed_in = _session_account(signed_in_cloud_account(self.session_path)) if self.session_path else ""
-            if signed_in and _session_account(request.get("account")) != signed_in:
-                raise PermissionError("this phone is signed in to another ArchHub account")
-            ok, text = True, bounded_json(self.approval_caller(request.get("method"), request.get("params")))
-        except Exception as exc:  # the refusal IS the answer; never a silent drop
             ok, text = False, "%s: %s" % (type(exc).__name__, exc)
         self._call(RESULT_PATH % str(task["id"]), {"ok": ok, "result": text[:8000]})
         self.answered += 1
@@ -954,7 +925,6 @@ def start_cloud_relay(
     session_caller: Optional[Callable[[object, object, object, object], object]] = None,
     session_transport: object = None,
     application_session_owner: object = None,
-    approval_caller: Optional[Callable[[object, object], object]] = None,
     app_kinds: tuple[str, ...] = APP_KINDS,
     desktop_access=None,
 ) -> Optional[CloudRelay]:
@@ -976,19 +946,7 @@ def start_cloud_relay(
         return None if account is pending else cloud_publish_allowed(state_dir, account)
 
     if consented() is False:
-        # Approve on phone without cloud publish: a relay that claims only this account's phone approvals.
-        from .settings_owner import declared_setting
-        if approval_caller is None or declared_setting('Connections.Ask on the phone') is not True:
-            return None
-
-        def phone_consent() -> bool | None:  # the phone switch is this relay's consent
-            account = signed_in_cloud_account(session_path, pending=pending)
-            return None if account is pending else bool(account) and declared_setting('Connections.Ask on the phone') is True
-        app_kinds, workshop_caller, session_caller, session_transport, map_script = (), None, None, None, None
-        state_dir = None  # nor watch projections: this relay answers the phone only
-        gate = phone_consent
-    else:
-        gate = consented
+        return None
     session = load_cloud_session(appdata)
     if session is None:
         return None
@@ -1006,13 +964,12 @@ def start_cloud_relay(
         models=models,
         session_loader=lambda: load_cloud_session(appdata),
         session_path=session_path,
-        consent=gate,
+        consent=consented,
         workshop_caller=workshop_caller,
         session_caller=session_caller,
-        approval_caller=approval_caller,
         app_kinds=app_kinds,
         desktop_access=desktop_access,
-        watch_pusher=_watch_pusher(state_dir) if state_dir is not None else None,
+        watch_pusher=_watch_pusher(state_dir),
     )
     return relay.start()
 
@@ -1035,7 +992,7 @@ __all__ = [
     "published_models_form", "published_offer_form",
     "render_answer", "host_read", "bounded_json", "HOST_READ_TOOLS", "HOST_EFFECT",
     "EFFECT_TOOLS", "remote_gate", "run_remote_effect",
-    "McpWorkshopAgents", "WORKSHOP_CALL", "SESSION_CALL", "APPROVAL_CALL", "WORKSHOP_METHODS", "mcp_runtime",
+    "McpWorkshopAgents", "WORKSHOP_CALL", "SESSION_CALL", "WORKSHOP_METHODS", "mcp_runtime",
     "RemoteSessionCaller", "start_cloud_relay",
     "CLAIM_PATH", "RESULT_PATH", "MAP_PATH",
 ]

@@ -277,11 +277,6 @@
       ["phone", "ArchHub on your phone", "The same Workshop threads and BABOOM, as an app on your phone", "phone", "Pair a phone"],
       ["cloudReach", "Let your cloud agents reach this PC", "Off until you allow it; withdraw any time", "bool", ""],
       ["cloudPublish", "Publish to ArchHub cloud", "Off until you allow it; lets your phone see your maps", "bool", ""],
-      ["phoneAsk", "Ask on the phone", "The same Approve card on your phone, with Approve and Reject", "bool", ""],
-      ["phoneAway", "Only when I am away", "No keyboard or mouse on this PC for the minutes below", "bool", ""],
-      ["phoneAwayMins", "Away after (minutes)", "Then the card goes to your phone", "range", ""],
-      ["phoneSecs", "Seconds to answer", "Then the card leaves the phone", "range", ""],
-      ["phoneThen", "When the phone does not answer", "Ask on the PC keeps the card here; Deny refuses it", "select", ["Ask on the PC", "Deny"]],
     ]},
     {area:"Connections", id:"net", title:"Network", icon:"link", family:"model", wide:false, rows:[
       ["proxy", "Proxy", "Leave empty for a direct connection", "text", ""],

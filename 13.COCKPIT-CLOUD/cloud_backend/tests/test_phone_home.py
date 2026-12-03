@@ -87,6 +87,9 @@ def test_signed_out_goes_to_sign_in_and_back_to_the_studio(client):
     assert r.status_code == 303 and r.headers["location"] == "/signin?next=studio"
     assert client.post("/api/x", headers={"X-ArchHub-Session": "tunnel"}).status_code == 401
     assert "https://api.archhub.io/studio/" in client.get("/signin?next=studio").text
+    # The separate phone page is gone: its link opens the one Studio.
+    assert client.get("/m", follow_redirects=False).headers["location"] == "/studio/"
+    assert client.get("/v1/phone/approvals").status_code == 404
 
 
 def test_each_pc_gets_only_its_own_requests_and_pc_picks_it(client, monkeypatch):

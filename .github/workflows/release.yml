@@ -180,6 +180,9 @@ jobs:
         working-directory: selected/11.ARCHHUB-APP
         shell: pwsh
         run: |
+          # goose mode skips the court install step above, so this step brings its own test runner
+          python -m pip install --disable-pip-version-check -q -r requirements.txt pytest
+          if ($LASTEXITCODE -ne 0) { throw 'The console-window gate could not install its test runner.' }
           python -B -m pytest -q -p no:cacheprovider 02.TESTS/tests_replica/test_app_never_pops_a_console.py
           if ($LASTEXITCODE -ne 0) { throw 'A hook or spawn would open a console window on the desktop.' }
       - name: Name missing Autodesk SDKs before the engine compile

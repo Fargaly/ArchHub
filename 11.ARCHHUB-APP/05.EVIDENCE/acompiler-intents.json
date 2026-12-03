@@ -13651,6 +13651,20 @@
         "02.TESTS/tests_js/phone_approve_live.cjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "PHONEOFFLINE": {
+      "source": "Founder 2026-12-03: \"when does ArchHub run from the phone?\" and \"BABOOM on mobile IS ArchHub\" (one web app on every device). Phone trains T3/T4: the canvas in the one Studio at phone width, Run from another device waits at the one Approve card, and with no PC online the Studio still opens from the account, chat answers on the cloud model, and anything that changes his programs waits for a PC.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ui.jsx",
+        "01.APP/nodelang/studio/style.css",
+        "02.TESTS/tests_replica/test_phone_canvas.py",
+        "02.TESTS/tests/test_phone_offline_live.py",
+        "02.TESTS/tests/test_phone_canvas_live.py",
+        "02.TESTS/tests_js/phone_offline_live.cjs",
+        "02.TESTS/tests_js/phone_canvas_live.cjs"
+      ]
     }
   }
 }

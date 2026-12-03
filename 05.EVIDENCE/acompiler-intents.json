@@ -13252,6 +13252,22 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "WHATSAPPLINK": {
+      "source": "Founder 2026-12-03: open-source WhatsApp agent control, adapted, no outside service (\"مبناخدش حاجة زي ما هي ومبنستعملش خدمات خارجية إلا للضرورة\"), tied to his account (\"عاوز الحاجات دي كلها تبقى مربوطة بحسابي\"), and replying correctly (\"تعرف تشوف وترد صح؟\"). D-058: a linked device on his PC, replies only through the Approve card, credentials on the account (F426).",
+      "scope": [
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/bridges/whatsapp/package.json",
+        "01.APP/bridges/README.md",
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/social_surface.py",
+        "01.APP/nodelang/cloud_signin.py",
+        "01.APP/nodelang/nograph_server.py",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "04.DOCS/DECISIONS.md",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "OPENROUTERFREEIDS": {
       "source": "R&D res-077/res-078 2026-11-25 (child of RELAYMODELS): live https://openrouter.ai/api/v1/models no longer lists dots-studio/dots-3-note-preview:free, cohere/north-mini-code:free or mistralai/mistral-small-3.2-24b-instruct:free; desktop and relay free defaults move to the live nemotron free ids, tests follow.",
       "scope": [

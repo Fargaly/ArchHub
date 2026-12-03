@@ -277,6 +277,11 @@
       ["phone", "ArchHub on your phone", "The same Workshop threads and BABOOM, as an app on your phone", "phone", "Pair a phone"],
       ["cloudReach", "Let your cloud agents reach this PC", "Off until you allow it; withdraw any time", "bool", ""],
       ["cloudPublish", "Publish to ArchHub cloud", "Off until you allow it; lets your phone see your maps", "bool", ""],
+      ["phoneAsk", "Ask on the phone", "The same Approve card on your phone, with Approve and Reject", "bool", ""],
+      ["phoneAway", "Only when I am away", "No keyboard or mouse on this PC for the minutes below", "bool", ""],
+      ["phoneAwayMins", "Away after (minutes)", "Then the card goes to your phone", "range", ""],
+      ["phoneSecs", "Seconds to answer", "Then the card leaves the phone", "range", ""],
+      ["phoneThen", "When the phone does not answer", "Ask on the PC keeps the card here; Deny refuses it", "select", ["Ask on the PC", "Deny"]],
     ]},
     {area:"Connections", id:"net", title:"Network", icon:"link", family:"model", wide:false, rows:[
       ["proxy", "Proxy", "Leave empty for a direct connection", "text", ""],
@@ -588,6 +593,8 @@
     const [chosen,setChosen]=React.useState('');
     const open=(label,action)=><Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:action},event)}>{label}</Btn>;
     const live={
+      // Design: Pair a phone = open archhub.io/m on the phone and sign in with the same account (identity = account).
+      phone:<span className="sheet-account-state" data-design="settings.phone" title={'Sign in there with '+(s.profile?.email||'this account')}>Open api.archhub.io/m</span>,
       mcp:<ToolServers/>,
       cockpit:<CockpitServer/>,
       // Design: Add a provider opens a dialog; keys go to Windows Credential Manager through My secrets.

@@ -180,9 +180,10 @@ def test_an_app_that_names_no_kinds_never_claims_a_workshop_step(client, monkeyp
     import db
     db.enqueue_agent_task(directive='{"method":"send_message"}', created_by=FOUNDER, kind=app_relay.WORKSHOP_CALL)
     import founder_cockpit
-    kinds = tuple(k for k in app_relay.APP_KINDS if k != app_relay.WORKSHOP_CALL)
+    kinds = tuple(k for k in app_relay.APP_KINDS if k not in (app_relay.WORKSHOP_CALL, app_relay.APPROVAL_CALL))
     assert "workshop-call" not in kinds and set(kinds) == {
         "app", "app-execute", "host-read", "host-effect", "session-call"}
+    db.enqueue_agent_task(directive='{"method":"list"}', created_by=FOUNDER, kind=app_relay.APPROVAL_CALL)
     body = founder_cockpit.AgentTaskClaimReq(kinds=[])
     response = founder_cockpit.api_agent_task_claim(body, founder={"email": FOUNDER})
     assert json.loads(response.body)["task"] is None

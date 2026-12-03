@@ -310,6 +310,45 @@ def _run_setting(params, feeds, document=None):
     return {'value': value}, str(value)
 
 
+# Approve on phone (res-094 brief A): its parameters ARE the Settings › Connections › Phone and cloud rows.
+PHONE_PARAMS = {'armed': 'Ask on the phone', 'only_when_away': 'Only when I am away', 'away_after_minutes': 'Away after (minutes)',
+                'answer_window': 'Seconds to answer', 'then': 'When the phone does not answer'}
+
+
+def _run_phone(params, feeds):
+    """What the phone decided on the wired Ask card: allow or deny, read from the one approvals file."""
+    from .hook_decision import PHONE_WHO, approval_record
+    request = feeds.get('request') or params.get('request') or ''
+    hold = str(request.get('id') if isinstance(request, dict) else request or '').strip()
+    decided = None
+    if hold:
+        try:
+            decided = approval_record(None, hold).get('decided')
+        except KeyError:
+            decided = None
+    on_phone = bool(decided) and str(decided.get('who') or '').startswith(PHONE_WHO)
+    decision = {'approved': 'allow', 'denied': 'deny'}.get(decided.get('outcome')) if on_phone else None
+    return {'decision': decision, 'answered': decided if on_phone else None}, decision or ('waiting' if hold else 'no card wired')
+
+
+def _phone_def(param, label):
+    """The node parameter's type, range and choices are the Settings row's own."""
+    from .settings_owner import DECLARED_ROWS
+    row = next(spec for spec in DECLARED_ROWS if spec['id'] == 'Connections.' + label)
+    kind = {'boolean': 'bool', 'number': 'integer', 'choice': 'enum'}.get(row['type'], row['type'])
+    return {'id': param, 'type': kind, **{key: row[key] for key in ('min', 'max', 'options') if key in row}}
+
+
+def _write_phone(param):
+    def write(value):
+        from .settings_owner import preference_setting, write_preference
+        from .node_params import coerce
+        row = preference_setting('Connections.' + PHONE_PARAMS[param])
+        kind = 'bool' if type(row['default']) is bool else 'integer' if type(row['default']) is int else row['type']
+        write_preference(None, row['id'], coerce(kind, value, row))
+    return write
+
+
 def _run_foreign(params, feeds):
     # An imported node ArchHub has no engine for: untrusted foreign code never runs (flow_import.py).
     raise ValueError('Not run: imported %s %s node. %s. Replace it with a Library node.'
@@ -335,6 +374,8 @@ THING_ENGINES = {
     'thing.workshop': {'pure': True, 'run': _run_workshop, 'in': [], 'out': [_port('messages', 'list'), _port('rules', 'list')],
                        'engine': 'thing.workshop', 'params': {'thread': 'app:workshop', 'limit': 20}},
     'thing.setting': {'pure': True, 'run': _run_setting, 'in': [_port('value')], 'out': [_port('value')]},
+    'thing.phone': {'pure': True, 'run': _run_phone, 'in': [_port('request', 'string')],
+                    'out': [_port('decision', 'string'), _port('answered', 'event')]},
     # Not a Library card: only importers place it; its sockets live on the node.
     'import.foreign': {'pure': False, 'run': _run_foreign, 'in': [], 'out': []},
 }
@@ -347,6 +388,7 @@ WRITE_THROUGH = {
     ('thing.model', 'max_tokens'): lambda value: _set_router({'generation': {**_router()['generation'], 'max_tokens': int(value)}}),
     ('thing.model', 'top_p'): lambda value: _set_router({'generation': {**_router()['generation'], 'top_p': float(value)}}),
 }
+WRITE_THROUGH.update({('thing.phone', param): _write_phone(param) for param in PHONE_PARAMS})
 
 
 def thing_items():
@@ -393,6 +435,10 @@ def thing_items():
     items.append({**card('thing:session', 'workshop', 'Session', 'Task parameters', 'thing.session',
                          {'value': '', 'workspace': '', **session_param_values()}), 'paramDefs': session_param_defs()})
     items.append(card('thing:you', 'settings', 'You', 'Current profile in Settings', 'thing.you', {}))
+    from .settings_owner import declared_setting
+    items.append({**card('thing:phone', 'trigger', 'Approve on phone', 'The same Approve card, answered on archhub.io',
+                         'thing.phone', {param: declared_setting('Connections.' + label) for param, label in PHONE_PARAMS.items()}),
+                  'icon': 'link', 'paramDefs': [_phone_def(param, label) for param, label in PHONE_PARAMS.items()]})
     items.append(card('thing:workshop', 'workshop', 'Workshop thread', 'Messages in the Workshop room', 'thing.workshop',
                       dict(THING_ENGINES['thing.workshop']['params'])))
     # The value is router.json's own; a profile whose router.json sets no temperature shows "unset", never a default.

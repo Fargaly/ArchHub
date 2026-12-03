@@ -1441,6 +1441,12 @@ DECLARED_ROWS = (
     _declared('Connections', 'Program options', 'Other Windows apps agents may drive', 'uiaApps', 'text', '', pattern=r'[^\x00-\x1f]{0,400}', unavailable=DRIVER),
     _declared('Connections', 'Phone and cloud', 'Let your cloud agents reach this PC', 'cloudReach', 'boolean', False, unavailable=CLOUD),
     _declared('Connections', 'Phone and cloud', 'Publish to ArchHub cloud', 'cloudPublish', 'boolean', False, unavailable=CLOUD),
+    # Approve on phone (res-094 brief A): the same Ask cards, answered on archhub.io; the Approve on phone node holds these.
+    _declared('Connections', 'Phone and cloud', 'Ask on the phone', 'phoneAsk', 'boolean', False),
+    _declared('Connections', 'Phone and cloud', 'Only when I am away', 'phoneAway', 'boolean', True),
+    _declared('Connections', 'Phone and cloud', 'Away after (minutes)', 'phoneAwayMins', 'number', 5, control='range', min=1, max=60),
+    _declared('Connections', 'Phone and cloud', 'Seconds to answer', 'phoneSecs', 'number', 120, control='range', min=15, max=3600),
+    _choices('Connections', 'Phone and cloud', 'When the phone does not answer', 'phoneThen', ('Ask on the PC', 'Deny')),
     _declared('Connections', 'Network', 'Proxy', 'proxy', 'text', '', pattern=r'[^\s@]{0,200}'),  # no user:password@ (secrets never in this file)
     _declared('Connections', 'Network', 'Work offline', 'offline', 'boolean', False),
     _declared('Connections', 'Notifications', 'Notify when something needs you', 'notifyNeeds', 'boolean', True),

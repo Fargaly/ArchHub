@@ -4011,6 +4011,88 @@ def ask_reviews(environment=None) -> list:
     return [_ask_card(row) for row in rows]
 
 
+# Approve on phone (res-094 brief A): the phone is one more surface for the SAME Ask cards. It lists the pending
+# rows of this file and answers through ask_apply, the one decide path the PC card uses. Nothing is stored elsewhere.
+PHONE_WHO = "You · phone"
+
+
+def _phone_safe(text) -> str:
+    """Client and personal folders never leave this PC, not even to his own phone page (they pass through the cloud)."""
+    text = str(text or "")[:400]
+    return "a private folder (open ArchHub on the PC to see it)" if _PRIVATE_PATH.search(text) else text
+
+
+def phone_cards(environment=None, *, settings, idle_seconds=None, now=None) -> dict:
+    """The pending Ask cards the phone may answer, per Settings › Connections › Phone and cloud.
+
+    settings: {'Ask on the phone', 'Only when I am away', 'Seconds to answer', 'When the phone does not answer'}. Older than Seconds to
+    answer, a card leaves the phone: with Deny it is denied once here, otherwise it stays on the PC (PhoneBox's fallback).
+    """
+    environment = os.environ if environment is None else environment
+    if not settings.get("Ask on the phone"):
+        return {"armed": False, "away": None, "cards": []}
+    away = idle_seconds is None or idle_seconds >= 60 * int(settings.get("Away after (minutes)") or 5)
+    if settings.get("Only when I am away") and not away:
+        return {"armed": True, "away": False, "cards": []}
+    now = time.time() if now is None else now
+    limit = int(settings.get("Seconds to answer") or 120)
+    path = _ask_path(environment)
+    try:
+        rows = [row for row in _read_holds(path)["holds"].values() if row.get("status") == "pending"] if path.is_file() else []
+    except OSError:
+        rows = []
+    cards, left = [], []
+    for row in sorted(rows, key=lambda r: r.get("at") or 0):
+        age = now - float(row.get("at") or now)
+        if age > limit:
+            outcome = "stays on the PC"
+            if settings.get("When the phone does not answer") == "Deny":
+                try:
+                    outcome = ask_apply(row["id"], row["input_digest"], "deny", environment,
+                                        decided_by=PHONE_WHO + " · no answer in time")["status"]
+                except ValueError as decided:  # answered on the PC meanwhile: that answer stands
+                    outcome = str(decided)
+            left.append({"id": row["id"], "outcome": outcome})
+            continue
+        card = _ask_card(row)
+        cards.append({"id": card["id"], "digest": card["input_digest"], "title": _phone_safe(card["title"]),
+                      "who": _phone_safe(card["who"]), "summary": _phone_safe(card["summary"]),
+                      "session": _phone_safe(card["session"]), "where": _phone_safe(card["where"]),
+                      "secondsLeft": max(0, int(limit - age))})
+    return {"armed": True, "away": away, "cards": cards, "left": left}
+
+
+def phone_decide(environment=None, *, settings, hold_id, digest, decision) -> dict:
+    """Allow or Deny from the phone: the same ask_apply the PC card calls, recorded as decided on the phone."""
+    if not settings.get("Ask on the phone"):
+        raise PermissionError("Ask on the phone is off in Settings › Connections › Phone and cloud.")
+    card = ask_apply(str(hold_id or ""), str(digest or ""), {"allow": "approve"}.get(decision, decision),
+                     environment, decided_by=PHONE_WHO)
+    return {"id": card["id"], "status": card["status"]}
+
+
+PHONE_ROWS = ("Ask on the phone", "Only when I am away", "Away after (minutes)", "Seconds to answer",
+              "When the phone does not answer")
+
+
+def phone_call(method, params, environment=None) -> dict:
+    """The cloud relay's approval-call: list or decide, read against the Settings owner's current values."""
+    from .settings_owner import declared_setting
+    settings = {label: declared_setting("Connections." + label) for label in PHONE_ROWS}
+    params = params if isinstance(params, dict) else {}
+    if method == "list":
+        try:
+            from .baboom_native_companion import desktop_input_idle_seconds
+            idle = desktop_input_idle_seconds()
+        except Exception:  # noqa: BLE001 - no idle reading: treat him as away, the phone still only lists his cards
+            idle = None
+        return phone_cards(environment, settings=settings, idle_seconds=idle)
+    if method == "decide":
+        return phone_decide(environment, settings=settings, hold_id=params.get("id"), digest=params.get("digest"),
+                            decision=params.get("decision"))
+    raise ValueError("The phone may list or decide approvals, nothing else.")
+
+
 def _short_result(value) -> str:
     try:
         text = json.dumps(value, default=str, ensure_ascii=False)

@@ -98,6 +98,8 @@ app.add_middleware(
 WEB_SESSION_COOKIE = "archhub_session"
 # The one website page a browser sign-in may return to (/signin?next=account).
 WEB_ACCOUNT_URL = "https://archhub.io/account/"
+# Approve on phone: the account's phone page, served here so the session cookie is same-origin (phone_page.py).
+WEB_PHONE_URL = "https://api.archhub.io/m"
 
 
 # Sent on every response (self-audit res-095). The CSP lists what the pages
@@ -292,6 +294,40 @@ def _require_user(authorization: str | None) -> dict:
 
 import watch_grants
 watch_grants.install(app, _require_user)
+
+
+# --- Approve on phone (res-094 brief A) -----------------------------------------
+# The same Ask cards as the app, answered through its one approvals owner over the existing relay. GET and PATCH
+# only: the session cookie stands in for the bearer on those, and a cross-site PATCH needs a CORS preflight.
+class PhoneDecisionReq(BaseModel):
+    id: str = Field(min_length=1, max_length=200)
+    digest: str = Field(min_length=1, max_length=200)
+    decision: str = Field(pattern="^(approve|deny)$")
+
+
+def _phone_relay(user: dict, method: str, params: dict) -> JSONResponse:
+    import app_relay
+    try:
+        answer = app_relay.approval_call(method, params, actor=(user.get("email") or "").strip().lower(), wait_s=8)
+    except (app_relay.DeviceOffline, TimeoutError, RuntimeError, ValueError) as exc:
+        return JSONResponse({"ok": False, "message": str(exc).replace("device_offline: ", "")})
+    return JSONResponse({"ok": True, **(answer if isinstance(answer, dict) else {"result": answer})})
+
+
+@app.get("/m", response_class=HTMLResponse)
+def phone_page() -> HTMLResponse:
+    import phone_page as page
+    return HTMLResponse(page.PAGE, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/v1/phone/approvals")
+def phone_approvals(authorization: str | None = Header(None)) -> JSONResponse:
+    return _phone_relay(_require_user(authorization), "list", {})
+
+
+@app.patch("/v1/phone/approvals")
+def phone_decide(req: PhoneDecisionReq, authorization: str | None = Header(None)) -> JSONResponse:
+    return _phone_relay(_require_user(authorization), "decide", req.model_dump())
 
 
 # Loopback hosts a desktop client's OAuth return server can legitimately
@@ -1641,7 +1677,7 @@ const AFTER = __AFTER__;
 """ + _GOOGLE_SIGNIN_JS + """
 </script></body></html>"""
     # ?next=account (the website's sign-in links) lands on archhub.io/account/.
-    after = _json.dumps(WEB_ACCOUNT_URL if next == "account" else "")
+    after = _json.dumps(WEB_ACCOUNT_URL if next == "account" else WEB_PHONE_URL if next == "phone" else "")
     return HTMLResponse(content=html.replace("__DESKTOP__", desktop)
                         .replace("__AFTER__", after))
 

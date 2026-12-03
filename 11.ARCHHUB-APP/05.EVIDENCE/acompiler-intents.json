@@ -13503,6 +13503,16 @@
         "02.TESTS/tests/test_settings_declared_rows.py",
         "02.TESTS/tests_js/phone_approve_live.cjs"
       ]
+    },
+    "SHARE-ACCOUNT": {
+      "source": "Founder 2026-12-03 (F426 NEWPC-PORTABILITY, D-051): a colleague works on his files from their own ArchHub account; he said that is the same issue as portability. Coordinator session-3333a03fcbb6 approved the design: share by email as viewer or editor on the one account-sync owner (prior art Google Drive, Figma); granting is an effect behind the Approve card.",
+      "scope": [
+        "01.APP/nodelang/account_sync.py",
+        "01.APP/nodelang/session_files.py",
+        "01.APP/nodelang/library_engines.py",
+        "02.TESTS/tests_replica/test_account_share.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

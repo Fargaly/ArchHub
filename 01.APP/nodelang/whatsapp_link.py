@@ -1,0 +1,244 @@
+"""Owner of the WhatsApp linked device: one read-only link per PC, stored in <state>/whatsapp.
+
+The bridge (bridges/whatsapp/link.mjs) links like WhatsApp Desktop and writes incoming
+messages to link.sqlite3. It sends only outbox rows, and only send() below writes them,
+called by the Approve card after the user approves. The credentials follow the ArchHub
+account (account-sync namespace whatsapp-link/), so another PC needs no new scan.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+from .user_paths import state_directory
+
+_SOURCE = Path(__file__).resolve().parent.parent / "bridges" / "whatsapp"
+
+# The WhatsApp link node's typed parameters (seconds); every wait in this owner reads them.
+WHATSAPP_LINK_NODE = {"id": "whatsapp.link", "params": {
+    "probe_timeout": 10, "download_timeout": 120, "install_timeout": 600, "resume_delay": 20,
+    "store_timeout": 10, "read_timeout": 5, "send_poll": 1}}
+_P = WHATSAPP_LINK_NODE["params"]
+
+
+def link_directory(root: Optional[Path] = None) -> Path:
+    return (root or state_directory()) / "whatsapp"
+
+
+def status(root: Optional[Path] = None) -> dict:
+    record = link_directory(root) / "status.json"
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"state": "not_linked"}
+    if data.get("state") in ("starting", "scan", "linked", "reconnecting") and not _alive(int(data.get("pid") or 0)):
+        data["state"] = "linked_stopped" if (link_directory(root) / "auth" / "creds.json").exists() else "not_linked"
+    return data
+
+
+def _alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True,
+                             timeout=_P["probe_timeout"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return str(pid) in out
+
+
+# Same custody as the installer's Python: the official build, pinned by SHA-256, per user, no PATH change.
+_NODE = ("node-v24.23.0-win-x64", "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772")
+
+
+def _runtime(home: Path) -> tuple[str, list[str]]:
+    """(node, npm command): a system Node 22.5+ if present, else the pinned official build fetched once."""
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    node = shutil.which("node")
+    if node and shutil.which("npm"):
+        try:
+            major, minor = (int(p) for p in subprocess.run([node, "-v"], capture_output=True, text=True,
+                                                            timeout=_P["probe_timeout"], creationflags=hidden).stdout.strip().lstrip("v").split(".")[:2])
+            if (major, minor) >= (22, 5):
+                return node, [shutil.which("npm")]
+        except (OSError, ValueError, subprocess.SubprocessError) as unusable:
+            # An unreadable system Node falls through to the pinned build below.
+            import logging
+            logging.getLogger(__name__).info("system Node not usable for the WhatsApp link: %s", unusable)
+    name, digest = _NODE
+    folder = home / "runtime" / name
+    if not (folder / "node.exe").is_file():
+        import hashlib
+        import io
+        import urllib.request
+        import zipfile
+        with urllib.request.urlopen(f"https://nodejs.org/dist/{name.split('-')[1]}/{name}.zip",
+                                    timeout=_P["download_timeout"]) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise RuntimeError("The downloaded Node.js did not match its pinned checksum")
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            archive.extractall(home / "runtime")
+    node = str(folder / "node.exe")
+    return node, [node, str(folder / "node_modules" / "npm" / "bin" / "npm-cli.js")]
+
+
+def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
+    """Start the bridge if it is not running. state 'scan' carries the QR page path."""
+    current = status(root)
+    if current.get("state") in ("starting", "scan", "linked", "reconnecting"):
+        return current
+    home = link_directory(root)
+    try:
+        node, npm = _runtime(home)
+    except (OSError, RuntimeError) as failed:
+        return {"state": "failed", "error": "Node.js for the WhatsApp link could not be prepared: " + str(failed)[:200]}
+    bridge = home / "bridge"
+    bridge.mkdir(parents=True, exist_ok=True)
+    for name in ("link.mjs", "package.json"):
+        shutil.copyfile(source / name, bridge / name)
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if not (bridge / "node_modules" / "@whiskeysockets" / "baileys").exists():
+        done = subprocess.run([*npm, "install", "--omit=dev", "--no-audit", "--no-fund"], cwd=bridge,
+                              capture_output=True, text=True, timeout=_P["install_timeout"], creationflags=hidden)
+        if done.returncode:
+            return {"state": "failed", "error": "Installing the WhatsApp link failed: " + done.stderr[-300:]}
+    detached = getattr(subprocess, "DETACHED_PROCESS", 0) | hidden
+    subprocess.Popen([node, str(bridge / "link.mjs"), str(home)], cwd=bridge, creationflags=detached,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    return {"state": "starting"}
+
+
+def unlink(root: Optional[Path] = None) -> dict:
+    """Stop the bridge and forget this PC's link credentials (stored messages stay). Link again to rescan."""
+    pid = int(status(root).get("pid") or 0)
+    if _alive(pid):
+        import os
+        import signal
+        os.kill(pid, signal.SIGTERM)  # the bridge process this owner started; no window, no UI
+    shutil.rmtree(link_directory(root) / "auth", ignore_errors=True)
+    (link_directory(root) / "status.json").unlink(missing_ok=True)
+    return {"state": "not_linked"}
+
+
+_ACCOUNT_ITEM = "whatsapp-link/session.json"
+
+
+def _session_items(root: Optional[Path] = None) -> dict:
+    """The link's credentials as one account item: a new PC signed in to the same account restores the
+    link without a new scan. Messages stay on the PC; the phone re-sends recent history on reconnect."""
+    auth = link_directory(root) / "auth"
+    if not (auth / "creds.json").is_file():
+        return {}
+    files = {p.name: p.read_text(encoding="utf-8") for p in sorted(auth.glob("*.json"))}
+    from . import account_sync
+    return {_ACCOUNT_ITEM: ({}, account_sync.canonical({"format": "archhub-whatsapp-link-1", "files": files}))}
+
+
+def _session_cache(path: str, content: bytes, root: Optional[Path] = None) -> None:
+    record = json.loads(content)
+    if record.get("format") != "archhub-whatsapp-link-1" or not isinstance(record.get("files"), dict):
+        raise ValueError("not a WhatsApp link session")
+    auth = link_directory(root) / "auth"
+    auth.mkdir(parents=True, exist_ok=True)
+    for name, text in record["files"].items():
+        if Path(name).name != name or not name.endswith(".json"):
+            raise ValueError("unsafe session file name")
+        (auth / name).write_text(text, encoding="utf-8")
+
+
+def _session_drop(path: str, meta: dict, root: Optional[Path] = None) -> None:
+    # Unlinked on another PC or in WhatsApp: this PC forgets the credentials too.
+    shutil.rmtree(link_directory(root) / "auth", ignore_errors=True)
+
+
+def register_with_account() -> None:
+    """The whatsapp-link/ namespace of the account-sync owner (idempotent)."""
+    from . import account_sync
+    account_sync.register("whatsapp-link/", items=_session_items, cache=_session_cache, drop=_session_drop,
+                          conflict_copies=False)
+
+
+def resume_in_background() -> None:
+    """Restart the bridge for a link the user made (credentials held here or restored from the account)."""
+    import threading
+    import time
+
+    def work():
+        time.sleep(_P["resume_delay"])  # let the account restore bring the credentials first
+        if (link_directory() / "auth" / "creds.json").is_file():
+            link()
+            keep_on_account()
+    threading.Thread(target=work, name="whatsapp-link-resume", daemon=True).start()
+
+
+def keep_on_account() -> bool:
+    """Push the current credentials to the account (after a scan, or whenever they rotate)."""
+    from . import account_sync
+    items = _session_items()
+    return bool(items) and account_sync.put(_ACCOUNT_ITEM, items[_ACCOUNT_ITEM][1])
+
+
+_OUTBOX = ("CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT,"
+           " state TEXT, message_id TEXT, error TEXT, created INTEGER)")
+
+
+def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = None, *,
+         kind: str = "text", ref: str = "", ref_from_me: bool = False) -> dict:
+    """Act from the user's linked WhatsApp: kind text (ref = message to quote), react (text = emoji), read.
+
+    Callers: the user's own instruction to an agent (whatsapp.send/react/read) or their Approve on a
+    card (social_surface.apply). The bridge performs outbox rows and writes back the result.
+    """
+    import time
+    if kind not in ("text", "react", "read") or not isinstance(chat_id, str) or "@" not in chat_id:
+        return {"ok": False, "state": "refused", "reason": "Use a chat_id from social.whatsapp_messages."}
+    if kind == "text" and not str(text or "").strip() or kind != "text" and not ref:
+        return {"ok": False, "state": "refused", "reason": "Text, or the message_id to react to or mark read, is missing."}
+    if status(root).get("state") != "linked":
+        return {"ok": False, "state": "not_linked", "reason": "Link WhatsApp first; nothing was sent."}
+    store = link_directory(root) / "link.sqlite3"
+    with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
+        db.execute(_OUTBOX)
+        for column in ("kind TEXT", "ref TEXT", "ref_from_me INTEGER"):
+            if column.split()[0] not in {row[1] for row in db.execute("PRAGMA table_info(outbox)")}:
+                db.execute("ALTER TABLE outbox ADD COLUMN " + column)
+        seq = db.execute("INSERT INTO outbox (chat, text, state, created, kind, ref, ref_from_me)"
+                         " VALUES (?, ?, 'approved', ?, ?, ?, ?)",
+                         (chat_id, str(text or "")[:4000], int(time.time()), kind, ref or None, int(ref_from_me))).lastrowid
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
+            state, message_id, error = db.execute("SELECT state, message_id, error FROM outbox WHERE seq = ?",
+                                                  (seq,)).fetchone()
+        if state == "sent":
+            return {"ok": True, "state": "sent", "id": message_id}
+        if state == "failed":
+            return {"ok": False, "state": "failed", "reason": error or "WhatsApp refused the reply."}
+        time.sleep(_P["send_poll"])
+    return {"ok": False, "state": "timeout", "reason": "WhatsApp has not confirmed yet; check the chat before resending."}
+
+
+def messages(contact: str = "", since: int = 0, limit: int = 50, root: Optional[Path] = None) -> dict:
+    """Stored messages after cursor `since`, oldest first; `contact` matches number digits or name."""
+    store = link_directory(root) / "link.sqlite3"
+    if not store.exists():
+        return {"ok": False, "state": status(root).get("state", "not_linked"), "messages": [], "next": since}
+    limit = max(1, min(int(limit or 50), 200))
+    query = "SELECT seq, chat, sender, name, from_me, ts, text, id FROM messages WHERE seq > ?"
+    args: list = [int(since or 0)]
+    if contact:
+        needle = "%" + str(contact)[:120].lstrip("+") + "%"
+        query += " AND (chat LIKE ? OR sender LIKE ? OR name LIKE ?)"
+        args += [needle, needle, needle]
+    with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
+        rows = db.execute(query + " ORDER BY seq LIMIT ?", args + [limit]).fetchall()
+    found = [{"chat_id": chat, "chat": chat.split("@")[0], "group": chat.endswith("@g.us"), "sender": sender.split("@")[0],
+              "name": name, "from_me": bool(mine), "ts": ts, "text": text, "message_id": message_id}
+             for _seq, chat, sender, name, mine, ts, text, message_id in rows]
+    return {"ok": True, "state": status(root).get("state"), "messages": found,
+            "next": rows[-1][0] if rows else int(since or 0)}

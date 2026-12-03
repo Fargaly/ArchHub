@@ -391,9 +391,11 @@ class NoGraphServer:
     def _warm_after_listen(self):
         """Finish non-admission work after HTTP is already answering Home."""
         try:  # D-051/D-055: an account already signed in at boot gets its items and Brain here, as at sign-in
-            from . import account_sync, brain_files
+            from . import account_sync, brain_files, whatsapp_link
+            whatsapp_link.register_with_account()
             account_sync.restore_in_background()
             brain_files.sync_in_background(force=True)
+            whatsapp_link.resume_in_background()  # a WhatsApp the user linked keeps receiving after a restart
         except Exception as refused:  # noqa: BLE001 - Home stays up; the next sign-in or change retries
             print('  account    : restore skipped -- %s' % refused, flush=True)
         try:

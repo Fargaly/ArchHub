@@ -16,6 +16,18 @@ in `nodelang/host_bridge_auth.py` (the one client that calls them),
 | Rhino 8 | `rhino/archhub_mcp.py` | 9879 | copied to `{app}\bridges\rhino`; saying "open Rhino" in ArchHub launches Rhino with it (`host_brokers.open_host`); nothing is written into Rhino |
 | Blender 3.6+ | `blender/archhub_mcp/` | 9876 | copied to `{app}\bridges\blender`; saying "open Blender" in ArchHub launches Blender with it; nothing is written into Blender |
 
+## WhatsApp linked device
+
+`whatsapp/link.mjs` is not a host listener. It links the user's WhatsApp the
+way WhatsApp Desktop does: the user scans a QR in WhatsApp > Linked devices.
+It is adapted from Baileys (MIT) and stores messages in `<state>/whatsapp/link.sqlite3`.
+It sends only outbox rows that the Approve card wrote after the user approved
+(`nodelang/whatsapp_link.py`, `social_surface.apply`). It needs Node.js 22.5 or newer,
+and its packages are installed into `<state>/whatsapp/bridge` on first link.
+The link credentials follow the ArchHub account (account-sync `whatsapp-link/`),
+so a new PC needs no new scan. Agents use `whatsapp.link`, `whatsapp.reply`
+and the `linked` part of `social.whatsapp_messages` (D-058).
+
 Provenance of the .NET and Max sources: `sources/PROVENANCE.md`, licence
 `sources/NOTICE.txt`, remaining build work `sources/BUILD-PROPOSAL.md`.
 

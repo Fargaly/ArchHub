@@ -595,10 +595,51 @@ def _register_work_tools(server):
                 'reason': 'Open item: graph-held social Work inputs and approval have no NOGRAPH owner yet. Nothing was posted.'}
 
     @server.tool(name="social.whatsapp_messages", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
-    def social_whatsapp_messages(contact: str = "", since: int = 0, network: str = "all") -> dict[str, object]:
-        """Read the user's WhatsApp Business, Facebook Page Messenger and Instagram DM messages received by ArchHub. contact = phone, sender id or name to filter; network = whatsapp, messenger, instagram or all; since = the `next` of an earlier read. Sends nothing."""
+    def social_whatsapp_messages(contact: str = "", since: int = 0, network: str = "all", linked_since: int = 0) -> dict[str, object]:
+        """Read the user's WhatsApp Business, Facebook Page Messenger and Instagram DM messages received by ArchHub. contact = phone, sender id or name to filter; network = whatsapp, messenger, instagram or all; since = the `next` of an earlier read. `linked` holds messages from the user's linked WhatsApp device (cursor: linked_since = its `next`). Sends nothing."""
         from .cloud_social_oauth import whatsapp_messages
-        return whatsapp_messages(contact, since, network=network)
+        answer = whatsapp_messages(contact, since, network=network)
+        if network in ("whatsapp", "all"):
+            from .whatsapp_link import messages as linked_messages
+            answer["linked"] = linked_messages(contact, linked_since)
+        return answer
+
+    @server.tool(name="whatsapp.link", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
+    def whatsapp_link() -> dict[str, object]:
+        """Link the user's WhatsApp as a linked device on this PC. state 'scan' gives `qr`, a page the user scans in WhatsApp > Linked devices; 'linked' means messages are being stored and the link is kept on the user's ArchHub account. Sends nothing."""
+        from .whatsapp_link import keep_on_account, link
+        answer = link()
+        if answer.get("state") == "linked":
+            answer["on_account"] = keep_on_account()
+        return answer
+
+    @server.tool(name="whatsapp.send", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
+    def whatsapp_send(chat_id: str, text: str, quote_message_id: str = "") -> dict[str, object]:
+        """Send a message from the user's linked WhatsApp NOW. Use only when the user told you, in their own words, what to send and to whom; otherwise use whatsapp.reply (Approve card). chat_id and quote_message_id come from social.whatsapp_messages (linked)."""
+        from .whatsapp_link import send
+        return send(chat_id, text, ref=quote_message_id)
+
+    @server.tool(name="whatsapp.react", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
+    def whatsapp_react(chat_id: str, message_id: str, emoji: str, message_from_me: bool = False) -> dict[str, object]:
+        """React to one WhatsApp message with an emoji ("" removes the reaction), on the user's instruction."""
+        from .whatsapp_link import send
+        return send(chat_id, emoji, kind="react", ref=message_id, ref_from_me=message_from_me)
+
+    @server.tool(name="whatsapp.mark_read", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
+    def whatsapp_mark_read(chat_id: str, message_id: str) -> dict[str, object]:
+        """Mark a WhatsApp message (and the chat up to it) as read, on the user's instruction."""
+        from .whatsapp_link import send
+        return send(chat_id, "", kind="read", ref=message_id)
+
+    @server.tool(name="whatsapp.reply", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
+    def whatsapp_reply(chat_id: str, text: str, to_name: str = "") -> dict[str, object]:
+        """Prepare a reply from the user's linked WhatsApp. chat_id comes from social.whatsapp_messages (linked). It is NOT sent: it waits on the user's Approve card in ArchHub and sends only when they approve."""
+        from .social_surface import SocialSurface
+        try:
+            card = SocialSurface().prepare_whatsapp_reply(chat_id, text, to_name)
+        except ValueError as refused:
+            return {"ok": False, "state": "refused", "reason": str(refused)}
+        return {"ok": True, "state": "waiting_for_approval", "card": card["id"], "title": card["title"]}
 
     @server.tool(name="social.work_execute")
     def social_work_execute(work_root: str) -> dict[str, object]:

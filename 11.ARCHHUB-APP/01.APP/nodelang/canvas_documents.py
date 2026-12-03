@@ -381,6 +381,8 @@ THING_ENGINES = {
 }
 from .daily_work_nodes import DAILY_ENGINES, daily_items  # noqa: E402 - the daily-work pack shares this one contract
 THING_ENGINES.update(DAILY_ENGINES)
+from .agent_parity_tools import AGENT_TOOL_ENGINES, agent_tool_items  # noqa: E402 - shell, files, web, memory nodes
+THING_ENGINES.update(AGENT_TOOL_ENGINES)
 # (engine, param) -> function(new value) writing the owner file the Settings screen reads.
 WRITE_THROUGH = {
     ('thing.model', 'default_model'): lambda value: _set_router({'default_model': str(value)}),
@@ -461,6 +463,7 @@ def thing_items():
         item['settingsKeys'] = ['value']
         items.append(item)
     items.extend(daily_items())
+    items.extend(agent_tool_items())
     return items
 
 

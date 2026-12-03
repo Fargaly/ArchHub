@@ -435,6 +435,8 @@ def build_server(*, session=None, mailbox_call=None, read_only=False, _registry_
     register_host_tools(server)
     from .canvas_tools import register_canvas_tools
     register_canvas_tools(server)
+    from .agent_parity_tools import register_agent_tools  # shell, files, web, memory for every vendor
+    register_agent_tools(server)
     if not _registry_catalogue:
         from .command_registry import apply_agent_registry
         apply_agent_registry(server, read_only=read_only or os.environ.get('ARCHHUB_CONNECTOR_READ_ONLY') == '1')

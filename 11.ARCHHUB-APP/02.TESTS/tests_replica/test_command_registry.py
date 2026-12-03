@@ -55,7 +55,8 @@ def test_every_preexisting_agent_tool_keeps_its_schema_and_callable():
     previous = {tool.name: tool for tool in before._tool_manager.list_tools()}
     current = {tool.name: tool for tool in after._tool_manager.list_tools()}
     assert previous.keys() <= current.keys()
-    assert current.keys() - previous.keys() <= {'social.whatsapp_messages', 'max_render_view', 'rhino_bake_geometry', 'blender_render_scene'}
+    from nodelang.agent_parity_tools import TOOLS as parity_tools  # AGENTPARITY: shell, files, web, memory
+    assert current.keys() - previous.keys() <= {'social.whatsapp_messages', 'max_render_view', 'rhino_bake_geometry', 'blender_render_scene', *parity_tools}
     grown_optional = {
         'declare': {'continue_task'},
         'task.create': {'parent', 'canvas_task', 'piece', 'continue_task', 'intent'},

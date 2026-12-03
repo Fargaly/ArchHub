@@ -12177,7 +12177,10 @@
         "02.TESTS/tests_replica/test_baboom_stays_with_archhub.py",
         "05.EVIDENCE/acompiler-intents.json",
         "01.APP/nodelang/baboom_companion_process.py",
-        "02.TESTS/tests_replica/test_baboom_companion_process.py"
+        "02.TESTS/tests_replica/test_baboom_companion_process.py",
+        "02.TESTS/tests_replica/test_the_menu_opens_and_the_cockpit_signs_in.py",
+        "02.TESTS/tests_replica/test_baboom_menu_and_panel_design.py",
+        "02.TESTS/tests_replica/test_baboom_whole_design.py"
       ]
     },
     "UPDATERANCESTOR": {
@@ -12926,7 +12929,10 @@
         "02.TESTS/tests_replica/fixtures/goose_acp_fake.py",
         "02.TESTS/tests_replica/test_goose_auth_and_workshop.py",
         "05.EVIDENCE/acompiler-intents.json",
-        "docs/DECISIONS.md"
+        "docs/DECISIONS.md",
+        "02.TESTS/tests_replica/test_goose_session_new_real.py",
+        "01.APP/nodelang/baboom_nograph.py",
+        "02.TESTS/tests_replica/test_baboom_nograph.py"
       ]
     },
     "CODEMODE": {

@@ -211,7 +211,12 @@ def pull_and_restore(prefix=None):
                 state["pending_delete"].discard(path)
         done = {}
         for name in ([prefix] if prefix else list(_NAMESPACES)):
-            done[name] = _restore(name, _NAMESPACES[name], heads, state)
+            hooks = _NAMESPACES.get(name)
+            if hooks is None:  # its owner never registered in this process: nothing to restore into, never a crash
+                _LOG.warning("account restore skipped %s: no owner registered in this process", name)
+                done[name] = {"skipped": "no owner registered"}
+                continue
+            done[name] = _restore(name, hooks, heads, state)
         _save_state(state)
         return done
 

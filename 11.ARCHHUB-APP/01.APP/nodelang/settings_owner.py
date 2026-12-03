@@ -2230,8 +2230,9 @@ def _cache_workspaces(content):
 
 
 def follow_settings_files():
-    """A saved workspace change goes to the account (inert when signed out)."""
+    """A saved workspace change goes to the account (inert when signed out), from any process (the owner registers here)."""
     from . import account_sync
+    register_settings_sync()
     threading.Thread(target=account_sync.pull_and_restore, args=('settings/',), name='settings-sync', daemon=True).start()
 
 

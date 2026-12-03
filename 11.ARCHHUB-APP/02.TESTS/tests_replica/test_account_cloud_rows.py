@@ -4,6 +4,7 @@ import base64
 import gzip
 import hashlib
 import json
+import types
 
 import pytest
 
@@ -449,3 +450,21 @@ def test_a_wrapped_secret_opens_only_for_its_account_on_any_pc(every, monkeypatc
     account_sync._WRAP_KEYS.clear()
     with pytest.raises(account_sync.KeyUnavailable):
         account_sync.wrap(b'x')
+
+
+def test_a_workspace_change_follows_the_account_even_before_the_server_registered_settings(pcs, monkeypatch):
+    """F426: a process that never ran the server start (the workspace access action, an agent process) still follows;
+    the restore thread used to die on KeyError 'settings/' and the change silently stayed on this PC."""
+    pcs('A')
+    monkeypatch.delitem(account_sync._NAMESPACES, 'settings/', raising=False)
+    # The follow runs inline, so a crash in it fails this test instead of vanishing with a daemon thread.
+    monkeypatch.setattr(settings_owner.threading, 'Thread',
+                        lambda target, args=(), **_kw: types.SimpleNamespace(start=lambda: target(*args)))
+    settings_owner._workspaces_file().write({'roots': [{'root_id': 'workspace:9', 'label': 'Follows', 'path': 'C:/x'}]})
+    settings_owner.follow_settings_files()
+    assert 'settings/workspaces.json' in pcs.cloud.items
+
+
+def test_a_restore_of_a_namespace_no_owner_registered_is_skipped_not_crashed(pcs):
+    pcs('A')
+    assert account_sync.pull_and_restore('nobody/') == {'nobody/': {'skipped': 'no owner registered'}}

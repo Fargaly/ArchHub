@@ -100,6 +100,36 @@ WEB_SESSION_COOKIE = "archhub_session"
 WEB_ACCOUNT_URL = "https://archhub.io/account/"
 
 
+# Sent on every response (self-audit res-095). The CSP lists what the pages
+# actually load; inline script stays allowed because every page uses it.
+# 12.WEBSITE/build_site.py serves the same dict on archhub.io (a test holds
+# the two equal).
+SECURITY_HEADERS = {
+    "Strict-Transport-Security": "max-age=31536000",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Content-Security-Policy": (
+        "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; "
+        "script-src 'self' 'unsafe-inline' https://baboom.archhub.io https://connect.facebook.net; "
+        "style-src 'self' 'unsafe-inline' https://baboom.archhub.io https://fonts.googleapis.com; "
+        "font-src 'self' data: https://baboom.archhub.io https://fonts.gstatic.com; "
+        "img-src 'self' data: blob: https:; "
+        "connect-src 'self' https://api.archhub.io https://api.github.com https://baboom.archhub.io "
+        "https://*.facebook.com https://*.facebook.net; "
+        "frame-src https://*.facebook.com"),
+}
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
+
+
 @app.middleware("http")
 async def _web_session_cookie(request: Request, call_next):
     # Cookie stands in for the bearer only on reads and PATCH: a cross-site

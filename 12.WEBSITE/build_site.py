@@ -554,6 +554,60 @@ def build_site(output, build_id, installer_url, sha256):
     print(f"Static site: {output.resolve()} (build {build_id})")
 
 
+# The same headers api.archhub.io sends (13.COCKPIT-CLOUD/cloud_backend/main.py
+# SECURITY_HEADERS; a test holds the two equal). Self-audit res-095.
+SECURITY_HEADERS = {
+    "Strict-Transport-Security": "max-age=31536000",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Content-Security-Policy": (
+        "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; "
+        "script-src 'self' 'unsafe-inline' https://baboom.archhub.io https://connect.facebook.net; "
+        "style-src 'self' 'unsafe-inline' https://baboom.archhub.io https://fonts.googleapis.com; "
+        "font-src 'self' data: https://baboom.archhub.io https://fonts.gstatic.com; "
+        "img-src 'self' data: blob: https:; "
+        "connect-src 'self' https://api.archhub.io https://api.github.com https://baboom.archhub.io "
+        "https://*.facebook.com https://*.facebook.net; "
+        "frame-src https://*.facebook.com"),
+}
+# defer: applied after reverse_proxy copies upstream headers, so they are never doubled.
+CADDYFILE = '''(security_headers) {
+	header {
+		defer
+%s
+	}
+}
+:3000 {
+	import security_headers
+	header Cache-Control "no-cache"
+	@baboom path /api/chat /api/auth/* /signin
+	handle @baboom {
+		reverse_proxy https://baboom.archhub.io {
+			header_up Host baboom.archhub.io
+			header_up X-BBM-Site archhub.io
+		}
+	}
+	redir /baboom* https://baboom.archhub.io/ 302
+	redir /download.json https://github.com/Fargaly/ArchHub/releases/latest/download/release.json 302
+	handle {
+		root * /srv
+		file_server
+	}
+	handle_errors {
+		import security_headers
+		@missing expression {err.status_code} == 404
+		handle @missing {
+			root * /srv
+			rewrite * /404.html
+			file_server
+		}
+	}
+}
+''' % "\n".join(f'\t\t{name} "{value}"' for name, value in SECURITY_HEADERS.items())
+
+
 def prepare_deploy_context(output, build_id, installer_url, sha256):
     """Build the public files and the serving configuration for the existing Fly app."""
     output = Path(output)
@@ -573,31 +627,7 @@ def prepare_deploy_context(output, build_id, installer_url, sha256):
         'COPY site/ /srv/\n', encoding="utf-8")
     (output / ".dockerignore").write_text(
         '*\n!Dockerfile\n!Caddyfile\n!site/\n!site/**\n', encoding="utf-8")
-    (output / "Caddyfile").write_text(''':3000 {
-	header Cache-Control "no-cache"
-	@baboom path /api/chat /api/auth/* /signin
-	handle @baboom {
-		reverse_proxy https://baboom.archhub.io {
-			header_up Host baboom.archhub.io
-			header_up X-BBM-Site archhub.io
-		}
-	}
-	redir /baboom* https://baboom.archhub.io/ 302
-	redir /download.json https://github.com/Fargaly/ArchHub/releases/latest/download/release.json 302
-	handle {
-		root * /srv
-		file_server
-	}
-	handle_errors {
-		@missing expression {err.status_code} == 404
-		handle @missing {
-			root * /srv
-			rewrite * /404.html
-			file_server
-		}
-	}
-}
-''', encoding="utf-8")
+    (output / "Caddyfile").write_text(CADDYFILE, encoding="utf-8")
     (output / "fly.toml").write_text('''app = "archhub-web"
 primary_region = "ord"
 

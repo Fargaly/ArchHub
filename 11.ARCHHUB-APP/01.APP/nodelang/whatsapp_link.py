@@ -117,7 +117,18 @@ def link_key(home: Path, given: str = "") -> str:
         record.write_bytes(_dpapi(bytes.fromhex(given), True))
         return given
     if record.is_file():
-        return _dpapi(record.read_bytes(), False).hex()
+        try:
+            return _dpapi(record.read_bytes(), False).hex()
+        except OSError:
+            # The account is the source (F426): a PC copy this Windows user cannot open (another user, a
+            # reinstalled Windows) is replaced from the account's sealed copy, never by a new scan.
+            from . import account_sync
+            record.unlink(missing_ok=True)
+            register_with_account()
+            account_sync.pull_and_restore("whatsapp-link/")
+            if record.is_file():
+                return _dpapi(record.read_bytes(), False).hex()
+            raise
     key = secrets.token_hex(32)
     home.mkdir(parents=True, exist_ok=True)
     record.write_bytes(_dpapi(bytes.fromhex(key), True))

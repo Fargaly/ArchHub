@@ -1,6 +1,6 @@
 # Application catalogue reference
 
-Generated originally by `03.TOOLS/tools/generate_catalogue_docs.py`, which no longer exists; the owner table and the Approve on phone row were corrected by hand on 2026-12-03 against origin/main. The node and host tables below were not regenerated.
+Generated originally by `03.TOOLS/tools/generate_catalogue_docs.py`, which no longer exists; the owner table was corrected by hand on 2026-12-03 (the Approve on phone node was removed on 2026-12-04, D-069) against origin/main. The node and host tables below were not regenerated.
 
 This describes this source tree. It makes no installed or release claim.
 
@@ -39,7 +39,6 @@ Settings, card parameters and recovery read these same values. Backup count defa
 
 ## Node catalogue
 
-Approve on phone (`thing:phone`): input `request`; outputs `decision` (allow or deny) and `answered`. Its parameters are the Settings > Connections > Phone and cloud rows; changing one changes the other.
 
 | Group | Node | Engine | Defaults | Implementation | Visibility |
 |---|---|---|---|---|---|
@@ -49,7 +48,6 @@ Approve on phone (`thing:phone`): input `request`; outputs `decision` (allow or 
 | trigger | tr_host | trigger.host | {"event": "revit.document_saved"} | [trigger_emit](../11.ARCHHUB-APP/01.APP/nodelang/pipeline_engines.py#L72) | visible |
 | trigger | tr_approval | trigger.approval | {"grant_id": "revit-write"} | [trigger_emit](../11.ARCHHUB-APP/01.APP/nodelang/pipeline_engines.py#L72) | visible |
 | trigger | tr_webhook | trigger.webhook | {"token": "", "url": ""} | [trigger_emit](../11.ARCHHUB-APP/01.APP/nodelang/pipeline_engines.py#L72) | visible |
-| trigger | thing:phone | thing.phone | {"armed": false, "only_when_away": true, "away_after_minutes": 5, "answer_window": 120, "then": "Ask on the PC"} | [_run_phone](../11.ARCHHUB-APP/01.APP/nodelang/canvas_documents.py#L318) | visible |
 | input | n_number | data.constant | {"max": "", "min": "", "value": "0"} | [run_stem_operation](../11.ARCHHUB-APP/01.APP/nodelang/stem_graph_evaluation.py#L849) | visible |
 | input | n_text | data.constant | {"value": ""} | [run_stem_operation](../11.ARCHHUB-APP/01.APP/nodelang/stem_graph_evaluation.py#L849) | visible |
 | input | n_list | data.list | {"value": "[1, 2, 3]"} | [run_stem_operation](../11.ARCHHUB-APP/01.APP/nodelang/stem_graph_evaluation.py#L849) | visible |

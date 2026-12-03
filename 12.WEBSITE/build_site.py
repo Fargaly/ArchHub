@@ -442,8 +442,9 @@ def account_page():
             f'<div class="accg"><nav class="accn" aria-label="Account sections">{nav}</nav><div>{body}</div></div>'
             '<p class="foot">Your sessions, registered workspaces, Workshop tasks and your Look and Connections choices follow this account to every PC where you sign in '
             '(Settings › Account › Sync .archhub files). Which disk holds a folder, and the This PC and Projects pages, stay on each PC and are not shown here.</p>'
-            '<p class="foot">Approve on your phone: turn on Settings › Connections › Ask on the phone in ArchHub, then open '
-            f'<a href="{ACCOUNT_API}/m">api.archhub.io/m</a> on the phone and sign in with this account. The same Approve cards wait there.</p></section>' + ACCOUNT_SCRIPT)
+            '<p class="foot">ArchHub on your phone: open '
+            f'<a href="{ACCOUNT_API}/studio/">api.archhub.io/studio</a> on the phone and sign in with this account. It is the same ArchHub, '
+            'carried from a PC where ArchHub is open, with the same sessions and Approve cards.</p></section>' + ACCOUNT_SCRIPT)
 
 
 # BABOOM, the companion: one source on baboom.archhub.io, loaded by every page (no copy here).

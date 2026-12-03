@@ -13417,7 +13417,7 @@
       ]
     },
     "PRODUCTLAYOUT": {
-      "source": "Founder 2026-12-03: \"the folders are empty and all the work is in one folder\"; \"I want to open a folder and find everything in its place\". D-062 / Workspace Standard PRODUCT-LAYOUT-2026-12-03: the repository root moves to 10.PRODUCT; website, cloud and Cockpit, docs and release tooling move into 12-15; the app stays in 11.ARCHHUB-APP. Scope is the app files whose bytes change in the move commit.",
+      "source": "Founder 2026-12-03: \"the folders are empty and all the work is in one folder\"; \"I want to open a folder and find everything in its place\". D-062 / Workspace Standard PRODUCT-LAYOUT-2026-12-03: the repository root moves to 10.PRODUCT; website, cloud and Cockpit, docs and release tooling move into 12-15; the app stays in 11.ARCHHUB-APP. Scope is the app files whose bytes change in the move commit, plus the follow-up that resolves the repository root through git rev-parse in record_observation.py.",
       "scope": [
         ".vscode/settings.json",
         "01.APP/nodelang/agent_onboard.py",
@@ -13462,6 +13462,7 @@
         "03.TOOLS/tools/archhub-compiler/src/intent.rs",
         "03.TOOLS/tools/archhub-compiler/src/main.rs",
         "03.TOOLS/tools/fresh_machine_check.py",
+        "03.TOOLS/tools/pipeline/record_observation.py",
         "03.TOOLS/tools/pipeline/strict_check.py",
         "03.TOOLS/tools/ratchet.py",
         "03.TOOLS/tools/real_app_check/graph_owner.py",

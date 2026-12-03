@@ -22,6 +22,7 @@ import time
 from uuid import uuid4
 
 from . import canvas_documents
+from .computer_tools import needs_approval
 
 MAX_BYTES = 8 * 1024 * 1024
 # Windows readers must close metadata handles before another request replaces the file.
@@ -280,7 +281,7 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
                 return run_thing(engine, params, feeds, document=document)
             finally:
                 _RELEASING.reset(token)
-    if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or engine in ('thing.file.write', 'script.python'))):
+    if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or engine in ('thing.file.write', 'script.python') or needs_approval(engine, params))):
         from .agent_work import request_approval
         card = request_approval(node, params, feeds, continuation=continuation)
         return {'approvalId': card['id']}, 'Waiting for approval'
@@ -2469,22 +2470,38 @@ class SessionFiles:
     def import_file(self, path):
         """A Node-RED/Langflow .json flow opens as a new .archhub beside the session files; a SKILL.md
         becomes a Library skill. Re-importing the same source updates its nodes in place."""
-        from .flow_import import import_text, reimport
+        from .flow_import import gemini_extension_text, import_text
         source = Path(str(path))
-        if not source.is_absolute() or not source.is_file() or source.suffix.lower() not in ('.json', '.md'):
-            raise ValueError('Choose a local Node-RED or Langflow .json flow, or a SKILL.md file')
+        if not source.is_absolute() or not source.is_file() or source.suffix.lower() not in ('.json', '.md', '.yaml', '.yml'):
+            raise ValueError('Choose a local Node-RED or Langflow .json flow, or a skill: SKILL.md, AGENTS.md, '
+                             'a Goose recipe .yaml or a gemini-extension.json')
         with source.open('rb') as stream:
             raw = stream.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise ValueError('Imported file exceeds 8 MiB')
-        kind, imported = import_text(raw.decode('utf-8-sig'), source.name)
+        text = raw.decode('utf-8-sig')
+        if source.name.lower() == 'gemini-extension.json':
+            text = gemini_extension_text(text, source.parent)
+        kind, imported = import_text(text, source.name)
         if kind != 'skill':
             imported['id'] = 'import-' + hashlib.sha1(str(source.resolve()).lower().encode()).hexdigest()[:16]
+        return self._save_import(kind, imported, source.name)
+
+    def import_skill_text(self, text, name='SKILL.md'):
+        """A skill given as text (from any agent) becomes a Library skill, exactly as its file would."""
+        from .flow_import import import_text
+        if len(str(text).encode()) > MAX_BYTES:
+            raise ValueError('Imported skill exceeds 8 MiB')
+        kind, imported = import_text(str(text), Path(str(name)).name, skill=True)
+        return self._save_import(kind, imported, Path(str(name)).name)
+
+    def _save_import(self, kind, imported, label):
+        from .flow_import import reimport
         target = document_path(self.directory, imported)
         with canvas_documents.locked(target):
             existing = read_document(target) if target.exists() else None
             document = reimport(existing, imported)
-            canvas_documents._stamp(document, existing, 'Import', 'import ' + source.name)
+            canvas_documents._stamp(document, existing, 'Import', 'import ' + label)
             write_document(target, document)
         self.remember(target, document)
         return {'ok':True,'document':document,'path':str(target),'kind':kind}
@@ -2616,7 +2633,7 @@ class SessionFiles:
         if action == 'open':
             path = body.get('path')
             if not path and picker:
-                path = picker('Open session','ArchHub session, Node-RED or Langflow flow, skills.sh skill (*.archhub *.json SKILL.md)')
+                path = picker('Open session','ArchHub session, Node-RED or Langflow flow, a skill from any agent (*.archhub *.json *.md *.yaml *.yml)')
             if not path:
                 return {'ok':True,'cancelled':True}
             if not str(path).lower().endswith('.archhub'):

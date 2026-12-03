@@ -43,6 +43,10 @@ highspy==1.16.0
 pywin32==311; sys_platform == "win32"
 # The one isolated acceptance rig uses pywinauto for its native folder dialogs.
 pywinauto==0.6.9; sys_platform == "win32"
+# The Browse node and browse_* agent tools (computer_tools.py) drive the installed Edge or Chrome headless.
+# Apache-2.0; the wheel carries its own driver and no browser is downloaded. The import is guarded.
+playwright==1.65.2
+greenlet==3.4.0
 comtypes==1.4.17; sys_platform == "win32"
 six==1.17.0
 # Native desktop admission reads process executable, arguments and working directory.

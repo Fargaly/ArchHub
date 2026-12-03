@@ -1,4 +1,4 @@
-"""Bounded model/tool loop for native Workshop turns; BABOOM uses Goose."""
+"""Bounded model/tool loop: ArchHub's own universal agent (any model route, every ArchHub tool)."""
 from __future__ import annotations
 
 import ast
@@ -39,15 +39,17 @@ class ToolSpec:
     run: Callable[[str, Mapping[str, object]], object]
     mutates: bool = False
     verify: Callable[[str, Mapping[str, object], object], object] | None = None
+    parameters: Mapping[str, object] | None = None
+    description: str = ""
 
 
-def _tool_schema(name: str) -> dict[str, object]:
+def _tool_schema(name: str, spec: object = None) -> dict[str, object]:
     return {
         "type": "function",
         "function": {
             "name": name,
-            "description": "ArchHub admitted tool: " + name,
-            "parameters": {"type": "object", "additionalProperties": True},
+            "description": getattr(spec, "description", "") or "ArchHub admitted tool: " + name,
+            "parameters": dict(getattr(spec, "parameters", None) or {"type": "object", "additionalProperties": True}),
         },
     }
 
@@ -291,7 +293,7 @@ def run_agentic_tool_loop(
     if not model_supports_tools:
         return {"answer": NO_TOOLS_MESSAGE, "steps": [], "model_turns": 0, "stopped": False}
     transcript = _with_tool_guidance(messages, tools)
-    schemas = [_tool_schema(name) for name in sorted(tools)]
+    schemas = [_tool_schema(name, tools[name]) for name in sorted(tools)]
     steps: list[dict[str, object]] = []
     halted = is_halted or (lambda: False)
     generation = halt_generation or (lambda: None)
@@ -384,4 +386,44 @@ def run_agentic_tool_loop(
             "model_turns": max_steps, "stopped": True}
 
 
-__all__ = ["NO_TOOLS_MESSAGE", "ToolSpec", "run_agentic_tool_loop"]
+def archhub_tools(server=None) -> dict[str, ToolSpec]:
+    """Every tool of the archhub-agent connector, guarded exactly as it is for installed agents: an effect is held
+    on the one Approve card by command_registry, never run by the loop itself. Names use only [A-Za-z0-9_-], which
+    every provider accepts (canvas.add_node is offered as canvas_add_node)."""
+    import anyio
+    if server is None:
+        from .native_agent_mcp import build_server
+        server = build_server()
+    manager = server._tool_manager
+    specs = {}
+    for tool in manager.list_tools():
+        def run(_offered, args, _name=tool.name):
+            # Own thread and event loop: the caller may already be inside one (an MCP request, the window).
+            from concurrent.futures import ThreadPoolExecutor
+            import contextvars
+            call = contextvars.copy_context().run
+            with ThreadPoolExecutor(1, thread_name_prefix="archhub-agent-tool") as pool:
+                return pool.submit(call, anyio.run, lambda: manager.call_tool(_name, dict(args),
+                                                                                convert_result=False)).result()
+        offered = re.sub(r"[^A-Za-z0-9_-]", "_", tool.name)[:64]
+        schema = {key: value for key, value in dict(tool.parameters or {}).items() if key != "title"}
+        specs[offered] = ToolSpec(offered, run, parameters=schema, description=(tool.description or tool.name)[:1000])
+    return specs
+
+
+def run_universal_agent(task: str, *, route: str = "", instructions: str = "", max_steps: int = 12,
+                        tools: Mapping[str, ToolSpec] | None = None, **router_options) -> dict[str, object]:
+    """One task on any model route through model_router, with ArchHub's own tools. Blank route = the default model."""
+    from .model_router import route_chat
+    if not route:
+        from .settings_owner import read_router_settings
+        route = read_router_settings()["default_model"]
+    specs = archhub_tools() if tools is None else tools
+
+    def model_turn(transcript, schemas):
+        return route_chat(route, list(transcript), tools=list(schemas), **router_options)
+    messages = ([{"role": "system", "content": instructions}] if instructions else []) + [{"role": "user", "content": task}]
+    return {**run_agentic_tool_loop(model_turn, specs, messages, max_steps=max_steps), "route": route}
+
+
+__all__ = ["NO_TOOLS_MESSAGE", "ToolSpec", "archhub_tools", "run_agentic_tool_loop", "run_universal_agent"]

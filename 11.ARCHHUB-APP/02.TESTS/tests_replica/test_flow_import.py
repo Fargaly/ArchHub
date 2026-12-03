@@ -123,11 +123,13 @@ def test_langflow_basic_prompting_runs_through_the_model_node(monkeypatch):
 
 
 def test_skills_sh_skill_becomes_a_library_skill_that_runs(monkeypatch):
-    import nodelang.workshop_mailbox as mailbox
+    import nodelang.native_agentic_loop as loop
     from nodelang.enforce import guard_effect
     from nodelang.session_files import SessionFiles, catalogue, new_document
     sent = []
-    monkeypatch.setattr(mailbox, 'call', lambda op, args, ctx: sent.append(args) or {'message_id': 'm1'})
+    # The skill runs on ArchHub's own agent, on whatever model route is picked (blank = the default model).
+    monkeypatch.setattr(loop, 'run_universal_agent', lambda task, **kw: sent.append({'text': kw['instructions'] + '\n\nTask: ' + task, **kw})
+                        or {'answer': 'done', 'steps': [], 'model_turns': 1, 'stopped': False, 'route': kw['route']})
     opened = SessionFiles().dispatch({'action': 'open', 'path': str(FIXTURES / 'SKILL.md')})
     assert sent == []
     assert opened['kind'] == 'skill' and opened['document']['title'] == 'frontend-design'

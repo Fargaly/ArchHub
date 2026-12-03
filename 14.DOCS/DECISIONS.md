@@ -835,3 +835,13 @@ Open: an owner's list of who holds each share (the node shares and removes; no l
 Budgets: one share row per grant; the grantee's manifest read adds one owner-head lookup per share; no polling. Not measured on the installed app.
 
 Verification: 13.COCKPIT-CLOUD/cloud_backend/tests/test_account_share.py (TestClient: only the grantee reads; viewer cannot write; editor writes on the head; stale write refused with the owner's head kept; removal is a tombstone and closes reads; only an owner's existing session is shareable). 11.ARCHHUB-APP/02.TESTS/tests_replica/test_account_share.py (two disposable profiles, two accounts, one fake cloud: lands in Sessions and not on the grantee's account, editor change reaches the owner, conflict keeps both, client file needs Client data, ending removes an untouched copy). Both shown failing before the change.
+
+## D-068 — Browse and Desktop nodes, ArchHub's universal agent, skills from any agent
+
+Request: F367 (BROWSER-BROKER, DESKTOP-BROKER; F287 folded). Founder 2026-12-03: "ArchHub easily adopts any skill from any other agent ... did we build the ArchHub Browse node, Desktop control and Agent desktop?"; "model agnostic means every permission and capability of any model is available to any model".
+
+Prior art: Playwright / Playwright MCP -> a headless browser driven through accessibility snapshots (Apache-2.0); Microsoft UFO2 / pywinauto -> Windows UI Automation patterns instead of mouse and keys (pywinauto already shipped); Agent Skills SKILL.md (Claude Code, Codex, Gemini CLI, skills.sh) and Goose recipes -> one portable instructions file per skill.
+
+Replaces: vendor capability flags (acp_client.py _CODEX_ACTING, model_execution_broker _CODEX_CHAT_FEATURES_OFF) as the only browser and computer-use path; the orphan native_agentic_loop (no caller), which now runs as the ArchHub agent on any model_router route with every archhub-agent tool; skill import bound to the first runtime in RUNTIMES. Adds playwright==1.65.2 and greenlet==3.4.0 to the desktop requirements. The wheel carries its own driver and drives the installed Edge or Chrome. No browser is downloaded.
+
+Evidence: 02.TESTS/tests_replica/test_agent_capabilities.py covers Browse read, extract and click on a local page; the canvas Approve hold for an acting node; the Desktop window list and the F13 refusal; four skill formats; and the same canvas tool calls through LM Studio and Ollama giving the same canvas. Not yet proven on the installed app: the release wheelhouse must carry Playwright.

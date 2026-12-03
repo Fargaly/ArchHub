@@ -2659,13 +2659,14 @@ def _host_entry(spec):
     params = dict(spec["params"] if spec.get("params") is not None else {})
     return {
         "id": spec["id"],
-        "cat": "host",
+        "cat": spec.get("cat", "host"),
         "title": spec["title"],
         "sub": spec.get("sub") or spec["title"],
         "engine": spec["engine"],
         "params": params,
         "_types": dict(spec.get("types") or {}),
-        "ports": {
+        **({"hidden": True} if spec.get("hidden") else {}),
+        "ports": {key: [dict(port) for port in rows] for key, rows in spec["ports"].items()} if spec.get("ports") else {
             "source": [{"id": "out", "type": "any"}],
             "target": [{"id": "in", "type": "any"}],
         },

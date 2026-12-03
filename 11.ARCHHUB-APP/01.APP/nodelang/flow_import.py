@@ -335,9 +335,10 @@ def import_langflow(flow, identity=None):
     return builder.document(str(flow.get('name') or 'Langflow flow')[:200], identity or 'langflow-' + digest, {})
 
 
-# ------------------------------------------------------------------ skills.sh --
+# ------------------------------------------------------------------ skills --
 def import_skill_md(text, identity=None, origin=''):
-    """A skills.sh SKILL.md -> an ArchHub skill: Task input -> Agent carrying the instructions."""
+    """A SKILL.md (Claude Code, Codex, Gemini CLI, skills.sh: one shared format) -> an ArchHub skill:
+    Task input -> the ArchHub agent carrying the instructions, on any model the person picks."""
     match = re.match(r'\A---\r?\n(.*?)\r?\n---(?:\r?\n|$)(.*)\Z', str(text), re.S)
     if not match or not match[2].strip():
         raise ValueError('SKILL.md needs YAML name and description frontmatter and instructions')
@@ -349,30 +350,78 @@ def import_skill_md(text, identity=None, origin=''):
             manifest[held[1]] = held[2].strip().strip('"\'')
     if not manifest.get('name') or not manifest.get('description'):
         raise ValueError('SKILL.md frontmatter needs name and description')
-    from .agent_runtime_registry import RUNTIMES
-    agent = next((row.get('label', key) for key, row in RUNTIMES.items()), 'Claude Code')
-    skill = re.sub(r'[^A-Za-z0-9_-]+', '-', manifest['name']).strip('-')[:100] or 'skill'
-    source = {'format': 'skills.sh', 'type': 'SKILL.md', 'id': manifest['name'], 'origin': str(origin)[:500]}
-    builder = _Builder('skills.sh')
+    return _skill_document(manifest['name'], manifest['description'], str(text), 'SKILL.md',
+                           manifest.get('license', 'not stated'), origin, identity)
+
+
+def _skill_document(name, description, instructions, kind, licence, origin, identity=None):
+    skill = re.sub(r'[^A-Za-z0-9_-]+', '-', name).strip('-')[:100] or 'skill'
+    source = {'format': kind, 'type': kind, 'id': name, 'origin': str(origin)[:500]}
+    builder = _Builder('skills')
     builder.add(_node('sk-task', 'param.value', 'Task', {'type': 'text', 'value': ''}, (0, 0), {**source, 'part': 'task'},
                       sources=['value']))
-    builder.add(_node('sk-agent', 'thing.agent', manifest['name'], {'agent': agent, 'instructions': str(text)}, (320, 0),
-                      {**source, 'part': 'agent'}, sources=['result', 'messages'], targets=['task', 'files']))
+    # Provider agnostic: the skill runs on ArchHub's own agent with whatever model route the person picks (blank = default).
+    from .computer_tools import AGENT_PARAMS
+    builder.add(_node('sk-agent', 'agent.universal', name, {**AGENT_PARAMS, 'instructions': instructions},
+                      (320, 0), {**source, 'part': 'agent'}, sources=['result', 'steps'], targets=['task']))
     builder.add(_node('sk-about', 'note', 'About this skill', {'text': '%s\n\nLicence: %s\nSource: %s' % (
-        manifest['description'], manifest.get('license', 'not stated'), origin or 'skills.sh')}, (0, -160), {**source, 'part': 'note'}))
+        description, licence, origin or kind)}, (0, -160), {**source, 'part': 'note'}))
     builder.connect([('sk-task', 'value', 'sk-agent', 'task')])
-    return builder.document(manifest['name'], identity or 'skill-' + skill, {'description': manifest['description']})
+    return builder.document(name, identity or 'skill-' + skill, {'description': description})
+
+
+def import_goose_recipe(text, origin=''):
+    """A Goose recipe (.yaml: title, description, instructions, prompt) -> the same ArchHub skill."""
+    import yaml
+    if any(isinstance(token, (yaml.AliasToken, yaml.AnchorToken)) for token in yaml.scan(str(text))):
+        raise ValueError('Skill recipes cannot expand YAML anchors or aliases')
+    recipe = yaml.safe_load(str(text))
+    if not isinstance(recipe, dict) or not isinstance(recipe.get('title'), str) or not recipe['title'].strip():
+        raise ValueError('A Goose recipe needs a title and instructions or a prompt')
+    instructions = '\n\n'.join(str(recipe[k]).strip() for k in ('instructions', 'prompt') if isinstance(recipe.get(k), str))
+    if not instructions:
+        raise ValueError('A Goose recipe needs a title and instructions or a prompt')
+    return _skill_document(recipe['title'].strip()[:200], str(recipe.get('description') or recipe['title']).strip(),
+                           instructions, 'Goose recipe', 'not stated', origin)
+
+
+def import_plain_instructions(text, origin=''):
+    """AGENTS.md, GEMINI.md, CLAUDE.md: plain instructions with no frontmatter. The file name names the skill."""
+    body = str(text).strip()
+    if not body:
+        raise ValueError('The instructions file is empty')
+    name = re.sub(r'\.md$', '', str(origin) or 'instructions', flags=re.I)
+    first = next((line.strip('# ').strip() for line in body.splitlines() if line.strip()), name)
+    return _skill_document(name, first[:200], body, 'instructions', 'not stated', origin)
+
+
+def gemini_extension_text(text, folder):
+    """A gemini-extension.json and its context file (GEMINI.md by default) -> SKILL.md text."""
+    from pathlib import Path
+    manifest = json.loads(text)
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('name'), str) or not manifest['name'].strip():
+        raise ValueError('gemini-extension.json needs a name')
+    context = Path(folder) / Path(str(manifest.get('contextFileName') or 'GEMINI.md')).name
+    body = context.read_text(encoding='utf-8-sig')[:262144] if context.is_file() else ''
+    description = str(manifest.get('description') or manifest['name']).replace('\n', ' ')
+    return '---\nname: %s\ndescription: %s\n---\n\n%s\n' % (manifest['name'].strip(), description,
+                                                             body.strip() or description)
 
 
 # ------------------------------------------------------------------ one door --
-def import_text(text, name=''):
+def import_text(text, name='', skill=False):
     """Detect the format from the content: (kind, document). kind is 'flow' or 'skill'."""
-    if str(name).lower().endswith('.md') or str(text).lstrip().startswith('---'):
+    lowered = str(name).lower()
+    if lowered.endswith(('.yaml', '.yml')):
+        return 'skill', import_goose_recipe(text, origin=name)
+    if str(text).lstrip().startswith('---'):
         return 'skill', import_skill_md(text, origin=name)
+    if lowered.endswith('.md') or skill:
+        return 'skill', import_plain_instructions(text, origin=name)
     try:
         value = json.loads(text)
     except ValueError as error:
-        raise ValueError('Choose a Node-RED or Langflow .json flow, or a SKILL.md file') from error
+        raise ValueError('Choose a Node-RED or Langflow .json flow, or a skill file') from error
     if isinstance(value, dict) and isinstance(value.get('data'), dict) and 'edges' in value['data']:
         return 'flow', import_langflow(value)
     return 'flow', import_node_red(value)

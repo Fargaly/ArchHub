@@ -226,6 +226,8 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
         return read(lambda: _engine("dropbox.list", path=path))
 
     _register_restored(server, read, effect)
+    from .computer_tools import register_computer_tools
+    register_computer_tools(server)  # Browse, Desktop and skills: ArchHub's own, the same for every agent and model
 
 
 def _revit_info(params, feeds=None):
@@ -287,6 +289,8 @@ TOOL_ENGINES = {
     "acad.info": _acad_info,
     "acad.execute_csharp": _acad_execute_csharp,
 }
+from .computer_tools import ENGINES as _COMPUTER_ENGINES, TOOL_ROWS as _COMPUTER_ROWS  # noqa: E402
+TOOL_ENGINES.update(_COMPUTER_ENGINES)
 
 # One registry: the Library node for each tool register_host_tools already exposes.
 HOST_TOOLS = (
@@ -347,7 +351,7 @@ HOST_TOOLS = (
 RESTORED_BROKERS = tuple(
     spec for spec in BROKER_ACTIONS if spec["id"] not in {row["id"] for row in HOST_TOOLS}
 )
-HOST_TOOLS = HOST_TOOLS + RESTORED_BROKERS
+HOST_TOOLS = HOST_TOOLS + RESTORED_BROKERS + _COMPUTER_ROWS
 
 
 def _run_engine(name, params):

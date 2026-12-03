@@ -1,0 +1,180 @@
+"""Founder 2026-12-03: every vendor capability is ArchHub's own, the same for any model and any agent.
+
+Browse and Desktop are real canvas nodes and MCP tools; acting waits for the Approve card; a skill from any
+agent becomes a Library skill on ArchHub's own agent; and the same canvas tool calls through two different
+model providers give the same canvas.
+"""
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from nodelang import computer_tools
+from nodelang.computer_tools import browse_page, desktop_control, needs_approval
+
+PAGE = """<!doctype html><html><head><title>Fixture page</title></head><body>
+<h1>Door schedule</h1><ul><li class="door">D-01 900</li><li class="door">D-02 1000</li></ul>
+<button id="go" onclick="document.getElementById('said').textContent='clicked'">Go</button>
+<p id="said">waiting</p><input id="name"></body></html>"""
+
+
+@pytest.fixture
+def page(tmp_path):
+    path = tmp_path / 'page.html'
+    path.write_text(PAGE, encoding='utf-8')
+    return path.as_uri()
+
+
+@pytest.fixture
+def released():
+    from nodelang.hook_decision import _RELEASING
+    token = _RELEASING.set(True)
+    yield
+    _RELEASING.reset(token)
+
+
+def test_browse_reads_a_page_and_extracts_items(page):
+    out, label = browse_page({'url': page, 'action': 'extract', 'selector': 'li.door'})
+    assert label.startswith('extract Fixture page')
+    assert out['out']['ok'] is True, out
+    assert out['out']['title'] == 'Fixture page' and 'Door schedule' in out['text']
+    assert out['items'] == ['D-01 900', 'D-02 1000']
+    assert 'heading "Door schedule"' in out['snapshot']
+
+
+def test_browse_acting_waits_for_approval_then_clicks(page, released):
+    with pytest.raises(ValueError, match='Approve'):
+        from nodelang.hook_decision import _RELEASING
+        token = _RELEASING.set(False)
+        try:
+            browse_page({'url': page, 'action': 'click', 'selector': '#go'})
+        finally:
+            _RELEASING.reset(token)
+    out, _label = browse_page({'url': page, 'action': 'click', 'selector': '#go'})
+    assert out['out']['ok'] is True and 'clicked' in out['text']
+
+
+def test_an_acting_browse_node_on_the_canvas_holds_on_the_approve_card(page):
+    from nodelang.session_files import SessionFiles, new_document
+    from nodelang.enforce import guard_effect
+    assert needs_approval('browse.page', {'action': 'click'}) and not needs_approval('browse.page', {'action': 'read'})
+    doc = new_document('Click it')
+    doc['nodes'] = [{'id': 'b', 'type': 'browse.page', 'item': 'browse_read', 'title': 'Browse',
+                     'params': {'url': page, 'action': 'click', 'selector': '#go'}, 'position': {'x': 0, 'y': 0}}]
+    ran = SessionFiles().dispatch({'action': 'run', 'document': doc}, invoke=guard_effect)
+    assert ran['results']['b']['status'] == 'Waiting for approval' and ran.get('approvalId'), ran
+    assert not ran['succeeded'], 'nothing was clicked before Approve'
+
+
+def test_browse_and_desktop_are_library_nodes_and_agent_tools():
+    from nodelang.canvas_documents import is_pure
+    from nodelang.command_registry import describe_agent_tools
+    from nodelang.native_agent_mcp import build_server
+    from nodelang.session_files import catalogue
+    items = {i['id']: i for i in catalogue()}
+    assert items['browse_read']['engine'] == 'browse.page' and not items['browse_read'].get('hidden')
+    assert {p['id'] for p in items['browse_read']['ports']['source']} >= {'text', 'snapshot', 'items'}
+    assert items['desktop_read']['engine'] == 'desktop.control'
+    assert items['agent_universal']['engine'] == 'agent.universal'
+    assert not any(is_pure(e) for e in ('browse.page', 'desktop.control', 'agent.universal')), 'effects run on Run'
+    server = build_server(_registry_catalogue=True)
+    rows = {r['action']['tool']: r for r in describe_agent_tools(server._tool_manager.list_tools())}
+    assert rows['browse_read']['read_only'] and rows['desktop_read']['read_only']
+    assert rows['browse_act']['approve'] and rows['desktop_act']['approve'], 'acts go through the Approve card'
+    assert 'skill_adopt' in rows and 'skill_teach' in rows
+
+
+def test_desktop_lists_windows_and_never_acts_while_the_person_works(monkeypatch, released):
+    out, _label = desktop_control({'action': 'windows'})
+    assert out['out']['ok'] is True and isinstance(out['items'], list), out
+    monkeypatch.setattr(computer_tools, 'idle_seconds', lambda: 1.0)
+    with pytest.raises(ValueError, match='F13'):
+        desktop_control({'action': 'invoke', 'window': 'x', 'element': 'y'})
+
+
+def test_desktop_acting_without_approval_is_refused():
+    with pytest.raises(ValueError, match='Approve'):
+        desktop_control({'action': 'set_text', 'window': 'x', 'element': 'y', 'text': 'z'})
+
+
+SKILL_MD = '---\nname: door-check\ndescription: Check door widths\n---\n\nList every door under 900 mm.\n'
+
+
+@pytest.mark.parametrize('name,text', [
+    ('SKILL.md', SKILL_MD),
+    ('door-check.yaml', 'title: door-check\ndescription: Check door widths\ninstructions: List every door under 900 mm.\n'),
+    ('AGENTS.md', '# Check door widths\n\nList every door under 900 mm.\n'),
+])
+def test_a_skill_from_any_agent_becomes_a_model_agnostic_library_skill(name, text):
+    from nodelang.computer_tools import adopt_skill, teach_skill
+    opened = adopt_skill(text=text, name=name)
+    assert opened['kind'] == 'skill'
+    agent = next(n for n in opened['document']['nodes'] if n['id'] == 'sk-agent')
+    assert agent['type'] == 'agent.universal' and agent['params']['route'] == '', 'no vendor is baked in'
+    assert 'List every door under 900 mm.' in agent['params']['instructions']
+    taught = teach_skill(opened['document']['title'])
+    assert taught['ok'] and taught['skill_md'].startswith('---\nname: ')
+
+
+def test_a_gemini_extension_is_adopted_with_its_context_file(tmp_path):
+    from nodelang.computer_tools import adopt_skill
+    (tmp_path / 'gemini-extension.json').write_text(json.dumps({'name': 'door-check', 'description': 'Check doors'}))
+    (tmp_path / 'GEMINI.md').write_text('List every door under 900 mm.', encoding='utf-8')
+    opened = adopt_skill(path=str(tmp_path / 'gemini-extension.json'))
+    agent = next(n for n in opened['document']['nodes'] if n['id'] == 'sk-agent')
+    assert agent['type'] == 'agent.universal' and 'List every door under 900 mm.' in agent['params']['instructions']
+
+
+class _Answer(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *unused):
+        return False
+
+
+class _Model:
+    """One provider's HTTP endpoint, faked in that provider's own answer shape."""
+
+    def __init__(self, shape, calls):
+        self.shape, self.calls, self.sent = shape, list(calls), []
+
+    def __call__(self, request, timeout=None):
+        self.sent.append(json.loads(request.data.decode('utf-8')))
+        call = self.calls.pop(0) if self.calls else None
+        if self.shape == 'openai':
+            message = ({'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c%d' % len(self.sent), 'type': 'function',
+                       'function': {'name': call[0], 'arguments': json.dumps(call[1])}}]} if call
+                       else {'role': 'assistant', 'content': 'done'})
+            body = {'choices': [{'message': message, 'finish_reason': 'tool_calls' if call else 'stop'}]}
+        else:  # Ollama's native /api/chat shape: arguments as an object, no call id
+            message = ({'role': 'assistant', 'content': '', 'tool_calls': [{'function': {'name': call[0], 'arguments': call[1]}}]}
+                       if call else {'role': 'assistant', 'content': 'done'})
+            body = {'model': 'm', 'message': message, 'done': True}
+        return _Answer(json.dumps(body).encode('utf-8'))
+
+
+def test_the_same_canvas_tool_calls_through_two_providers_give_the_same_canvas(tmp_path):
+    from nodelang.native_agentic_loop import archhub_tools, run_universal_agent
+    from nodelang.native_agent_mcp import build_server
+    tools = archhub_tools(build_server())
+    assert {'canvas_new', 'canvas_add_node', 'canvas_read', 'browse_read', 'desktop_read', 'skill_adopt'} <= set(tools)
+    results = {}
+    for route, shape in (('lmstudio/qwen2.5-coder-7b', 'openai'), ('ollama/llama3.3:70b', 'ollama')):
+        path = str(tmp_path / (shape + '.archhub'))
+        model = _Model(shape, [('canvas_new', {'path': path, 'title': 'Parity'}),
+                               ('canvas_add_node', {'path': path, 'type': 'n_number', 'title': 'Width'}),
+                               ('canvas_read', {'path': path})])
+        out = run_universal_agent('Make a canvas with one number node.', route=route, tools=tools, opener=model,
+                                  environ={}, secrets_loader=lambda name: '', cloud_session=None)
+        assert out['answer'] == 'done' and out['route'] == route
+        assert all(step['ok'] for step in out['steps']), out['steps']
+        assert {t['function']['name'] for t in model.sent[0]['tools']} >= {'canvas_new', 'browse_read'}
+        read = json.loads(Path(path).read_text(encoding='utf-8'))
+        results[shape] = ([s['tool'] for s in out['steps']],
+                          [(n['type'], n['title']) for n in read['nodes']])
+    assert results['openai'] == results['ollama'], results
+    assert results['openai'][1] and results['openai'][1][-1][1] == 'Width'

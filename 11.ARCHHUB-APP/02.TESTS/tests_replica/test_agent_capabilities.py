@@ -46,8 +46,8 @@ def released():
 
 def test_browse_reads_a_page_and_extracts_items(page):
     out, label = browse_page({'url': page, 'action': 'extract', 'selector': 'li.door'})
-    assert label.startswith('extract Fixture page')
     assert out['out']['ok'] is True, out
+    assert label.startswith('extract Fixture page')
     assert out['out']['title'] == 'Fixture page' and 'Door schedule' in out['text']
     assert out['items'] == ['D-01 900', 'D-02 1000']
     assert 'heading "Door schedule"' in out['snapshot']

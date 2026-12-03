@@ -2673,10 +2673,15 @@ api.runNode=async(id,again=false)=>{
  const inRun=node=>!targets || targets.has(node.id);
  publish({graph:{...state.graph,nodes:state.graph.nodes.map(node=>inRun(node)?{...node,status:'Running'}:node)}});
 
- try{const result=await sessionRequest('run',{document,path:sessionPath,again,...(roots?{roots}:{})});if(epoch!==runEpoch)throw Error('Session changed during Run; run the new values again.');
+ // Only a refused or failed run request marks the run's nodes Error. A Studio error after the run answered is thrown as it is:
+ // stamping its text on every node and saving it turned one client bug into dozens of "failed" steps in the file and the Workshop.
+ let result;
+ try{result=await sessionRequest('run',{document,path:sessionPath,again,...(roots?{roots}:{})});}
+ catch(error){if(epoch===runEpoch){for(const node of sessionDocument.nodes)if(inRun(node))node.result={status:'Error',error:error.message};projectFile();queueAutosave();}throw error;}
+ {if(epoch!==runEpoch)throw Error('Session changed during Run; run the new values again.');
   if(result.document){sessionDocument=copy(result.document);sessionRevision=result.revision;}else if(result.run)sessionDocument.properties.canvasRun=copy(result.run);
   const results=result.results||{};for(const node of sessionDocument.nodes)if(results[node.id])node.result=results[node.id];projectFile();queueAutosave();if(result.approvalId){await refreshApprovals();await refreshNotifications();}const lines=Object.fromEntries(Object.entries(result.results||{}).filter(([nid,val])=>{const n=sessionDocument.nodes.find(x=>x.id===nid);return (n?.type==='watch.preview'||n?.params?.engine==='lines.watch')&&Array.isArray(val?.output);}).map(([nid,val])=>[nid,val.output]));const run={id:window.crypto.randomUUID(),title:sessionDocument.title,status:result.planOnly?'Planned':result.succeeded?'Done':'Needs review',rows:Object.entries(results).map(([node,value])=>({node:state.graph.nodes.find(n=>n.id===node)?.title||node,status:value.status,output:JSON.stringify(value.output),error:value.error||''}))};publish({lastResult:run,runs:[...state.runs,run]});return {...result,lines,id:run.id};
- }catch(error){if(epoch===runEpoch){for(const node of sessionDocument.nodes)if(inRun(node))node.result={status:'Error',error:error.message};projectFile();queueAutosave();}throw error;}
+ }
 };
 api.runToHere=api.runNode;
 api.recoverRun=async(node,decision)=>{

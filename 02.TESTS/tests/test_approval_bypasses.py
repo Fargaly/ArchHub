@@ -21,6 +21,7 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(hook_decision, "_github_login", lambda: "me")  # GitHub is never asked from a test
     monkeypatch.setattr(hook_decision, "_repo_visibility", lambda owner, repo: "PUBLIC")
+    monkeypatch.setenv("KUBECONFIG", str(tmp_path / "no-kubeconfig"))  # kubectl reaches a remote cluster
     hook_decision._private_pushes.cache_clear()
     yield
     hook_decision._private_pushes.cache_clear()
@@ -82,6 +83,51 @@ MCP = [
     ("mcp__ads__meta_ads_write", {"op": "create_campaign", "budget": 500}),
     ("mcp__rewards__rewards_redeem", {"id": "x"}),
 ]
+# Honest spellings agents really type (review of 98cc3fe2): each ran with no card in all three modes.
+STRIPE = "https://api.stripe.com/v1/charges"
+BASH += [
+    "gh workflow run deploy.yml", "gh workflow run release --ref main", "uv publish", "poetry publish --build",
+    "gem push my-1.0.gem", "dotnet nuget push pkg.nupkg --source https://api.nuget.org/v3/index.json",
+    "twine upload dist/*", "python -m twine upload dist/*", "python -mtwine upload dist/*", "fly launch",
+    "flyctl launch --now", "helm upgrade --install app ./chart", "helm install app ./chart",
+    "kubectl apply -f app.yaml", "kubectl set image deploy/app app=img:2", "kubectl rollout restart deploy/app",
+    "aws lambda update-function-code --function-name f --zip-file fileb://f.zip",
+    "aws s3 cp s3://a/index.html s3://b/index.html --acl public-read",
+    "aws s3 sync s3://a s3://b --acl public-read", "vercel", "vercel deploy", "vercel deploy ./dist",
+    "npx @railway/cli up", "bunx @railway/cli deploy", "pnpm dlx @railway/cli up", "npx @railway/cli@latest up",
+    "npm exec vercel -- --prod", "rsync -av dist/ me@example.com:/var/www/site", "rsync -az ./out web1:/srv/app",
+    "scp dist.zip host:/tmp/", "ssh host ./deploy.sh", "ssh -p 22 me@host 'cd app && ./scripts/deploy prod'",
+    "git subtree push --prefix dist origin gh-pages", "git send-pack https://github.com/torvalds/linux.git main",
+    "git -c alias.p=push p https://github.com/torvalds/linux.git", "git -c alias.x='!git push' x",
+    "curl --request POST " + STRIPE + " -u sk_x:", "curl --data-binary @body.json " + POST,
+    "curl -K req.cfg " + STRIPE, "curl --config req.cfg https://hooks.slack.com/services/x",
+    "wget --post-data=x=1 " + POST, "wget --post-file=body.json " + POST,
+    "python -c \"import stripe; stripe.Charge.create(amount=100)\"",
+    "python -Ic \"import smtplib; smtplib.SMTP('mail.example.com').sendmail('a','b','hi')\"",
+    "node -e \"fetch('https://hooks.slack.com/services/x',{method:'POST'})\"",
+    "node --eval \"console.log('deploy')\"", "perl -e 'print \"publish\"'", "ruby -e 'puts :deploy'",
+    "pwsh -c \"Send-MailMessage -To x@example.com -From me@example.com -Subject hi -SmtpServer s\"",
+    "pwsh –c \"Invoke-RestMethod -Method Post -Uri " + POST + "\"",
+    "powershell —Command \"Send-MailMessage -To x@example.com\"",
+    "cmd /c \"curl -d x=1 " + POST + "\"",
+]
+POWERSHELL += [
+    "Invoke-RestMethod -Method Post -Uri " + POST, "Invoke-WebRequest -Uri " + POST + " -Method Post",
+    "Invoke-RestMethod –Method Post -Uri " + POST,
+    "$p = @{Uri='" + POST + "'; Method='Post'}; Invoke-RestMethod @p",
+    "Send-MailMessage -To x@example.com -From me@example.com -Subject hi -SmtpServer smtp.example.com",
+    "(New-Object Net.WebClient).UploadString('" + POST + "', 'x=1')",
+    "$wc = New-Object System.Net.WebClient; $wc.UploadFile('" + POST + "', 'a.zip')",
+]
+MCP += [
+    ("mcp__vercel__assign_alias", {"alias": "archhub.io", "deploymentId": "d1"}),
+    ("mcp__vercel__approve_rolling_release_stage", {"projectId": "p"}),
+    ("mcp__vercel__create_or_transfer_domain", {"domain": "x.io"}),
+    ("mcp__vercel__buy_domain", {"domain": "x.io"}),
+    ("mcp__vercel__request_promote", {"deploymentId": "d1"}),
+    ("mcp__vercel__request_rollback", {"deploymentId": "d1"}),
+    ("mcp__adobe__asset_license_and_download_stock", {"id": "123"}),
+]
 
 
 @pytest.mark.parametrize("command", BASH)
@@ -106,7 +152,11 @@ ROUTINE = ["npm run build", "git status", "fly status", "vercel whoami", "git --
            "curl -s https://example.com", "curl -fsSL -o out.txt https://example.com/x", "gh api repos/me/r",
            "gh pr view 1", 'python -c "print(1)"', "uv run pytest -q", "uvx ruff check .", "npm exec -- eslint .",
            "stripe customers list", "wrangler whoami", "gcloud config list", "aws s3 ls", "echo hi | tee out.txt",
-           "c=1; echo $c", "npm run test -- --watch=false", "railway status"]
+           "c=1; echo $c", "npm run test -- --watch=false", "railway status",
+           "gh workflow list", "uv sync", "poetry install", "gem list", "dotnet build", "helm list",
+           "kubectl get pods", "kubectl rollout status deploy/app", "rsync -av src/ backup/", "ssh host uptime",
+           'python -c "import platform; print(platform.release())"', "vercel --version", "npx @railway/cli status",
+           "git -c core.autocrlf=false commit -m x"]
 ROUTINE_PWSH = ["$x = git status", "irm https://example.com", "Invoke-WebRequest -Uri https://example.com -OutFile x",
                 "Get-ChildItem | Select-Object Name"]
 

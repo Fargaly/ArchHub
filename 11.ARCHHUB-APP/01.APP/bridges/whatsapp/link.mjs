@@ -3,11 +3,66 @@
 // messages go to one ArchHub-owned SQLite file (node:sqlite, no native build). It acts only on
 // 'approved' outbox rows (send, reply, react, mark read) that nodelang/whatsapp_link writes.
 // Usage: node link.mjs <state-dir>   (state-dir holds auth/, link.sqlite3, status.json, qr.png)
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, DisconnectReason, useMultiFileAuthState } from '@whiskeysockets/baileys';
+import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, initAuthCreds, proto } from '@whiskeysockets/baileys';
+
+// Credentials at rest: Baileys' multi-file layout, each file sealed with AES-256-GCM under the key the app
+// hands over in ARCHHUB_WA_KEY (kept DPAPI-protected by nodelang/whatsapp_link). A plain file left by an
+// older version is read once and written back sealed.
+const KEY = Buffer.from(process.env.ARCHHUB_WA_KEY || '', 'hex');
+delete process.env.ARCHHUB_WA_KEY;
+const SEALED = 'ah1:';
+function seal(text) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', KEY, iv);
+  const body = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  return SEALED + Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64');
+}
+function unseal(stored) {
+  if (!stored.startsWith(SEALED)) return stored;
+  const raw = Buffer.from(stored.slice(SEALED.length), 'base64');
+  const decipher = createDecipheriv('aes-256-gcm', KEY, raw.subarray(0, 12));
+  decipher.setAuthTag(raw.subarray(12, 28));
+  return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8');
+}
+async function useSealedAuthState(folder) {
+  const file = (name) => join(folder, `${name.replace(/\//g, '__').replace(/:/g, '-')}.json`);
+  const write = (data, name) => writeFileSync(file(name), seal(JSON.stringify(data, BufferJSON.replacer)));
+  const read = (name) => {
+    try { return JSON.parse(unseal(readFileSync(file(name), 'utf8')), BufferJSON.reviver); }
+    catch (error) { if (error?.code !== 'ENOENT') warn('credential file unreadable:', name, error.message); return null; }
+  };
+  for (const name of readdirSync(folder)) {  // migrate plain files from before sealing
+    const path = join(folder, name);
+    const stored = readFileSync(path, 'utf8');
+    if (name.endsWith('.json') && !stored.startsWith(SEALED)) writeFileSync(path, seal(stored));
+  }
+  const creds = read('creds') || initAuthCreds();
+  return {
+    state: {
+      creds,
+      keys: {
+        get: async (type, ids) => Object.fromEntries(ids.map((id) => {
+          let value = read(`${type}-${id}`);
+          if (type === 'app-state-sync-key' && value) value = proto.Message.AppStateSyncKeyData.fromObject(value);
+          return [id, value];
+        })),
+        set: async (data) => {
+          for (const type in data) for (const id in data[type]) {
+            const value = data[type][id];
+            if (value) write(value, `${type}-${id}`);
+            else try { unlinkSync(file(`${type}-${id}`)); } catch (error) { if (error?.code !== 'ENOENT') warn('key not removed:', error.message); }
+          }
+        },
+      },
+    },
+    saveCreds: async () => write(creds, 'creds'),
+  };
+}
 
 // The link node's typed parameters (milliseconds).
 const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, askEmoji: '🤖' } };
@@ -17,6 +72,7 @@ const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\
 console.log = console.info = console.warn = console.debug = console.error = () => {};
 const dir = process.argv[2];
 if (!dir) { warn('usage: node link.mjs <state-dir>'); process.exit(2); }
+if (KEY.length !== 32) { warn('no credential key: start the link from ArchHub'); process.exit(2); }
 mkdirSync(join(dir, 'auth'), { recursive: true });
 
 const db = new DatabaseSync(join(dir, 'link.sqlite3'));
@@ -110,7 +166,7 @@ function keep(list) {
 }
 
 async function connect() {
-  const { state, saveCreds } = await useMultiFileAuthState(join(dir, 'auth'));
+  const { state, saveCreds } = await useSealedAuthState(join(dir, 'auth'));
   // A desktop profile with syncFullHistory receives the whole chat archive at link time (Baileys docs).
   const sock = makeWASocket({ auth: state, browser: Browsers.windows('Desktop'), markOnlineOnConnect: false,
     syncFullHistory: true, logger: (await import('pino')).default({ level: 'silent' }) });

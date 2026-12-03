@@ -87,6 +87,43 @@ def _runtime(home: Path) -> tuple[str, list[str]]:
     return node, [node, str(folder / "node_modules" / "npm" / "bin" / "npm-cli.js")]
 
 
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    """Windows DPAPI for the current user (stdlib ctypes): only this Windows user on this PC can unprotect."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    source = Blob(len(data), ctypes.cast(ctypes.create_string_buffer(data, len(data)), ctypes.POINTER(ctypes.c_char)))
+    out = Blob()
+    call = ctypes.windll.crypt32.CryptProtectData if protect else ctypes.windll.crypt32.CryptUnprotectData
+    if not call(ctypes.byref(source), None, None, None, None, 0, ctypes.byref(out)):
+        raise OSError("DPAPI refused the WhatsApp link key")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+def link_key(home: Path, given: str = "") -> str:
+    """The key that seals this link's credential files (AES-256-GCM in the bridge), hex. Stored only
+    DPAPI-protected (auth.key); `given` installs a key restored from the account."""
+    import secrets
+    record = home / "auth.key"
+    if given and len(given) != 64:
+        raise ValueError("a WhatsApp link key is 32 bytes of hex")
+    if given:
+        record.write_bytes(_dpapi(bytes.fromhex(given), True))
+        return given
+    if record.is_file():
+        return _dpapi(record.read_bytes(), False).hex()
+    key = secrets.token_hex(32)
+    home.mkdir(parents=True, exist_ok=True)
+    record.write_bytes(_dpapi(bytes.fromhex(key), True))
+    return key
+
+
 def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
     """Start the bridge if it is not running. state 'scan' carries the QR page path."""
     current = status(root)
@@ -99,6 +136,8 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
         return {"state": "failed", "error": "Node.js for the WhatsApp link could not be prepared: " + str(failed)[:200]}
     bridge = home / "bridge"
     bridge.mkdir(parents=True, exist_ok=True)
+    import os
+    env = {**os.environ, "ARCHHUB_WA_KEY": link_key(home)}  # handed to the bridge only; never on a command line
     for name in ("link.mjs", "package.json"):
         shutil.copyfile(source / name, bridge / name)
     hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -110,7 +149,7 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
     detached = getattr(subprocess, "DETACHED_PROCESS", 0) | hidden
     # The bridge's own warnings only (it silences library console output, which can carry key bytes).
     with open(home / "bridge.log", "wb") as log:
-        subprocess.Popen([node, str(bridge / "link.mjs"), str(home)], cwd=bridge, creationflags=detached,
+        subprocess.Popen([node, str(bridge / "link.mjs"), str(home)], cwd=bridge, creationflags=detached, env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, close_fds=True)
     return {"state": "starting"}
 
@@ -164,10 +203,15 @@ def _session_items(root: Optional[Path] = None) -> dict:
     from . import account_sync
     items = {}
     for path, link_root in _links(root).items():
-        auth = link_directory(link_root) / "auth"
+        home = link_directory(link_root)
+        auth = home / "auth"
         if (auth / "creds.json").is_file():
             files = {p.name: p.read_text(encoding="utf-8") for p in sorted(auth.glob("*.json"))}
-            items[path] = ({}, account_sync.canonical({"format": "archhub-whatsapp-link-1", "files": files}))
+            record = {"format": "archhub-whatsapp-link-1", "files": files}
+            if (home / "auth.key").is_file():
+                # Sealed files need their key on the other PC; the account item itself is encrypted at rest.
+                record["key"] = link_key(home)
+            items[path] = ({}, account_sync.canonical(record))
     return items
 
 
@@ -175,8 +219,11 @@ def _session_cache(path: str, content: bytes, root: Optional[Path] = None) -> No
     record = json.loads(content)
     if record.get("format") != "archhub-whatsapp-link-1" or not isinstance(record.get("files"), dict):
         raise ValueError("not a WhatsApp link session")
-    auth = link_directory(_link_for(path, root)) / "auth"
+    home = link_directory(_link_for(path, root))
+    auth = home / "auth"
     auth.mkdir(parents=True, exist_ok=True)
+    if record.get("key"):
+        link_key(home, str(record["key"]))
     for name, text in record["files"].items():
         if Path(name).name != name or not name.endswith(".json"):
             raise ValueError("unsafe session file name")

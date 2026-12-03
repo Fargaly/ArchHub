@@ -62,6 +62,30 @@ def test_bridge_never_writes_library_console_output():
     assert "console.log = console.info = console.warn = console.debug = console.error = () => {}" in source
 
 
+def test_link_key_is_dpapi_protected_and_travels_with_the_session(tmp_path):
+    home = tmp_path / "whatsapp"
+    key = whatsapp_link.link_key(home)
+    assert len(key) == 64 and key.encode() not in (home / "auth.key").read_bytes()  # never stored in clear
+    assert whatsapp_link.link_key(home) == key
+    (home / "auth").mkdir()
+    (home / "auth" / "creds.json").write_text("ah1:sealed", encoding="utf-8")
+    (path, (_meta, content)), = whatsapp_link._session_items(tmp_path).items()
+    other = tmp_path / "pc2"
+    whatsapp_link._session_cache(path, content, other)
+    assert whatsapp_link.link_key(other / "whatsapp") == key
+    try:
+        whatsapp_link.link_key(other / "whatsapp", "abcd")
+        raise AssertionError("short key accepted")
+    except ValueError:
+        pass
+
+
+def test_bridge_seals_credentials_and_never_logs_the_key():
+    source = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "link.mjs").read_text(encoding="utf-8")
+    assert "aes-256-gcm" in source and "useMultiFileAuthState" not in source
+    assert "delete process.env.ARCHHUB_WA_KEY" in source
+
+
 def test_no_store_reports_not_linked(tmp_path):
     answer = whatsapp_link.messages(root=tmp_path)
     assert answer == {"ok": False, "state": "not_linked", "messages": [], "next": 0}

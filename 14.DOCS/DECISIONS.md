@@ -778,3 +778,11 @@ Prior art: Supabase -> one repository with sibling apps/studio, apps/docs and ap
 Replaces: the repository root at 10.PRODUCT/11.ARCHHUB-APP and the README-only navigation folders 12.WEBSITE, 13.COCKPIT-CLOUD, 14.DOCS and 15.RELEASES (their generated READMEs and the area writer and check in release_surfaces.py are removed). Moves (git mv, history kept): 03.TOOLS/packaging/website and 06.CLOUD/public_site -> 12.WEBSITE; 06.CLOUD -> 13.COCKPIT-CLOUD; 04.DOCS -> 14.DOCS; 03.TOOLS/installer -> 15.RELEASES/installer; 03.TOOLS/packaging/windows -> 15.RELEASES/windows; CHANGELOG.md -> 15.RELEASES/CHANGELOG.md; everything else -> 11.ARCHHUB-APP (the app, the hooks and every absolute path keep their physical place). .github, .gitignore, .gitattributes, README.md, LICENSE.md, NOTICE, SECURITY.md and CONTRIBUTING.md sit at the repository root. The compiler gate keeps 11.ARCHHUB-APP as its root (git paths are read relative to it), so its analysis and baselines do not change; the release builder maps native payload paths in both layouts.
 
 Budgets: no copies; one commit of renames and reference fixes; the compiler is rebuilt once for the cwd-relative `git show`. Open: the ArchHub compiler does not analyse 12-15 yet (outside its root); restoring that coverage is the next change.
+
+## D-063 — WhatsApp link credentials encrypted at rest
+
+Request: F426. Founder 2026-12-03: "مش عاوز اي تسريبات ولا اختراقات ولا تعطيل للشغل" (no leaks, no breaches, no disruption to the work).
+
+Prior art: Signal Desktop -> its database key is protected with the OS keystore (safeStorage, DPAPI on Windows); Chromium -> cookie encryption with an AES-GCM key wrapped by DPAPI.
+
+Replaces: the plain Baileys multi-file credential folder. Each credential file is now sealed with AES-256-GCM. The key is random per link, stored only DPAPI-protected (auth.key, current Windows user), and handed to the bridge through its environment, which it deletes on read. Plain files left by older versions are sealed on first start. The account item carries the key inside the account's own encryption, so another PC restores the link and re-protects the key under its own DPAPI. Windows EFS was tried first and refused by this PC's recovery policy. Live: both linked numbers sealed (4,238 and 7,870 files), still linked and sending.

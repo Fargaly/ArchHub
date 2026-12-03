@@ -12,6 +12,7 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -20,19 +21,28 @@ import uuid
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tools.pipeline.strict_check import CompilerFailure, git, selected_files
+from tools.pipeline.strict_check import CompilerFailure, git, node_timeout, selected_files
 
 METRICS = {"files", "lines", "ratchet_deltas", "tests_removed", "languages", "scope_spread", "rule_hits"}
 
 
+def in_repository(root):
+    """Ask Git, not the folder: since PRODUCT-LAYOUT-2026-12-03 .git sits above the app root."""
+    try:
+        return subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                              capture_output=True, timeout=node_timeout()).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def receipt_path(root):
-    if not (Path(root) / ".git").exists():
+    if not in_repository(root):
         return Path(root) / "evidence" / ".acompiler-admission.json"
     return Path(git(root, "rev-parse", "--path-format=absolute", "--git-path", "acompiler-admission.json").decode().strip())
 
 
 def history_path(root):
-    if not (Path(root) / ".git").exists():
+    if not in_repository(root):
         return Path(root) / "evidence" / ".acompiler-observations.json"
     return Path(git(root, "rev-parse", "--path-format=absolute", "--git-path", "acompiler-observations.json").decode().strip())
 
@@ -69,7 +79,7 @@ def load_history(root, revision="HEAD", *, include_local=True):
     """
     relative = "05.EVIDENCE/acompiler-baseline.json" if (Path(root) / "05.EVIDENCE").is_dir() else "evidence/acompiler-baseline.json"
     baseline = {"schema_version": 1, "history": [], "authors": {}}
-    if (Path(root) / ".git").exists():
+    if in_repository(root):
         if not git(root, "ls-tree", "-z", revision, "--", relative):
             relative = "evidence/acompiler-baseline.json"
         if git(root, "ls-tree", "-z", revision, "--", relative):

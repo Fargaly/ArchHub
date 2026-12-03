@@ -118,7 +118,8 @@ def ask(prompt, context=''):
         return {'text': grounded['answer'], 'links': grounded['links'], 'steps': [],
                 'via': {'family': 'standard', 'provider': 'BABOOM', 'model': 'shared-index'}, 'actions': []}
     from .agent_budget import paused
-    from .model_router import DEFAULT_FREE_ROUTE, ModelRouteRefused, _is_openrouter_free_route, resolve_model_route
+    from .model_router import (DEFAULT_FREE_ROUTE, ModelRouteRefused, _is_openrouter_free_route, redact_user_visible,
+                               resolve_model_route)
     from .nograph_server import _SERVER
     from .settings_owner import read_router_settings
     stopped = _SERVER.is_halted if _SERVER is not None else None
@@ -140,7 +141,7 @@ def ask(prompt, context=''):
         # through the one model router, text only: BABOOM stays model-agnostic.
         from .model_router import composer_chat
         answer = composer_chat({'prompt': prompt, 'agent': 'BABOOM', 'model': model})
-        return {'text': speech(answer['answer']), 'steps': [], 'actions': [],
+        return {'text': redact_user_visible(answer['answer']), 'steps': [], 'actions': [],
                 'via': {'family': resolve_model_route(model).family, 'provider': answer['provider'], 'model': answer['model']}}
     active = False
 
@@ -173,7 +174,9 @@ def ask(prompt, context=''):
     outcome = host_outcome(result.get('steps') or [])
     if not result.get('steps') and re.match(r'(?i)\s*(done|completed|succeeded|all done)\b', result['text']):
         outcome = 'No tool outcome is confirmed. Open the task for its status.'
-    result = {**result, 'text': outcome or speech(result['text'])}
+    # A chat answer is shown whole in the thread and his panel (speech() is the 140-character face line and turned
+    # nearly every real answer into 'Open the task for details.'); credential shapes are still redacted.
+    result = {**result, 'text': outcome or redact_user_visible(result['text']) or speech('')}
     if outcome:
         result['actions'] = []
     return result

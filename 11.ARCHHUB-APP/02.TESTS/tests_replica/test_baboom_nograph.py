@@ -67,6 +67,21 @@ def test_companion_ask_and_act_reach_the_goose_brain(brain):
     assert baboom_nograph._STATE['turns'] == 0
 
 
+def test_a_whole_chat_answer_reaches_the_thread_with_credentials_redacted(brain, monkeypatch):
+    """QA 81342e1 overlay: Goose answered, but the 140-character face filter showed the fallback line instead."""
+    import json
+    from nodelang import baboom_nograph
+    fake_key = "sk-" + "x" * 20  # built at run time: a credential shape, not a credential
+    long_answer = ("I can read the programs you have open, start a task on its own Canvas and wire its steps.\n"
+                   "Writes wait for your Approve. Key: " + fake_key)
+    reply = {'text': json.dumps({'answer': long_answer, 'actions': []}), 'steps': []}
+    monkeypatch.setattr(brain, 'ask', lambda self, *a, **k: reply, raising=False)
+    result = baboom_nograph.ask('what can you do?')
+    assert result['text'].startswith('I can read the programs you have open')
+    assert 'Writes wait for your Approve.' in result['text']
+    assert fake_key not in result['text'] and '[redacted]' in result['text']
+
+
 def test_without_the_brain_the_orb_is_down_and_asks_fail_with_the_reason(monkeypatch):
     from nodelang import baboom_nograph
     monkeypatch.setitem(baboom_nograph._STATE, 'brain', None)

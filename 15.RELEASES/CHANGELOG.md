@@ -5,6 +5,9 @@
 - WhatsApp: link your own WhatsApp to ArchHub as a linked device on your PC (scan a QR in WhatsApp > Linked devices), more than one number, chat and group names, chat search and older history without a new scan. Agents act on WhatsApp only on your own request; a 🤖 reaction on a message asks ArchHub to answer it. Link credentials are encrypted at rest and the link key is held by your ArchHub account, not the PC. Agent output can never renew its own permission to send.
 - Your work follows your account: registered workspaces, Workshop tasks, your Look and Connections settings and wrapped connection keys reach any PC where you sign in with the same email. Sync .archhub files defaults to ArchHub account; Off, Office server, OneDrive and Google Drive remain. A workspace folder a PC does not have shows as unavailable.
 - Approve on your phone: turn on Settings > Connections > Phone and cloud > Ask on the phone, then answer the same Approve cards at api.archhub.io/m with the same account. Only when I am away, Away after, Seconds to answer and the fallback (Ask on the PC or Deny) are Settings rows and parameters of the new Approve on phone node.
+- Home keeps its rails again: the strip, the left dock (Workshop, Library, Map) and the right dock (Inspector) sit around the approved board.
+- BABOOM: his right-click menu follows the design (Message an agent, Home, Workshop, Canvas, Automate, Docs, Approvals waiting, Run this task, Stay where I put you, Do not disturb, BABOOM settings); his panel shows a card for everything his badge counts and his whole answer, with credential shapes redacted.
+- Every model gets the same agent tools: shell, files, web and memory.
 - Share a session with a second ArchHub account by email, as viewer or editor.
 - Improve this skill: a skill can improve itself on Run; a new version is promoted only through the Approve card.
 - The delete guard asks instead of refusing; empty folders and pushes to your own repository run without a card.
@@ -19,7 +22,7 @@
 - Payments, deploys and sends to other people or the public always ask, however an agent spells them; Allowed never covers them. A program switched Off is refused before any Allowed rule. Allowed for a program (for example Revit) runs its commands without a card.
 - Plan only stops effects only: pure nodes still solve and Run returns a result.
 - BABOOM's panel lives in his own desktop window, standing bottom right outside ArchHub; the Studio no longer loads an in-page BABOOM panel.
-- Home is the approved board of parametric blocks; Receipts are reachable from the tray; dialogs and Settings cards follow the design, with unbuilt rows shown as Coming soon.
+- Home is the approved board of parametric blocks; Receipts are reachable from the tray; dialogs and Settings cards follow the design, with rows not built yet shown inert.
 - The cloud sign-in token moved from settings.json into Windows Credential Manager.
 - Startup: a busy update check or a stuck launcher no longer blocks the app opening.
 - Published build 20261203-1323-81342e1 (source 81342e1).

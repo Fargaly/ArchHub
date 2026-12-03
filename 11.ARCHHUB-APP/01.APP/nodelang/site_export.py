@@ -307,9 +307,12 @@ _DOCS_TEMPLATES = MappingProxyType({'getting-started': ('Getting started',
           'The rail on the left holds Home at the top, then anything you pin there: Canvas, Library or a session. '
           'Right-click a rail item to move or remove it. Docs, Settings and your account sit at the bottom of the rail.\n'
           '\n'
-          'Panels dock on both sides of your work. Library, Map and Workshop dock on the left; Inspector and People '
-          'and agents dock on the right. Drag a panel edge to resize it. The status line at the bottom shows this PC, '
-          'the programs ArchHub works in and what is running.\n'
+          "Home's strip shows what is running, what needs you and what is queued, with River, This PC, Customise Home, "
+          'Session history, All and Workflows.\n'
+          '\n'
+          'Panels dock on both sides of your work. Workshop, Library and Map dock on the left. The Inspector docks on the '
+          'right: on Home it shows the selected session and Open its Canvas; People and agents docks there too. Drag a '
+          'panel edge to resize it. The status line at the bottom shows this PC, the programs ArchHub works in and what is running.\n'
           '\n'
           '## Start a session\n'
           '\n'
@@ -345,8 +348,6 @@ _DOCS_TEMPLATES = MappingProxyType({'getting-started': ('Getting started',
              '\n'
              '## Known problems in this build\n'
              '\n'
-             '- Check for updates in the BABOOM menu reports only whether an update is already '
-             'downloaded. It does not check GitHub.\n'
              '- BABOOM may keep saying an update is ready after it has been installed.\n'),
  'baboom': ('BABOOM, your companion',
             'Where BABOOM shows, how to talk to it, and what it may do.',
@@ -364,6 +365,11 @@ _DOCS_TEMPLATES = MappingProxyType({'getting-started': ('Getting started',
             'opens in his own desktop window at the bottom right of the screen, outside the ArchHub window. Ask, '
             'give a task or teach the page there, and read his replies and what waits for your approval in that '
             "window. The number on BABOOM counts the items under Needs you on Home.\n"
+            '\n'
+            '## His menu\n'
+            '\n'
+            'Right-click BABOOM for Message an agent (Ctrl J), Home, Workshop, Canvas, Automate, Docs, Approvals '
+            'waiting (when cards wait), Run this task, Stay where I put you, Do not disturb and BABOOM settings.\n'
             '\n'
             '## What it may do\n'
             '\n'

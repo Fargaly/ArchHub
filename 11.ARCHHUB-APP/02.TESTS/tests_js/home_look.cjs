@@ -38,6 +38,15 @@ const {chromium} = require('playwright');
         assert.ok(marks.strip.y < 100 && marks.strip.width > 1000, 'strip across the top' + at);
         console.log('LANDMARKS ' + input.mode + ' ' + JSON.stringify(marks));
       }
+      // The Map panel draws the board in small, one box per block (it was empty after the Home map canvas went).
+      if (input.mode !== 'empty') {
+        await page.locator('[data-home-board] [data-tab="map"]').first().click();
+        const map = page.locator('[data-home-board-map] .hbm-block');
+        await map.first().waitFor();
+        assert.equal(await map.count(), await board.locator('[data-hbb]').count(), 'one map box per block' + at);
+        await shot(page, 'home-map-' + width + 'x' + height);
+        await page.locator('[data-home-board] [data-tab="library"]').first().click();
+      }
       if (input.mode === 'empty') {
         await status.filter({hasText: 'Nothing is open yet'}).waitFor();
         await board.getByRole('heading', {name: 'What do you need?'}).waitFor();

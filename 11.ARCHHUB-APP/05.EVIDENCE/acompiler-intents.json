@@ -13487,6 +13487,21 @@
         "02.TESTS/tests_replica/test_account_cloud_rows.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "PHONEAPPROVE": {
+      "source": "Founder 2026-12-03 (WhatsApp): \"have R&D digest the rest into ArchHub, fitted into the design\". R&D res-094 brief A (PhoneBox fit): the existing Approve card answered on the phone through archhub.io and the account relay; no second approval store. Requests R195, R184, R113.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/cloud_relay.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/canvas_documents.py",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "02.TESTS/tests/test_phone_approve.py",
+        "02.TESTS/tests/test_phone_approve_live.py",
+        "02.TESTS/tests/test_settings_declared_rows.py",
+        "02.TESTS/tests_js/phone_approve_live.cjs"
+      ]
     }
   }
 }

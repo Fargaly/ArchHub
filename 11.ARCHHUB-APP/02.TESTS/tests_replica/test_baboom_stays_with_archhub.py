@@ -333,7 +333,7 @@ def test_asking_baboom_goes_to_the_one_composer_and_no_reshow_takes_the_keyboard
     try:
         window._open_interaction()                      # the tray's "Ask BABOOM": his panel, in his own window
         assert window._panel.isVisible() and court.seen.asked == []
-        window._prefill("remember: ")                   # a line of his menu he finishes in his own words
+        window._open_interaction("remember: ")          # words to start from: the one composer, on him
         court.app.processEvents()
         assert court.seen.asked == ["remember: "], "the one composer, starting with the line's words"
         assert window.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)

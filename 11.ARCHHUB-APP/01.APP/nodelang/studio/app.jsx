@@ -328,6 +328,35 @@
       setModal(null);
       return;
     };
+    // BABOOM's right-click menu (his own desktop window) opens these places, as the design's pet menu does.
+    const goRef = React.useRef(go), routeRef = React.useRef(route), pendingPress = React.useRef('');
+    goRef.current = go;
+    routeRef.current = route;
+    // Run this task / Automate: the open task's own toolbar control; from elsewhere, once its Canvas has rendered.
+    const pressNow = selector => {
+      const control = document.querySelector(selector);
+      if (control && !control.disabled) control.click(); else setToast('Open a task first.');
+    };
+    React.useEffect(() => {
+      const selector = pendingPress.current;
+      pendingPress.current = '';
+      if (selector) pressNow(selector);
+    }, [route, task]);
+    React.useEffect(() => {
+      const baboomGo = event => {
+        const where = event.detail?.where;
+        if (['home', 'workshop', 'canvas', 'docs'].includes(where)) void goRef.current(where);
+        else if (where === 'settings') void goRef.current('settings/BABOOM');
+        else if (where === 'dnd-on' || where === 'dnd-off') void api.setSetting('Agents.Do not disturb', where === 'dnd-on' ? 'Always' : 'Off');
+        else if (where === 'automate' || where === 'run') {
+          const selector = where === 'run' ? '[data-design="toolbar.run"]' : '[data-design="toolbar.automate"]';
+          if (document.querySelector(selector) || ['canvas', 'task-file'].includes(routeRef.current)) pressNow(selector);
+          else { pendingPress.current = selector; void goRef.current('canvas'); }
+        }
+      };
+      window.addEventListener('archhub:baboom-go', baboomGo);
+      return () => window.removeEventListener('archhub:baboom-go', baboomGo);
+    }, []);
     const show = (kind, data = {}) => {
       if (modalActions[kind] && !api.supportsAction(modalActions[kind])) return;
       if(kind==='Search'){

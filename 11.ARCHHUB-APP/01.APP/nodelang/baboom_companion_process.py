@@ -27,6 +27,8 @@ PROCESS_NODE = {'id': 'baboom.companion.process',
                 'params': {'restart_seconds': 1, 'restart_cap_seconds': 30, 'home_wait_seconds': 20,
                            'door_seconds': 30, 'stop_seconds': 3}}
 HEADER = 'X-ArchHub-Companion'
+# The places his right-click menu opens in ArchHub (the design's pet menu); the page's archhub:baboom-go acts on them.
+COMPANION_PLACES = ('home', 'workshop', 'canvas', 'automate', 'docs', 'run', 'settings', 'dnd-on', 'dnd-off')
 _LINK = {'current': None}
 
 
@@ -122,8 +124,10 @@ class CompanionLink:
             # Other fields of a click (words for "ask") pass through to the app's handler unchanged.
             request = {**{key: value for key, value in body.items() if key != 'op'}, 'do': body.get('do'),
                        'task_id': body.get('task_id')}
-            if request['do'] not in ('home', 'ask', 'task', 'work', 'approve', 'stopped'):
+            if request['do'] not in ('home', 'ask', 'task', 'work', 'approve', 'go', 'stopped'):
                 raise ValueError('unknown companion request')
+            if request['do'] == 'go' and request.get('where') not in COMPANION_PLACES:
+                raise ValueError('unknown place in ArchHub')
             ident = lambda value: type(value) is str and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', value)
             if request['do'] == 'task' and not (ident(request['task_id'])
                                                  and (not request.get('node_id') or ident(request['node_id']))):

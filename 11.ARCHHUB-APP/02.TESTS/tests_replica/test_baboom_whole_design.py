@@ -516,7 +516,11 @@ window.ArchHubAPI = {{
   approve: async id => {{ window.__approved.push(id); return {{ ok: true }}; }},
   listTasks: async () => window.__state.tasks,
 }};
-window.UI = {{ api: window.ArchHubAPI }};
+// Home's own rows: t1 is held by ap-1 (its card), t2 is a task in review (Needs you, no review card).
+window.UI = {{ api: window.ArchHubAPI, homeRows: () => {{
+  const rows = [{{ id: 't1', title: 'Permit set' }}, {{ id: 't2', title: 'Facade sheet set' }}, {{ id: 't3', title: 'Done work' }}];
+  return {{ sessionRows: rows, sectionOf: r => r.id === 't3' ? 'Today' : 'Needs you', heldOf: r => r.id === 't1' ? {{ id: 'ap-1' }} : undefined }};
+}} }};
 window.__opened = 0;
 window.__bridgeSteps = [];
 {{
@@ -555,7 +559,9 @@ process.exit(0);
     assert [row["text"] for row in data["panel"]["messages"]] == [f"Message {i}" for i in range(3, 9)]
     assert [row["own"] for row in data["panel"]["messages"][:2]] == [True, False]
     assert data["panel"]["waiting"] == [{"id": "ap-1", "text": "Publish sheets in Permit set needs your approval.",
-                                         "task": "t1", "node": "step-1"}]
+                                         "task": "t1", "node": "step-1"},
+                                        {"id": "t2", "text": "Facade sheet set needs you.", "task": "t2", "node": "",
+                                         "approve": False}], "every row his badge counts has a card"
     assert data["running"] == {"session": "Permit set", "step": "Export IFC", "progress": 0.72}
     assert data["opened"] == 1, "a page's BABOOM control opens his panel in his window"
     assert data["approved"] == ["ap-1"], "his Approve is the page's own approve"

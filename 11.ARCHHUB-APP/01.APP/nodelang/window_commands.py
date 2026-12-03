@@ -188,7 +188,7 @@ def _panel(values):
     messages = [{"text": str(row.get("text") or "")[:400], "own": row.get("own") is True}
                 for row in (values.get("messages") or [])[-6:] if isinstance(row, dict)]
     waiting = [{"id": ident(row.get("id")), "text": str(row.get("text") or "")[:200],
-                "task": ident(row.get("task")), "node": ident(row.get("node"))}
+                "task": ident(row.get("task")), "node": ident(row.get("node")), "approve": row.get("approve") is not False}
                for row in (values.get("waiting") or [])[:6] if isinstance(row, dict)]
     return {"messages": messages, "waiting": [row for row in waiting if row["id"]]}
 
@@ -447,6 +447,10 @@ COMPANION_BRIDGE = """
     const name = parent?.title || parent?.name || card.target || data?.graph?.name || "Workspace";
     return {id: String(card.id || ""), text: step + " in " + name + " needs your approval.", task: parent?.id || "", node: card.nodeId || ""};
    });
+  // The rest of what his badge counts (Home's "Needs you": a task in review, interrupted work) shows too, with Show.
+  const rows = window.UI?.homeRows && data ? window.UI.homeRows(data, data.homeLayout) : null;
+  if (rows) for (const row of rows.sessionRows.filter(row => rows.sectionOf(row) === "Needs you" && !row.approval && !rows.heldOf(row)))
+   waiting.push({id: String(row.id || ""), text: (row.title || row.name || "A session") + " needs you.", task: String(row.id || ""), node: "", approve: false});
   return {messages, waiting};
  };
  window.ARCHHUB_BABOOM_OPEN = () => channel.objects.desktopWindow.companionOpen && channel.objects.desktopWindow.companionOpen();

@@ -399,6 +399,16 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
             asker.ask.emit(lambda: view.page().runJavaScript(
                 "window.dispatchEvent(new CustomEvent('archhub:baboom-approve',{detail:{id:%s}}))"
                 % json.dumps(request['approval_id'])))
+        elif request['do'] == 'go':
+            # His right-click menu: a place in ArchHub (the page opens it) or his Do not disturb (Settings keeps it).
+            def go():
+                if not request['where'].startswith('dnd-'):
+                    show_again(window)
+                    window.raise_()
+                    window.activateWindow()
+                view.page().runJavaScript("window.dispatchEvent(new CustomEvent('archhub:baboom-go',{detail:{where:%s}}))"
+                                          % json.dumps(request['where']))
+            asker.ask.emit(go)
         elif request['do'] == 'stopped':
             companion['stopped'] = True
 

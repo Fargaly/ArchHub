@@ -13,21 +13,12 @@ Two defects the founder reported on 2026-09-07:
 """
 from __future__ import annotations
 
-import inspect
 import json
-import types
 from pathlib import Path
 
 import pytest
 
-from nodelang import baboom_native_companion as companion
 from nodelang import cloud_relay, cloud_signin
-
-
-def _menu_source() -> str:
-    source = inspect.getsource(companion)
-    start = source.index("def contextMenuEvent(self, event)")
-    return source[start:source.index("def mousePressEvent", start)]
 
 
 def test_the_companion_holds_still_while_its_menu_is_open(tmp_path, monkeypatch):
@@ -42,20 +33,13 @@ def test_the_companion_holds_still_while_its_menu_is_open(tmp_path, monkeypatch)
 
     def execute(menu, point):
         geometry = window.geometry()
-        submenu = next(action.menu() for action in menu.actions() if action.menu())
-
-        def open_submenu():
-            submenu.popup(menu.mapToGlobal(menu.actionGeometry(submenu.menuAction()).topRight()))
 
         def observe_and_close():
-            observed.append((menu.isVisible(), submenu.isVisible(),
-                             window.geometry() == geometry,
+            observed.append((menu.isVisible(), window.geometry() == geometry,
                              window._projection_timer.isActive(),
                              window._animation_timer.isActive()))
-            submenu.close()
             menu.close()
 
-        QTimer.singleShot(0, open_submenu)
         QTimer.singleShot(1100, observe_and_close)
         return original_exec(menu, point)
 
@@ -64,7 +48,7 @@ def test_the_companion_holds_still_while_its_menu_is_open(tmp_path, monkeypatch)
         assert window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
         window.contextMenuEvent(QContextMenuEvent(
             QContextMenuEvent.Reason.Mouse, window.rect().center(), window.geometry().center()))
-        assert observed == [(True, True, True, False, False)]
+        assert observed == [(True, True, False, False)]
         assert window._projection_timer.isActive()
     finally:
         window.hide_until_next_launch()
@@ -94,16 +78,6 @@ def test_a_menu_error_does_not_freeze_projection(tmp_path, monkeypatch):
         window.close()
         window.deleteLater()
         app.processEvents()
-
-
-def test_the_menu_asks_for_a_signed_in_cockpit_address():
-    body = _menu_source()
-    assert 'menu.addAction("Open the cockpit", self._open_cockpit)' in body
-    assert "https://api.archhub.io/founder" not in body, (
-        "the menu must not hard-code the signed-out cockpit address"
-    )
-    helper = inspect.getsource(companion).split("def _open_cockpit")[1]
-    assert "cockpit_url" in helper
 
 
 def _session(appdata: Path, **fields) -> None:

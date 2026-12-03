@@ -43,7 +43,6 @@ def presence(monkeypatch):
     monkeypatch.setattr(companion.ctypes, "windll", SimpleNamespace(), raising=False)
     monkeypatch.setattr(companion, "desktop_input_idle_seconds", lambda: environment["idle"])
     monkeypatch.setattr(companion, "foreign_foreground_window", lambda: environment["foreign"])
-    monkeypatch.setattr(companion, "foreground_app_windows", lambda: None)
     monkeypatch.setattr(companion, "set_native_click_through", lambda handle, idle: calls.append((handle, idle)))
     monkeypatch.setattr(QCursor, "pos", lambda: QPoint(-10000, -10000))
     transport = PresenceTransport()

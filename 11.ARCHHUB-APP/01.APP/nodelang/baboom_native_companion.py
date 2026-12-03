@@ -632,66 +632,6 @@ class BaboomNativeCompanionController:
         return self._host.execute_input(utterance)
 
 
-# What the founder is working in right now, and the engine BABOOM can run
-# for it. The companion used to know only where windows WERE, for placement;
-# it never knew which app they belonged to, so it could not offer anything.
-_FOREGROUND_HOSTS = {
-    "revit.exe": ("Revit", "revit.read", "read the walls"),
-    "acad.exe": ("AutoCAD", "cad.host_lines", "read the lines"),
-    "excel.exe": ("Excel", "office.read", "read the workbook"),
-    "winword.exe": ("Word", "office.read", "read the document"),
-    "powerpnt.exe": ("PowerPoint", "office.read", "read the deck"),
-    "outlook.exe": ("Outlook", "outlook.inbox", "read the inbox"),
-    "rhino.exe": ("Rhino", "rhino.exec", "read the model"),
-    "blender.exe": ("Blender", "blender.exec", "read the scene"),
-    "3dsmax.exe": ("3ds Max", "max.exec", "read the scene"),
-}
-
-# What BABOOM can DO in the app in front, beyond reading it. These are the
-# library engines that run with no parameters and write into the open
-# model, so they live behind an explicit right-click pick, never behind the
-# face click: a click on the face reads, a chosen menu line acts.
-_FOREGROUND_ACTS = {
-    "Revit": (
-        ("tag the rooms in this view", "library.tag_rooms"),
-        ("tag the doors in this view", "library.place_tags"),
-        ("publish the sheets to PDF", "library.publish_pdf"),
-    ),
-}
-
-
-def foreground_app_windows() -> tuple[str, str, str] | None:
-    """(label, engine, verb) for the app in front, or None when it is not a host."""
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        handle = user32.GetForegroundWindow()
-        if not handle:
-            return None
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(handle, ctypes.byref(pid))
-        if not pid.value:
-            return None
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        process = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
-        if not process:
-            return None
-        try:
-            size = wintypes.DWORD(1024)
-            buffer = ctypes.create_unicode_buffer(size.value)
-            if not kernel32.QueryFullProcessImageNameW(process, 0, buffer, ctypes.byref(size)):
-                return None
-        finally:
-            kernel32.CloseHandle(process)
-        exe = buffer.value.replace("/", chr(92)).rsplit(chr(92), 1)[-1].lower()
-        return _FOREGROUND_HOSTS.get(exe)
-    except Exception:
-        return None
-
-
 # Two lines of the compact box at the companion font. Beyond this the box
 # either grows past the sprite or cuts a word; both read as broken.
 FACE_MAX_CHARS = 72
@@ -843,8 +783,8 @@ def create_baboom_native_companion_window(
     try:
         from PyQt6.QtCore import QEvent, QIODevice, QObject, QPoint, QRect, QSaveFile, QTimer, Qt, QUrl, pyqtSignal, pyqtSlot
         from PyQt6.QtGui import QCursor, QFont, QFontDatabase, QIcon, QImage, QPainter, QPixmap, QColor
-        from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QMenu, QScrollArea, QSystemTrayIcon, QToolButton, QToolTip,
-                                     QVBoxLayout, QWidget)
+        from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QSystemTrayIcon, QToolButton,
+                                     QToolTip, QVBoxLayout, QWidget)
     except ImportError as exc:  # pragma: no cover - exercised by desktop packaging
         raise RuntimeError("BABOOM native companion requires PyQt6") from exc
 
@@ -935,6 +875,9 @@ def create_baboom_native_companion_window(
             self.teach = self._button("Teach me this page", "Teach me this page", self._toggle_tip)
             self.teach.setCheckable(True)
             for door in (self.ask, self.work, self.teach):
+                # A squeezed QToolButton elides its text ("Give BAB...M a task", QA 81342e1): a door keeps its
+                # whole label, and the panel widens to the doors' width when the font needs it (place()).
+                door.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
                 doors.addWidget(door)
             doors.addStretch(1)
             column.addLayout(doors)
@@ -995,9 +938,11 @@ def create_baboom_native_companion_window(
                 text.setProperty("role", "msg")
                 lines.addWidget(text)
                 acts = QHBoxLayout()
-                approve = self._button("Approve", "Approve", lambda _=False, i=row["id"]: self._act("approve", approval_id=i),
-                                       role="primary")
-                acts.addWidget(approve)
+                # A review gets the one Approve; other work that needs him (Home's "Needs you") gets Show only.
+                if row.get("approve", True) is not False:
+                    acts.addWidget(self._button("Approve", "Approve",
+                                                lambda _=False, i=row["id"]: self._act("approve", approval_id=i),
+                                                role="primary"))
                 if row.get("task"):
                     acts.addWidget(self._button("Show", "Show", lambda _=False, r=dict(row): self._show(r)))
                 acts.addStretch(1)
@@ -1020,6 +965,7 @@ def create_baboom_native_companion_window(
 
         def place(self, sprite, screen) -> None:
             """Above BABOOM, right edges aligned, as the website's panel sits over its button; whole on his screen."""
+            self.setFixedWidth(max(PANEL_NODE["params"]["width"], self.layout().minimumSize().width()))
             self.adjustSize()
             gap, width, height = PANEL_NODE["params"]["gap"], self.width(), self.height()
             x = sprite.right() + 1 - width
@@ -1283,10 +1229,6 @@ def create_baboom_native_companion_window(
             self.response_ready.connect(self._apply_response)
             self.execution_ready.connect(self._apply_execution)
             self.progress_ready.connect(self._apply_progress)
-            # The last host seen in front, and when: the right-click that opens
-            # the menu activates this window, so the menu cannot ask then.
-            self._front: tuple[str, str, str] | None = None
-            self._front_at = 0.0
             self._tray = QSystemTrayIcon(self)
             self._tray_menu = QMenu(self)
             self._tray_menu.setStyleSheet(_MENU_STYLE)
@@ -2576,15 +2518,27 @@ def create_baboom_native_companion_window(
             self._skill_run.hide()
             self._submit(utterance.strip())
 
-        def _prefill(self, prefix: str) -> None:
-            """A menu line he finishes in his own words: the one composer, pointed at BABOOM, starting with them."""
-            self._open_interaction(prefix)
+        def _go(self, where: str) -> None:
+            """A place of his menu (Home, Workshop, Canvas, Automate, Docs, Run this task, BABOOM settings): ArchHub
+            opens it. With no ArchHub to stand with, ArchHub is brought up first."""
+            if self._on_panel is not None:
+                self._on_panel("go", where=where)
+            else:
+                self._open_archhub()
 
-        def _open_cockpit(self) -> None:
-            "Open the cockpit on the app's own session, never on a sign-in page."
-            import webbrowser
-            from .cloud_relay import cockpit_url
-            webbrowser.open(cockpit_url())
+        def _open_approval(self, row) -> None:
+            """Approvals waiting: the first review's task opens on its step, where its one Approve card waits."""
+            if row.get("task"):
+                self._panel_act("task", task_id=row["task"], node_id=row.get("node") or "")
+            else:
+                self.open_panel()
+
+        def _toggle_dnd(self) -> None:
+            """Do not disturb, his menu's switch: he goes quiet now, and ArchHub keeps it in Settings."""
+            self._dnd_asked = not self._dnd
+            self._dnd = self._quiet_now()
+            self._go("dnd-on" if self._dnd_asked else "dnd-off")
+            self.refresh()
 
         def _open_archhub(self) -> None:
             if on_open is not None:
@@ -2639,15 +2593,9 @@ def create_baboom_native_companion_window(
             self.refresh()
 
         def contextMenuEvent(self, event) -> None:  # noqa: N802 - Qt callback name
+            """His menu, as the design draws it (archhub-directions app.js, the pet's ctxMenu): message an agent; the
+            places of ArchHub; what waits and the open task; his own stay, quiet and settings. Every row acts."""
             from PyQt6.QtWidgets import QMenu
-            # The window has no host of its own: it is a closure over the
-            # controller, which holds the host. Reading self._host here raised
-            # AttributeError on every right-click and the launcher's excepthook
-            # turned that into "ArchHub could not open" (2026-09-06).
-            snapshot = controller.latest_snapshot
-            context = dict(getattr(snapshot, "context", {}) or {}) if snapshot is not None else {}
-            if snapshot is None or time.time() > snapshot.frame_expires_at + _FRAME_GRACE_SECONDS:
-                context = {}
             menu = QMenu(self)
             # This window is styled "background:transparent;border:0;" so the
             # sprite has no rectangle behind it, and Qt cascades that into
@@ -2666,67 +2614,23 @@ def create_baboom_native_companion_window(
             shadow.setOffset(0, 6)
             shadow.setColor(_QColor(*_MENU_SHADOW_RGBA))
             menu.setGraphicsEffect(shadow)
-            brain = context.get("brain") or {}
-            brain_line = ("Brain: %d facts" % int(brain.get("facts") or 0)) if brain.get("ok") else ("Brain: not answering" if brain.get("ok") is False else "Brain")
-            b = menu.addMenu(brain_line)
-            b.addAction("Ask the brain...", lambda: self._prefill(""))
-            b.addAction("Remember...", lambda: self._prefill("remember: "))
-            b.addAction("Recall on the graph", lambda: self._say("run brain.recall on the graph"))
-            b.addAction("Brain health", lambda: self._say("brain health"))
-            g = menu.addMenu("Graph: run on the canvas")
-            for label, engine in (("Revit sessions", "revit.sessions"), ("Revit walls", "revit.read"), ("AutoCAD lines", "cad.host_lines"),
-                                  ("Excel workbooks", "office.read"), ("Outlook inbox", "outlook.inbox"), ("3ds Max", "max.exec"),
-                                  ("Rhino", "rhino.exec"), ("Blender", "blender.exec"), ("Notion search", "notion.search"),
-                                  ("Dropbox files", "dropbox.list"), ("Connector status", "connector.status"), ("Skills catalogue", "skills.catalogue")):
-                g.addAction(label, (lambda e=engine: self._say("run %s on the graph" % e)))
-            w = menu.addMenu("Work")
-            w.addAction("Assign a task...", lambda: self._prefill("Assign task: "))
-            w.addAction("Take on this task...", lambda: self._prefill("take on this task: "))
-            w.addAction("Show governed work", lambda: self._say("show governed work"))
-            w.addAction("Show my plan", lambda: self._say("show my plan"))
-            w.addAction("Claim next work", lambda: self._say("claim next work"))
-            agents = (context.get("agents") or {}).get("working")
-            a = menu.addMenu("Agents: %d working" % len(agents) if isinstance(agents, (list, tuple))
-                             else "Agents: state unavailable")
-            agents = agents if isinstance(agents, (list, tuple)) else []
-            for row in agents[:8]:
-                a.addAction("%s on: %s" % (row.get("agent"), row.get("title")), lambda: self._say("show governed work"))
-            a.addAction("Who is online", lambda: self._say("agents"))
-            a.addAction("Tell an agent...", lambda: self._prefill("tell codex: "))
-            a.addAction("Interrupt an agent...", lambda: self._prefill("interrupt claude:"))
-            a.addAction("Queue work for the agents...", lambda: self._prefill("Assign task: "))
-            a.addAction("Send a task to a model...", lambda: self._prefill("assign task to claude: "))
-            front = foreground_app_windows()
-            if front is None and self._front is not None and time.monotonic() - self._front_at < 30.0:
-                front = self._front
-            if front is not None:
-                front_label, front_engine, front_verb = front
-                f = menu.addMenu("%s is open" % front_label)
-                f.addAction(front_verb, (lambda e=front_engine: self._say("run %s on the graph" % e)))
-                for act_label, act_engine in _FOREGROUND_ACTS.get(front_label, ()):
-                    f.addAction(act_label, (lambda e=act_engine: self._say("run %s on the graph" % e)))
-            h = menu.addMenu("Hosts: open with ArchHub")
-            for label, host in (("Excel", "excel"), ("Word", "word"), ("PowerPoint", "powerpoint"), ("Outlook", "outlook"),
-                                ("Rhino (with bridge)", "rhino"), ("Blender (with add-on)", "blender")):
-                h.addAction(label, (lambda hh=host: self._say("open " + hh)))
-            k = menu.addMenu("Know")
-            for label, phrase in (("Status", "status"), ("Brief me on ArchHub", "brief me on archhub"), ("What matters now", "what matters now"),
-                                  ("Workshop report", "workshop report"), ("Model council", "model council"), ("My meetings", "check my meetings"),
-                                  ("Capability map", "capability map"), ("Repo status", "repo status")):
-                k.addAction(label, (lambda ph=phrase: self._say(ph)))
+            menu.addAction("BABOOM").setEnabled(False)  # the design's caption (a styled QMenu draws no section text)
+            menu.addAction("Message an agent\tCtrl J", lambda: self._panel_act("ask"))
             menu.addSeparator()
-            update = context.get("update") or {}
-            if update.get("build_id"):
-                menu.addAction("Restart to install build %s" % update["build_id"], lambda: self._say("restart-to-update"))
-            else:
-                menu.addAction("Check for updates", lambda: self._say("restart-to-update"))
-            stay_action = menu.addAction("Stay put")
-            stay_action.setCheckable(True)
-            stay_action.setChecked(self._stay_put)
-            stay_action.toggled.connect(self._toggle_stay_put)
-            menu.addAction("Open the cockpit", self._open_cockpit)
-            menu.addAction("Hide BABOOM until next launch (keeps running)", self.hide_until_next_launch)
-            menu.addAction("Stop BABOOM for this launch", self.stop_baboom)
+            for label, where in (("Home", "home"), ("Workshop", "workshop"), ("Canvas", "canvas"),
+                                 ("Automate", "automate"), ("Docs", "docs")):
+                menu.addAction(label, lambda w=where: self._go(w))
+            menu.addSeparator()
+            waiting = [row for row in (self._panel_data.get("waiting") or []) if isinstance(row, Mapping)
+                       and row.get("approve", True) is not False]
+            if waiting:
+                menu.addAction("Approvals waiting (%d)" % len(waiting), lambda r=dict(waiting[0]): self._open_approval(r))
+            menu.addAction("Run this task", lambda: self._go("run"))
+            menu.addSeparator()
+            menu.addAction("Follow my screen" if self._stay_put else "Stay where I put you",
+                           lambda: self._toggle_stay_put(not self._stay_put))
+            menu.addAction("Turn off do not disturb" if self._dnd else "Do not disturb", self._toggle_dnd)
+            menu.addAction("BABOOM settings", lambda: self._go("settings"))
             # Hold the companion still while the menu is open. refresh()
             # runs every 750ms and moves, reshapes and repaints this window,
             # during projection: each submenu popup opened on

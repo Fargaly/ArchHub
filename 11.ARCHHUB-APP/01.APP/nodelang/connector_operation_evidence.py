@@ -159,6 +159,7 @@ EVIDENCE: dict[str, dict[str, str]] = {
     "decide.optimize": {"court": "02.TESTS/tests/test_g6_optimize_schedule.py::test_optimize_knapsack_picks_the_best_pair"},
     "decide.schedule": {"court": "02.TESTS/tests/test_g6_optimize_schedule.py::test_schedule_respects_after_links_and_crews"},
     "research.weighted": {"court": "02.TESTS/tests/test_g6_decision_score.py::test_topsis_ranks_and_closeness_is_between_zero_and_one"},
+    "account.share": {"court": "02.TESTS/tests_replica/test_account_share.py::test_an_editors_change_reaches_the_owner"},
     "script.python": {"court": "02.TESTS/tests_replica/test_designv22g.py::test_pure_saved_script_solves_without_writing_its_definition"},
     "data.convert": {"court": _OWN + "test_convert_reads_a_numeric_input"},
 }

@@ -3517,6 +3517,7 @@ _ACCOUNT_PREFIX = 'sessions/'
 _ACCOUNT_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
 _FOLLOW = {}  # document id -> another save arrived while its upload ran
 _FOLLOW_LOCK = threading.Lock()
+_SHARED_LOCK = threading.Lock()
 SYNC_ACCOUNT = 'ArchHub account'
 SYNC_DRIVES = ('Office server', 'OneDrive', 'Google Drive')  # places whose own folder carries the Sessions folder
 
@@ -3527,6 +3528,12 @@ def files_follow_account():
 
 
 def _account_files():
+    """{document id: (path, bytes)} for this account's own sessions (a session shared with it is its owner's)."""
+    shared = {entry['id'] for entry in _shared_held().values()}
+    return {identity: held for identity, held in _session_files_by_id().items() if identity not in shared}
+
+
+def _session_files_by_id():
     """{document id: (path, bytes)} for every session in the Sessions folder that fits one account item."""
     found = {}
     for path in sorted(sessions_directory(_wait_for_locks=False).glob('*.archhub')):
@@ -3557,7 +3564,11 @@ def _account_cache(logical, content):
     if _ACCOUNT_PREFIX + identity + '.archhub' != logical:
         raise ValueError('The account item does not match its session id')
     held = _account_files().get(identity)
-    target = held[0] if held else document_path(sessions_directory(), document)
+    _write_account_copy(held[0] if held else document_path(sessions_directory(), document), content)
+
+
+def _write_account_copy(target, content):
+    """One account item's bytes land in the Sessions folder exactly (so both sides hash alike)."""
     with canvas_documents.locked(target):
         with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.' + target.name, suffix='.tmp', delete=False) as stream:
             temporary = stream.name
@@ -3582,18 +3593,141 @@ def _account_drop(logical, meta):
             path.unlink()
 
 
+# ---- sessions shared with this account by another (F426, D-067) ----
+# shared/<owner id>/sessions/<id>.archhub: the owner's item, read (and for an editor written) through the share.
+# The copy lands in the Sessions folder like any session; which files are shared copies is this PC's metadata
+# (settings/shared-sessions.json, per account), never synced.
+_SHARED_PREFIX = 'shared/'
+_SHARED_ITEM = re.compile(r'shared/[A-Za-z0-9_-]{1,64}/sessions/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\.archhub')
+_SHARE_ROLES = {'Viewer': 'viewer', 'Editor': 'editor', 'Remove': 'removed'}
+CLIENT_DATA = 'Client data'
+
+
+def _shared_state():
+    from . import account_sync
+    from .user_paths import state_directory
+    path = state_directory() / 'settings' / 'shared-sessions.json'
+    try:
+        whole = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        whole = {}
+    whole = whole if isinstance(whole, dict) else {}
+    return path, whole, account_sync._account()
+
+
+def _shared_held():
+    """{shared logical path: {'id', 'sha'}} for the signed-in account; 'out' lists this account's shared ids."""
+    _path, whole, account = _shared_state()
+    mine = whole.get(account, {})
+    held = mine.get('in', {}) if isinstance(mine, dict) else {}
+    return {key: value for key, value in held.items() if isinstance(value, dict) and _SHARED_ITEM.fullmatch(key)}
+
+
+def _shared_update(change):
+    with _SHARED_LOCK:
+        path, whole, account = _shared_state()
+        mine = whole.get(account) if isinstance(whole.get(account), dict) else {}
+        mine = {'in': dict(mine.get('in', {})), 'out': list(mine.get('out', []))}
+        change(mine)
+        whole[account] = mine
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(whole, indent=1, sort_keys=True), encoding='utf-8')
+        os.replace(temporary, path)
+
+
+def _shared_items():
+    files = _session_files_by_id()
+    return {logical: ({'path': str(files[entry['id']][0])}, files[entry['id']][1])
+            for logical, entry in _shared_held().items() if entry['id'] in files}
+
+
+def _shared_cache(logical, content):
+    match = _SHARED_ITEM.fullmatch(logical)
+    document = json.loads(content)
+    validate(document)
+    if not match or str(document.get('id') or '') != match.group(1):
+        raise ValueError('The shared item does not match its session id')
+    held = _session_files_by_id().get(match.group(1))
+    _write_account_copy(held[0] if held else document_path(sessions_directory(), document), content)
+    _shared_update(lambda mine: mine['in'].__setitem__(logical, {'id': match.group(1),
+                                                                 'sha': hashlib.sha256(content).hexdigest()}))
+
+
+def _shared_keep_copy(logical, content):
+    """This PC's edit lost to the owner's newer head: it stays as this account's own session, next to theirs."""
+    document = json.loads(content)
+    document = {**document, 'id': str(uuid4()), 'title': str(document.get('title') or 'Session') + ' (my copy)'}
+    write_document(document_path(sessions_directory(), document), document)
+
+
+def _shared_drop(logical, meta):
+    """The owner ended the share: the copy goes, unless this PC changed it (then it is kept as this account's own)."""
+    entry = _shared_held().get(logical, {})
+    path = Path(meta.get('path') or '')
+    if path.parent == sessions_directory(_wait_for_locks=False) and path.is_file() and not path.is_symlink():
+        raw = path.read_bytes()
+        with canvas_documents.locked(path):
+            path.unlink()
+        if hashlib.sha256(raw).hexdigest() != entry.get('sha'):
+            _shared_keep_copy(logical, raw)
+    _shared_update(lambda mine: mine['in'].pop(logical, None))
+
+
+def share_session(session, email, role_name, data_class):
+    """Share node (effect, after the Approve card): share one session file with another ArchHub account by email."""
+    from . import account_sync
+    path = Path(session)
+    role = _SHARE_ROLES.get(role_name)
+    if role is None:
+        raise ValueError('Role must be Viewer, Editor or Remove.')
+    if not path.is_file():
+        raise ValueError('Choose the session file to share.')
+    if any(part.casefold() == '20.clients' for part in path.resolve().parts) and data_class != CLIENT_DATA:
+        raise ValueError('This file is client data (20.CLIENTS). Set Data class to Client data so the Approve card '
+                         'names it, then Run again.')
+    raw = path.read_bytes()
+    identity = str(read_document(path).get('id') or '')
+    if not _ACCOUNT_ID.fullmatch(identity) or len(raw) > MAX_BYTES:
+        raise ValueError('This session cannot ride the account (id or size).')
+    logical = _ACCOUNT_PREFIX + identity + '.archhub'
+    if role != 'removed' and not account_sync.put(logical, raw):
+        raise ValueError('Sign in to your ArchHub account to share.')
+    code, answer = account_sync.share(logical, email, role)
+    if code != 200:
+        detail = answer.get('detail') if isinstance(answer, dict) else None
+        raise ValueError('The account did not share it: ' + str(detail or 'not signed in'))
+
+    def note(mine):
+        mine['out'] = sorted({*mine['out'], identity})
+    _shared_update(note)
+    shared = {'session': str(path), 'email': answer.get('grantee_email', email), 'role': role}
+    return {'out': shared}, ('Stopped sharing with ' if role == 'removed' else 'Shared with ') + shared['email']
+
+
 def register_sessions_sync():
-    """The sessions/ namespace of the account-sync owner (idempotent), next to settings/ and connections/."""
+    """The sessions/ and shared/ namespaces of the account-sync owner (idempotent), next to settings/ and connections/."""
     from . import account_sync
     account_sync.register(_ACCOUNT_PREFIX, items=_account_items, cache=_account_cache, drop=_account_drop)
+    account_sync.register(_SHARED_PREFIX, items=_shared_items, cache=_shared_cache, drop=_shared_drop,
+                          keep_copy=_shared_keep_copy)
 
 
 def follow_to_account(identity, removed=False):
-    """A save uploads (a burst coalesces into at most one more upload); a removal leaves the account. Inert unless the row says so."""
-    if not (isinstance(identity, str) and _ACCOUNT_ID.fullmatch(identity)) or not files_follow_account():
+    """A save uploads (a burst coalesces into at most one more upload); a removal leaves the account. Inert unless the row says so.
+
+    A session shared with this account follows to its owner's item (an editor's write; a viewer's is refused there);
+    a session this account shared follows even when the row is Off."""
+    if not (isinstance(identity, str) and _ACCOUNT_ID.fullmatch(identity)):
+        return
+    shared = next((key for key, entry in _shared_held().items() if entry['id'] == identity), None)
+    if shared and removed:
+        return  # removing a shared copy here never removes the owner's session
+    _path, whole, account = _shared_state()
+    if not shared and not files_follow_account() and identity not in (whole.get(account) or {}).get('out', []):
         return
     from . import account_sync
-    logical = _ACCOUNT_PREFIX + identity + '.archhub'
+    logical = shared or _ACCOUNT_PREFIX + identity + '.archhub'
     if removed:
         threading.Thread(target=account_sync.delete, args=(logical,), name='archhub-session-account', daemon=True).start()
         return
@@ -3606,9 +3740,10 @@ def follow_to_account(identity, removed=False):
     def send():
         try:
             while True:
-                held = _account_files().get(identity)
-                if held:
-                    account_sync.put(logical, held[1])
+                held = _session_files_by_id().get(identity)
+                if held and account_sync.put(logical, held[1]) and shared:
+                    _shared_update(lambda mine: mine['in'].get(shared, {}).__setitem__(
+                        'sha', hashlib.sha256(held[1]).hexdigest()))
                 with _FOLLOW_LOCK:
                     if not _FOLLOW.get(identity):
                         return

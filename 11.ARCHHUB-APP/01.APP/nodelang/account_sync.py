@@ -31,12 +31,15 @@ _access = None   # tests replace the DesktopAccess admission
 _LOG = logging.getLogger(__name__)
 
 
-def register(prefix, *, items, cache, drop, conflict_copies=True):
+def register(prefix, *, items, cache, drop, conflict_copies=True, keep_copy=None):
     """items() -> {logical_path: (meta, bytes)}; cache(path, bytes); drop(path, meta).
 
     conflict_copies=False for items whose newest version is simply right (a rotated token).
+    keep_copy(path, bytes) keeps a conflicting local copy on this PC instead of uploading it beside the head
+    (a shared item: only its owner's path exists on the account).
     """
-    _NAMESPACES[prefix] = {"items": items, "cache": cache, "drop": drop, "conflicts": conflict_copies}
+    _NAMESPACES[prefix] = {"items": items, "cache": cache, "drop": drop, "conflicts": conflict_copies,
+                           "keep_copy": keep_copy}
 
 
 def canonical(record):
@@ -166,6 +169,15 @@ def call(method, route, body=None):
     return _call(method, route, body)
 
 
+def share(path, email, role):
+    """Share one of this account's items with another account (role viewer|editor) or end it (role removed).
+
+    Callers send it only after the Approve card. (status, answer) or (None, {}) when not signed in.
+    """
+    body = {"logical_path": path, "grantee_email": email, "role": role}
+    return _call("DELETE" if role == "removed" else "POST", "/v1/account-sync/share", body)
+
+
 def connection(entry):
     """The account's record for one connection call: dict, MISSING if the account removed it, None if unknown."""
     entry = urllib.parse.quote(entry, safe="")
@@ -239,9 +251,13 @@ def _restore(prefix, hooks, heads, state):
         if hooks["conflicts"] and held and state["base"].get(path) not in (None, row["sha256"]) and \
                 hashlib.sha256(held[1]).hexdigest() != state["base"][path]:
             # Both sides changed since the last agreement: the account's head wins (LWW); this PC's copy goes up
-            # beside it so nothing is lost.
-            _upload(path.rsplit(".", 1)[0] + " (conflict " + _device() + ")." + path.rsplit(".", 1)[-1],
-                    held[1], state)
+            # beside it (or stays on this PC as its own copy) so nothing is lost.
+            if hooks.get("keep_copy"):
+                hooks["keep_copy"](path, held[1])
+                counts["kept"] = counts.get("kept", 0) + 1
+            else:
+                _upload(path.rsplit(".", 1)[0] + " (conflict " + _device() + ")." + path.rsplit(".", 1)[-1],
+                        held[1], state)
         content = _fetch(path, row["sha256"])
         if content is not None:
             try:

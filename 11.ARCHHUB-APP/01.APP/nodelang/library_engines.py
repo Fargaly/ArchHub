@@ -4127,6 +4127,38 @@ ENGINE_SOCKETS["model.check"] = {"source": ("ok", "problems", "out"), "target": 
 ENGINE_SOCKETS["sheets.place_views"] = {"source": ("sheets", "out"), "target": ("views", "sheet_size", "scale")}
 
 
+
+def share_session_engine(params: Mapping[str, object], feeds: Mapping[str, object]):
+    """Share a session with another ArchHub account (F426, D-067); the work is the session owner's."""
+    from .session_files import share_session
+    return share_session(str(feeds.get("session") or params.get("session") or ""),
+                         str(feeds.get("email") or params.get("email") or "").strip(),
+                         str(params.get("role") or "Viewer"), str(params.get("data_class") or ""))
+
+
+LIBRARY_ENGINES["account.share"] = share_session_engine
+ENGINE_SOCKETS["account.share"] = {"source": ("out",), "target": ("session", "email", "role", "data_class")}
+# Giving another account a session is an effect: Run, then the Approve card, which names the data class.
+LIBRARY_ITEM_ENGINES["share_session"] = {
+    "engine": "account.share",
+    "approvalRequired": True,
+    "effect": True,
+    "params": {"session": "", "email": "", "role": "Viewer", "data_class": "Not client data"},
+    "paramDefs": [
+        {"id": "session", "name": "Session", "type": "file"},
+        {"id": "email", "name": "Share with (email)", "type": "text"},
+        {"id": "role", "name": "Role", "type": "choice", "options": ["Viewer", "Editor", "Remove"]},
+        {"id": "data_class", "name": "Data class", "type": "choice", "options": ["Not client data", "Client data"]},
+    ],
+    "ports": {
+        "target": [{"id": "session", "type": "file"}, {"id": "email", "type": "string"}],
+        "source": [{"id": "out", "type": "any"}],
+    },
+}
+LIBRARY_PRESENTATION = LIBRARY_PRESENTATION + (("output", (
+    ("share_session", "Share session", "Share a session with another ArchHub account by email"),)),)
+
+
 def _register_pure_thing_engines() -> None:
     """Expose pure catalogue/model/settings readers to canvas_documents.THING_ENGINES so solve() runs them purely."""
     from .canvas_documents import THING_ENGINES

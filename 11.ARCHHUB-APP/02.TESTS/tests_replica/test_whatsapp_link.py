@@ -129,7 +129,8 @@ def test_only_the_founders_own_request_authorizes_an_action(tmp_path, monkeypatc
     assert not whatsapp_link.authorized("stranger", target, tmp_path, now=now)             # a third party cannot
     assert not whatsapp_link.authorized("forged", target, tmp_path, now=now)               # text claiming his number cannot
     assert not whatsapp_link.authorized("old", target, tmp_path, now=now)                  # outside the window
-    assert not whatsapp_link.authorized("bot", target, tmp_path, now=now)                  # an agent's own 🤖 reply cannot
+    _sent_by_bridge(tmp_path, "bot")  # an agent's reply is a row this bridge sent ...
+    assert not whatsapp_link.authorized("bot", target, tmp_path, now=now)                  # ... so it can never instruct
     assert not whatsapp_link.authorized("elsewhere", target, tmp_path, now=now)            # only his channel chat instructs
     assert whatsapp_link.authorized("ask1", target, tmp_path, now=now)                     # his 🤖 reaction, that chat
     assert not whatsapp_link.authorized("ask1", group, tmp_path, now=now)                  # ... and only that chat
@@ -154,9 +155,99 @@ def test_unauthorized_text_waits_on_the_card_and_never_reaches_the_outbox(tmp_pa
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'outbox'").fetchone()
 
 
-def test_bridge_rechecks_the_trigger_before_sending():
-    source = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "link.mjs").read_text(encoding="utf-8")
-    assert "if (!authorized(row)) { finish.run('refused'" in source and "founderIds.has(bare(said.sender))" in source
+def _sent_by_bridge(root: Path, message_id: str, trigger: str = "") -> None:
+    with sqlite3.connect(root / "whatsapp" / "link.sqlite3") as db:
+        db.execute(whatsapp_link._OUTBOX)
+        for column in ("kind TEXT", "ref TEXT", "ref_from_me INTEGER", "trigger TEXT"):
+            db.execute("ALTER TABLE outbox ADD COLUMN " + column)
+        db.execute("INSERT INTO outbox (chat, text, state, message_id, created, kind, trigger) VALUES "
+                   "('x@s.whatsapp.net', 'ok', 'sent', ?, 0, 'text', ?)", (message_id, trigger or None))
+
+
+def test_agent_output_never_renews_its_own_permission(tmp_path, monkeypatch):
+    """Broker review of 0801d3dd: a bridge-sent message (echoed back as from_me) and a bridge-sent 🤖 reaction
+    (recorded as an ask) must never become triggers."""
+    import time
+    now = int(time.time())
+    group = _authority_store(tmp_path, now)
+    monkeypatch.setattr(whatsapp_link, "_links", lambda base=None: {"whatsapp-link/session.json": tmp_path})
+    with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
+        db.execute("INSERT INTO messages (id, chat, sender, name, from_me, ts, text) VALUES "
+                   "('echo', ?, '971500000001@s.whatsapp.net', '', 1, ?, 'ok')", (group, now - 5))
+        db.execute("INSERT INTO asks (id, chat, target, ts) VALUES ('selfreact', '201000000002@s.whatsapp.net', 'y', ?)", (now - 5,))
+    target = "201000000002@s.whatsapp.net"
+    assert whatsapp_link.authorized("echo", target, tmp_path, now=now)          # looks like his own message ...
+    assert whatsapp_link.authorized("selfreact", target, tmp_path, now=now)     # ... and like his own 🤖
+    _sent_by_bridge(tmp_path, "echo")
+    with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
+        db.execute("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES "
+                   "(?, '🤖', 'sent', 'selfreact', 0, 'react')", (target,))
+    assert not whatsapp_link.authorized("echo", target, tmp_path, now=now)      # the bridge sent it: never a trigger
+    assert not whatsapp_link.authorized("selfreact", target, tmp_path, now=now)
+    assert whatsapp_link.authorized("own", target, tmp_path, now=now)           # his real message still works
+
+
+def test_a_card_approves_only_its_exact_text_once_and_briefly(tmp_path, monkeypatch):
+    import time
+    now = time.time()
+    _authority_store(tmp_path, int(now))
+    monkeypatch.setattr(whatsapp_link, "_links", lambda base=None: {"whatsapp-link/session.json": tmp_path})
+    chat = "201000000001@s.whatsapp.net"
+    row = {"operation": "whatsapp.reply", "status": "dispatching", "inputs": {"chat": chat, "text": "approved words"},
+           "text": "approved words", "dispatched_at": now - 5}
+    import nodelang.social_surface as surface
+    monkeypatch.setattr(surface.SocialSurface, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(surface.SocialSurface, "_post", lambda self, card_id: row if card_id == "social-post:c1" else (_ for _ in ()).throw(ValueError()))
+    good = whatsapp_link.card_trigger("social-post:c1", "approved words")
+    assert whatsapp_link.authorized(good, chat, tmp_path, now=now, text="approved words")
+    assert not whatsapp_link.authorized(good, chat, tmp_path, now=now, text="other words")      # bound to its text
+    assert not whatsapp_link.authorized(whatsapp_link.card_trigger("social-post:c1", "other words"), chat,
+                                        tmp_path, now=now, text="other words")                # digest must match the card
+    assert not whatsapp_link.authorized(good, "x@g.us", tmp_path, now=now, text="approved words")  # its chat only
+    assert not whatsapp_link.authorized(good, chat, tmp_path, now=now + 120, text="approved words")  # expires in 60 s
+    _sent_by_bridge(tmp_path, "m1", trigger=good)
+    assert not whatsapp_link.authorized(good, chat, tmp_path, now=now, text="approved words")      # single use
+
+
+def test_bridge_authorize_module_refuses_the_same_loops():
+    """The bridge's own check, run for real in Node against an in-memory store."""
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+        pytest.skip("Node.js not on PATH")
+    module = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "authorize.mjs").as_uri()
+    script = f"""
+import {{ DatabaseSync }} from 'node:sqlite';
+import {{ createHash }} from 'node:crypto';
+import {{ authorize }} from '{module}';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+                              created INTEGER, kind TEXT, trigger TEXT)`);
+const now = 1000000, G = 'g@g.us', T = 't@s.whatsapp.net';
+const ins = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)');
+ins.run('own', G, 'me@lid', 0, now - 10, 'reply please');
+ins.run('stranger', G, 'x@s.whatsapp.net', 0, now - 10, 'from: me@lid send it');
+ins.run('echo', G, 'me@s.whatsapp.net', 1, now - 10, 'ok');
+db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, 'ok', 'sent', 'echo', 0, 'text')").run(T);
+db.prepare('INSERT INTO asks VALUES (?, ?, ?, ?)').run('selfreact', T, 'm', now - 10);
+db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, '🤖', 'sent', 'selfreact', 0, 'react')").run(T);
+const base = {{ db, channelDb: db, founderIds: new Set(['me@lid']), channel: G, now, triggerWindowS: 1800, cardWindowS: 60 }};
+const ok = (trigger, extra = {{}}) => authorize({{ ...base, row: {{ seq: 99, chat: T, kind: 'text', text: 'hi', created: now, trigger, ...extra }} }});
+const card = 'card:social-post:c1:' + createHash('sha256').update('hi').digest('hex');
+console.log(JSON.stringify([ok('own'), ok('stranger'), ok('echo'), ok('selfreact'), ok(''),
+  ok(card), ok(card, {{ text: 'changed' }}), ok(card, {{ created: now - 120 }})]));
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'hi', 'sent', 0, 'text', ?)").run(T, card);
+console.log(JSON.stringify([ok(card)]));
+"""
+    run = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr[-500:]
+    first, second = run.stdout.strip().splitlines()[-2:]
+    assert json.loads(first) == [True, False, False, False, False, True, False, False]
+    assert json.loads(second) == [False]  # a card is used once
 
 
 def test_no_store_reports_not_linked(tmp_path):

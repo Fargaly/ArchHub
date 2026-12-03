@@ -8,6 +8,7 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
+import { authorize, bare } from './authorize.mjs';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, initAuthCreds, proto } from '@whiskeysockets/baileys';
 
 // Credentials at rest: Baileys' multi-file layout, each file sealed with AES-256-GCM under the key the app
@@ -65,7 +66,7 @@ async function useSealedAuthState(folder) {
 }
 
 // The link node's typed parameters (milliseconds).
-const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, askEmoji: '🤖' } };
+const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖' } };
 const PARAMS = NODE.params;
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
@@ -212,29 +213,14 @@ async function connect() {
   });
 }
 
-// Authorization, checked again here before anything leaves (spec §9.7): a row acts only for the founder's
-// own request — his Approve on a card ("card:<id>", verified by nodelang's card owner), his own 🤖 reaction
-// on that chat, or his own message in his channel chat — within the trigger window. The sender is the
-// identity WhatsApp reports for the message, never anything written in message text.
-const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
+// Authorization before anything leaves: authorize.mjs (tested on its own). The founder's identities come
+// from these credentials and the app; the channel and the first number's store from the app.
 const founderIds = new Set((process.env.ARCHHUB_WA_FOUNDER_IDS || '').split(',').filter(Boolean).map(bare));
 const CHANNEL = process.env.ARCHHUB_WA_CHANNEL || '';
 const channelDb = process.env.ARCHHUB_WA_MAIN_DB && process.env.ARCHHUB_WA_MAIN_DB !== join(dir, 'link.sqlite3')
   ? new DatabaseSync(process.env.ARCHHUB_WA_MAIN_DB, { readOnly: true }) : db;
-const askOf = db.prepare('SELECT chat, ts FROM asks WHERE id = ?');
-const saidOf = channelDb.prepare('SELECT chat, sender, from_me, ts, text FROM messages WHERE id = ?');
-function authorized(row) {
-  if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
-  const trigger = row.trigger || '';
-  if (trigger.startsWith('card:')) return true;
-  if (!trigger) return false;
-  const now = Date.now() / 1000;
-  const ask = askOf.get(trigger);
-  if (ask && ask.chat === row.chat && now - ask.ts <= NODE.params.triggerWindowS) return true;
-  const said = saidOf.get(trigger);
-  return Boolean(said && CHANNEL && said.chat === CHANNEL && (said.from_me || founderIds.has(bare(said.sender)))
-    && !said.text.startsWith(NODE.params.askEmoji) && now - said.ts <= NODE.params.triggerWindowS);
-}
+const authorized = (row) => authorize({ db, channelDb, row, founderIds, channel: CHANNEL, now: Date.now() / 1000,
+  triggerWindowS: NODE.params.triggerWindowS, cardWindowS: NODE.params.cardWindowS });
 
 // One outbox action at a time, at human pace, and only for an authorized row.
 let live = null;

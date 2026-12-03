@@ -1,0 +1,31 @@
+// The bridge's own check before anything leaves (spec §9.7, broker reviews of 15086a34 and 0801d3dd).
+// A row acts only for the founder's own request:
+//   - "card:<id>:<sha256 of the exact text>": his Approve on that card, for this very text, used once,
+//     queued within cardWindowS;
+//   - an ask id: his own 🤖 reaction on that chat, within triggerWindowS;
+//   - a message id: his own message in his channel chat, within triggerWindowS.
+// Anything this bridge itself sent (its outbox message ids) can never be a trigger, so agent output
+// cannot renew its own permission. Identity is the sender WhatsApp reports, never message text.
+import { createHash } from 'node:crypto';
+
+export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
+
+export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS }) {
+  if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
+  const trigger = row.trigger || '';
+  if (!trigger) return false;
+  const sentBy = (store) => store.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND state = 'sent'").get(trigger);
+  if (sentBy(db) || (channelDb !== db && sentBy(channelDb))) return false;
+  if (trigger.startsWith('card:')) {
+    const digest = trigger.split(':').pop();
+    const text = createHash('sha256').update(String(row.text), 'utf8').digest('hex');
+    const reused = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent')")
+      .get(trigger, row.seq);
+    return digest === text && !reused && now - Number(row.created) <= cardWindowS;
+  }
+  const ask = db.prepare('SELECT chat, ts FROM asks WHERE id = ?').get(trigger);
+  if (ask && ask.chat === row.chat && now - ask.ts <= triggerWindowS) return true;
+  const said = channelDb.prepare('SELECT chat, sender, from_me, ts FROM messages WHERE id = ?').get(trigger);
+  return Boolean(said && channel && said.chat === channel && (said.from_me || founderIds.has(bare(said.sender)))
+    && now - said.ts <= triggerWindowS);
+}

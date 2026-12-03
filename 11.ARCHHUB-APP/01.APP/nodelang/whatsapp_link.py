@@ -21,7 +21,7 @@ _SOURCE = Path(__file__).resolve().parent.parent / "bridges" / "whatsapp"
 # The WhatsApp link node's typed parameters (seconds); every wait in this owner reads them.
 WHATSAPP_LINK_NODE = {"id": "whatsapp.link", "params": {
     "probe_timeout": 10, "download_timeout": 120, "install_timeout": 600, "resume_delay": 20,
-    "store_timeout": 10, "read_timeout": 5, "send_poll": 1, "trigger_window": 1800}}
+    "store_timeout": 10, "read_timeout": 5, "send_poll": 1, "trigger_window": 1800, "card_window": 60}}
 _P = WHATSAPP_LINK_NODE["params"]
 
 
@@ -151,7 +151,7 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
     env = {**os.environ, "ARCHHUB_WA_KEY": link_key(home),  # handed to the bridge only; never on a command line
            "ARCHHUB_WA_FOUNDER_IDS": ",".join(sorted(founder_jids())), "ARCHHUB_WA_CHANNEL": channel(),
            "ARCHHUB_WA_MAIN_DB": str(link_directory() / "link.sqlite3")}
-    for name in ("link.mjs", "package.json"):
+    for name in ("link.mjs", "authorize.mjs", "package.json"):
         shutil.copyfile(source / name, bridge / name)
     # Shipped as .txt (the compiler would read a .json lockfile as configuration); npm needs its real name.
     shutil.copyfile(source / "package-lock.json.txt", bridge / "package-lock.json")
@@ -320,39 +320,60 @@ def set_channel(chat_id: str, base: Optional[Path] = None) -> dict:
     return {"ok": True, "chat": chat_id}
 
 
-def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Optional[float] = None) -> bool:
-    """True only for an action the founder himself asked for (spec §9.7, broker review 2026-12-03):
-    - "card:<id>": his Approve on that exact reply card (social_surface sets it while dispatching);
+def card_trigger(card_id: str, text: str) -> str:
+    """The trigger for one approved card: bound to the sha256 of its exact text (see authorized)."""
+    import hashlib
+    return f"card:{card_id}:{hashlib.sha256(str(text).encode('utf-8')).hexdigest()}"
+
+
+def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Optional[float] = None,
+               text: str = "") -> bool:
+    """True only for an action the founder himself asked for (spec §9.7, broker reviews 2026-12-03):
+    - card_trigger(id, text): his Approve on that card, for this exact text (sha256), while it dispatches,
+      within card_window of his Approve, and used once;
     - an ask id: his own 🤖 reaction, for that chat, within trigger_window;
-    - a message id: his own message (from one of his JIDs, as WhatsApp reports the sender, never message
-      text) in his channel chat, within trigger_window, and not an agent's 🤖 reply.
-    Text from anyone else can never authorize anything."""
+    - a message id: his own message (one of his JIDs, as WhatsApp reports the sender, never message text)
+      in his channel chat, within trigger_window.
+    Nothing this bridge itself sent (outbox message ids) can be a trigger, so agent output can never renew
+    its own permission."""
+    import hashlib
     import time
     if not trigger:
         return False
-    if trigger.startswith("card:"):
-        from .social_surface import SocialSurface
-        try:
-            row = SocialSurface()._post(trigger[len("card:"):])
-        except (KeyError, ValueError, OSError):
-            return False
-        return row.get("operation") == "whatsapp.reply" and row.get("status") == "dispatching" \
-            and row.get("inputs", {}).get("chat") == chat_id
     now = time.time() if now is None else now
-    jids, chan = founder_jids(base), channel(base)
-    for link_root in _links(base).values():
-        store = link_directory(link_root) / "link.sqlite3"
-        if not store.exists():
-            continue
+    stores = [link_directory(r) / "link.sqlite3" for r in _links(base).values()]
+    stores = [s for s in stores if s.exists()]
+
+    def queried(store, sql, args):
         with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            ask = db.execute("SELECT chat, ts FROM asks WHERE id = ?", (trigger,)).fetchone() if "asks" in tables else None
-            if ask and ask[0] == chat_id and now - ask[1] <= _P["trigger_window"]:
-                return True
-            said = db.execute("SELECT chat, sender, from_me, ts, text FROM messages WHERE id = ?", (trigger,)).fetchone()
-            if said and chan and said[0] == chan and (said[2] or said[1] in jids) \
-                    and not said[4].startswith("🤖") and now - said[3] <= _P["trigger_window"]:
-                return True
+            needed = {"outbox"} if "outbox" in sql else {"asks"} if "asks" in sql else {"messages"}
+            return db.execute(sql, args).fetchone() if needed <= tables else None
+
+    if any(queried(s, "SELECT 1 FROM outbox WHERE message_id = ? AND state = 'sent'", (trigger,)) for s in stores):
+        return False
+    if trigger.startswith("card:"):
+        digest = trigger.rsplit(":", 1)[-1]
+        card_id = trigger[len("card:"):-(len(digest) + 1)]
+        from .social_surface import SocialSurface
+        try:
+            row = SocialSurface()._post(card_id)
+        except (KeyError, ValueError, OSError):
+            return False
+        sha = lambda value: hashlib.sha256(str(value).encode("utf-8")).hexdigest()
+        reused = any(queried(s, "SELECT 1 FROM outbox WHERE trigger = ? AND state IN ('sending', 'sent', 'approved')",
+                             (trigger,)) for s in stores)
+        return (row.get("operation") == "whatsapp.reply" and row.get("status") == "dispatching"
+                and row.get("inputs", {}).get("chat") == chat_id and digest == sha(row.get("text")) == sha(text)
+                and now - float(row.get("dispatched_at") or 0) <= _P["card_window"] and not reused)
+    jids, chan = founder_jids(base), channel(base)
+    for store in stores:
+        ask = queried(store, "SELECT chat, ts FROM asks WHERE id = ?", (trigger,))
+        if ask and ask[0] == chat_id and now - ask[1] <= _P["trigger_window"]:
+            return True
+        said = queried(store, "SELECT chat, sender, from_me, ts FROM messages WHERE id = ?", (trigger,))
+        if said and chan and said[0] == chan and (said[2] or said[1] in jids) and now - said[3] <= _P["trigger_window"]:
+            return True
     return False
 
 
@@ -371,7 +392,7 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
         return {"ok": False, "state": "refused", "reason": "Text, or the message_id to react to or mark read, is missing."}
     if status(root).get("state") != "linked":
         return {"ok": False, "state": "not_linked", "reason": "Link WhatsApp first; nothing was sent."}
-    if kind != "history" and not authorized(trigger, chat_id):
+    if kind != "history" and not authorized(trigger, chat_id, text=text):
         if kind != "text":
             return {"ok": False, "state": "refused", "reason": "Only the user's own message or 🤖 reaction can ask for this."}
         from .social_surface import SocialSurface

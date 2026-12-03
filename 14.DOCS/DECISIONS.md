@@ -812,3 +812,12 @@ Open: the approval rules stay with the approvals owner (its guard refuses this c
 Budgets: one manifest read per follow burst or sign-in; each task item under 2 KB (223 tasks about 120 KB); workspaces item under 1 KB. Not measured on the installed app.
 
 Verification: 02.TESTS/tests_replica/test_account_cloud_rows.py (two disposable profiles, one fake account): default follows, workspaces move with unavailable folders, unsent local edit uploads (shown failing without the fix), tasks move with their session and a claim stays on its PC, removal archives, a wrapped secret opens only for its account on another PC; 13.COCKPIT-CLOUD/cloud_backend/tests/test_account_sync_limits.py (wrap key per account, stable, no-store, 401 signed out).
+
+## D-066 — No self-renewing agent sends; cards bound to their text
+
+Request: F426 and spec §9.7. The independent re-review of 0801d3dd refused again. A bridge-sent message comes back as from_me (Baileys emitOwnEvents) and a bridge-sent 🤖 reaction was recorded as an ask, so agent output could become a new trigger in a loop. A card trigger was not bound to its text and was not single-use.
+
+Prior art: OAuth authorization codes -> single-use, short-lived, bound to the client and redirect; Git commit signing -> the approval is over the exact content digest, not over a label.
+
+Replaces: the text-prefix exclusion ("🤖"). Every id this bridge sent (its outbox message_id, state sent) is excluded in both checks, the owner's authorized() and the bridge's authorize.mjs, so nothing an agent sent can instruct. A card trigger is card:<id>:<sha256 of the exact text>. It holds only while that card is dispatching, for the same chat and the same text, within 60 s of the Approve, and it can be used once. The bridge verifies the digest and single use itself. The bridge check lives in authorize.mjs, tested in Node against an in-memory store: own message passes; a stranger, a forged "from:", an echo of a sent message, a self-reaction, a changed text, an expired card and a reused card fail.
+

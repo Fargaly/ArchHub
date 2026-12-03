@@ -87,7 +87,8 @@ when { context.secret };
 forbid (principal, action in [Action::"publish", Action::"send"], resource)
 when { context.client_data };
 
-// Deleting the founder's data.
+// Deleting client or personal files, a workspace root, or his files outside his registered workspaces.
+// Any other delete of his files is his Approve card (founder-data-delete), never a refusal.
 @id("delete-founder-data")
 forbid (principal, action == Action::"delete", resource)
 when { context.founder_data };
@@ -216,6 +217,18 @@ def _github_login() -> str:
     return seen.stdout.strip() if seen.returncode == 0 else ""
 
 
+def _registered_repo(folder: str) -> bool:
+    """The repository at folder (a worktree counts by its main checkout) lies in one of his registered workspaces."""
+    common = _git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common or not _git(folder, "remote", "get-url", "origin"):
+        return False
+    checkout = Path(common).parent
+    if _PRIVATE_PATH.search(str(checkout)) or _same_tree(checkout, Path("E:/01.PERSONAL")):
+        return False  # personal repositories are judged by GitHub's answer, never waved through
+    return any(
+        _same_tree(checkout, root) for root in _registered_workspaces(os.environ))
+
+
 @functools.lru_cache(maxsize=32)  # one decision asks up to three times; GitHub is read once
 def _private_pushes(command: str, cwd: str) -> bool:
     """True when every publishing command in this line is a git push to a repository of his own: one his signed-in
@@ -245,7 +258,14 @@ def _private_pushes(command: str, cwd: str) -> bool:
             here = here.parent
         here = str(here)
         words = [w for w in push.group(2).split() if not w.startswith("-") and not re.fullmatch(r"\d?>&?\d?|\S*>\S*", w)]
+        flags = [w.lower() for w in push.group(2).split() if w.startswith("-")]
+        # A force push, a mirror or a deleted remote branch rewrites what others have: it keeps the card.
+        if (any(f in ("-f", "-d", "--force", "--mirror", "--delete", "--prune") or f.startswith("--force")
+                or re.fullmatch(r"-[a-z]*[fd][a-z]*", f) for f in flags) or any(w.startswith(("+", ":")) for w in words[1:])):
+            return False
         remote = words[0] if words else "origin"
+        if remote == "origin" and _registered_repo(here):
+            continue  # his own origin of a repository in his registered workspace: routine (founder 2026-12-03)
         url = remote if "/" in remote or ":" in remote else _git(here, "remote", "get-url", remote)
         repo = _GITHUB.search(url)
         if not repo:
@@ -1344,24 +1364,108 @@ def _own_scratch_target(path: Path, cwd: str, environment, session: str) -> bool
 
 
 def founder_data_targeted(command: str, cwd: str, environment, cleanup_candidates=None, *, session='') -> bool:
-    """A delete aimed at the founder's data.
+    """A delete aimed at the founder's data (see _founder_targets)."""
+    return bool(_founder_targets(command, cwd, environment, cleanup_candidates, session=session))
+
+
+# Founder 2026-12-03: "يعني ايه انا اقول امسح والجارد يقول لا؟" (I say delete and the guard says no?). A folder of
+# empty folders and generated navigation (WSGOV2 README, gen_register REGISTER, empty files) holds none of his work.
+_NAV_README = "<!-- WSGOV2 GENERATED NAVIGATION -->"
+_NAV_REGISTER = "by 00.GOVERNANCE/01.WORKSPACE-CARE/gen_register.py"
+_SHELL_WALK = (5000, 0.2)  # entries, seconds: past either the folder is still treated as his data
+
+
+def _generated_shell(path: Path) -> bool:
+    """True when path is a real folder holding only empty folders, empty files and generated navigation files.
+    Over the walk budget, a link inside, or anything unreadable: False (it stays his data)."""
+    limit, seconds = _SHELL_WALK
+    deadline, seen = time.monotonic() + seconds, 0
+    try:
+        if path.is_symlink() or path.is_junction() or not path.is_dir():
+            return False
+        folders = [path]
+        while folders:
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > limit or time.monotonic() > deadline or entry.is_symlink() or entry.is_junction():
+                        return False
+                    if entry.is_dir(follow_symlinks=False):
+                        folders.append(entry.path)
+                        continue
+                    size = entry.stat(follow_symlinks=False).st_size
+                    if size == 0:
+                        continue
+                    if entry.name not in ("README.md", "REGISTER.md") or size > 65536:
+                        return False
+                    text = Path(entry.path).read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+                    if not (text.startswith(_NAV_README) if entry.name == "README.md" else _NAV_REGISTER in text):
+                        return False
+        return True
+    except OSError:
+        return False
+
+
+def _recursive_delete(command: str) -> bool:
+    words = {word.strip("\"'").lower() for word in command.split()}
+    return bool(words & {"-r", "-rf", "-fr", "-rr", "--recursive", "/s"}) or any(w.startswith("-rec") for w in words)
+
+
+def _registered_workspaces(environment) -> list:
+    """His registered workspaces (Settings > This PC), or his 00.ARCHUB when none is registered yet."""
+    try:
+        held = json.loads((_settings_dir(environment) / "workspaces.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        held = {}
+    rows = held.get("roots") if isinstance(held, dict) else None
+    roots = [Path(r["path"]) for r in rows or [] if isinstance(r, dict) and r.get("path")]
+    home = Path(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
+    return roots or [home / "00.ARCHUB"]
+
+
+def _hard_delete(path, environment) -> bool:
+    """A founder-data delete that never runs, even on his yes: client and personal folders, a registered workspace
+    root itself, and anything outside his registered workspaces. None = a target that could not be judged."""
+    if path is None or _PRIVATE_PATH.search(str(path)) or _same_tree(path, Path("E:/01.PERSONAL")):
+        return True
+    roots = [root for root in _registered_workspaces(environment) if not _same_tree(root, Path("E:/01.PERSONAL"))]
+    return any(_norm(path) == _norm(root) for root in roots) or not any(_same_tree(path, root) for root in roots)
+
+
+def _deletes_elsewhere(data, cwd: str, environment) -> bool:
+    """Some target of this delete lies outside his own folders (his roots, registered workspaces, temp and caches).
+    His own folders' deletes are judged by _founder_targets: his files ask, empty shells and scratch run."""
+    command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
+    command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
+    roots = _founder_roots(environment) + _registered_workspaces(environment) + _disposable_roots(environment)
+    targets = [_resolve_target(raw, cwd, environment) for raw in _delete_targets(command, cwd)]
+    try:
+        return not targets or any(not any(_same_tree(path, root) for root in roots)
+                                  for target in targets for path in (target, target.resolve()))
+    except (OSError, RuntimeError):
+        return True
+
+
+def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=None, *, session='') -> list:
+    """The founder's-data targets of a delete; None stands for a target that could not be judged (fail closed).
 
     Only the delete verb's path arguments count, plus the path of a Get-ChildItem/ls
     that pipes into Remove-Item. Exact temp paths, crash dumps, regenerable caches, and paths
     from the cleanup-candidate file are free. Old PlotandPublish logs are free when
     the newest three are kept. Client, personal, and ArchHub data, repo sources
     outside temp, and PAT/hatch, settings, profiles, models, and first90 stay protected.
+    A folder of empty folders and generated navigation, and a link removed itself (not through it), are free.
     """
     disposable = _disposable_roots(environment)
     allowlist = _allowlist_entries(environment, cleanup_candidates)
     roots = _founder_roots(environment)
-    targets = []
+    targets, link_only = [], set()
     for raw in _delete_targets(command, cwd):
         path = _resolve_target(raw, cwd, environment)
         # Only target ancestors affect resolution, not junctions contained in a folder.
         try:
             existing = None
-            linked = False
+            linked = parent_linked = False
             for component in (path, *path.parents):
                 try:
                     stat = component.lstat()
@@ -1369,23 +1473,28 @@ def founder_data_targeted(command: str, cwd: str, environment, cleanup_candidate
                     continue
                 if existing is None:
                     existing = component
-                linked |= component.is_symlink() or bool(getattr(stat, 'st_file_attributes', 0) & 0x400)
-            if linked:
+                is_link = component.is_symlink() or bool(getattr(stat, 'st_file_attributes', 0) & 0x400)
+                linked |= is_link
+                parent_linked |= is_link and component != path
+            if linked and existing == path and not parent_linked and not _recursive_delete(command):
+                link_only.add(len(targets))  # the link itself goes; what it points to stays
+            elif linked:
                 resolved = existing.resolve(strict=True) / path.relative_to(existing)
                 targets.append((raw, resolved))
         except (OSError, ValueError, RuntimeError):
-            return True
+            return [None]
         targets.append((raw, path))
     plot = _plot_publish_override(command, cwd, environment)
     # A lexical log exception cannot authorize a different, resolved target.
     if any(path != _resolve_target(raw, cwd, environment) for raw, path in targets):
         plot = None
     if plot is not None:
-        return plot
-    for raw, path in targets:
+        return [None] if plot else []
+    found = []
+    for index, (raw, path) in enumerate(targets):
         if (any(char in raw for char in '*?[]') and
                 any(_same_tree(path, Path(environment[key])) for key in ('TEMP', 'TMP') if environment.get(key))):
-            return True
+            return [None]
         if _own_scratch_target(path, cwd, environment, session):
             continue
         inside = any(_same_tree(path, root) for root in roots)
@@ -1394,9 +1503,12 @@ def founder_data_targeted(command: str, cwd: str, environment, cleanup_candidate
         if _is_free(path, disposable, allowlist) and not inside and not contains:
             continue
         if inside or contains or _inside_protected_repo(path, disposable):
+            if not _PRIVATE_PATH.search(str(path)) and not contains and (
+                    index in link_only or _generated_shell(path)):
+                continue
             if not _trace_cleanup_target(path, cwd, environment, session):
-                return True
-    return False
+                found.append(path)
+    return found
 
 
 def _under(path: Path, root: Path) -> bool:
@@ -2566,6 +2678,11 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     data = event["input"]
     if run == "Plan only" and action != "read":
         return "refuse", "plan-only"
+    founder = action == "delete" and event.get("_founder_ask")
+    if action == "delete" and founder is None:  # a card judged again (no decide() before it): judge the delete here
+        command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
+        command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
+        founder = founder_data_targeted(command, event.get("cwd") or "", environment, session=event.get("session") or "")
     if action != "read" and host_switched_off(names | {
             str(data.get("host") or data.get("connector") or "") if isinstance(data, dict) else ""}, environment):
         return "refuse", "host-off"  # his program switch Off beats every Allowed rule and every run mode
@@ -2573,6 +2690,8 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         if any(mode == "Off" and any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)
                for pattern, mode in permissions["tools"].items()):
             return "refuse", "tool-off"
+        if founder:
+            return "ask", "founder-data-delete"
         # Approved up front covers routine and host work only: other people, the public, money and deploys still ask.
         if not _draft_call(event["tool"], data):
             if _leaves_his_account(action, event["tool"], data, event.get("cwd") or ""):
@@ -2600,6 +2719,8 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     tool_mode = _strictest(permissions, names)
     if tool_mode == "Off":
         return "refuse", "tool-off"  # always refused: no level and no remembered rule turns an Off tool on
+    if founder:
+        return "ask", "founder-data-delete"  # his files: one Approve click runs it, in every run mode
     host = str(data.get("host") or "") if isinstance(data, dict) else ""
     if action != "read" and (tool == "host.exec" or (
             tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)) \
@@ -2624,7 +2745,8 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     if remembered:
         scope["allowedBy"] = remembered["id"]  # the decision log names the rule that let it run
         return None  # a remembered rule of this project or session allows it (tool-ask was answered above)
-    if run == "Run, ask for risky" and (action == "delete" or action in ("publish", "send") and leaves_account):
+    if run == "Run, ask for risky" and (action == "delete" and _deletes_elsewhere(data, event.get("cwd") or "", environment)
+                                        or action in ("publish", "send") and leaves_account):
         return "ask", "risky-action"
     if run in ("Run, ask for risky", "Run without asking"):
         return None
@@ -2904,10 +3026,13 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     # Categorize, drafts, his Drive, his Notion and Workshop stay in his account.
     # A secret on any outbound send is still refused. Ask first can hold a real send.
     goes_public = _leaves_his_account(action, event["tool"], event["input"], event.get("cwd") or "")
-    context = {"secret": secret, "client_data": bool(client and goes_public),
-               "founder_data": action == "delete" and founder_data_targeted(facts["command"], event["cwd"], environment,
-                                                                            session=event['session']),
-               "trifecta": trifecta, "banned_package": facts["banned_package"]}
+    founder = (_founder_targets(facts["command"], event["cwd"], environment, session=event['session'])
+               if action == "delete" else [])
+    hard = any(_hard_delete(path, environment) for path in founder)
+    event["_founder_ask"] = bool(founder) and not hard  # mode_verdict turns it into his Approve card
+    # A push to his own public repository is routine, but client folders named in it still never go out.
+    context = {"secret": secret, "client_data": bool(client and goes_public or action == "publish" and facts["others"]),
+               "founder_data": hard, "trifecta": trifecta, "banned_package": facts["banned_package"]}
     scanners["policy"], rules = cedar_forbids(action, context, vendor)
     refused_here = session_refusal(event, action)
     if refused_here:
@@ -3090,7 +3215,8 @@ _REASONS = {"risky-action": "this action sends, publishes, or deletes",
             "approval-store-write": "approval state can only be changed through ArchHub approvals",
             "secret-going-public": "a secret would go public",
             "client-data-going-public": "client or personal data would go public",
-            "delete-founder-data": "this deletes the founder's data",
+            "delete-founder-data": "this deletes client or personal files, or files outside your workspaces",
+            "founder-data-delete": "this deletes files in your workspace",
             "use-founder-screen": "this drives the founder's screen",
             "lethal-trifecta": "private data plus untrusted content would be sent out",
             "banned-package": BANNED_REASON,
@@ -3255,6 +3381,43 @@ def _git_push_payload(command: str, cwd: str, git=True) -> dict:
     return payload
 
 
+def _delete_payload(command: str, cwd: str) -> dict:
+    """What a held delete removes: its paths, how many items and how many bytes (walk bounded like _generated_shell)."""
+    paths = [_resolve_target(raw, cwd, os.environ) for raw in _delete_targets(command, cwd)]
+    if not paths:
+        return {}
+    limit, seconds = _SHELL_WALK
+    deadline, items, size, whole = time.monotonic() + seconds, 0, 0, True
+    folders = []
+    for path in paths:
+        try:
+            if path.is_dir() and not path.is_symlink() and not path.is_junction():
+                folders.append(path)
+            elif path.exists():
+                items, size = items + 1, size + path.lstat().st_size
+        except OSError:
+            whole = False
+    while folders and whole:
+        try:
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    items += 1
+                    if items > limit or time.monotonic() > deadline:
+                        whole = False
+                        break
+                    if entry.is_dir(follow_symlinks=False) and not entry.is_junction():
+                        folders.append(entry.path)
+                    else:
+                        size += entry.stat(follow_symlinks=False).st_size
+        except OSError:
+            whole = False
+    amount = next("%.1f %s" % (size / 1024 ** power, unit) for power, unit in ((3, "GB"), (2, "MB"), (1, "KB"), (0, "B"))
+                  if size >= 1024 ** power or power == 0)
+    counted = "%d item%s, %s" % (items, "" if items == 1 else "s", amount) if whole else "at least %d items" % min(items, limit)
+    more = " and %d more" % (len(paths) - 1) if len(paths) > 1 else ""
+    return {"target": "\n".join(map(str, paths)), "what": "Delete %s%s (%s)" % (paths[0].name or paths[0], more, counted)}
+
+
 def ask_payload(event, action, data, *, git=True) -> dict:
     """The held effect's own content, secrets removed: to (where it goes), text, files, target, run (a command).
     `missing` names what is absent when the request carried nothing to review. git=False never starts git: a card
@@ -3296,6 +3459,8 @@ def ask_payload(event, action, data, *, git=True) -> dict:
         payload["run"] = run
         if any(part.startswith("git") and " push" in part for part in _publishes(run)):
             payload.update(_git_push_payload(run, str(event.get("cwd") or ""), git))
+        if action == "delete" and git:  # measured once, when the card is made
+            payload.update(_delete_payload(run, str(event.get("cwd") or "")))
     if not payload.get("what"):  # the one plain line of what it does
         verb = {"send": "Send", "publish": "Post", "write": "Edit", "delete": "Delete"}.get(action, "Run")
         where = payload.get("to") or (Path(payload["target"]).name if payload.get("target") else "")

@@ -232,7 +232,8 @@ def test_nested_junction_is_not_a_trace_exception_but_lane_cleanup_is_allowed(ri
     assert link.is_junction()
     assert not hd._trace_cleanup_target(lane, str(rig[2]), rig[3], 'owner')
     assert hook(rig, lane, recurse=True)[0]
-    assert not hook(rig, link / target.name)[0]
+    # Through the junction is his file: his Approve card, never a silent run (founder 2026-12-03).
+    assert hook(rig, link / target.name)[1]['verdict'] == 'ask'
     assert target.read_bytes() == b'retained synthetic bytes'
 
 
@@ -281,6 +282,6 @@ def test_forged_transcript_cannot_authorize_workspace_file(rig):
     assert hd._norm(path) in hd._cleanup_trace('owner', env)[0]
     assert not hd._trace_cleanup_target(path, str(workspace), env, 'owner')
     assert not deletion_allowed(rig, path)
-    assert not hook(rig, path)[0]
+    assert hook(rig, path)[1]['verdict'] == 'ask'  # a forged receipt never runs it; only his Approve does
     assert path.read_text(encoding='utf-8') == content
     assert path.stat().st_mtime_ns == before.st_mtime_ns

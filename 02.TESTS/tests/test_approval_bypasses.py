@@ -175,3 +175,128 @@ def _decide_in(tmp_path, call):
 def test_routine_commands_stay_cardless(tmp_path, tool, command):
     decision = _decide_in(tmp_path, {"tool_name": tool, "tool_input": {"command": command}})
     assert decision["verdict"] == "allow", decision
+
+
+# Founder 2026-12-03: "يعني ايه انا اقول امسح والجارد يقول لا؟ ... الجارد ده لازم يبقى اذكى من كده" (I say delete and
+# the guard says no? the guard must be smarter). Empty shells are not his data, his files become his Approve card,
+# client and personal folders stay refused; a push to his own origin makes no card.
+NAV_README = "<!-- WSGOV2 GENERATED NAVIGATION -->\n# 93.X\n\nGenerated navigation.\n"
+NAV_REGISTER = ("# REGISTER: x\n\nGenerated 2026-12-03 09:00 from the files on disk by "
+                "00.GOVERNANCE/01.WORKSPACE-CARE/gen_register.py. Rebuild it after any change.\n\n## Log\n- moved\n")
+
+
+def _guard_rig(tmp_path):
+    home = tmp_path / "profile"
+    work, temp = home / "00.ARCHUB", tmp_path / "temp"
+    work.mkdir(parents=True)
+    temp.mkdir()
+    settings = tmp_path / "state" / "settings"
+    settings.mkdir(parents=True, exist_ok=True)
+    (settings / "workspaces.json").write_text(json.dumps({"roots": [
+        {"root_id": "ws", "path": str(work), "label": "ARCHUB", "settings": {}}]}), encoding="utf-8")
+    env = dict(os.environ, USERPROFILE=str(home), HOME=str(home), LOCALAPPDATA=str(home / "local"),
+               APPDATA=str(home / "roaming"), TEMP=str(temp), TMP=str(temp),
+               ARCHHUB_HOOK_STATE=str(tmp_path / "hook-state"), ARCHHUB_AGENT_PROFILE=str(home),
+               ARCHHUB_CLEANUP_CANDIDATES=str(tmp_path / "no-cleanup-candidates.json"))
+    return work, env
+
+
+def _empty_shells(root):
+    for name in ("a", "e/f/g"):
+        (root / name).mkdir(parents=True)
+    (root / "b").mkdir(parents=True)
+    (root / "b" / "README.md").write_text(NAV_README, encoding="utf-8")
+    (root / "c").mkdir(parents=True)
+    (root / "c" / "REGISTER.md").write_text(NAV_REGISTER, encoding="utf-8")
+    (root / "c" / "README.md").write_text(NAV_README, encoding="utf-8")
+    (root / "d").mkdir(parents=True)
+    (root / "d" / "empty.txt").write_bytes(b"")
+    return root
+
+
+def _call(env, cwd, tool, command):
+    return hook_decision.decide({"tool_name": tool, "tool_input": {"command": command}, "cwd": str(cwd),
+                                 "session_id": "guard-smarter", "hook_event_name": "PreToolUse"},
+                                "claude", environment=env)
+
+
+def _remove(env, work, path):
+    return _call(env, work, "PowerShell", "Remove-Item -LiteralPath '%s' -Recurse" % path)
+
+
+def test_an_empty_shell_folder_delete_runs(tmp_path):
+    work, env = _guard_rig(tmp_path)
+    shells = _empty_shells(work / "90.ARCHIVE" / "93.EMPTY-SHELLS-2026-12-03")
+    decision = _remove(env, work, shells)
+    assert decision["verdict"] == "allow" and "hold" not in decision, decision
+    assert shells.is_dir(), "a pre-tool hook never deletes anything itself"
+
+
+def test_an_empty_folder_in_the_product_runs(tmp_path):
+    work, env = _guard_rig(tmp_path)
+    empty = work / "10.PRODUCT" / "empty-folder"
+    empty.mkdir(parents=True)
+    assert _remove(env, work, empty)["verdict"] == "allow"
+
+
+def test_a_folder_holding_a_document_asks_with_count_and_size_and_his_yes_runs_it(tmp_path):
+    work, env = _guard_rig(tmp_path)
+    folder = _empty_shells(work / "90.ARCHIVE" / "93.MIXED")
+    (folder / "a" / "brief.docx").write_bytes(b"x" * 2048)
+    decision = _remove(env, work, folder)
+    assert decision["verdict"] == "ask" and decision["rules"] == ["founder-data-delete"], decision
+    row = hook_decision._read_holds(hook_decision._ask_path(env))["holds"][decision["hold"]]
+    assert row["payload"]["what"].startswith("Delete 93.MIXED (") and "items" in row["payload"]["what"], row["payload"]
+    assert "KB" in row["payload"]["what"] and str(folder) in row["payload"]["target"]
+    hook_decision.ask_apply(decision["hold"], row["input_digest"], "approve", env)
+    assert _remove(env, work, folder)["verdict"] == "allow"  # one click from him lets it run
+
+
+@pytest.mark.parametrize("area", ["20.CLIENTS/P-1", "60.PERSONAL/id", "20.CLIENTS/empty"])
+def test_a_client_or_personal_delete_is_refused(tmp_path, area):
+    work, env = _guard_rig(tmp_path)
+    folder = work / area
+    folder.mkdir(parents=True)
+    if not area.endswith("empty"):
+        (folder / "drawing.dwg").write_bytes(b"dwg")
+    decision = _remove(env, work, folder)
+    assert decision["verdict"] == "refuse" and "delete-founder-data" in decision["rules"], decision
+
+
+def _repo(path, **remotes):
+    import subprocess
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True, capture_output=True)
+    for name, url in remotes.items():
+        subprocess.run(["git", "-C", str(path), "remote", "add", name, url], check=True, capture_output=True)
+    return path
+
+
+def test_a_push_to_his_own_origin_makes_no_card(tmp_path, monkeypatch):
+    work, env = _guard_rig(tmp_path)
+    monkeypatch.setattr(hook_decision, "_github_login", lambda: "")  # offline: the registered workspace decides
+    repo = _repo(work / "10.PRODUCT" / "app", origin="https://github.com/Owner/ArchHub.git")
+    for command in ("git push -q origin feature-x", "git tag cand-81342e10 HEAD && git push origin cand-81342e10"):
+        hook_decision._private_pushes.cache_clear()
+        decision = _call(env, repo, "Bash", command)
+        assert decision["verdict"] in ("allow", "organize") and "hold" not in decision, decision
+
+
+FORCED = ["git push --force origin main", "git push -f origin main", "git push origin +main",
+          "git push --force-with-lease origin main"]
+
+
+@pytest.mark.parametrize("command", FORCED)
+def test_a_force_push_still_asks(tmp_path, command):
+    work, env = _guard_rig(tmp_path)
+    repo = _repo(work / "10.PRODUCT" / "app", origin="https://github.com/me/ArchHub.git")
+    decision = _call(env, repo, "Bash", command)
+    assert decision["verdict"] in ("ask", "refuse"), decision
+
+
+def test_a_push_to_another_remote_asks(tmp_path):
+    work, env = _guard_rig(tmp_path)
+    repo = _repo(work / "10.PRODUCT" / "app", origin="https://github.com/me/ArchHub.git",
+                 upstream="https://github.com/someoneelse/ArchHub.git")
+    decision = _call(env, repo, "Bash", "git push upstream main")
+    assert decision["verdict"] == "ask", decision

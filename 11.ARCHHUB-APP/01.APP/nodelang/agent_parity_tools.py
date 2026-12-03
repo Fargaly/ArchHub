@@ -20,7 +20,7 @@ import shutil
 import socket
 import subprocess
 import sys
-from urllib import parse as urlparse, request as urlrequest
+from urllib import error as urlerror, parse as urlparse, request as urlrequest
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -243,6 +243,42 @@ class _PinnedHTTPS(urlrequest.HTTPSHandler):
 
 # No proxy: a proxy would resolve the name again, out of reach of the pinned check.
 _OPEN = urlrequest.build_opener(urlrequest.ProxyHandler({}), _PinnedHTTP(), _PinnedHTTPS(), _PublicRedirects()).open
+
+
+class _NoRedirects(urlrequest.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # fetch_pinned checks the next hop itself before anything is sent there
+
+
+_OPEN_ONCE = urlrequest.build_opener(urlrequest.ProxyHandler({}), _PinnedHTTP(), _PinnedHTTPS(), _NoRedirects()).open
+MAX_HOPS = 5
+_REDIRECTS = (301, 302, 303, 307, 308)
+
+
+def fetch_pinned(url, method='GET', headers=None, data=None, max_bytes=10 * 1024 * 1024, timeout=20):
+    """One web request, every hop pinned: http(s) only, the host resolved once, every address public, the
+    connection made to that address. A redirect is checked as a new hop before any byte goes there.
+    Returns (status, headers, body, final url); OSError or ValueError when a hop is refused."""
+    for _hop in range(MAX_HOPS + 1):
+        parts = urlparse.urlsplit(str(url))
+        if parts.scheme not in ('http', 'https') or not parts.hostname:
+            raise ValueError('Only http and https web pages can be fetched: %s' % url)
+        request = urlrequest.Request(url, data=data, headers=dict(headers or {}), method=method)
+        try:
+            answer = _OPEN_ONCE(request, timeout=timeout)
+        except urlerror.HTTPError as status_answer:  # 3xx, 4xx and 5xx answers arrive as HTTPError here
+            answer = status_answer
+        with answer:
+            status = getattr(answer, 'status', None) or answer.code
+            received = answer.headers
+            body = answer.read(max_bytes)
+        location = received.get('Location') if status in _REDIRECTS else None
+        if not location:
+            return status, received, body, url
+        url = urlparse.urljoin(url, location)
+        if status == 303 or status in (301, 302) and method not in ('GET', 'HEAD'):
+            method, data = 'GET', None
+    raise ValueError('More than %d redirects: %s' % (MAX_HOPS, url))
 
 
 class _Text(HTMLParser):

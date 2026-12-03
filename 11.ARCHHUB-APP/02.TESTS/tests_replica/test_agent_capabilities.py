@@ -31,7 +31,8 @@ def page(tmp_path, monkeypatch):
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setattr(computer_tools, '_public_address', lambda host: '127.0.0.1' if host == 'fixture.test' else None)
+    from nodelang import agent_parity_tools
+    monkeypatch.setattr(agent_parity_tools, '_public_address', lambda host: '127.0.0.1' if host == 'fixture.test' else '')
     yield 'http://fixture.test:%d/page.html' % server.server_address[1]
     server.shutdown()
 
@@ -107,9 +108,76 @@ def test_browse_refuses_local_and_file_addresses_redacts_and_counts_as_untrusted
     monkeypatch.setattr(computer_tools, '_browse', lambda *a: seen.append(a) or {
         'ok': True, 'title': 'T', 'text': 'key ' + secret, 'snapshot': secret, 'items': [secret]})
     out, _label = browse_page({'url': 'https://example.org/', 'action': 'read'})
-    assert seen[0][-2:] == ('example.org', '93.184.216.34'), 'the browser is pinned to the checked address'
+    assert seen[0][0] == 'https://example.org/'
     assert 'abcdefghijklmnop1234' not in json.dumps(out)
     assert _untrusted_content('browse_read') and _untrusted_content('mcp__archhub__browse_page')
+
+
+def test_a_private_target_never_receives_a_request_from_browse(monkeypatch, released):
+    """Re-review: a public page that redirects, rebinds, embeds or links to a private address sends it nothing."""
+    import http.server
+    import socket
+    import threading
+    from nodelang import agent_parity_tools
+    hits = []
+
+    class Quiet(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def answer(self, status, body=b'', location=''):
+            self.send_response(status)
+            if location:
+                self.send_header('Location', location)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class Private(Quiet):
+        def do_GET(self):
+            hits.append(self.path)
+            self.answer(200, b'<title>private</title>secret')
+        do_POST = do_GET
+
+    private = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Private)
+    inside = 'http://127.0.0.1:%d' % private.server_address[1]
+    rebound = 'http://evil.test:%d' % private.server_address[1]
+
+    class Public(Quiet):
+        def do_GET(self):
+            moves = {'/redirect': inside + '/r', '/rebind': rebound + '/e', '/hop': '/page'}
+            if self.path in moves:
+                self.answer(302, location=moves[self.path])
+                return
+            self.answer(200, ('<title>Public page</title><body><h1>Public</h1>'
+                              '<img src="{0}/img"><img src="{1}/img"><script src="{0}/s.js"></script>'
+                              '<script>fetch("{0}/xhr").catch(() => 0); new WebSocket("ws://127.0.0.1:{2}/ws");</script>'
+                              '<a id="go" href="{0}/click">go</a></body>').format(inside, rebound, private.server_address[1]).encode())
+
+    public = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Public)
+    for server in (private, public):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    real_lookup, real_check = socket.getaddrinfo, agent_parity_tools._public_address
+    # Stub resolver: public.test is a public-looking name served here; evil.test resolves to loopback.
+    monkeypatch.setattr(socket, 'getaddrinfo', lambda host, *a, **k: real_lookup(
+        '127.0.0.1' if host == 'evil.test' else host, *a, **k))
+    monkeypatch.setattr(agent_parity_tools, '_public_address',
+                        lambda host: '127.0.0.1' if host == 'public.test' else real_check(host))
+    base = 'http://public.test:%d' % public.server_address[1]
+    try:
+        out, _label = browse_page({'url': base + '/page', 'action': 'read'})
+        assert out['out']['ok'] is True and out['out']['title'] == 'Public page', out
+        hopped, _label = browse_page({'url': base + '/hop', 'action': 'read'})
+        assert hopped['out'].get('title') == 'Public page', 'a redirect to a public page is followed'
+        for path in ('/redirect', '/rebind'):
+            moved, _label = browse_page({'url': base + path, 'action': 'read'})
+            assert 'secret' not in json.dumps(moved)
+        browse_page({'url': base + '/page', 'action': 'click', 'selector': '#go'})
+    finally:
+        private.shutdown()
+        public.shutdown()
+    assert hits == [], 'the private server was reached: %s' % hits
 
 
 def test_an_agent_cannot_set_desktop_quiet_time_below_the_default(monkeypatch):

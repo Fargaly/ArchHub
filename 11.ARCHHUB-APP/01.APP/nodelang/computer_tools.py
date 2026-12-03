@@ -14,7 +14,6 @@ agent through the archhub-agent MCP connector.
 """
 from __future__ import annotations
 
-import ipaddress
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Mapping
@@ -57,24 +56,31 @@ def _public_address(host):
     return public(host)
 
 
-def _is_ip(host):
+# Chromium itself has no network: no name resolves, every other connection goes to a proxy that does not exist
+# (loopback included). Every request the page makes is answered by fetch_pinned, which checks and pins every hop.
+_NO_NETWORK = ['--host-resolver-rules=MAP * ~NOTFOUND', '--proxy-server=http://archhub-no-network.invalid:9',
+               '--proxy-bypass-list=<-loopback>']
+_HOP_HEADERS = {'host', 'content-length', 'transfer-encoding', 'connection', 'accept-encoding', 'content-encoding',
+                'keep-alive', 'proxy-connection', 'upgrade'}
+
+
+def _serve(route):
+    """Answer one page request through the pinned fetcher; a refused hop is aborted before anything is sent."""
+    from http.client import HTTPException
+    from .agent_parity_tools import fetch_pinned
+    request = route.request
     try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return True
+        status, headers, body, _final = fetch_pinned(
+            request.url, request.method, {k: v for k, v in request.headers.items() if k.lower() not in _HOP_HEADERS},
+            request.post_data_buffer)
+    except (OSError, ValueError, HTTPException):
+        route.abort()
+        return
+    route.fulfill(status=status, body=body,
+                  headers={k: v for k, v in headers.items() if k.lower() not in _HOP_HEADERS})
 
 
-def _allowed(url, host):
-    """Every request the page makes: http(s) to the pinned host, or to another host that is public."""
-    from urllib.parse import urlsplit
-    parts = urlsplit(url)
-    if parts.scheme not in ('http', 'https') or not parts.hostname:
-        return False
-    return parts.hostname == host or bool(_public_address(parts.hostname))
-
-
-def _browse(url, action, selector, text, timeout_ms, max_chars, host='', pinned=''):
+def _browse(url, action, selector, text, timeout_ms, max_chars):
     try:
         from playwright.sync_api import Error as PlaywrightError, sync_playwright
     except ImportError:
@@ -83,10 +89,7 @@ def _browse(url, action, selector, text, timeout_ms, max_chars, host='', pinned=
         browser, tried = None, []
         for channel in ('msedge', 'chrome', None):  # the installed browser first: nothing is downloaded
             try:
-                # The page host resolves to the address already checked (no second lookup, no DNS rebinding).
-                rules = [] if not pinned or _is_ip(host) else [
-                    '--host-resolver-rules=MAP %s %s' % (host, '[%s]' % pinned if ':' in pinned else pinned)]
-                browser = playwright.chromium.launch(headless=True, args=rules,
+                browser = playwright.chromium.launch(headless=True, args=_NO_NETWORK,
                                                      **({'channel': channel} if channel else {}))
                 break
             except PlaywrightError as error:
@@ -95,7 +98,7 @@ def _browse(url, action, selector, text, timeout_ms, max_chars, host='', pinned=
             return {'ok': False, 'error': 'No browser could start headless (%s).' % '; '.join(tried)}
         try:
             page = browser.new_context(service_workers='block').new_page()
-            page.route('**/*', lambda route: route.continue_() if _allowed(route.request.url, host) else route.abort())
+            page.route('**/*', _serve)
             page.goto(url, timeout=timeout_ms, wait_until='domcontentloaded')
             target = page.locator(selector).first if selector else None
             if action == 'click':
@@ -103,8 +106,6 @@ def _browse(url, action, selector, text, timeout_ms, max_chars, host='', pinned=
                 page.wait_for_load_state('domcontentloaded', timeout=timeout_ms)
             elif action == 'fill':
                 target.fill(text, timeout=timeout_ms)
-            if not _allowed(page.url, host):  # a redirect hop is not routed: its answer never goes back
-                return {'ok': False, 'action': action, 'url': url, 'error': 'The page moved to an address that is not public.'}
             items = page.locator(selector).all_inner_texts()[:200] if action == 'extract' else []
             body = page.locator('body')
             return {'ok': True, 'action': action, 'url': page.url, 'title': page.title(),
@@ -128,8 +129,7 @@ def browse_page(params: Mapping[str, object], feeds: Mapping[str, object] | None
     if not _SCHEMES.match(url):
         raise ValueError('Give an http or https address.')
     host = urlsplit(url).hostname or ''
-    pinned = _public_address(host) if host else ''
-    if not pinned:
+    if not host or not _public_address(host):  # early, plain refusal; fetch_pinned checks every hop again
         raise ValueError('Not a public web address: %s' % (host or url))
     if action not in BROWSE_ACTIONS:
         raise ValueError('action must be one of %s' % ', '.join(BROWSE_ACTIONS))
@@ -142,7 +142,7 @@ def browse_page(params: Mapping[str, object], feeds: Mapping[str, object] | None
     # Playwright's sync API refuses to run inside an asyncio loop (the MCP server's): give it its own thread.
     with ThreadPoolExecutor(1, thread_name_prefix='archhub-browse') as pool:
         out = pool.submit(_browse, url, action, selector, str(params.get('text') or ''), timeout_ms,
-                          max_chars, host, pinned).result(timeout=timeout_ms / 1000 * 4 + 30)
+                          max_chars).result(timeout=timeout_ms / 1000 * 4 + 30)
     from .agent_work import redact
     out = redact(out)  # page text goes to a model: no credential shape leaves here
     return {'out': out, 'text': out.get('text', ''), 'snapshot': out.get('snapshot', ''),

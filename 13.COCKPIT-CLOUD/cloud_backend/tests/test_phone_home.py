@@ -11,7 +11,9 @@ from tests.test_cockpit_agent import FOUNDER_EMAIL, _auth, _sign_in  # noqa: F40
 
 @pytest.fixture(autouse=True)
 def _founder(monkeypatch):
+    import studio_tunnel
     monkeypatch.setenv("FOUNDER_EMAIL", FOUNDER_EMAIL)
+    monkeypatch.setattr(studio_tunnel, "_CALLS", {}, raising=False)  # in-flight calls live in memory: each test starts with none
 
 
 @pytest.fixture
@@ -104,7 +106,6 @@ def test_each_pc_gets_only_its_own_requests_and_pc_picks_it(client, monkeypatch)
 
 
 def test_no_pc_online_says_so_and_leaves_nothing_queued(client, monkeypatch):
-    import db
     import studio_tunnel
     token = _sign_in(client, monkeypatch, FOUNDER_EMAIL)
     client.cookies.set("archhub_session", token)
@@ -113,8 +114,7 @@ def test_no_pc_online_says_so_and_leaves_nothing_queued(client, monkeypatch):
     monkeypatch.setattr(studio_tunnel, "WAIT_S", 0.3)
     r = client.get("/api/universal/x", headers={"X-ArchHub-Session": "tunnel"})
     assert r.status_code == 503 and r.json()["ok"] is False and r.headers["x-archhub-pc"] == "offline"
-    with db.connect() as con:
-        assert con.execute("SELECT COUNT(*) FROM studio_calls").fetchone()[0] == 0
+    assert studio_tunnel._CALLS == {}
 
 
 def test_another_account_cannot_claim_or_answer(client, monkeypatch):
@@ -124,6 +124,39 @@ def test_another_account_cannot_claim_or_answer(client, monkeypatch):
     import studio_tunnel
     call = studio_tunnel._queue(FOUNDER_EMAIL, "pc-a", "GET", "/studio/", {}, b"")
     assert client.post("/v1/studio-tunnel/claim", headers=_auth(other),
-                       json={"device_id": "pc-a", "wait_s": 0}).json()["call"] is None
+                       json={"device_id": "pc-a", "wait_s": 0}).status_code == 403
     assert client.post("/v1/studio-tunnel/%s/answer" % call, headers=_auth(other),
                        json={"status": 200, "body_b64": ""}).json()["ok"] is False
+
+
+def test_a_claim_is_bound_to_the_session_that_registered_that_pc(client, monkeypatch):
+    """Security review finding 3: a caller-supplied device id is not enough; it must be this session's own PC."""
+    token = _sign_in(client, monkeypatch, FOUNDER_EMAIL)
+    second = _sign_in(client, monkeypatch, FOUNDER_EMAIL)  # same account, another session (another PC or a thief)
+    _online(token, ("pc-a", "STUDIO-PC"))
+    import studio_tunnel
+    studio_tunnel._queue(FOUNDER_EMAIL, "pc-a", "GET", "/studio/", {}, b"")
+    for session, device in ((second, "pc-a"), (token, "pc-unknown")):
+        r = client.post("/v1/studio-tunnel/claim", headers=_auth(session), json={"device_id": device, "wait_s": 0})
+        assert r.status_code == 403 and r.json()["detail"] == "device_not_bound_to_this_session"
+    assert client.post("/v1/studio-tunnel/claim", headers=_auth(token),
+                       json={"device_id": "pc-a", "wait_s": 0}).json()["call"]["path"] == "/studio/"
+
+
+def test_request_bodies_never_reach_a_database_or_file(client, monkeypatch, tmp_path):
+    """Security review finding 2: a credential POST is relayed in memory only, and gone once answered."""
+    import config
+    import studio_tunnel
+    token = _sign_in(client, monkeypatch, FOUNDER_EMAIL)
+    _online(token, ("pc-a", "STUDIO-PC"))
+    marker = b"credential-marker-" + b"7" * 24
+    seen, pc = _pc(client, token, "pc-a", lambda call: (403, {"Content-Type": "application/json"}, b'{"ok":false}'))
+    client.cookies.set("archhub_session", token)
+    client.post("/api/universal/social-credential", content=b'{"token":"' + marker + b'"}',
+                headers={"X-ArchHub-Session": "tunnel", "Content-Type": "application/json"})
+    pc.join(5)
+    assert base64.b64decode(seen[0]["body_b64"]).count(marker) == 1, seen  # the PC got it (and refuses it there)
+    assert studio_tunnel._CALLS == {}
+    from pathlib import Path
+    stored = [p for p in [Path(config.DATABASE_URL)] + list(Path(config.DATABASE_URL).parent.rglob("*")) if p.is_file()]
+    assert stored and not any(marker in p.read_bytes() for p in stored)

@@ -853,7 +853,9 @@ class NoGraphServer:
                 # The dock is drawn from his one saved layout at the first frame: no default layout shows first.
                 'dock_layout': (None if self.desktop_access is not None
                                 else dock_layout(settings=self.files['settings'])['dockLayout']),
-                'workshop': {'root': 'app:workshop', 'scope': 'app:workshop'}, 'nograph': True}).encode('utf-8'))
+                'workshop': {'root': 'app:workshop', 'scope': 'app:workshop'}, 'nograph': True,
+                # Opened on the account's phone through the Studio tunnel: that Studio reads and answers cards only.
+                'remote': handler.headers.get('X-ArchHub-Tunnel') == '1'}).encode('utf-8'))
             headers += [('Content-Security-Policy', "default-src 'none'; connect-src 'self'; img-src 'self' data:; "
                          "style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'unsafe-inline' "
                          "'unsafe-eval'; frame-ancestors 'none'"), ('X-Frame-Options', 'DENY')]

@@ -1,7 +1,9 @@
 """ArchHub on any device, end to end (phone train T2): a real cloud (uvicorn), this PC's real Studio server, the real
 tunnel between them, and a real phone-sized browser on the cloud address. The phone runs the same Studio."""
+import base64
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -92,14 +94,20 @@ def test_the_phone_opens_this_pcs_studio_through_the_account(tmp_path, monkeypat
                               session=lambda: {'base_url': cloud_url, 'token': token},
                               secrets=lambda: {'token': server.browser_session_token, 'csrf': server.browser_csrf_token,
                                                'cookie': server._cookie_token}).start()
-        timings, replay = [], tunnel.replay
+        timings, replay, refused = [], tunnel.replay, []
 
         def timed(call):
             begun = time.monotonic()
+            answer = (0, {}, b'')
             try:
-                return replay(call)
+                answer = replay(call)
+                return answer
             finally:
-                timings.append((round((time.monotonic() - begun) * 1000), call['method'], call['path'][:60]))
+                body = base64.b64decode(call.get('body_b64') or '').decode('utf-8', 'replace')
+                what = ','.join(re.findall(r'"(?:action|function|op)"\s*:\s*"([^"]+)"', body))
+                if answer[0] == 403:
+                    refused.append((call['method'], call['path'].split('?')[0] + ' ' + what))
+                timings.append((round((time.monotonic() - begun) * 1000), call['method'], call['path'][:60] + (' ' + what if what else '')))
         tunnel.replay = timed
         result = _browser({'url': cloud_url, 'token': token,
                            'direct': server.public_url + '/studio/?bootstrap=' + server.browser_bootstrap_token,
@@ -108,6 +116,8 @@ def test_the_phone_opens_this_pcs_studio_through_the_account(tmp_path, monkeypat
                                                                          server._cookie_token]})
         print(result.stdout)
         print('tunnel calls', len(timings), 'pc ms total', sum(t[0] for t in timings), 'slowest', sorted(timings)[-6:])
+        print('api calls', sorted({(m, p.split('?')[0]) for _, m, p in timings if p.startswith('/api/')}))
+        print('refused on the phone', sorted(set(refused)))
         assert result.returncode == 0 and 'PHONE STUDIO OK' in result.stdout, result.stdout + result.stderr
         assert tunnel.answered > 5  # the Studio's files and calls really came from this PC
     finally:

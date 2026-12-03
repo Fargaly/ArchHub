@@ -32,27 +32,16 @@ TICK_S = 0.25  # the longest a waiter sleeps; in one process a new call or answe
 _CHANGED = threading.Condition()
 
 
-def _changed() -> None:
-    with _CHANGED:
-        _CHANGED.notify_all()
-
-
-def _nap() -> None:
-    with _CHANGED:
-        _CHANGED.wait(TICK_S)
 # Only these request headers travel: the Studio's own ones. The account cookie never does.
 PASS_IN = ("content-type", "accept", "x-archhub-session", "x-archhub-csrf", "x-archhub-desktop-subject",
            "x-archhub-sign-in", "x-archhub-canvas-key")
 PASS_OUT = ("content-type", "cache-control", "content-security-policy", "x-frame-options")
 
 
-def _ensure() -> None:
-    with db.connect() as con:  # IF NOT EXISTS: two cheap statements, and a fresh database is always ready
-        con.execute("CREATE TABLE IF NOT EXISTS studio_calls (id TEXT PRIMARY KEY, account TEXT NOT NULL, "
-                    "device TEXT NOT NULL, created_at REAL NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, "
-                    "headers TEXT NOT NULL, body BLOB, status TEXT NOT NULL, answer_status INTEGER, "
-                    "answer_headers TEXT, answer_body BLOB)")
-        con.execute("CREATE INDEX IF NOT EXISTS studio_calls_queue ON studio_calls(account, device, status, created_at)")
+# In flight only, in this process's memory (security review of e06f38f2): a request body or an answer is never
+# written to a database or a file. A call lives until it is answered or its wait ends, then it is gone. The service
+# runs one worker (Dockerfile: --workers 1), so every waiter and every PC lane meet here.
+_CALLS: dict[str, dict] = {}
 
 
 def _user(token: str) -> dict:
@@ -81,30 +70,24 @@ def _pick_pc(request: Request, user: dict) -> str:
 
 
 def _queue(account: str, device: str, method: str, path: str, headers: dict, body: bytes) -> str:
-    _ensure()
     call = "sc_" + uuid.uuid4().hex
-    with db.connect() as con:
-        con.execute("INSERT INTO studio_calls (id, account, device, created_at, method, path, headers, body, status) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued')",
-                    (call, account, device, time.time(), method, path, json.dumps(headers), body))
-    _changed()
+    with _CHANGED:
+        _CALLS[call] = {"id": call, "account": account, "device": device, "created_at": time.monotonic(),
+                        "method": method, "path": path, "headers": dict(headers), "body": body, "status": "queued"}
+        _CHANGED.notify_all()
     return call
 
 
-def _wait(call: str, wait_s: float) -> dict | None:
+def _wait(call: str, wait_s: float) -> dict:
     deadline = time.monotonic() + wait_s
-    while True:
-        with db.connect() as con:
-            row = con.execute("SELECT status, answer_status, answer_headers, answer_body FROM studio_calls WHERE id = ?",
-                              (call,)).fetchone()
-            if row and row["status"] == "done":
-                con.execute("DELETE FROM studio_calls WHERE id = ?", (call,))  # delivered: nothing is kept
-                return dict(row)
-            if time.monotonic() >= deadline:
-                # Never run later: a call nobody took is withdrawn, one taken but unanswered is dropped.
-                con.execute("DELETE FROM studio_calls WHERE id = ?", (call,))
-                return {"status": row["status"] if row else "gone"}
-        _nap()
+    with _CHANGED:
+        while True:
+            row = _CALLS.get(call)
+            if row is None or row["status"] == "done" or time.monotonic() >= deadline:
+                # Delivered, or never run later: a call nobody took, or took and left unanswered, is dropped.
+                _CALLS.pop(call, None)
+                return row or {"status": "gone"}
+            _CHANGED.wait(max(0.0, min(TICK_S, deadline - time.monotonic())))
 
 
 def _offline(request: Request, user: dict, why: str) -> Response:
@@ -148,10 +131,10 @@ async def carry(request: Request) -> Response:
     if row.get("status") != "done":
         return offline_studio.serve(user, request) or _offline(
             request, user, "Your PC did not answer in time." if row.get("status") == "claimed" else "ArchHub is not open on that PC.")
-    out = {k: v for k, v in json.loads(row["answer_headers"] or "{}").items() if k.lower() in PASS_OUT}
+    out = {k: v for k, v in row["answer_headers"].items() if k.lower() in PASS_OUT}
     try:
         offline_studio.keep(user, request.method, request.url.path, int(row["answer_status"] or 502),
-                            json.loads(row["answer_headers"] or "{}"), row["answer_body"] or b"")
+                            dict(row["answer_headers"]), row["answer_body"] or b"")
     except (OSError, ValueError):  # a full or unwritable shell store never fails the answer itself
         pass
     response = Response(content=row["answer_body"] or b"", status_code=int(row["answer_status"] or 502), headers=out)
@@ -178,6 +161,17 @@ def _bearer_user(authorization: str | None) -> dict:
     return _user(authorization.split(None, 1)[1].strip())
 
 
+def _bound_device(user: dict, token: str, device: str) -> None:
+    """A PC claims only as the device that this very session registered (its heartbeat stored the token digest)."""
+    with db.connect() as con:
+        row = con.execute("SELECT token_digest FROM devices WHERE user_id = ? AND device_id = ? AND disconnected_at IS NULL",
+                          (user["id"], device)).fetchone()
+        if row is None or row["token_digest"] != db.token_digest(token):
+            raise HTTPException(status_code=403, detail="device_not_bound_to_this_session")
+        con.execute("UPDATE devices SET last_heartbeat = ? WHERE user_id = ? AND device_id = ?",
+                    (int(time.time()), user["id"], device))  # a PC waiting here is online: its poll is its heartbeat
+
+
 @router.post("/v1/studio-tunnel/claim")
 def claim(body: dict, authorization: str | None = Header(None)) -> JSONResponse:
     """The PC takes the oldest Studio request addressed to it; {call: null} after CLAIM_WAIT_S of nothing."""
@@ -185,26 +179,23 @@ def claim(body: dict, authorization: str | None = Header(None)) -> JSONResponse:
     device = str((body or {}).get("device_id") or "")
     if not device:
         raise HTTPException(status_code=400, detail="device_id required")
-    _ensure()
+    _bound_device(user, authorization.split(None, 1)[1].strip(), device)
     account = _account(user)
-    with db.connect() as con:  # a PC waiting here is online: its long poll is its heartbeat
-        con.execute("UPDATE devices SET last_heartbeat = ? WHERE user_id = ? AND device_id = ? "
-                    "AND disconnected_at IS NULL", (int(time.time()), user["id"], device))
     wait = max(0.0, min(float((body or {}).get("wait_s") or CLAIM_WAIT_S), CLAIM_WAIT_S))
     deadline = time.monotonic() + wait
-    while True:
-        with db.connect() as con:
-            row = con.execute("SELECT * FROM studio_calls WHERE account = ? AND device = ? AND status = 'queued' "
-                              "ORDER BY created_at LIMIT 1", (account, device)).fetchone()
-            if row and con.execute("UPDATE studio_calls SET status = 'claimed' WHERE id = ? AND status = 'queued'",
-                                   (row["id"],)).rowcount:
+    with _CHANGED:
+        while True:
+            queued = [row for row in _CALLS.values()
+                      if row["account"] == account and row["device"] == device and row["status"] == "queued"]
+            if queued:
+                row = min(queued, key=lambda item: item["created_at"])
+                row["status"], row["claimed_by"] = "claimed", device
                 return JSONResponse({"ok": True, "call": {
-                    "id": row["id"], "method": row["method"], "path": row["path"],
-                    "headers": json.loads(row["headers"]),
+                    "id": row["id"], "method": row["method"], "path": row["path"], "headers": row["headers"],
                     "body_b64": base64.b64encode(row["body"] or b"").decode("ascii")}})
-        if time.monotonic() >= deadline:
-            return JSONResponse({"ok": True, "call": None})
-        _nap()
+            if time.monotonic() >= deadline:
+                return JSONResponse({"ok": True, "call": None})
+            _CHANGED.wait(max(0.0, min(TICK_S, deadline - time.monotonic())))
 
 
 @router.post("/v1/studio-tunnel/{call}/answer")
@@ -217,11 +208,11 @@ def answer(call: str, body: dict, authorization: str | None = Header(None)) -> J
     if len(content) > ANSWER_LIMIT:
         raise HTTPException(status_code=413, detail="answer too large")
     headers = {str(k): str(v) for k, v in dict((body or {}).get("headers") or {}).items()}
-    _ensure()
-    with db.connect() as con:
-        done = con.execute("UPDATE studio_calls SET status = 'done', answer_status = ?, answer_headers = ?, "
-                           "answer_body = ? WHERE id = ? AND account = ? AND status = 'claimed'",
-                           (int((body or {}).get("status") or 502), json.dumps(headers), content, call,
-                            _account(user))).rowcount
-    _changed()
-    return JSONResponse({"ok": bool(done)})
+    with _CHANGED:
+        row = _CALLS.get(call)
+        done = bool(row and row["account"] == _account(user) and row["status"] == "claimed")
+        if done:
+            row.update(status="done", answer_status=int((body or {}).get("status") or 502), answer_headers=headers,
+                       answer_body=content, body=b"")
+            _CHANGED.notify_all()
+    return JSONResponse({"ok": done})

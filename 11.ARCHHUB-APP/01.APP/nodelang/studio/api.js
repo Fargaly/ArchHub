@@ -1490,12 +1490,13 @@ function preferenceChanged(id,result){
 }
 api.setInspectorWidth=value=>setAppearance('Appearance.Inspector width',value);
 api.readCanvasTabs=()=>settingsAction('readCanvasTabs');
-api.setCanvasTabs=value=>settingsAction('setCanvasTabs',[value]);
+// The phone keeps its open tabs for this page only: the saved tabs are a PC setting, written only on the PC (D-069).
+api.setCanvasTabs=value=>window.ARCHHUB_REMOTE?Promise.resolve(value):settingsAction('setCanvasTabs',[value]);
 api.readSessionListFilters=()=>settingsAction('readSessionListFilters');
 api.setSessionListFilter=(list,value)=>settingsAction('setSessionListFilter',[list,value]);
 api.readHomeLayout=()=>settingsAction('readHomeLayout');
 api.setHomeLayout=value=>settingsAction('setHomeLayout',[value]);
-api.setDockLayout=(layout,saved)=>settingsAction('setDockLayout',saved===undefined?[layout]:[layout,saved]);  // the user's one dock layout, the same on Home and in every session
+api.setDockLayout=(layout,saved)=>window.ARCHHUB_REMOTE?Promise.resolve(layout):settingsAction('setDockLayout',saved===undefined?[layout]:[layout,saved]);  // the user's one dock layout, the same on Home and in every session
 // The Workshop settings the update policy reads (one owner: settings/settings.json); the node parameter edits the same value.
 const UPDATE_POLICY_KEYS=['update_check_interval_minutes','update_idle_minutes','update_auto_apply_on_quit','update_preview_channel','update_install_when_idle'];
 api.getApplicationSettings=()=>settingsAction('readApplicationSettings',[]);
@@ -2210,6 +2211,7 @@ function saveNow(){
  const id=sessionDocument?.id,writeAccount=accountEpoch;
  fileWrites=fileWrites.catch(()=>{}).then(async()=>{
   if(writeAccount!==accountEpoch||!desktopAdmitted()||sessionDocument?.id!==id)return {cancelled:true};
+  if(window.ARCHHUB_REMOTE)return {cancelled:true,remote:true};  // the phone reads files; it writes them only on the PC (D-069)
   refuseUnresolvedSave();
   const sent=portableDocument(),currentPath=sessionPath,base=sessionRevision;
   const saved=await sessionRequest('autosave',{document:sent,path:currentPath,base_revision:base}).catch(error=>{rememberSaveConflict(error,currentPath);throw error;});
@@ -2890,7 +2892,7 @@ api.saveSkill=async name=>{if(name)fileEdit(d=>{d.title=String(name).trim()||d.t
 api.openTemplateGraph=async id=>{const row=state.templates.find(t=>t.id===id);if(row?.path)return api.openSession(row.path);return api.openStarter(id);};
 api.readSessionsFolder=()=>settingsAction('readSessionsFolder').then(result=>{publish({sessionsFolder:result.sessionsFolder});return result;});
 api.chooseSessionsFolder=async()=>{await flushAutosave();const result=await settingsAction('setSessionsFolder',[]);sessionPath=result.moved?.find(([old])=>old===sessionPath)?.[1]||sessionPath;publish({sessionsFolder:result.sessionsFolder,sessionFile:sessionPath});await api.refreshLibraryPorts();return result;};
-window.addEventListener('pagehide',()=>{if(desktopAdmitted()&&sessionDocument&&localDirty&&!saveConflict){const body=JSON.stringify({action:'autosave',document:portableDocument(),path:sessionPath,base_revision:sessionRevision});fetch('/api/session-files',{method:'POST',headers:{'Content-Type':'application/json','X-ArchHub-Session':session?.token||'','X-ArchHub-CSRF':session?.csrf||'','X-ArchHub-Desktop-Subject':desktopSubject||'',...(window.ARCHHUB_AUTHORITY?.canvas_key?{'X-ArchHub-Canvas-Key':window.ARCHHUB_AUTHORITY.canvas_key}:{})},body,keepalive:true}).catch(()=>{});}});
+window.addEventListener('pagehide',()=>{if(!window.ARCHHUB_REMOTE&&desktopAdmitted()&&sessionDocument&&localDirty&&!saveConflict){const body=JSON.stringify({action:'autosave',document:portableDocument(),path:sessionPath,base_revision:sessionRevision});fetch('/api/session-files',{method:'POST',headers:{'Content-Type':'application/json','X-ArchHub-Session':session?.token||'','X-ArchHub-CSRF':session?.csrf||'','X-ArchHub-Desktop-Subject':desktopSubject||'',...(window.ARCHHUB_AUTHORITY?.canvas_key?{'X-ArchHub-Canvas-Key':window.ARCHHUB_AUTHORITY.canvas_key}:{})},body,keepalive:true}).catch(()=>{});}});
 
 const initialState=copy(state);
 async function loadDesktop(){

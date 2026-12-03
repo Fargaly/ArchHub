@@ -35,6 +35,7 @@ def test_the_phone_gets_this_pcs_studio_with_no_boot_secret(tmp_path, monkeypatc
         for secret in (server.browser_session_token, server.browser_csrf_token, server._cookie_token):
             assert secret.encode() not in body
         assert b'"token": "tunnel"' in body and b'"csrf": "tunnel"' in body
+        assert b'"remote": true' in body  # the PC marks the phone's Studio, which then writes nothing itself
         signed = tunnel.replay(_call('POST', '/api/universal/session', b'{}', **{'X-ArchHub-Sign-In': '1',
                                                                                 'Content-Type': 'application/json'}))
         assert signed[0] == 200 and json.loads(signed[2]) == {'ok': True, 'token': 'tunnel', 'csrf': 'tunnel'}
@@ -105,5 +106,43 @@ def test_the_desktop_never_starts_or_answers_the_tunnel_in_this_release(tmp_path
         assert server.studio_tunnel is None
         assert not [t for t in threading.enumerate() if t.name.startswith('studio-tunnel')]
         assert claimed == []
+    finally:
+        server.close()
+
+
+def test_the_phone_reaches_reads_and_the_approve_card_never_an_effect_route(tmp_path, monkeypatch):
+    """Security review finding 1: the terminal, file writes, settings writes, shares and keys never run from the phone;
+    a chat turn goes through the remote-send policy and is held on the Approve card when the policy says so."""
+    from nodelang import cloud_relay
+    server = _server(tmp_path, monkeypatch)
+    try:
+        tunnel = _tunnel(server)
+        replayed = []
+        real = tunnel.opener
+        tunnel.opener = lambda request, timeout: replayed.append(request.full_url) or real(request, timeout=timeout)
+        auth = {'X-ArchHub-Session': 'tunnel', 'X-ArchHub-CSRF': 'tunnel', 'Content-Type': 'application/json'}
+        for path, body in (('/api/universal/terminal', b'{"action":"start"}'),
+                           ('/api/universal/terminal', b'{"action":"input","text":"whoami"}'),
+                           ('/api/session-files', b'{"action":"autosave","path":"x.archhub"}'),
+                           ('/api/universal/settings-action', b'{"function":"setAppearance","args":["a","b"]}'),
+                           ('/api/universal/social-credential', b'{"token":"t"}'),
+                           ('/api/universal/workshop', b'{"action":"data-api","function":"answerApproval",'
+                                                       b'"args":["ask","id","d","approve","Project"]}'),
+                           ('/api/universal/workshop', b'{"action":"data-api","function":"createTask","args":["x"]}')):
+            status, _, answer = tunnel.replay(_call('POST', path, body, **auth))
+            assert status == 403 and json.loads(answer)['ok'] is False, (path, body, status, answer)
+        assert replayed == []  # nothing above reached this PC's server
+        assert tunnel.replay(_call('POST', '/api/session-model', b'{"action":"list"}', **auth))[0] == 200
+        once = b'{"action":"data-api","function":"answerApproval","args":["ask","id","d","approve",""]}'
+        replayed.clear()
+        tunnel.replay(_call('POST', '/api/universal/workshop', once, **auth))
+        assert replayed and replayed[0].endswith('/api/universal/workshop')  # the exact card, once, reaches the owner
+        gated = []
+        monkeypatch.setattr(cloud_relay, 'remote_gate', lambda tool, args, **kw: gated.append((tool, args))
+                            or {'verdict': 'ask', 'rules': ['ask-first']})
+        replayed.clear()
+        status, _, answer = tunnel.replay(_call('POST', '/api/router/chat', b'{"prompt":"send it","task":"t1"}', **auth))
+        assert status == 202 and json.loads(answer)['held'] is True and replayed == []
+        assert gated == [('send_to_session', {'text': 'send it', 'task': 't1', 'agent': None, 'from': 'phone'})]
     finally:
         server.close()

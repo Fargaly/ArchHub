@@ -50,6 +50,64 @@ def without_private(value):
     return value
 
 
+# What the phone may do through the tunnel (security review of e06f38f2): read, keep its own view state, answer the
+# exact Approve card once, and send a chat turn through the policy. Anything not named here is refused (fail closed):
+# the terminal, file writes, host actions, sends, shares, keys and settings writes stay on the PC.
+_READ_GETS = frozenset(("/api/commands", "/api/router/chat-agents", "/api/universal/canvas", "/api/universal/hosts",
+                        "/api/universal/node-library", "/api/universal/desktop-access", "/api/universal/agents-canvas",
+                        "/api/universal/application-update", "/api/universal/cloud-session", "/api/universal/providers",
+                        "/api/universal/providers/models"))
+_READ_POSTS = {
+    "/api/session-files": ("action", frozenset(("head", "read", "catalogue", "initial", "validate", "agent-history",
+                                                 "open", "edit_state"))),
+    "/api/session-model": ("action", frozenset(("list", "get", "links", "runs", "activity", "setting"))),
+    "/api/universal/settings-action": ("function", frozenset((
+        "readApprovals", "readCanvasTabs", "readEffectivePreferences", "readPreferences", "readHomeLayout",
+        "readKeybindings", "readLibraryCollapsed", "readLibraryOff", "readUpdatePolicySettings", "readControls",
+        "read", "readWatching"))),
+    "/api/universal/workshop": ("function", frozenset((
+        "listTasks", "listWorkshopMessages", "listApprovals", "listNotifications", "listLiveAgents", "listAgentsWorking",
+        "readWatcher", "readDesktop", "readHostSkills", "getAgentSurface", "getGraphMetadata", "openTaskGraph"))),
+    "/api/universal/workspace-roots": ("action", frozenset(("list",))),
+    "/api/universal/canvas-op": ("op", frozenset(("project_schedules", "list_skills", "library_ports", "mcp_servers",
+                                                  "community_state"))),
+}
+
+
+def _json_body(raw):
+    try:
+        value = json.loads(raw.decode("utf-8") or "{}")
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def admitted(method, path, raw):
+    """'read', 'chat' or None (refused) for one Studio request arriving from the account's phone."""
+    if method == "GET":
+        if not path.startswith("/api/") or path in _READ_GETS:
+            return "read"
+        return None
+    body = _json_body(raw)
+    if path == "/api/universal/studio-surface" and set(body) <= {"surface"}:
+        return "read"  # which screen the phone shows: held in memory for the companion, never saved
+    if path == "/api/universal/session" or (path == "/api/router/settings" and not body):
+        return "read"  # the Studio's own sign-in handshake (the PC answers with "tunnel"), and the router read
+    if path == "/api/router/chat":
+        return "chat"
+    if path == "/api/universal/workshop" and body.get("action") == "data-api" and body.get("function") == "answerApproval":
+        args = body.get("args")
+        # The exact card, once: Approve or Reject with no "always allow" rule written from the phone.
+        return "read" if isinstance(args, list) and len(args) >= 4 and not (args[4:5] and args[4]) else None
+    rule = _READ_POSTS.get(path)
+    if rule is None:
+        return None
+    key, allowed = rule
+    if path == "/api/universal/workshop" and body.get("action") != "data-api":
+        return None
+    return "read" if body.get(key) in allowed else None
+
+
 class StudioTunnel:
     def __init__(self, *, studio_url, secrets, session, device_id, opener=None):
         """studio_url: this PC's loopback Studio; secrets(): {'token','csrf','cookie'} of this boot;
@@ -129,6 +187,21 @@ class StudioTunnel:
             return refused(404, "No such route.")
         if private(path) or private(body.decode("utf-8", "replace")):
             return refused(403, "Client and personal folders stay on your PC. Open ArchHub on the PC for them.")
+        verdict = admitted(method, path.split("?", 1)[0], body)
+        if verdict == "chat":
+            # A message to an agent is a send: the same policy as every remote session send, and its Approve card.
+            from .cloud_relay import remote_gate
+            turn = _json_body(body)
+            decision = remote_gate("send_to_session", {"text": str(turn.get("prompt") or ""), "task": turn.get("task"),
+                                                      "agent": turn.get("agent"), "from": "phone"})
+            if decision.get("verdict") == "refuse":
+                return refused(403, "ArchHub refused this message: " + "; ".join(map(str, decision.get("rules") or [])))
+            if decision.get("verdict") == "ask":
+                return (202, {"Content-Type": "application/json"}, json.dumps({
+                    "ok": False, "held": True,
+                    "error": "Waiting for your approval. Approve the card, then send the message again."}).encode("utf-8"))
+        elif verdict != "read":
+            return refused(403, "On the phone ArchHub reads and answers Approve cards. Make this change on the PC.")
         held = self.secrets()
         headers = {}
         for key, value in dict(call.get("headers") or {}).items():
@@ -139,6 +212,7 @@ class StudioTunnel:
                 value = held["csrf"]
             headers[low] = str(value)
         headers["cookie"] = "archhub_studio=" + held["cookie"]  # this boot's cookie, added here, never sent out
+        headers["x-archhub-tunnel"] = "1"  # the PC tells the Studio it is the phone's (ARCHHUB_BOOT.remote)
         request = Request(self.studio_url + path, data=body if method == "POST" else None,
                                          method=method, headers=headers)
         try:

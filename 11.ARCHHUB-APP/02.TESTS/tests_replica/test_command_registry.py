@@ -268,7 +268,7 @@ def test_group_context_keeps_every_former_frame_command():
     expected = {'menu.rename.25', 'menu.colour', 'menu.select.contents', 'menu.remove.frame.keep.nodes',
                 'menu.group.freeze', 'menu.group.bypass', 'menu.group.arrange'}
     embed_expected = {'menu.open', 'menu.embed.run', 'menu.embed.update', 'menu.embed.tab',
-                      'menu.rename.25', 'menu.colour', 'menu.embed.detach', 'menu.delete.50'}
+                      'menu.rename.25', 'menu.colour', 'menu.embed.improve', 'menu.embed.detach', 'menu.delete.50'}
     assert 'frame' not in data['contexts']
     assert 'embed' in data['contexts']
     assert all('frame' not in row['contexts'] for row in data['commands'])

@@ -136,7 +136,7 @@ def test_design_row_7_and_8_nodes_are_live_executable_and_zero_cards_are_not_bui
 
     assert LIBRARY_ITEMS_WITHOUT_ENGINE == {}
     assert [row["title"] for row in COMING_NODE_TYPES] == [
-        "Remote tunnel", "Model JSON", "Check model", "Place views on sheets"]
+        "Remote tunnel", "Model JSON", "Check model", "Place views on sheets", "Improve this skill"]
     rows = [item for group in library_catalogue() for item in group["items"] if not item.get("hidden")]
     assert not [item["id"] for item in rows if item.get("available") is False]
     assert not [item["id"] for item in rows if item.get("noEngine")]

@@ -2363,6 +2363,16 @@ COMING_NODE_TYPES = (
      "paramDefs": [{"id": "sheet_size", "options": ["A0", "A1", "A3"]},
                    {"id": "scale", "options": ["From Projects", "1:50", "1:100", "1:200", "1:500"]}],
      "ports": {"source": [{"id": "sheets", "type": "list"}], "target": [{"id": "views", "type": "list"}]}},
+    # res-094 brief D (WikiSkill): runs only on Run; a better version replaces the skill only on its Approve card.
+    {"id": "improve_skill", "cat": "skill", "title": "Improve this skill",
+     "sub": "Runs the skill on your cases, learns what breaks, and offers a better version for your approval",
+     "engine": "skill.improve", "params": {"skill_file": "", "rounds": 3, "promote": "Ask me", "budget": 0},
+     "_types": {"promote": "enum"},
+     "paramDefs": [{"id": "promote", "options": ["Ask me", "Never"]},
+                   {"id": "rounds", "type": "integer", "min": 1, "max": 8},
+                   {"id": "budget", "type": "number", "min": 0}],
+     "ports": {"source": [{"id": "best", "type": "file"}, {"id": "report", "type": "list"}],
+               "target": [{"id": "skill", "type": "file"}, {"id": "cases", "type": "list"}]}},
 )
 
 
@@ -4121,6 +4131,14 @@ LIBRARY_ENGINES["remote.tunnel"] = remote_tunnel_engine
 LIBRARY_ENGINES["model.json"] = model_json_engine
 LIBRARY_ENGINES["model.check"] = check_model_engine
 LIBRARY_ENGINES["sheets.place_views"] = place_views_on_sheets_engine
+
+
+def improve_skill_engine(params: Mapping[str, object], feeds: Mapping[str, object]):
+    """Improve this skill runs its variants through a canvas Run (session_files._improve_skill), never on its own."""
+    raise ValueError("Improve this skill runs when you press Run on its canvas.")
+
+
+LIBRARY_ENGINES["skill.improve"] = improve_skill_engine
 ENGINE_SOCKETS["remote.tunnel"] = {"source": ("fire", "connected", "out"), "target": ("policy", "armed", "who_may_connect", "ends_after")}
 ENGINE_SOCKETS["model.json"] = {"source": ("model", "out"), "target": ("brief", "levels")}
 ENGINE_SOCKETS["model.check"] = {"source": ("ok", "problems", "out"), "target": ("model", "stop_on_problems")}

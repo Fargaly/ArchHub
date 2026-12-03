@@ -315,6 +315,8 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
                              trigger_admission=trigger_admission, pure_only=pure_only)
         finally:
             _RELEASING.reset(token)
+    if engine == 'skill.improve':
+        return _improve_skill(node, params, feeds, invoke=invoke, stopped=stopped, depth=depth)
     if engine == 'note':
         return {}, node.get('title', 'Note')
     if engine == 'script.python':
@@ -1490,6 +1492,55 @@ def _run_skill(params, *, invoke, stopped, depth, feeds=None, parent=None, trigg
     if not inner['succeeded']:
         raise ValueError('Skill failed: '+'; '.join(r.get('error','') for r in inner['results'].values() if r.get('error')))
     return skill_result(inner)
+
+
+def _improve_skill(node, params, feeds, *, invoke, stopped, depth):
+    """Improve this skill (skill_improve.py): variants run through run_skill on a scratch copy; layers 1-2 and the
+    promoted nodes are written into the skill's own file; promotion is an Approve card (agent_permission)."""
+    from . import skill_improve
+    from .hook_decision import agent_permission, approval_status
+    from .model_router import composer_chat
+    skill = feeds.get('skill') or params.get('skill_file')
+    if isinstance(skill, dict):
+        skill = skill.get('path') or skill.get('session_file')
+    if not isinstance(skill, str) or not skill.strip():
+        raise ValueError('Wire a saved skill (.archhub file) into skill.')
+    path = str(local_path(skill.strip()))
+    document = read_document(path)
+    effects = [n.get('title') or n['type'] for n in document['nodes']
+               if not canvas_documents.is_pure(n['type'], n['params']) and n['type'] != 'thing.model']
+    if effects:
+        raise ValueError('Improve runs skills made of pure steps and model calls; these change things outside it: '
+                         + ', '.join(effects[:5]))
+    if float(params.get('budget') or 0) != 0:
+        raise ValueError('Budget above $0 needs a paid route; set it to $0 to use the free routes.')
+
+    def run_case(variant, inputs):
+        with tempfile.TemporaryDirectory(prefix='archhub-improve-') as folder:
+            scratch = Path(folder) / 'variant.archhub'
+            scratch.write_text(json.dumps(variant, ensure_ascii=False), encoding='utf-8')
+            produced, _display = run_skill({'session_file': str(scratch), 'skill': variant['id'], 'called_by': 'Improve this skill'},
+                                           invoke=invoke, stopped=stopped, depth=depth, feeds=dict(inputs))
+        return produced.get('out')
+
+    def write(target, current, note):
+        with canvas_documents.locked(target):
+            before = read_document(target)
+            canvas_documents._stamp(current, before, 'Session', note)
+            write_document(target, current)
+
+    def hold_card(title, detail):
+        hold, digest = agent_permission(os.environ, 'Improve this skill', title, 'write', detail, '')
+        if not hold:
+            raise ValueError('The Approve card could not be saved.')
+        return {'id': hold, 'digest': digest}
+
+    # shortcut: the model route is the router default (free first); a per-node route parameter comes with paid routes.
+    propose = lambda prompt: composer_chat({'prompt': prompt, 'agent': 'BABOOM', 'model': canvas_documents._router()['default_model']})['answer']
+    return skill_improve.improve(path, feeds.get('cases') or params.get('cases') or [], read=read_document, write=write,
+                                 run_case=run_case, propose=propose, hold_card=hold_card,
+                                 card_status=lambda hold: approval_status(os.environ, hold),
+                                 rounds=int(params.get('rounds') or 3), promote=str(params.get('promote') or 'Ask me'))
 
 
 def skill_result(inner):

@@ -342,7 +342,12 @@
           }), null, false)],
         [bind('menu.rename.25', () => u.show('Rename node', {id: n.id, text: n.title}), null, false),
           bind('menu.colour', () => u.show('Node colour', {id: n.id}), null, false)],
-        [bind('menu.embed.detach', () => run(() => api.detachSession(n.id)), null, false),
+        // res-094 brief D: Improve this skill, placed beside it with this skill's file; it runs only on Run.
+        [bind('menu.embed.improve', () => run(async () => {
+            const made = await api.addNode('improve_skill', {x: (n.x || 0) + 300, y: n.y || 0});
+            return made?.id ? api.setNodeParam(made.id, 'skill_file', embedPath) : made;
+          }), null, !embedPath && 'Save this skill to a file first.'),
+          bind('menu.embed.detach', () => run(() => api.detachSession(n.id)), null, false),
           bind('menu.delete.50', () => u.confirm('Delete ' + n.title + '?', () => api.deleteNode(n.id)), null, n.fixed ? 'Pinned nodes stay on this task.' : false)]
       ];
     } else if ((kind === 'Node menu' || kind === 'Group menu') && n) {

@@ -500,6 +500,7 @@ STUDIO_COMMANDS += tuple(
         ('menu.embed.run', 'Run', 'trigger', ['node', 'embed'], 'api.runNode', 'play', '', False, False, True, True, 'write'),
         ('menu.embed.update', 'Update', 'transform', ['node', 'embed'], 'api.refreshLibraryPorts', 'refresh', '', False, False, False, False, 'write'),
         ('menu.embed.tab', 'Show its tab', 'office', ['node', 'embed'], 'u.openTaskFile', 'canvas', '', False, True, False, False, 'read'),
+        ('menu.embed.improve', 'Improve this skill', 'transform', ['node', 'embed'], 'api.addNode', 'refresh', '', False, False, False, False, 'write'),
         ('menu.embed.detach', 'Detach as copy', 'transform', ['node', 'embed'], 'api.detachSession', 'group', '', False, False, False, False, 'write'),
         ('menu.tray.install.update', 'Install the update', 'host', ['tray'], 'api.installUpdate', 'refresh', '', False, False, False, False, 'write'),
         ('menu.tray.feedback', 'Send feedback', 'office', ['tray', 'navigation'], 'u.show', 'workshop', '', False, True, False, False, 'read'),

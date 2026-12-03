@@ -13510,6 +13510,7 @@
         "01.APP/nodelang/account_sync.py",
         "01.APP/nodelang/session_files.py",
         "01.APP/nodelang/library_engines.py",
+        "01.APP/nodelang/connector_operation_evidence.py",
         "02.TESTS/tests_replica/test_account_share.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]

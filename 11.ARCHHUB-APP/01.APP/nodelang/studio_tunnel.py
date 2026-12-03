@@ -174,11 +174,17 @@ class StudioTunnel:
         return raw
 
 
+# Held for this release (security review of 6c624d49..e06f38f2 refused it: effect routes without the Approve card,
+# request bodies stored in the cloud, unbound device claims). The desktop never starts or answers the tunnel; there
+# is no setting for it. It returns only with those three fixed.
+TUNNEL_RELEASED = False
+
+
 def start_studio_tunnel(server):
     """The tunnel of one running Studio server, when this PC is signed in to an ArchHub account."""
     from .access_owner import device_id
     from .cloud_relay import load_cloud_session
-    if load_cloud_session() is None:
+    if not TUNNEL_RELEASED or load_cloud_session() is None:
         return None
     return StudioTunnel(studio_url=server.public_url, device_id=device_id(), session=load_cloud_session,
                         secrets=lambda: {"token": server.browser_session_token, "csrf": server.browser_csrf_token,

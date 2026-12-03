@@ -88,3 +88,22 @@ def test_the_tunnel_claims_with_this_pcs_device_and_posts_the_answer(tmp_path, m
     tunnel.answer(tunnel.claim())
     assert posted[0] == (studio_tunnel.CLAIM_PATH, {'device_id': 'pc-a', 'wait_s': 25})
     assert posted[1][0] == studio_tunnel.ANSWER_PATH % 'sc_1' and posted[1][1]['body_b64'] == 'b2s='
+
+
+def test_the_desktop_never_starts_or_answers_the_tunnel_in_this_release(tmp_path, monkeypatch):
+    """Held by the security review: signed in or not, no tunnel lane runs and no /api request is ever claimed."""
+    import threading
+    from nodelang import cloud_relay, studio_tunnel
+    claimed = []
+    monkeypatch.setattr(cloud_relay, 'load_cloud_session', lambda *a: {'base_url': 'https://api.archhub.io', 'token': 't'})
+    monkeypatch.setattr(studio_tunnel.StudioTunnel, '_cloud', lambda self, path, body, timeout: claimed.append(path))
+    server = _server(tmp_path, monkeypatch)
+    try:
+        assert studio_tunnel.TUNNEL_RELEASED is False
+        assert studio_tunnel.start_studio_tunnel(server) is None
+        server.ensure_cloud_relay()
+        assert server.studio_tunnel is None
+        assert not [t for t in threading.enumerate() if t.name.startswith('studio-tunnel')]
+        assert claimed == []
+    finally:
+        server.close()

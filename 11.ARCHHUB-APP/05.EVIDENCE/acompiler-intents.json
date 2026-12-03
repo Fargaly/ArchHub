@@ -13634,6 +13634,7 @@
         "01.APP/nodelang/settings_owner.py",
         "01.APP/nodelang/canvas_documents.py",
         "01.APP/nodelang/studio/studio.html",
+        "01.APP/nodelang/studio/api.js",
         "01.APP/nodelang/studio/sw.js",
         "01.APP/nodelang/studio/app-manifest.json",
         "01.APP/nodelang/studio/style.css",

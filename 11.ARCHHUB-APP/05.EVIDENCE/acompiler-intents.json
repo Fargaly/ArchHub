@@ -13514,6 +13514,20 @@
         "02.TESTS/tests_replica/test_account_share.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "SKILLIMPROVE": {
+      "source": "Founder 2026-12-03 (WhatsApp): \"have R&D digest the rest into ArchHub, fitted into the design\". R&D res-094 brief D (Codegraff loop idea, no code) with the founder link to Google WikiSkill (arXiv 2608.27454): Improve this skill runs only on Run, keeps traces and a wiki inside the skill file, and replaces the skill only on its Approve card. Requests R112, R113.",
+      "scope": [
+        "01.APP/nodelang/skill_improve.py",
+        "01.APP/nodelang/session_files.py",
+        "01.APP/nodelang/library_engines.py",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/studio/context-menus.jsx",
+        "02.TESTS/tests/test_skill_improve.py",
+        "02.TESTS/tests_js/skill_improve_live.cjs",
+        "02.TESTS/tests_replica/test_command_registry.py",
+        "02.TESTS/tests_replica/test_one_library_catalogue.py"
+      ]
     }
   }
 }

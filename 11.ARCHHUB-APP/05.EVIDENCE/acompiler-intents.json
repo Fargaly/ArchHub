@@ -13622,6 +13622,33 @@
         "02.TESTS/tests_replica/test_codex_hook_powershell.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "PHONESTUDIO": {
+      "source": "Founder 2026-12-03 (WhatsApp): \"هو اركهب هيشتغل من التليفون امتى؟\" (when will ArchHub work from the phone?) and the correction \"بابوم مبني كويب ابليكيشن بيشتغل على أي جهاز واعتقد اركهب كده برضه\" (BABOOM is a web application that runs on any device, ArchHub too): the phone opens the SAME Studio through the ArchHub account (outbound tunnel from the PC, no port opened), with Web Push notifications; the separate /m page is folded into the Studio. Phone train T2.",
+      "scope": [
+        "01.APP/nodelang/studio_tunnel.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/cloud_relay.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/canvas_documents.py",
+        "01.APP/nodelang/studio/studio.html",
+        "01.APP/nodelang/studio/sw.js",
+        "01.APP/nodelang/studio/manifest.webmanifest",
+        "01.APP/nodelang/studio/style.css",
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/ds_workshop3.jsx",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "02.TESTS/tests/test_studio_tunnel.py",
+        "02.TESTS/tests/test_phone_studio_live.py",
+        "02.TESTS/tests/test_phone_approve.py",
+        "02.TESTS/tests/test_phone_approve_live.py",
+        "02.TESTS/tests/test_settings_declared_rows.py",
+        "02.TESTS/tests_js/phone_studio_live.cjs",
+        "02.TESTS/tests_js/phone_approve_live.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

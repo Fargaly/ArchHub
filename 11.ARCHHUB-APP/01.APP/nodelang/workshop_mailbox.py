@@ -414,17 +414,23 @@ def _asks_for_reply(message):
         return _asks_for_reply_text.__wrapped__(message.get("content", ""), tuple(message.get("evidence") or ()))
 
 
+def _waives_reply(content):
+    """Only an unquoted, unconditional 'No reply needed.' sentence waives the reply obligation."""
+    unquoted = "\n".join(line for line in content.partition("\n")[2].splitlines()
+                         if not line.lstrip().startswith(">"))
+    return bool(re.search(
+            r"(?:^|[.!?؟]\s+)[ \t]*no reply (?:needed|required)"
+            r"(?![ \t]*[.!]?\s*(?:unless|if|until)\b)[ \t]*(?:[.!](?=\s|$)|$)",
+            unquoted, flags=re.IGNORECASE | re.MULTILINE))
+
+
 @lru_cache(maxsize=4096)   # the tick asks this of every pending message on every pass; a stored note never changes
 def _asks_for_reply_text(content, evidence):
     if not agent_addressed({"content": content, "evidence": list(evidence)}):
         return False
     body = content.partition("\n")[2]
     unquoted = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith(">"))
-    # Only an unquoted, unconditional sentence can waive the reply obligation.
-    if re.search(
-            r"(?:^|[.!?؟]\s+)[ \t]*no reply (?:needed|required)"
-            r"(?![ \t]*[.!]?\s*(?:unless|if|until)\b)[ \t]*(?:[.!](?=\s|$)|$)",
-            unquoted, flags=re.IGNORECASE | re.MULTILINE):
+    if _waives_reply(content):
         return False
     # Ignore link/path punctuation before finding notice and question boundaries.
     body = re.sub(r"(?:\b[a-zA-Z][\w+.-]*://|(?:[A-Za-z]:)?[/\\]|"
@@ -1334,8 +1340,8 @@ class WorkshopInjection:
                 continue   # the earliest attempt of an addressee speaks for all its declaration keys
             handled.add((message_id, owner.get(session)))
             events = groups.get(owner.get(session), {})
-            if not events or "answered" in events:
-                continue
+            if not events or "answered" in events or _waives_reply(message["content"]):
+                continue   # a "No reply needed" notice is never followed up or escalated
             asks = _asks_for_reply(message)
             addressed, attempt = events.get("addressed", {}), events["attempt"]
             runtime = addressed.get("runtime") or attempt.get("runtime")
@@ -1941,6 +1947,36 @@ def _inherited_work(history, root, lineage):
     return works.pop() if len(works) == 1 else ""
 
 
+def _broad_paths():
+    """Registered workspace roots, their parents and every project (git) root: a shared one is not an overlap."""
+    from .workspace_roots_catalogue import read_registered_roots
+    result = set()
+    for row in read_registered_roots()[0].values():
+        place = Path(canonical_path(row["path"], ""))
+        result.update(canonical_path(str(value), "") for value in (place, *place.parents))
+    return result
+
+
+def _specific(paths, broad):
+    """Declared paths without workspace roots and repository (or worktree) roots."""
+    return [value for value in paths if value not in broad and ("://" in value or not (Path(value) / ".git").exists())]
+
+
+def _overlap_notice(history, root, agent, other_root, other_agent, shared):
+    """One notice per agent pair and shared path set per hour; a changed set gets its own notice at once."""
+    prefix = "declaration-overlap:" + sha256(json.dumps([sorted((root, other_root)), shared]).encode()).hexdigest() + ":"
+    now = time.time()
+    last = history._db.execute("SELECT created_at FROM messages WHERE conversation_id=? AND idempotency_key>=? "
+                               "AND idempotency_key<? ORDER BY sequence DESC LIMIT 1",
+                               (ROOM, prefix, prefix[:-1] + ";")).fetchone()
+    if last and now - datetime.fromisoformat(last[0]).timestamp() < 3600:
+        return None
+    return history.append(ROOM, author="Workshop coordination",
+        content="To " + agent + ", " + other_agent + ":\nYour work overlaps at " + ", ".join(shared)
+        + ". Coordinate here; this is a notice, never a lock. No reply needed.",
+        category=CATEGORY, refs=(root, other_root), idempotency_key=prefix + str(int(now // 3600)))
+
+
 def _declare(history, body, context, identity, runtime, peer, native_session):
     task = _text(body["task"], "task", 1024)
     request = _text(body["request_id"], "request id", 256)
@@ -2034,6 +2070,9 @@ def _declare(history, body, context, identity, runtime, peer, native_session):
                 row["task"] = old["task"]
             if _request_of(old.get("request_id")):
                 row["request_id"] = old["request_id"]
+            if old.get("paths") and (old.get("task") not in (None, *placeholder_tasks)
+                                     or _request_of(old.get("request_id"))):
+                row["paths"] = paths = old["paths"]   # the session's cwd never replaces its declared paths
         changed = old is None or any(old.get(key) != value for key, value in row.items())
         row.update(version=(old["version"] if old else 0) + int(changed),
                    updated_at=datetime.now(timezone.utc).isoformat())
@@ -2061,16 +2100,15 @@ def _declare(history, body, context, identity, runtime, peer, native_session):
                                     (work, root))
     notices = []
     if changed and row["status"] != "done" and row["request_id"] != "unassigned":
+        broad = _broad_paths()
+        mine = _specific(paths, broad)
         for other in read_declarations(history._db):
-            shared = overlaps(paths, other["paths"]) if other["root"] != root and other["request_id"] != "unassigned" else []
+            shared = (overlaps(mine, _specific(other["paths"], broad))
+                      if other["root"] != root and other["request_id"] != "unassigned" else [])
             if shared:
-                pair = sorted(((root, row["version"]), (other["root"], other["version"])))
-                message = history.append(ROOM, author="Workshop coordination",
-                    content="To " + row["agent"] + ", " + other["agent"] + ":\nYour work overlaps at "
-                    + ", ".join(shared) + ". Coordinate here; this is a notice, never a lock.",
-                    category=CATEGORY, refs=(root, other["root"]),
-                    idempotency_key="declaration-overlap:" + sha256(json.dumps(pair).encode()).hexdigest())
-                notices.append(message["id"])
+                message = _overlap_notice(history, root, row["agent"], other["root"], other["agent"], shared)
+                if message:
+                    notices.append(message["id"])
     row.update(current=row["status"] != "done", process_alive=True)
     joined = {}
     if row.get("work"):

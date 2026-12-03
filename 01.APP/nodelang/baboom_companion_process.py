@@ -355,7 +355,8 @@ def main():
     parent = int(os.environ.get('ARCHHUB_COMPANION_PARENT') or 0)
     app = QApplication(sys.argv[:1])
     app.setQuitOnLastWindowClosed(False)
-    atlas = prepare_baboom_native_atlas()
+    app.setApplicationDisplayName('BABOOM')  # an untitled window would read "python" in the taskbar and Alt-Tab
+    atlas =prepare_baboom_native_atlas()
     host = BaboomNativeHost(DoorTransport(), external_session_id='founder-desktop-baboom',
                             device_credential_provider=lambda _request: {}, emit_steward_signals=False,
                             activity_provider=foreground_application_windows)

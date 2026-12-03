@@ -119,7 +119,7 @@ async function signIn() {
  try {sessionStorage.setItem('archhub.studio.session',JSON.stringify(session));} catch { notice('Browser session storage is unavailable. This window remains signed in.'); }
 }
 const projectTemplateWindow=window.crypto.randomUUID();
-async function request(path,body=undefined,readRetry=true,signal=undefined) {
+async function request(path,body=undefined,readRetry=true,signal=undefined,epochRetry=true) {
  if(!desktopRoutes.has(path))requireDesktop();
  const requestEpoch=scopeEpoch, requestAccountEpoch=accountEpoch, requestCanvas=commands?.getSnapshot()?.canvas||canvas;
  if(path==='/api/universal/focus'&&!window.ARCHHUB_AUTHORITY){path='/api/universal/gesture';body={expected_scope:body.expected_scope,roots:body.selected_roots,focus:body.primary_root};}
@@ -166,6 +166,9 @@ async function request(path,body=undefined,readRetry=true,signal=undefined) {
  if(requestEpoch!==scopeEpoch&&isDelta)throw Error('The graph changed while this request was in flight.');
  const result=normalise(isDelta?window.ArchHubStudioAuthority.mergeProjectionDelta(data,requestCanvas):data);
  if((result?.root&&Array.isArray(result.nodes))||result?.canvas){
+  // A read (GET) that crossed a scope change, e.g. an approval opening its session, is read again once in the new
+  // scope; a write's answer is never replayed or adopted across scopes.
+  if(requestEpoch!==scopeEpoch&&body===undefined&&epochRetry)return request(path,undefined,readRetry,signal,false);
   if(requestEpoch!==scopeEpoch)throw Error('The graph changed while this request was in flight.');
  }
  const etag=readKey&&response.headers&&response.headers.get('ETag');
@@ -1301,7 +1304,7 @@ api.setPermissions=values=>settingsAction('setPermissions',[values]);
 // D-056: the run mode at Everywhere / Project / Session, the lock, and the remembered Always-allow rules.
 const withProjects=result=>{if(Array.isArray(result?.projects))publish({approvedProjects:result.projects});return result;};
 api.readApprovals=()=>settingsAction('readApprovals').then(withProjects);
-// "Approve up front": a project marked approved shows no card again, except a write into a host model.
+// "Approve up front": a project marked approved shows no card again, except money, deploys, public sends and host-model writes.
 api.setProjectApproved=(project,on)=>settingsAction('setProjectApproved',[project,on]).then(withProjects);
 // Approve all: every pending card, one at a time through the same Approve, then one list read.
 api.approveAll=async()=>{

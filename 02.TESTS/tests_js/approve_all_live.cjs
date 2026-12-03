@@ -47,7 +47,8 @@ const {chromium} = require('playwright');
     console.log('APPROVE-ALL-MS=' + (Date.now() - began));
     assert.equal(await page.locator('[data-hbokall]').count(), 0, 'nothing left to approve');
     const alerts = await page.locator('[role="alert"]').allInnerTexts();
-    assert.ok(!alerts.some(text => /could not be approved|did not respond/.test(text)), alerts.join(' | '));
+    // Gate 98cc3fe: no false "graph changed ... Retry" banner after a successful Approve all.
+    assert.ok(!alerts.some(text => /could not be approved|did not respond|changed while|Retry/.test(text)), alerts.join(' | '));
     if (input.shots) await page.screenshot({path: path.join(input.shots, 'approve-all-done.png')});
     assert.deepEqual(errors, []);
     console.log('APPROVEALL OK');

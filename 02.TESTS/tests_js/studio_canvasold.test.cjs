@@ -248,10 +248,13 @@ test('explicit Settings system navigation preserves and restores the last admitt
 });
 test('a slow System canvas response cannot overwrite newer explicit user navigation',async()=>{
  let release,entered;const started=new Promise(r=>{entered=r;});let hold=false;
- const s=await navigation({delayCanvas:async id=>{if(hold&&id==='root'){entered();await new Promise(r=>{release=r;});}}});
+ const s=await navigation({delayCanvas:async id=>{if(hold&&id==='root'){hold=false;entered();await new Promise(r=>{release=r;});}}});
  hold=true;const system=s.api.readSystemGraph();await started;
+ const before=s.calls.filter(c=>c.url==='/api/universal/canvas').length;
  await s.api.selectGraph('other');release();
- await assert.rejects(system,/changed while this request was in flight/,'the stale System read is refused, not adopted');
+ // The stale answer is never adopted: the read is issued again once in the new scope, with no false error.
+ await system;
+ assert.equal(s.calls.filter(c=>c.url==='/api/universal/canvas').length,before+1,'the crossed read is re-read once');
  assert.equal(s.api.getSnapshot().graph.id,'other');
 });
 

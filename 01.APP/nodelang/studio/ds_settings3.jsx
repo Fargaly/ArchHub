@@ -158,8 +158,8 @@
       ["localModels", "Run local models", "Ollama on this PC or the office server. On adds local models to every model choice", "bool", ""],
     ]},
     {area:"Agents", id:"approvals", title:"Approvals", icon:"check", family:"check", wide:false, rows:[
-      ["runMode", "When an agent wants to change something", "Ask me: every write waits for Approve. Run, ask for risky: sends, publishes and deletes still wait. Run without asking: nothing waits. Approved up front: you agreed ahead; only writes into Revit, AutoCAD or 3ds Max wait. Plan only: agents plan, nothing changes", "seg", ["Ask me", "Run, ask for risky", "Run without asking", "Approved up front", "Plan only"]],
-      ["approvedProjects", "Projects approved up front", "No approval card appears in these projects, except writes into Revit, AutoCAD or 3ds Max", "list", ""],
+      ["runMode", "When an agent wants to change something", "Ask me: every write waits for Approve. Run, ask for risky: sends, publishes and deletes still wait. Run without asking: nothing waits. Approved up front: you agreed ahead; only money, deploys, public sends and writes into Revit, AutoCAD or 3ds Max wait. Plan only: agents plan, nothing changes", "seg", ["Ask me", "Run, ask for risky", "Run without asking", "Approved up front", "Plan only"]],
+      ["approvedProjects", "Projects approved up front", "No approval card here, except money, deploys, public sends and writes into Revit, AutoCAD or 3ds Max", "list", ""],
       ["approvalScope", "Applies to", "Everywhere is your default. A project or a session can set its own; the narrowest one wins", "seg", ["Everywhere", "This project", "This session"]],
       ["approvalLock", "Lock for this office", "Office admins only. Projects, sessions and agents cannot loosen it", "bool", ""],
       ["approvalRules", "Always allowed", "Made by \"Always allow\" on an Approve card. Revoke and that step asks again", "list", ""],

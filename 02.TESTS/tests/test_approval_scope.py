@@ -158,7 +158,7 @@ def test_the_startup_migration_never_reruns_after_the_signing_key_is_deleted(tmp
     path.write_text(json.dumps({"tools": {"revit_execute_csharp": "Allowed"}}), encoding="utf-8")
     assert hook_decision.migrate_tool_modes() is True
     assert hook_decision.read_permissions()["tools"] == {"revit_execute_csharp": "Allowed"}
-    secrets_store.delete_api_key(hook_decision.TOOL_MODES_PROVIDER)  # a shell agent removes the credential
+    secrets_store.delete_api_key(hook_decision.tool_modes_providers(path.parent)[0])  # a shell agent removes the credential
     held = json.loads(path.read_text(encoding="utf-8"))
     held["tools"]["host.exec"] = "Allowed"
     path.write_text(json.dumps(held), encoding="utf-8")
@@ -177,6 +177,45 @@ def test_an_older_signed_copy_put_back_is_rejected(tmp_path, monkeypatch):
     assert "Allowed" not in hook_decision.read_permissions(path=path)["tools"].values()
     hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Allowed"}}, path=path, writer=writer)
     assert hook_decision.read_permissions(path=path)["tools"] == {"revit_execute_csharp": "Allowed"}
+
+
+def test_another_profile_saving_keeps_his_signed_allowed(tmp_path, monkeypatch):
+    """Gate 98cc3fe: the signing key and version floor were one per Windows user while the store file is per profile,
+    so a QA profile's save raised the shared floor and silently dropped his Allowed. Each profile keeps its own."""
+    _fresh_store(tmp_path, monkeypatch)
+    writer = hook_decision.SETTINGS_WRITER
+    his, rig = tmp_path / "his" / STORE, tmp_path / "rig" / STORE
+    for path in (his, rig):
+        path.parent.mkdir(parents=True)
+    hook_decision.write_permissions({"tools": {"acad_execute_csharp": "Allowed"}}, path=his, writer=writer)
+    for _ in range(3):  # the other profile saves several times after his
+        hook_decision.write_permissions({"tools": {"max_execute_python": "Off"}}, path=rig, writer=writer)
+    assert hook_decision.read_permissions(path=his)["tools"] == {"acad_execute_csharp": "Allowed"}
+    assert hook_decision.read_permissions(path=rig)["tools"] == {"max_execute_python": "Off"}
+    assert hook_decision.tool_modes_providers(his.parent) != hook_decision.tool_modes_providers(rig.parent)
+    # His file signed with the other profile's key is not his: a copy moved across profiles does not verify.
+    rig.write_text(his.read_text(encoding="utf-8"), encoding="utf-8")
+    assert "Allowed" not in hook_decision.read_permissions(path=rig)["tools"].values()
+
+
+def test_a_file_signed_by_the_earlier_unscoped_key_still_verifies_after_the_update(tmp_path, monkeypatch):
+    secrets_store, path = _fresh_store(tmp_path, monkeypatch)
+    import hmac as _hmac
+    key = "k" * 43
+    secrets_store.save_api_key(hook_decision.TOOL_MODES_PROVIDER, key)  # the earlier build's one per-user key
+    secrets_store.save_api_key(hook_decision.TOOLS_VERSION_PROVIDER, "1")
+    tools = {"revit_execute_csharp": "Allowed"}
+    body = json.dumps({"tools": tools, "version": 1}, sort_keys=True, ensure_ascii=False)
+    path.write_text(json.dumps({"tools": tools, hook_decision.TOOLS_VERSION: 1, hook_decision.TOOLS_MIGRATED: True,
+                                hook_decision.TOOLS_SIGNATURE: _hmac.new(key.encode(), body.encode(), "sha256").hexdigest()}),
+                    encoding="utf-8")
+    assert hook_decision.read_permissions(path=path)["tools"] == tools
+    # His next save moves the profile onto its own key and floor; the unscoped names are left untouched.
+    hook_decision.write_permissions({"tools": {**tools, "acad_execute_csharp": "Allowed"}}, path=path,
+                                    writer=hook_decision.SETTINGS_WRITER)
+    assert hook_decision.read_permissions(path=path)["tools"] == {**tools, "acad_execute_csharp": "Allowed"}
+    assert secrets_store.load_api_key(hook_decision.TOOLS_VERSION_PROVIDER) == "1"
+    assert secrets_store.load_api_key(hook_decision.tool_modes_providers(path.parent)[1]) == "2"
 
 
 @pytest.mark.parametrize("command", ["npm run build", "git status", "vercel whoami", "fly status", "fly logs",

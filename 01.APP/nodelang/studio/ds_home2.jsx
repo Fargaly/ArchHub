@@ -1203,7 +1203,7 @@
         {cfg === b.id ? Cfg({b}) : null}<div className="hbpb">{B ? B({b}) : null}</div><span className="hbrz" title="Drag to resize" onPointerDown={ev => resize(ev, b)} /></section>; };
     // The status line counts what the header counts (homeRows): one number in both places.
     const hr = new Date().getHours(), pl = (k, w) => k + ' ' + w + (k === 1 ? '' : 's'), nFail = all.filter(failedOf).length, run = rows.running;
-    const sum = !all.length ? 'Nothing is open yet. Start your first session below.' : (rows.needsYou ? rows.needsYou + ' need you (' + [pending.length && pl(pending.length, 'approval'), nFail && pl(nFail, 'failed step'), proposals.length && pl(proposals.length, 'Brain rule')].filter(Boolean).join(', ') + ')' : 'Nothing needs you') + ', ' + run + ' running, ' + pl(projects.length, 'project') + '.';
+    const sum = !all.length ? 'Nothing is open yet. Start your first session below.' : (rows.needsYou ? rows.needsYou + ' need you' + (why => why ? ' (' + why + ')' : '')([pending.length && pl(pending.length, 'approval'), nFail && pl(nFail, 'failed step'), proposals.length && pl(proposals.length, 'Brain rule')].filter(Boolean).join(', ')) : 'Nothing needs you') + ', ' + run + ' running, ' + pl(projects.length, 'project') + '.';
     const selTask = sel && !String(sel).startsWith('approval:') ? (s.tasks || []).find(t => t.id === sel) : null;
     React.useEffect(() => { const esc = ev => { if (ev.key !== 'Escape' || menu || document.querySelector('[role="dialog"]')) return; if (cfg) setCfg(''); else if (sel) setSel(''); else if (cust) setCust(false); };
       window.addEventListener('keydown', esc); return () => window.removeEventListener('keydown', esc); }, [cfg, sel, cust, menu]);

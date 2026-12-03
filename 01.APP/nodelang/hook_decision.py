@@ -1534,35 +1534,50 @@ TOOLS_MIGRATED = "toolsMigrated"  # the startup migration ran: never again, what
 _PERMISSIONS_STORE = "perm" "issions.json"  # split so the store's own name in this source reads as no write to it
 
 
-def _tool_modes_key(create: bool) -> bytes:
+def tool_modes_providers(settings_dir: Path) -> tuple[str, str]:
+    """(key, version floor) credential names for this profile. The credential store is one per Windows user while the
+    store file is per profile: unscoped, another profile's save raised the shared floor and dropped his Allowed."""
+    scope = hashlib.sha256(os.path.normcase(os.path.abspath(str(settings_dir))).encode("utf-8")).hexdigest()[:16]
+    return TOOL_MODES_PROVIDER + "-" + scope, TOOLS_VERSION_PROVIDER + "-" + scope
+
+
+def _credential(name: str, legacy: str):
+    """This profile's credential; until the profile first saves under its own name, the unscoped one from before
+    (so a file signed by an earlier build still verifies after the update). Nothing writes the unscoped names now."""
     from app import secrets_store  # noqa: PLC0415 - the one credential owner
-    key = secrets_store.load_api_key(TOOL_MODES_PROVIDER)
+    held = secrets_store.load_api_key(name)
+    return held if held is not None else secrets_store.load_api_key(legacy)
+
+
+def _tool_modes_key(create: bool, settings_dir: Path) -> bytes:
+    from app import secrets_store  # noqa: PLC0415 - the one credential owner
+    name = tool_modes_providers(settings_dir)[0]
+    key = secrets_store.load_api_key(name) if create else _credential(name, TOOL_MODES_PROVIDER)
     if (type(key) is not str or len(key) < 32) and create:
         key = secrets.token_urlsafe(32)
-        secrets_store.save_api_key(TOOL_MODES_PROVIDER, key)
-        key = secrets_store.load_api_key(TOOL_MODES_PROVIDER)
+        secrets_store.save_api_key(name, key)
+        key = secrets_store.load_api_key(name)
     if type(key) is not str or len(key) < 32:
         raise ValueError("The Settings > Hooks key is not in the credential store.")
     return key.encode("utf-8")
 
 
-def _tools_signature(tools: dict, create: bool = False, version: int = 0) -> str:
+def _tools_signature(tools: dict, settings_dir: Path, create: bool = False, version: int = 0) -> str:
     # Version 0 is a copy signed before versions existed: its body is the tools alone.
     body = json.dumps({"tools": tools, "version": version} if version else tools, sort_keys=True, ensure_ascii=False)
-    return hmac.new(_tool_modes_key(create), body.encode("utf-8"), "sha256").hexdigest()
+    return hmac.new(_tool_modes_key(create, settings_dir), body.encode("utf-8"), "sha256").hexdigest()
 
 
-def _tools_version_floor() -> int:
-    """The newest signed version the settings route wrote (credential store): an older signed copy put back is stale."""
-    from app import secrets_store  # noqa: PLC0415 - the one credential owner
-    held = secrets_store.load_api_key(TOOLS_VERSION_PROVIDER)
+def _tools_version_floor(settings_dir: Path) -> int:
+    """The newest signed version the settings route wrote for this profile: an older signed copy put back is stale."""
+    held = _credential(tool_modes_providers(settings_dir)[1], TOOLS_VERSION_PROVIDER)
     return int(held) if type(held) is str and held.isdigit() else 0
 
 
-def _signed_tools(tools: dict, signature, version=0) -> bool:
+def _signed_tools(tools: dict, signature, version, settings_dir: Path) -> bool:
     try:
-        return (type(version) is int and version >= _tools_version_floor() and type(signature) is str
-                and hmac.compare_digest(signature, _tools_signature(tools, version=version)))
+        return (type(version) is int and version >= _tools_version_floor(settings_dir) and type(signature) is str
+                and hmac.compare_digest(signature, _tools_signature(tools, settings_dir, version=version)))
     except Exception:  # noqa: BLE001 - no readable key: nothing is signed
         return False
 
@@ -1574,7 +1589,7 @@ def _stored_permissions(path: Path, verify: bool = True) -> dict:
     except (OSError, ValueError, TypeError):
         return checked_permissions({})
     if verify and values["tools"] and not _signed_tools(values["tools"], held.get(TOOLS_SIGNATURE),
-                                                        held.get(TOOLS_VERSION, 0)):
+                                                        held.get(TOOLS_VERSION, 0), path.parent):
         values["tools"] = {name: mode for name, mode in values["tools"].items() if mode != "Allowed"}
     return values
 
@@ -1651,17 +1666,17 @@ def migrate_tool_modes(environment=None) -> bool:
     sign the tool modes he already holds (the file's rules, or his 0.x tool_policies until the file exists), so his
     Allowed keeps working with no save. The marker is TOOLS_MIGRATED in the permissions store (a file agents may not
     write): a deleted signing key never re-runs it. From then on only the settings route signs. True when it ran."""
-    from app import secrets_store  # noqa: PLC0415 - the one credential owner
     environment = os.environ if environment is None else environment
-    if _json_object(_settings_dir(environment) / _PERMISSIONS_STORE).get(TOOLS_MIGRATED) is True:
+    folder = _settings_dir(environment)
+    if _json_object(folder / _PERMISSIONS_STORE).get(TOOLS_MIGRATED) is True:
         return False  # ran before: never again
-    held = secrets_store.load_api_key(TOOL_MODES_PROVIDER)
+    held = _credential(tool_modes_providers(folder)[0], TOOL_MODES_PROVIDER)
     if type(held) is str and len(held) >= 32:  # signed by a build before the marker: mark it, sign nothing new
         write_permissions({TOOLS_MIGRATED: True}, environment, None, SETTINGS_WRITER)
         return False
     tools = read_permissions(environment, None, TOOLS_MIGRATION)["tools"]
     write_permissions({"tools": tools, TOOLS_MIGRATED: True}, environment, None, SETTINGS_WRITER)
-    _tool_modes_key(True)
+    _tool_modes_key(True, folder)
     return True
 
 
@@ -1729,9 +1744,9 @@ def write_permissions(changes, environment=None, path: Path | None = None, write
     version = 0
     if values["tools"]:  # held tools passed the signature check; new ones came only from the settings route
         held_version = raw.get(TOOLS_VERSION) if type(raw.get(TOOLS_VERSION)) is int else 0
-        version = max(held_version, _tools_version_floor()) + 1  # a copy signed before this save is stale after it
+        version = max(held_version, _tools_version_floor(path.parent)) + 1  # a copy signed before this save is stale after it
         values[TOOLS_VERSION] = version
-        values[TOOLS_SIGNATURE] = _tools_signature(values["tools"], create=True, version=version)
+        values[TOOLS_SIGNATURE] = _tools_signature(values["tools"], path.parent, create=True, version=version)
     if migrated:
         values[TOOLS_MIGRATED] = True
     if moved:  # the scope chain first: a refused settings.json write leaves permissions.json as it was
@@ -1745,7 +1760,7 @@ def write_permissions(changes, environment=None, path: Path | None = None, write
         temporary.unlink(missing_ok=True)
     if version:  # after the file: a failed write never leaves the floor above the copy on disk
         from app import secrets_store  # noqa: PLC0415 - the one credential owner
-        secrets_store.save_api_key(TOOLS_VERSION_PROVIDER, str(version))
+        secrets_store.save_api_key(tool_modes_providers(path.parent)[1], str(version))
     return read_permissions(environment, path, writer)
 
 

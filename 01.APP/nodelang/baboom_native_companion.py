@@ -1243,6 +1243,7 @@ def create_baboom_native_companion_window(
                 | Qt.WindowType.FramelessWindowHint
                 | Qt.WindowType.WindowStaysOnTopHint
             )
+            self.setWindowTitle("BABOOM")
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
             # Never let Qt or the system paint a background behind the sprite:

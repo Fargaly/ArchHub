@@ -162,6 +162,7 @@ EVIDENCE: dict[str, dict[str, str]] = {
     "account.share": {"court": "02.TESTS/tests_replica/test_account_share.py::test_an_editors_change_reaches_the_owner"},
     "script.python": {"court": "02.TESTS/tests_replica/test_designv22g.py::test_pure_saved_script_solves_without_writing_its_definition"},
     "data.convert": {"court": _OWN + "test_convert_reads_a_numeric_input"},
+    "skill.improve": {"unavailable": _MODEL + "; 02.TESTS/tests/test_skill_improve.py runs real saved skills but fakes the proposing model"},
     "host.launch": {"unavailable": "an installed Revit, AutoCAD, Rhino, 3ds Max, Blender or Office program with its ArchHub add-in; courts launch only synthetic hosts, never a real program on this machine"},
     "max.render_view": {"unavailable": "3ds Max running with the MaxMCP startup script loaded and a camera in an authorized scratch scene; courts use fake bridges and do not launch hosts"},
     "rhino.bake_geometry": {"unavailable": "Rhino 8 running the ArchHub bridge script on :9879 with an authorized scratch document; courts use fake bridges and do not launch hosts"},

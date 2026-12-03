@@ -93,14 +93,23 @@ def test_each_baboom_turn_uses_the_current_shared_default_and_profile(brain):
     assert brain.models[-1] == 'openrouter/free'
 
 
-def test_unsupported_baboom_route_is_not_replaced_with_a_free_model(brain, monkeypatch):
-    from nodelang import baboom_nograph
-    from nodelang.goose_adapter import GooseAdapter, GooseRefused
+def test_a_non_goose_route_answers_through_the_router_with_that_model(brain, monkeypatch):
+    """BABOOM is model-agnostic: a model Goose does not run is answered by the one model router, never swapped."""
+    from nodelang import baboom_nograph, model_router
+    from nodelang.goose_adapter import GooseAdapter
 
     brain.settings['default_model'] = 'local-cli/codex'
     monkeypatch.setitem(baboom_nograph._STATE, 'brain', GooseAdapter(None))
-    with pytest.raises(GooseRefused, match='needs an OpenRouter free route or a local Ollama model'):
-        baboom_nograph.ask('check Revit')
+    routed = []
+
+    def chat(body):
+        routed.append(body)
+        return {'ok': True, 'answer': 'Revit is open.', 'model': 'codex', 'provider': 'a local assistant'}
+    monkeypatch.setattr(model_router, 'composer_chat', chat)
+    result = baboom_nograph.ask('check Revit')
+    assert routed == [{'prompt': 'check Revit', 'agent': 'BABOOM', 'model': 'local-cli/codex'}]
+    assert result['via']['family'] == 'local-cli' and result['actions'] == []
+    assert 'Revit is open' in result['text']
 
 
 def test_native_baboom_obeys_stop_everything_before_dispatch(brain, monkeypatch):

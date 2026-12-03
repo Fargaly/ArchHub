@@ -132,6 +132,16 @@ def ask(prompt, context=''):
         resolve_model_route(settings['default_model'])) else settings['default_model'])
     if resolve_model_route(model).family == 'openrouter' and not settings['providers']['openrouter']['enabled']:
         raise ModelRouteRefused('OpenRouter is disabled in Settings.')
+    from .goose_adapter import free_route
+    try:
+        free_route(model)
+    except ModelRouteRefused:
+        # Goose is one runtime (free OpenRouter and local Ollama routes). Any other model chosen in Settings answers
+        # through the one model router, text only: BABOOM stays model-agnostic.
+        from .model_router import composer_chat
+        answer = composer_chat({'prompt': prompt, 'agent': 'BABOOM', 'model': model})
+        return {'text': speech(answer['answer']), 'steps': [], 'actions': [],
+                'via': {'family': resolve_model_route(model).family, 'provider': answer['provider'], 'model': answer['model']}}
     active = False
 
     def dispatched():

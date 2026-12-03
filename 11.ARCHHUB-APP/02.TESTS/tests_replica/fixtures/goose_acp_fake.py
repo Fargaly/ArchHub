@@ -69,6 +69,15 @@ for line in sys.stdin.buffer:
         extensions = meta["enabledExtensions"]
         assert len(extensions) == 2
         
+        # The pinned ACP McpServer (agent-client-protocol-schema 1.9.1): http needs name/url/headers,
+        # stdio (untagged, no "type") needs name/command/args/env. The real Goose refuses anything else.
+        for ext in extensions:
+            server = ext["server"]
+            if server.get("type") == "http":
+                assert {"name", "url", "headers"} <= set(server), server
+            else:
+                assert "type" not in server and {"name", "command", "args", "env"} <= set(server), server
+                assert isinstance(server["env"], list)
         workshop = next(ext for ext in extensions if ext.get("server", {}).get("name") == "archhub-agent")
         assert workshop["server"]["command"] == sys.executable
         assert "nodelang.native_agent_mcp" in workshop["server"]["args"][1]

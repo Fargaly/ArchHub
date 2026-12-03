@@ -46,13 +46,16 @@ def workshop_mcp_server(session_id):
     setup_env = (f"import os;os.environ['PYTHONUTF8']='1';"
                  f"os.environ['ARCHHUB_CONNECTOR_TOOLS']='{WORKSHOP_TOOLS}';"
                  f"os.environ['GOOSE_SESSION_ID']='{session_id}';")
+    # ACP McpServerStdio (agent-client-protocol-schema 1.9.1, pinned in goose/Cargo.lock): name, command, args
+    # and env are all required and it carries no "type". Without env, Goose 1.54.0 refused every session/new
+    # with -32602 "enabledExtensions: data did not match any variant of untagged enum McpServer".
     return {
         "type": "mcp",
         "server": {
-            "type": "stdio",
             "name": "archhub-agent",
             "command": sys.executable,
-            "args": ["-c", setup_env + LOADER, str(Path(__file__).resolve().parents[1])]
+            "args": ["-c", setup_env + LOADER, str(Path(__file__).resolve().parents[1])],
+            "env": [],
         },
     }
 

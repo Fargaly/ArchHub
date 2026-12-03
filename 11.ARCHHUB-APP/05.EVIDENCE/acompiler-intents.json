@@ -13597,6 +13597,20 @@
         "01.APP/nodelang/workshop_mailbox.py",
         "02.TESTS/tests/test_workshop_overlap_notice.py"
       ]
+    },
+    "BROKERSEC": {
+      "source": "Independent broker review refused release 33e9892e on seven security findings: a share grant skipped the Approve card; browse_read took file: and private hosts with no redaction or untrusted marking; memory.write and mandates had no policy call; web.fetch and web.search dropped a hold; the web check resolved twice (DNS rebinding); skill promotion trusted nodes from the file; and candidate scoring could run an effect node. Also the agent may not lower the Desktop quiet time below 120 s.",
+      "scope": [
+        "01.APP/nodelang/agent_parity_tools.py",
+        "01.APP/nodelang/computer_tools.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/session_files.py",
+        "01.APP/nodelang/skill_improve.py",
+        "02.TESTS/tests/test_agent_parity_tools.py",
+        "02.TESTS/tests/test_skill_improve.py",
+        "02.TESTS/tests_replica/test_account_share.py",
+        "02.TESTS/tests_replica/test_agent_capabilities.py"
+      ]
     }
   }
 }

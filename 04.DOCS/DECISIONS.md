@@ -744,3 +744,11 @@ Replaces: nothing exists. The Meta Cloud API connection remains for accounts tha
 Budget, measured on the founder's PC: one Node process with a 90 MB working set runs while the link is active. The first link installs 46 MB of packages into the state folder. The reply poll runs every 1.5 s against a local file. The live link on the founder's PC stored 290 history messages within a minute of the scan.
 
 Risk: this is an unofficial client. WhatsApp can ban numbers that automate heavily. Acting one message at a time on the user's word, at human pace, keeps that risk low.
+
+## D-059 — Older WhatsApp history without a second scan
+
+Request: F426. Founder 2026-12-03: "ما انا عملت كده مرة" (I already scanned once). He refused a second scan, which was the only way to get the full archive at link time.
+
+Prior art: WhatsApp Desktop -> "Load older messages" asks the phone for an older batch per chat (historySyncOnDemandRequest); Baileys fetchMessageHistory -> the same request from a linked device, with the batch arriving as messaging-history.set.
+
+Replaces: the second link with syncFullHistory. The link restored from the account (whatsapp-link/session.json) with no scan. whatsapp.load_history queues one history row per chat in the existing outbox of link.sqlite3, so no new store is created. The store runs in WAL mode with a busy timeout, because the first live run hit "database is locked" when the app queued while the bridge wrote.

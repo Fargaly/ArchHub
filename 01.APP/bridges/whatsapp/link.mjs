@@ -10,19 +10,23 @@ import QRCode from 'qrcode';
 import makeWASocket, { Browsers, DisconnectReason, useMultiFileAuthState } from '@whiskeysockets/baileys';
 
 // The link node's typed parameters (milliseconds).
-const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500 } };
+const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000 } };
 const PARAMS = NODE.params;
 const dir = process.argv[2];
 if (!dir) { console.error('usage: node link.mjs <state-dir>'); process.exit(2); }
 mkdirSync(join(dir, 'auth'), { recursive: true });
 
 const db = new DatabaseSync(join(dir, 'link.sqlite3'));
+// The app reads and queues while this process writes: WAL plus a busy wait, never "database is locked".
+db.exec('PRAGMA journal_mode = WAL');
+db.exec('PRAGMA busy_timeout = ' + NODE.params.busyMs);
 db.exec(`CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, chat TEXT, sender TEXT, name TEXT,
   from_me INTEGER, ts INTEGER, text TEXT)`);
 db.exec(`CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT,
   state TEXT, message_id TEXT, error TEXT, created INTEGER)`);
-// kind: text (ref = message quoted), react (text = emoji, ref = message), read (ref = message).
+// kind: text (ref = message quoted), react (text = emoji, ref = message), read (ref = message),
+// history (page back one batch in this chat).
 const present = new Set(db.prepare('PRAGMA table_info(outbox)').all().map((row) => row.name));
 for (const column of ['kind TEXT', 'ref TEXT', 'ref_from_me INTEGER']) {
   if (!present.has(column.split(' ')[0])) db.exec('ALTER TABLE outbox ADD COLUMN ' + column);
@@ -30,6 +34,7 @@ for (const column of ['kind TEXT', 'ref TEXT', 'ref_from_me INTEGER']) {
 const nextApproved = db.prepare(
   "SELECT seq, chat, text, kind, ref, ref_from_me FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1");
 const quotedText = db.prepare('SELECT text FROM messages WHERE id = ?');
+const oldestIn = db.prepare('SELECT id, from_me, ts FROM messages WHERE chat = ? AND ts > 0 ORDER BY ts LIMIT 1');
 const claim = db.prepare("UPDATE outbox SET state = 'sending' WHERE seq = ? AND state = 'approved'");
 const finish = db.prepare('UPDATE outbox SET state = ?, message_id = ?, error = ? WHERE seq = ?');
 const insert = db.prepare('INSERT OR IGNORE INTO messages (id, chat, sender, name, from_me, ts, text) VALUES (?, ?, ?, ?, ?, ?, ?)');
@@ -99,7 +104,14 @@ setInterval(async () => {
   busy = true;
   try {
     const key = row.ref ? { remoteJid: row.chat, id: row.ref, fromMe: !!row.ref_from_me } : null;
-    if (row.kind === 'read') {
+    if (row.kind === 'history') {
+      // Ask the phone for the messages before the oldest one held; they arrive as messaging-history.set.
+      const oldest = oldestIn.get(row.chat);
+      if (!oldest) { finish.run('failed', null, 'no message in this chat to page back from', row.seq); return; }
+      await live.fetchMessageHistory(NODE.params.historyPage,
+        { remoteJid: row.chat, id: oldest.id, fromMe: !!oldest.from_me }, oldest.ts);
+      finish.run('sent', oldest.id, null, row.seq);
+    } else if (row.kind === 'read') {
       await live.readMessages([key]);
       finish.run('sent', row.ref, null, row.seq);
     } else {

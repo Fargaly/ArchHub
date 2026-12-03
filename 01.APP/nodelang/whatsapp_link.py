@@ -113,13 +113,18 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
     return {"state": "starting"}
 
 
-def unlink(root: Optional[Path] = None) -> dict:
-    """Stop the bridge and forget this PC's link credentials (stored messages stay). Link again to rescan."""
+def stop(root: Optional[Path] = None) -> None:
+    """Stop the bridge process this owner started (no window, no UI); the link itself stays."""
     pid = int(status(root).get("pid") or 0)
     if _alive(pid):
         import os
         import signal
-        os.kill(pid, signal.SIGTERM)  # the bridge process this owner started; no window, no UI
+        os.kill(pid, signal.SIGTERM)
+
+
+def unlink(root: Optional[Path] = None) -> dict:
+    """Stop the bridge and forget this PC's link credentials (stored messages stay). Link again to rescan."""
+    stop(root)
     shutil.rmtree(link_directory(root) / "auth", ignore_errors=True)
     (link_directory(root) / "status.json").unlink(missing_ok=True)
     return {"state": "not_linked"}
@@ -195,9 +200,9 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
     card (social_surface.apply). The bridge performs outbox rows and writes back the result.
     """
     import time
-    if kind not in ("text", "react", "read") or not isinstance(chat_id, str) or "@" not in chat_id:
+    if kind not in ("text", "react", "read", "history") or not isinstance(chat_id, str) or "@" not in chat_id:
         return {"ok": False, "state": "refused", "reason": "Use a chat_id from social.whatsapp_messages."}
-    if kind == "text" and not str(text or "").strip() or kind != "text" and not ref:
+    if kind == "text" and not str(text or "").strip() or kind in ("react", "read") and not ref:
         return {"ok": False, "state": "refused", "reason": "Text, or the message_id to react to or mark read, is missing."}
     if status(root).get("state") != "linked":
         return {"ok": False, "state": "not_linked", "reason": "Link WhatsApp first; nothing was sent."}
@@ -221,6 +226,21 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
             return {"ok": False, "state": "failed", "reason": error or "WhatsApp refused the reply."}
         time.sleep(_P["send_poll"])
     return {"ok": False, "state": "timeout", "reason": "WhatsApp has not confirmed yet; check the chat before resending."}
+
+
+def load_history(chat_id: str = "", root: Optional[Path] = None) -> dict:
+    """Page every chat (or one) back by one batch from the phone, without a new scan. Repeat for more."""
+    store = link_directory(root) / "link.sqlite3"
+    if status(root).get("state") != "linked" or not store.exists():
+        return {"ok": False, "state": "not_linked", "queued": 0}
+    import time
+    with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
+        chats = [chat_id] if chat_id else [row[0] for row in db.execute(
+            "SELECT chat FROM messages WHERE chat NOT LIKE '%@broadcast' GROUP BY chat ORDER BY MAX(ts) DESC")]
+        # Queue only: the bridge works through them at its own pace and the pages arrive as messages.
+        db.executemany("INSERT INTO outbox (chat, text, state, created, kind) VALUES (?, '', 'approved', ?, 'history')",
+                       [(chat, int(time.time())) for chat in chats if "@" in chat])
+    return {"ok": True, "state": "queued", "queued": len(chats)}
 
 
 def messages(contact: str = "", since: int = 0, limit: int = 50, root: Optional[Path] = None) -> dict:

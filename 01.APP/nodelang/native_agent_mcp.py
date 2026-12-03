@@ -631,6 +631,12 @@ def _register_work_tools(server):
         from .whatsapp_link import send
         return send(chat_id, "", kind="read", ref=message_id)
 
+    @server.tool(name="whatsapp.load_history", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
+    def whatsapp_load_history(chat_id: str = "") -> dict[str, object]:
+        """Fetch older WhatsApp messages from the user's phone: one batch per chat (all chats when chat_id is empty). Call again for more. Sends nothing to contacts."""
+        from .whatsapp_link import load_history
+        return load_history(chat_id)
+
     @server.tool(name="whatsapp.reply", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
     def whatsapp_reply(chat_id: str, text: str, to_name: str = "") -> dict[str, object]:
         """Prepare a reply from the user's linked WhatsApp. chat_id comes from social.whatsapp_messages (linked). It is NOT sent: it waits on the user's Approve card in ArchHub and sends only when they approve."""

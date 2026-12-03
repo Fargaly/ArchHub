@@ -51,6 +51,7 @@ def test_send_refuses_bad_input_and_an_unlinked_phone(tmp_path):
     assert whatsapp_link.send("201000000001@s.whatsapp.net", " ", root=tmp_path)["state"] == "refused"
     assert whatsapp_link.send("201000000001@s.whatsapp.net", "👍", kind="react", root=tmp_path)["state"] == "refused"
     assert whatsapp_link.send("x@s.whatsapp.net", "hi", kind="delete", root=tmp_path)["state"] == "refused"
+    assert whatsapp_link.load_history(root=tmp_path)["state"] == "not_linked"
     # status.json names a dead process: nothing is queued while the link is down.
     assert whatsapp_link.send("201000000001@s.whatsapp.net", "hi", root=tmp_path)["state"] == "not_linked"
     assert whatsapp_link.messages(root=tmp_path)["messages"][0]["message_id"] == "a"

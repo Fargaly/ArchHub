@@ -13259,6 +13259,7 @@
         "01.APP/bridges/whatsapp/link.mjs",
         "01.APP/bridges/whatsapp/package.json",
         "01.APP/bridges/whatsapp/package-lock.json.txt",
+        "01.APP/bridges/whatsapp/authorize.mjs",
         "01.APP/bridges/README.md",
         "01.APP/nodelang/whatsapp_link.py",
         "01.APP/nodelang/native_agent_mcp.py",

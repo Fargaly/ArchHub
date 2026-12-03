@@ -135,22 +135,47 @@ def unlink(root: Optional[Path] = None) -> dict:
 _ACCOUNT_ITEM = "whatsapp-link/session.json"
 
 
+def account_root(name: str, root: Optional[Path] = None) -> Path:
+    """The state root of a further linked number (whatsapp-accounts/<name>); the first number uses root itself."""
+    if not name.isidentifier():
+        raise ValueError("an account name is letters, digits and _")
+    return (root or state_directory()) / "whatsapp-accounts" / name
+
+
+def _links(root: Optional[Path] = None) -> dict:
+    """Account item path -> link state root, for the first number and every further one."""
+    found = {_ACCOUNT_ITEM: root}
+    extra = (root or state_directory()) / "whatsapp-accounts"
+    if extra.is_dir():
+        found.update({f"whatsapp-link/{d.name}.json": d for d in sorted(extra.iterdir()) if d.is_dir() and d.name.isidentifier()})
+    return found
+
+
+def _link_for(path: str, root: Optional[Path] = None) -> Optional[Path]:
+    if path == _ACCOUNT_ITEM:
+        return root
+    name = path[len("whatsapp-link/"):-len(".json")]
+    return account_root(name, root)
+
+
 def _session_items(root: Optional[Path] = None) -> dict:
-    """The link's credentials as one account item: a new PC signed in to the same account restores the
-    link without a new scan. Messages stay on the PC; the phone re-sends recent history on reconnect."""
-    auth = link_directory(root) / "auth"
-    if not (auth / "creds.json").is_file():
-        return {}
-    files = {p.name: p.read_text(encoding="utf-8") for p in sorted(auth.glob("*.json"))}
+    """Each linked number's credentials as one account item: a new PC signed in to the same account restores
+    every link without a new scan. Messages stay on the PC; the phone re-sends recent history on reconnect."""
     from . import account_sync
-    return {_ACCOUNT_ITEM: ({}, account_sync.canonical({"format": "archhub-whatsapp-link-1", "files": files}))}
+    items = {}
+    for path, link_root in _links(root).items():
+        auth = link_directory(link_root) / "auth"
+        if (auth / "creds.json").is_file():
+            files = {p.name: p.read_text(encoding="utf-8") for p in sorted(auth.glob("*.json"))}
+            items[path] = ({}, account_sync.canonical({"format": "archhub-whatsapp-link-1", "files": files}))
+    return items
 
 
 def _session_cache(path: str, content: bytes, root: Optional[Path] = None) -> None:
     record = json.loads(content)
     if record.get("format") != "archhub-whatsapp-link-1" or not isinstance(record.get("files"), dict):
         raise ValueError("not a WhatsApp link session")
-    auth = link_directory(root) / "auth"
+    auth = link_directory(_link_for(path, root)) / "auth"
     auth.mkdir(parents=True, exist_ok=True)
     for name, text in record["files"].items():
         if Path(name).name != name or not name.endswith(".json"):
@@ -160,7 +185,7 @@ def _session_cache(path: str, content: bytes, root: Optional[Path] = None) -> No
 
 def _session_drop(path: str, meta: dict, root: Optional[Path] = None) -> None:
     # Unlinked on another PC or in WhatsApp: this PC forgets the credentials too.
-    shutil.rmtree(link_directory(root) / "auth", ignore_errors=True)
+    shutil.rmtree(link_directory(_link_for(path, root)) / "auth", ignore_errors=True)
 
 
 def register_with_account() -> None:
@@ -177,17 +202,18 @@ def resume_in_background() -> None:
 
     def work():
         time.sleep(_P["resume_delay"])  # let the account restore bring the credentials first
-        if (link_directory() / "auth" / "creds.json").is_file():
-            link()
-            keep_on_account()
+        for link_root in _links().values():
+            if (link_directory(link_root) / "auth" / "creds.json").is_file():
+                link(link_root)
+        keep_on_account()
     threading.Thread(target=work, name="whatsapp-link-resume", daemon=True).start()
 
 
 def keep_on_account() -> bool:
-    """Push the current credentials to the account (after a scan, or whenever they rotate)."""
+    """Push every linked number's current credentials to the account (after a scan, or when they rotate)."""
     from . import account_sync
     items = _session_items()
-    return bool(items) and account_sync.put(_ACCOUNT_ITEM, items[_ACCOUNT_ITEM][1])
+    return bool(items) and all(account_sync.put(path, content) for path, (_meta, content) in items.items())
 
 
 _OUTBOX = ("CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT,"

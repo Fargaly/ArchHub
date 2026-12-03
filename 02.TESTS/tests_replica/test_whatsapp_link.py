@@ -105,6 +105,14 @@ def test_session_follows_the_account_and_restores_on_another_pc(tmp_path):
         pass
     whatsapp_link._session_drop(path, {}, second)
     assert not (second / "whatsapp" / "auth").exists()
+    # A further number is its own account item and lands in its own folder on the other PC.
+    extra = whatsapp_link.account_root("eg", first) / "whatsapp" / "auth"
+    extra.mkdir(parents=True)
+    (extra / "creds.json").write_text('{"me": "eg"}', encoding="utf-8")
+    items = whatsapp_link._session_items(first)
+    assert sorted(items) == ["whatsapp-link/eg.json", "whatsapp-link/session.json"]
+    whatsapp_link._session_cache("whatsapp-link/eg.json", items["whatsapp-link/eg.json"][1], second)
+    assert (whatsapp_link.account_root("eg", second) / "whatsapp" / "auth" / "creds.json").read_text(encoding="utf-8") == '{"me": "eg"}'
 
 
 def test_reply_waits_for_approve_then_sends_exactly_once(monkeypatch):

@@ -909,6 +909,27 @@ def disconnect_hooks_on_uninstall(environment=None) -> list:
     return results
 
 
+def refresh_connected_hooks(*, environment=None) -> list:
+    """Every update re-renders hooks the person already connected (this install's end-of-turn
+    check is set), so an older console-interpreter spelling moves to the windowless one.
+    Nothing is added for an assistant that was never connected; foreign entries stay as they are."""
+    from .workshop_config import WorkshopConfigRefused
+    env = os.environ if environment is None else environment
+    results = []
+    with _HOOK_REPAIR_LOCK:
+        for client in _HOOK_FOLDERS:
+            try:
+                plan = preview_hooks(client, environment=env, migrate=False)
+                if plan["stop_binding"] != "ours" or not plan["changed"]:
+                    continue
+                done = _repair_hooks(client, consent=True, plan_digest=plan["plan_digest"],
+                                     environment=env, migrate=False)
+                results.append({"client": client, "changed": done["changed"]})
+            except (WorkshopConfigRefused, RegistrationRefused, OSError, ValueError):
+                results.append({"client": client, "changed": False})
+    return results
+
+
 def main(argv=None) -> int:
     import sys
     args = sys.argv[1:] if argv is None else argv
@@ -927,6 +948,8 @@ def main(argv=None) -> int:
         rows = migrate_install_connectors(consent=True)
         for row in rows:
             print('%s: %s' % (row['client'], row['state']))
+        for row in refresh_connected_hooks():
+            print('%s hooks: %s' % (row['client'], 'updated' if row['changed'] else 'left unchanged'))
         return int(any(row['state'] not in ('registered', 'skipped_unmanaged', 'ready_to_register', 'not_installed',
                                            'not_connected') for row in rows))
     if args != ["disconnect-hooks"]:

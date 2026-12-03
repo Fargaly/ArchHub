@@ -176,6 +176,12 @@ jobs:
             choco install innosetup --no-progress -y
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 6 did not install.' }
           }
+      - name: Prove no hook or child the app registers opens a console window
+        working-directory: selected/11.ARCHHUB-APP
+        shell: pwsh
+        run: |
+          python -B -m pytest -q -p no:cacheprovider 02.TESTS/tests_replica/test_app_never_pops_a_console.py
+          if ($LASTEXITCODE -ne 0) { throw 'A hook or spawn would open a console window on the desktop.' }
       - name: Name missing Autodesk SDKs before the engine compile
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'goose' }}
         shell: pwsh

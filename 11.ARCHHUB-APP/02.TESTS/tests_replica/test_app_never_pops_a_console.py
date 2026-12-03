@@ -4,11 +4,15 @@ working (2026-09-04). This court reads every spawn in the shipped app and assert
 is passed, so the absence cannot come back unnoticed."""
 from __future__ import annotations
 
+import json
+import os
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
-SHIPPED = sorted(ROOT.glob("nodelang/*.py")) + [ROOT / "01.APP/nodelang/launcher.py"]
+SHIPPED = sorted(ROOT.glob("01.APP/nodelang/*.py"))
 SPAWN = re.compile(r"(?:subprocess|_sp|_sub)\.(?:run|Popen|call|check_output|check_call)\s*\(")
 
 
@@ -29,6 +33,8 @@ def test_every_spawn_in_the_shipped_app_hides_its_console():
     for path in SHIPPED:
         src = path.read_text(encoding="utf-8")
         for m in SPAWN.finditer(src):
+            if src[src.rfind("\n", 0, m.start()) + 1:m.start()].lstrip().startswith("#"):
+                continue  # a comment naming a spawn is not a spawn
             call = _call_text(src, m.end() - 1)
             if "creationflags" not in call:
                 line = src.count("\n", 0, m.start()) + 1
@@ -62,3 +68,85 @@ def test_process_presence_probe_does_not_spawn(monkeypatch):
     monkeypatch.setattr(hosts, "_windows_process_names", lambda: frozenset({"rhino.exe"}))
     assert hosts._running(("RHINO.EXE",))
     assert not hosts._running(("Rhino",))
+
+
+# Every agent runs ArchHub's hooks on every tool call. A console interpreter there flashed a
+# window per call across every open session (measured 2026-12-03: ~24 shells per 18 s).
+CONSOLE = {"python.exe", "python", "python3", "python3.exe", "powershell.exe", "pwsh.exe", "cmd.exe"}
+
+
+def _installed(tmp_path):
+    root = tmp_path / "ArchHub"
+    for name in (".venv/Scripts/python.exe", ".venv/Scripts/pythonw.exe", "nodelang/native_stop_hook.py",
+                 "nodelang/hook_decision.py", "BUILD_METADATA.json"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("{}", encoding="utf-8")
+    return root
+
+
+def _interpreter(command):
+    from nodelang import workshop_config as config
+    parts = config._hook_command_parts({"type": "command", "command": command})
+    assert parts is not None, command
+    return Path(parts[0]).name.casefold()
+
+
+def _commands(settings):
+    return [h["command"] for groups in settings.get("hooks", {}).values() for g in groups for h in g["hooks"]]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="console windows are a Windows behaviour")
+def test_every_registered_hook_runs_windowless(tmp_path, monkeypatch):
+    from nodelang import native_agent_hooks, workshop_config as config
+    root = _installed(tmp_path)
+    commands = []
+    for vendor in config._STOP_HOOKS:
+        commands += _commands({"hooks": config.render_stop_hook(vendor, install_root=root)})
+        commands += _commands({"hooks": config.render_decision_hook(vendor, install_root=root)})
+    monkeypatch.setattr(native_agent_hooks.sys, "executable", str(root / ".venv/Scripts/python.exe"))
+    commands.append(native_agent_hooks.cursor_hook_command())
+    assert len(commands) == 7
+    found = {command: _interpreter(command) for command in commands}
+    assert all(name == "pythonw.exe" for name in found.values()), found
+    assert not any(name in CONSOLE for name in found.values()), found
+
+
+@pytest.mark.skipif(os.name != "nt", reason="console windows are a Windows behaviour")
+def test_existing_console_hook_entries_move_to_pythonw(tmp_path):
+    from nodelang import workshop_config as config
+    root = _installed(tmp_path)
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    console = (root / ".venv/Scripts/python.exe").as_posix()
+    hook = lambda script, flag: {"type": "command", "timeout": 30,
+                                 "command": '"%s" "%s" --vendor %s' % (console, (root / "nodelang" / script).as_posix(), flag)}
+    theirs = {"type": "command", "command": "someone-elses-hook --keep"}
+    (home / ".claude/settings.json").write_text(json.dumps({"hooks": {
+        "Stop": [{"hooks": [hook("native_stop_hook.py", "claude-code")]}],
+        "PreToolUse": [{"matcher": "*", "hooks": [hook("hook_decision.py", "claude"), theirs]}]}}), encoding="utf-8")
+    plan = config.plan_client_hook_install("claude-code", home=home, install_root=root, stop_root=root)
+    merged = json.loads(plan["text"])
+    commands = _commands(merged)
+    assert plan["changed"] and plan["stop_binding"] == "ours"
+    assert [c for c in commands if "python.exe" in c] == []
+    assert sum("hook_decision.py" in c for c in commands) == 1  # migrated, never doubled
+    assert sum("native_stop_hook.py" in c for c in commands) == 1
+    assert merged["hooks"]["PreToolUse"][0]["matcher"] == "*" and theirs in merged["hooks"]["PreToolUse"][0]["hooks"]
+    (home / ".claude/settings.json").write_text(plan["text"], encoding="utf-8")
+    again = config.plan_client_hook_install("claude-code", home=home, install_root=root, stop_root=root)
+    assert not again["changed"]  # idempotent
+
+
+def test_pythonw_hook_keeps_piped_stdio_and_the_block_exit_code(tmp_path):
+    """Claude Code reads exit 2 plus stderr as a block; pythonw must carry both through pipes."""
+    import subprocess
+    import sys
+    quiet = Path(sys.executable).with_name("pythonw.exe")
+    if os.name != "nt" or not quiet.is_file():
+        pytest.skip("pythonw.exe is the Windows windowless interpreter")
+    probe = tmp_path / "probe.py"
+    probe.write_text("import json, sys\nd = json.load(sys.stdin)\nprint(json.dumps(d))\n"
+                     "sys.stderr.write('blocked: ' + d['tool'])\nsys.exit(2)\n", encoding="utf-8")
+    ran = subprocess.run([str(quiet), str(probe)], input='{"tool": "Bash"}', capture_output=True, text=True,
+                         timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert (ran.returncode, ran.stdout.strip(), ran.stderr) == (2, '{"tool": "Bash"}', "blocked: Bash")

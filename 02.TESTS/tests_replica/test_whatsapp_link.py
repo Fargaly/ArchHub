@@ -38,13 +38,28 @@ def test_chats_by_name_and_keep_only(tmp_path):
     _store(tmp_path)
     with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
         db.execute("CREATE TABLE names (jid TEXT PRIMARY KEY, name TEXT)")
-        db.execute("INSERT INTO names VALUES ('1203630@g.us', 'فرغول')")
+        db.execute("INSERT INTO names VALUES ('1203630@g.us', 'Sample Group')")
         db.execute(whatsapp_link._OUTBOX)
-    assert [c["chat_id"] for c in whatsapp_link.chats("فرغول", root=tmp_path)] == ["1203630@g.us"]
+    assert [c["chat_id"] for c in whatsapp_link.chats("Sample Group", root=tmp_path)] == ["1203630@g.us"]
     assert [c["chat_id"] for c in whatsapp_link.chats("Omar", root=tmp_path)] == ["201000000001@s.whatsapp.net"]
     kept = whatsapp_link.keep_only(["1203630@g.us"], root=tmp_path)
     assert kept["dropped"] == 2 and len(whatsapp_link.messages(root=tmp_path)["messages"]) == 1
     assert whatsapp_link.keep_only([], root=tmp_path) == {"ok": True, "chats": [], "dropped": 0}
+
+
+def test_robot_reaction_asks_are_listed_and_closed(tmp_path):
+    _store(tmp_path)
+    with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
+        db.execute("CREATE TABLE asks (id TEXT PRIMARY KEY, chat TEXT, target TEXT, ts INTEGER, state TEXT DEFAULT 'open')")
+        db.execute("INSERT INTO asks (id, chat, target, ts) VALUES ('r1', '201000000001@s.whatsapp.net', 'a', 20)")
+    (ask,) = whatsapp_link.asks(tmp_path)
+    assert ask["message_id"] == "a" and ask["text"] == "BABOOM: legend is off" and not ask["message_from_me"]
+    assert whatsapp_link.close_ask("r1", tmp_path) and whatsapp_link.asks(tmp_path) == []
+
+
+def test_bridge_never_writes_library_console_output():
+    source = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "link.mjs").read_text(encoding="utf-8")
+    assert "console.log = console.info = console.warn = console.debug = console.error = () => {}" in source
 
 
 def test_no_store_reports_not_linked(tmp_path):

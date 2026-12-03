@@ -108,9 +108,10 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
         if done.returncode:
             return {"state": "failed", "error": "Installing the WhatsApp link failed: " + done.stderr[-300:]}
     detached = getattr(subprocess, "DETACHED_PROCESS", 0) | hidden
-    with open(home / "bridge.log", "ab") as log:  # the bridge's warnings, for diagnosis; no message text
+    # The bridge's own warnings only (it silences library console output, which can carry key bytes).
+    with open(home / "bridge.log", "wb") as log:
         subprocess.Popen([node, str(bridge / "link.mjs"), str(home)], cwd=bridge, creationflags=detached,
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, close_fds=True)
     return {"state": "starting"}
 
 
@@ -203,6 +204,7 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
     import time
     if kind not in ("text", "react", "read", "history") or not isinstance(chat_id, str) or "@" not in chat_id:
         return {"ok": False, "state": "refused", "reason": "Use a chat_id from social.whatsapp_messages."}
+    # history may carry an anchor: ref = a message id in the chat, text = its unix time.
     if kind == "text" and not str(text or "").strip() or kind in ("react", "read") and not ref:
         return {"ok": False, "state": "refused", "reason": "Text, or the message_id to react to or mark read, is missing."}
     if status(root).get("state") != "linked":
@@ -242,6 +244,25 @@ def load_history(chat_id: str = "", root: Optional[Path] = None) -> dict:
         db.executemany("INSERT INTO outbox (chat, text, state, created, kind) VALUES (?, '', 'approved', ?, 'history')",
                        [(chat, int(time.time())) for chat in chats if "@" in chat])
     return {"ok": True, "state": "queued", "queued": len(chats)}
+
+
+def asks(root: Optional[Path] = None) -> list:
+    """Messages the user marked with a 🤖 reaction for ArchHub to answer in their chat, oldest first."""
+    store = link_directory(root) / "link.sqlite3"
+    with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'asks'").fetchone():
+            return []
+        named = bool(db.execute("SELECT 1 FROM sqlite_master WHERE name = 'names'").fetchone())
+        title = "(SELECT name FROM names WHERE jid = a.chat)" if named else "''"
+        rows = db.execute(f"SELECT a.id, a.chat, {title}, a.target, m.from_me, m.text FROM asks a"
+                          " LEFT JOIN messages m ON m.id = a.target WHERE a.state = 'open' ORDER BY a.ts").fetchall()
+    return [{"ask_id": ask, "chat_id": chat, "chat": name or chat.split("@")[0], "message_id": target,
+             "message_from_me": bool(mine), "text": text or ""} for ask, chat, name, target, mine, text in rows]
+
+
+def close_ask(ask_id: str, root: Optional[Path] = None) -> bool:
+    with sqlite3.connect(link_directory(root) / "link.sqlite3", timeout=_P["store_timeout"]) as db:
+        return db.execute("UPDATE asks SET state = 'done' WHERE id = ?", (ask_id,)).rowcount == 1
 
 
 def keep_only(chat_ids: list, root: Optional[Path] = None) -> dict:

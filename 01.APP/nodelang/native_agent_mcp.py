@@ -631,6 +631,18 @@ def _register_work_tools(server):
         from .whatsapp_link import send
         return send(chat_id, "", kind="read", ref=message_id)
 
+    @server.tool(name="whatsapp.asks", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
+    def whatsapp_asks() -> dict[str, object]:
+        """Messages the user marked with a 🤖 reaction: answer each one in its own chat (whatsapp.send with quote_message_id = message_id, text starting with 🤖), then whatsapp.ask_done."""
+        from .whatsapp_link import asks
+        return {"ok": True, "asks": asks()}
+
+    @server.tool(name="whatsapp.ask_done", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
+    def whatsapp_ask_done(ask_id: str) -> dict[str, object]:
+        """Close one 🤖 ask after it was answered."""
+        from .whatsapp_link import close_ask
+        return {"ok": close_ask(ask_id)}
+
     @server.tool(name="whatsapp.chats", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
     def whatsapp_chats(query: str = "") -> dict[str, object]:
         """Find WhatsApp chats by contact name, group name or number (the phone's own contact names). Gives chat_id for the other whatsapp tools."""

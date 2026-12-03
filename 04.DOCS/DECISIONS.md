@@ -755,8 +755,16 @@ Replaces: the second link with syncFullHistory. The link restored from the accou
 
 ## D-060 — WhatsApp chat names on the linked device
 
-Request: F426. Founder 2026-12-03 asked for three chats by name: "عبد الرحمن عصام وفرغول" and "انستنكت". When asked for a hint he answered "مستحيل" (impossible): ArchHub has to find chats by the names on his phone. Later: "متعملش لوك انا عاوزك شايف كل حاجة" (don't lock anything, I want you to see everything).
+Request: F426. On 2026-12-03 the founder asked for three chats by contact or group name. When asked for a hint, he answered "مستحيل" (impossible): ArchHub has to find chats by the names on his phone. Later: "متعملش لوك انا عاوزك شايف كل حاجة" (don't lock anything, I want you to see everything).
 
 Prior art: WhatsApp Desktop -> contact names arrive through app-state sync (contactAction) and group subjects through the group list; Baileys -> resyncAppState emits contacts.upsert with fullName, and groupFetchAllParticipating returns subjects.
 
-Replaces: nothing exists. A names table in the same link.sqlite3 maps a phone JID or LID to a name. The bridge resets app-state versions once, only while no contact name is held, so the phone sends a full snapshot. Live: 25 group names, the full address book, and "Abdulrahman Essam" found. keep_only narrows the store to chosen chats, and an empty list restores every chat. Narrowing deletes the other chats' stored copies (the phone keeps them). A chat with no stored message has no anchor for paging back until a new message arrives.
+Replaces: nothing exists. A names table in the same link.sqlite3 maps a phone JID or LID to a name. The bridge resets app-state versions once, only while no contact name is held, so the phone sends a full snapshot. Live: group names and the full address book arrived, and all three chats were found by name. keep_only narrows the store to chosen chats, and an empty list restores every chat. Narrowing deletes the other chats' stored copies (the phone keeps them). A chat with no stored message has no anchor for paging back until a new message arrives.
+
+## D-061 — Answer a WhatsApp message on the user's 🤖 reaction
+
+Request: F426. Founder 2026-12-03: "أنا علوز طريقة لو جاتلي رسالة في اي شات وعاوزك ترد عليها مكاني اعمل ايه اخليك ترد ازاي؟" (when a message reaches me in any chat and I want you to answer it for me, how do I make you answer?). Also: one group he chose is his channel to the agent, and every agent reply starts with 🤖.
+
+Prior art: Slack and Linear -> an emoji reaction as a command, for example react-to-file a ticket; WhatsApp Desktop -> reactions arrive as reactionMessage events, carrying the target key.
+
+Replaces: nothing exists. An asks table in link.sqlite3 holds each 🤖 reaction from the user's own account, recording the chat and target message. Agents read it with whatsapp.asks and close it with whatsapp.ask_done. Messages keep the id they quote, in a quoted column. Library console output is silenced because libsignal printed session records (key bytes) into bridge.log during the first live run.

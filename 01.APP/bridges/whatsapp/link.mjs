@@ -10,10 +10,13 @@ import QRCode from 'qrcode';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, DisconnectReason, useMultiFileAuthState } from '@whiskeysockets/baileys';
 
 // The link node's typed parameters (milliseconds).
-const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000 } };
+const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, askEmoji: '🤖' } };
 const PARAMS = NODE.params;
+// libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
+const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
+console.log = console.info = console.warn = console.debug = console.error = () => {};
 const dir = process.argv[2];
-if (!dir) { console.error('usage: node link.mjs <state-dir>'); process.exit(2); }
+if (!dir) { warn('usage: node link.mjs <state-dir>'); process.exit(2); }
 mkdirSync(join(dir, 'auth'), { recursive: true });
 
 const db = new DatabaseSync(join(dir, 'link.sqlite3'));
@@ -46,7 +49,20 @@ const quotedText = db.prepare('SELECT text FROM messages WHERE id = ?');
 const oldestIn = db.prepare('SELECT id, from_me, ts FROM messages WHERE chat = ? AND ts > 0 ORDER BY ts LIMIT 1');
 const claim = db.prepare("UPDATE outbox SET state = 'sending' WHERE seq = ? AND state = 'approved'");
 const finish = db.prepare('UPDATE outbox SET state = ?, message_id = ?, error = ? WHERE seq = ?');
-const insert = db.prepare('INSERT OR IGNORE INTO messages (id, chat, sender, name, from_me, ts, text) VALUES (?, ?, ?, ?, ?, ?, ?)');
+// quoted: the message this one replies to (so "from this message on" can be read exactly).
+if (!new Set(db.prepare('PRAGMA table_info(messages)').all().map((r) => r.name)).has('quoted')) {
+  db.exec('ALTER TABLE messages ADD COLUMN quoted TEXT');
+}
+const insert = db.prepare('INSERT OR IGNORE INTO messages (id, chat, sender, name, from_me, ts, text, quoted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+db.exec(`CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, chat TEXT, target TEXT, ts INTEGER,
+  state TEXT DEFAULT 'open')`);
+const askFor = db.prepare('INSERT OR IGNORE INTO asks (id, chat, target, ts) VALUES (?, ?, ?, ?)');
+function quotedId(m) {
+  const c = m?.message || {};
+  const inner = c.ephemeralMessage?.message || c;
+  for (const part of Object.values(inner)) if (part?.contextInfo?.stanzaId) return part.contextInfo.stanzaId;
+  return null;
+}
 
 const PAGE = `<!doctype html><meta charset="utf-8"><title>Link WhatsApp · ArchHub</title>
 <style>body{font:18px system-ui;background:#102021;color:#fff;display:grid;place-items:center;min-height:95vh;margin:0}
@@ -71,17 +87,25 @@ function textOf(m) {
 // The user's chosen chats (allow.json from nodelang/whatsapp_link.keep_only); none = every chat.
 function allowed() {
   try { return new Set(JSON.parse(readFileSync(join(dir, 'allow.json'), 'utf8')).chats || []); }
-  catch (error) { if (error?.code !== 'ENOENT') console.error('allow.json unreadable:', error.message); return new Set(); }
+  catch (error) { if (error?.code !== 'ENOENT') warn('allow.json unreadable:', error.message); return new Set(); }
 }
 
 function keep(list) {
   const only = allowed();
   for (const m of list || []) {
+    const reaction = m?.message?.reactionMessage;
+    if (reaction) {
+      // The user's own 🤖 reaction on any message asks ArchHub to answer that message in its chat.
+      if (m.key?.fromMe && reaction.text === NODE.params.askEmoji && reaction.key?.id) {
+        askFor.run(m.key.id, reaction.key.remoteJid || m.key.remoteJid, reaction.key.id, Number(m.messageTimestamp || 0));
+      }
+      continue;
+    }
     const text = textOf(m);
     if (!m?.key?.id || !text || m.key.remoteJid === 'status@broadcast') continue;
     if (only.size && !only.has(m.key.remoteJid)) continue;
     insert.run(m.key.id, m.key.remoteJid || '', m.key.participant || m.key.remoteJid || '', m.pushName || '',
-      m.key.fromMe ? 1 : 0, Number(m.messageTimestamp || 0), text.slice(0, 8000));
+      m.key.fromMe ? 1 : 0, Number(m.messageTimestamp || 0), text.slice(0, 8000), quotedId(m));
   }
 }
 
@@ -110,7 +134,7 @@ async function connect() {
       status('linked', { me: sock.user?.name || '' }); live = sock;
       // Group subjects, so a chat can be found by its name.
       sock.groupFetchAllParticipating().then((groups) => keepNames(Object.values(groups), 'subject'))
-        .catch((error) => console.error('group names unavailable:', error?.message || error));
+        .catch((error) => warn('group names unavailable:', error?.message || error));
       // The phone's contact names reach a linked device through app-state sync (contactAction).
       // With no contact name held yet, drop the saved versions once so the phone sends a full snapshot.
       const fresh = !db.prepare("SELECT 1 FROM names WHERE jid NOT LIKE '%@g.us' LIMIT 1").get();
@@ -118,8 +142,8 @@ async function connect() {
         ? state.keys.set({ 'app-state-sync-version': Object.fromEntries(ALL_WA_PATCH_NAMES.map((n) => [n, null])) })
         : Promise.resolve();
       reset.then(() => sock.resyncAppState(ALL_WA_PATCH_NAMES, fresh))
-        .then(() => console.error('contact names held:', db.prepare("SELECT COUNT(*) AS n FROM names WHERE jid NOT LIKE '%@g.us'").get().n))
-        .catch((error) => console.error('contact names unavailable:', error?.message || error));
+        .then(() => warn('contact names held:', db.prepare("SELECT COUNT(*) AS n FROM names WHERE jid NOT LIKE '%@g.us'").get().n))
+        .catch((error) => warn('contact names unavailable:', error?.message || error));
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
@@ -142,8 +166,9 @@ setInterval(async () => {
   try {
     const key = row.ref ? { remoteJid: row.chat, id: row.ref, fromMe: !!row.ref_from_me } : null;
     if (row.kind === 'history') {
-      // Ask the phone for the messages before the oldest one held; they arrive as messaging-history.set.
-      const oldest = oldestIn.get(row.chat);
+      // Ask the phone for the messages before an anchor (given, else the oldest held); they arrive as
+      // messaging-history.set. A given anchor (ref, text = its unix time) reaches a chat with nothing held.
+      const oldest = row.ref ? { id: row.ref, from_me: row.ref_from_me, ts: Number(row.text) } : oldestIn.get(row.chat);
       if (!oldest) { finish.run('failed', null, 'no message in this chat to page back from', row.seq); return; }
       await live.fetchMessageHistory(NODE.params.historyPage,
         { remoteJid: row.chat, id: oldest.id, fromMe: !!oldest.from_me }, oldest.ts);

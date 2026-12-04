@@ -109,8 +109,9 @@ class CompanionLink:
         if op == 'pin':
             if self.pin is None:
                 return {'ok': True, 'result': {}}
-            if isinstance(body.get('write'), dict):
-                self.pin.update({'pinned': body['write'].get('pinned') is True})
+            write = body.get('write')
+            if isinstance(write, dict):  # only the switches BABOOM owns, only the ones it sent
+                self.pin.update({key: write[key] is True for key in ('pinned', 'stay_put') if key in write})
             return {'ok': True, 'result': self.pin.read()}
         if op == 'home':
             after = body.get('after')

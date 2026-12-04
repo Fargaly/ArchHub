@@ -209,7 +209,7 @@ class NoGraphServer:
         files = lambda name, default: JsonFile(self.settings_dir / (name + '.json'), default)
         self.files = {name: files(name, default) for name, default in (
             ('workspaces', {'roots': []}), ('mods', {'packages': {}, 'enabled': {}}),
-            ('companion', {'mode': 'idle', 'x': None, 'y': None, 'pinned': False}),
+            ('companion', {'mode': 'idle', 'x': None, 'y': None, 'pinned': False, 'stay_put': False}),
             ('social', {'state': {}}), ('community', {}), ('hosts', {'disabled': []}), ('project-files', {'files': []}),
             ('settings', {'settingsScope': 'User'}))}
         self._hosts = Cached(30.0, self._probe_hosts)

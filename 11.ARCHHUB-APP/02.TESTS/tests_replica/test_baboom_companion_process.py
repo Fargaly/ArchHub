@@ -62,6 +62,9 @@ def test_the_door_answers_only_its_own_companion_and_hands_clicks_to_the_app(tmp
         assert asked[-1] == {'do': 'ask', 'task_id': None, 'words': 'tell codex: '}
         assert _post(server, {'op': 'pin', 'write': {'pinned': True}}, link.token)['result']['pinned'] is True
         assert server.files['companion'].read()['pinned'] is True   # the app's own setting file holds it
+        # "Stay where I put you" (the design's pet menu, ppin) is kept in the same file, and leaves "pinned" alone.
+        assert _post(server, {'op': 'pin', 'write': {'stay_put': True}}, link.token)['result']['stay_put'] is True
+        assert server.files['companion'].read()['stay_put'] is True and server.files['companion'].read()['pinned'] is True
         from nodelang.baboom_companion_placement import Rect
         replies = []
         waiter = threading.Thread(target=lambda: replies.append(_post(server, {'op': 'home', 'after': link.revision}, link.token)))

@@ -13718,6 +13718,25 @@
         "02.TESTS/tests_replica/test_baboom_shows_on_screen.py",
         "02.TESTS/tests_replica/test_update_release_path.py"
       ]
+    },
+    "SUPPLYAIR-NODES": {
+      "source": "Coordinator brief 2026-12-04 for the Supply air check starter: build its three missing nodes (linked-model rooms through the existing Revit read verb with an include-links parameter, Speckle receive beside push_speckle, a host publish event feed from the Revit bridge's DocumentSaved/Synchronized hooks for trigger.host), switch the starter to them, and close two security-review refusals: the Script purity escape through comprehension targets, and the parameter write that never received a verified grant.",
+      "scope": [
+        "01.APP/nodelang/starters.py",
+        "01.APP/nodelang/host_exec.py",
+        "01.APP/nodelang/canvas_triggers.py",
+        "01.APP/nodelang/clean_host_catalogue_source.py",
+        "01.APP/nodelang/clean_revit_adapter.py",
+        "01.APP/nodelang/connector_operation_evidence.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/library_engines.py",
+        "01.APP/nodelang/nodeslib_v2_engines.py",
+        "01.APP/nodelang/session_files.py",
+        "01.APP/bridges/sources/revit_mcp_core/RevitMCPCore.cs",
+        "02.TESTS/tests_replica/test_supply_air_starter.py",
+        "02.TESTS/tests_replica/test_nodeslib_v2.py",
+        "02.TESTS/tests_replica/test_canvas_triggers.py"
+      ]
     }
   }
 }

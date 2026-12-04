@@ -2606,6 +2606,19 @@ class SessionFiles:
         if action in ('open', 'initial'):
             from .enforce import guard_effect
             invoke = invoke or guard_effect
+        if action in ('agent-skills', 'adopt-skill'):
+            # Library > Add a node or plugin > Adopt a skill: every installed agent's skills folder, any vendor.
+            from .pipeline_engines import skills_catalogue
+            rows = skills_catalogue({}, {})[0]['out']
+            if action == 'agent-skills':
+                return {'ok': True, 'skills': [{key: row[key] for key in ('name', 'source', 'agent', 'description')}
+                                               for row in rows]}
+            # Only a skill the listing found is adopted; the window never names a file path.
+            chosen = next((row for row in rows if (row['source'], row['name']) == (body.get('source'), body.get('name'))), None)
+            if chosen is None:
+                raise ValueError('That skill is no longer in its agent\'s skills folder.')
+            adopted = self.import_file(chosen['path'])
+            return {'ok': True, 'kind': adopted['kind'], 'title': adopted['document']['title'], 'path': adopted['path']}
         if action == 'catalogue':
             known = self.known_paths()
             sessions_out = []

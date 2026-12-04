@@ -2886,6 +2886,9 @@ api.removeGraph=async id=>{
 };
 api.exportRecipe=async()=>portableDocument();
 api.solveNow=()=>runSolve();api.getSessionPath=()=>desktopAdmitted()?sessionPath:'';
+// Library > Add a node or plugin > Adopt a skill: skills from every installed agent, any vendor.
+api.listAgentSkills=async()=>(await sessionRequest('agent-skills')).skills;
+api.adoptAgentSkill=async(source,name)=>{const adopted=await sessionRequest('adopt-skill',{source,name});await api.refreshLibraryPorts();return adopted;};
 api.saveSkill=async name=>{if(name)fileEdit(d=>{d.title=String(name).trim()||d.title;});const saved=await api.saveSession();await api.refreshLibraryPorts();return saved;};
 api.openTemplateGraph=async id=>{const row=state.templates.find(t=>t.id===id);if(row?.path)return api.openSession(row.path);return api.openStarter(id);};
 api.readSessionsFolder=()=>settingsAction('readSessionsFolder').then(result=>{publish({sessionsFolder:result.sessionsFolder});return result;});

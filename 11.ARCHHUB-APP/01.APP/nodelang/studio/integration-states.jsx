@@ -137,6 +137,13 @@
     const [step, setStep] = React.useState('pick');
     const [manifestText, setManifestText] = React.useState('');
     const [pickedPkg, setPickedPkg] = React.useState(null);
+    const [agentSkills, setAgentSkills] = React.useState(null);
+    const adoptSkill = async row => {
+      const adopted = u?.act ? await u.act(() => api.adoptAgentSkill(row.source, row.name)) : await api.adoptAgentSkill(row.source, row.name);
+      if (!adopted) return;
+      notifyToast(u, `${adopted.title} from ${row.agent} is in the Library under Skills. It runs on ArchHub's agent with any model.`);
+      close?.();
+    };
     const reviewed = pickedPkg || (s?.mods || []).find(m => m.status === 'Ready for review') || null;
     const scanTarget = manifestText.trim() || (reviewed ? JSON.stringify(reviewed) : '');
     const refusedReasons = scanImportManifest(scanTarget);
@@ -162,6 +169,12 @@
         close?.();
         const ta = document.querySelector('.composer-input, .dx-composer textarea');
         if (ta) { ta.focus(); }
+        return;
+      }
+      if (key === 'skills') {
+        setStep('skills');
+        setAgentSkills(null);
+        try { setAgentSkills(await api.listAgentSkills()); } catch (error) { setAgentSkills([]); notifyToast(u, String(error?.message || error)); }
         return;
       }
       setStep('file');
@@ -208,12 +221,28 @@
       </ol>
     </details>;
 
-    const title = step === 'pick' ? 'Add a node or plugin' : refusedReasons.length ? 'This package was refused' : 'Will install' + (reviewed?.name ? ': ' + reviewed.name + (reviewed.version ? ' ' + reviewed.version : '') : '');
+    const skillsBody = <div className="grid" style={{ display: 'grid', gap: 10 }}>
+      <p className="dsub" style={{ margin: 0, fontSize: 12.5, color: A.inkSoft }}>Skills found in the agents on this PC. The one you pick becomes a Library skill that runs on ArchHub's agent, with any model.</p>
+      <div className="pkgsrc" data-agent-skills="" style={{ display: 'grid', gap: 6, maxHeight: 360, overflow: 'auto' }}>
+        {agentSkills === null ? <p role="status" style={{ margin: 0, fontSize: 12.5, color: A.inkMuted }}>Looking in each agent's skills folder…</p>
+          : !agentSkills.length ? <p style={{ margin: 0, fontSize: 12.5, color: A.inkMuted }}>No agent on this PC has a skill to adopt yet.</p>
+          : agentSkills.map(row => <button key={row.source + ':' + row.name} type="button" className="listbutton aopt" data-agent-skill={row.source + ':' + row.name} title={row.description} onClick={event => executeAction('ui.select', () => adoptSkill(row), event)} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 6, border: '1px solid ' + A.line, background: A.bgSoft, color: A.ink, textAlign: 'left' }}>
+            <span className="tile fam-agent" style={{ width: 20, height: 20, borderRadius: 5, display: 'grid', placeItems: 'center', background: A.cyan, color: A.onFill, flex: 'none' }}><Icon name="library" size={12} /></span>
+            <span style={{ minWidth: 0 }}><b>{row.name}</b><em style={{ display: 'block', fontStyle: 'normal', fontSize: 11, color: A.inkSoft, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.agent}{row.description ? ' · ' + row.description : ''}</em></span>
+          </button>)}
+      </div>
+      <div className="flex" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+        <Btn sm onClick={event => executeAction('ui.select', () => setStep('pick'), event)}>Back</Btn>
+        {close && <Btn sm onClick={event => executeAction('ui.select', () => close(), event)}>Cancel</Btn>}
+      </div>
+    </div>;
 
-    const body = step === 'pick' ? <div className="grid" style={{ display: 'grid', gap: 10 }}>
+    const title = step === 'skills' ? 'Adopt a skill' : step === 'pick' ? 'Add a node or plugin' : refusedReasons.length ? 'This package was refused' : 'Will install' + (reviewed?.name ? ': ' + reviewed.name + (reviewed.version ? ' ' + reviewed.version : '') : '');
+
+    const body = step === 'skills' ? skillsBody : step === 'pick' ? <div className="grid" style={{ display: 'grid', gap: 10 }}>
       <p className="dsub" style={{ margin: 0, fontSize: 12.5, color: A.inkSoft }}>People and agents add to ArchHub the same way, under six rules.</p>
       <div className="pkgsrc" style={{ display: 'grid', gap: 6 }}>
-        {[['From Community', 'users', 'comm'], ['From a file', 'folder', 'file'], ['Ask an agent to build one', 'workshop', 'agent']].map(([label, ic, key]) =>
+        {[['From Community', 'users', 'comm'], ['From a file', 'folder', 'file'], ['Adopt a skill from another agent…', 'library', 'skills'], ['Ask an agent to build one', 'workshop', 'agent']].map(([label, ic, key]) =>
           <button key={key} type="button" className="listbutton aopt" data-pkgsrc={key} onClick={event => executeAction('ui.select', () => chooseSource(key), event)} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 6, border: '1px solid ' + A.line, background: A.bgSoft, color: A.ink, textAlign: 'left' }}>
             <span className="tile fam-agent" style={{ width: 20, height: 20, borderRadius: 5, display: 'grid', placeItems: 'center', background: A.cyan, color: A.onFill, flex: 'none' }}><Icon name={ic} size={12} /></span>
             <b>{label}</b>

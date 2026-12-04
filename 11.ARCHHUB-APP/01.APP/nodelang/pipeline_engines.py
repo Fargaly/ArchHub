@@ -500,30 +500,52 @@ def skills_catalogue(params: Mapping[str, object], feeds: Mapping[str, object]):
     # The founder's live folders first (his own edits win on his own desk),
     # then the library the installer ships, so a colleague's machine holds
     # the same skills he has.
-    for root, source in (
-        (home / ".claude" / "skills", "claude"),
-        (home / ".codex" / "skills", "codex"),
-        (shipped / "claude", "claude"),
-        (shipped / "codex", "codex"),
+    goose_app = Path(os.environ.get("APPDATA") or home) / "Block" / "goose" / "config" / "recipes"
+    for root, source, kind, agent in (
+        (home / ".claude" / "skills", "claude", "SKILL.md", "Claude Code"),
+        (home / ".codex" / "skills", "codex", "SKILL.md", "Codex"),
+        (shipped / "claude", "claude", "SKILL.md", "Claude Code"),
+        (shipped / "codex", "codex", "SKILL.md", "Codex"),
+        # Every other installed agent's own skills folder (model agnostic: any vendor's skill is adoptable).
+        (home / ".agents" / "skills", "agents", "SKILL.md", "Shared agent skills"),
+        (home / ".gemini" / "skills", "gemini", "SKILL.md", "Gemini CLI"),
+        (home / ".gemini" / "extensions", "gemini", "gemini-extension.json", "Gemini CLI"),
+        (home / ".config" / "opencode" / "skills", "opencode", "SKILL.md", "OpenCode"),
+        (home / ".config" / "opencode" / "skill", "opencode", "SKILL.md", "OpenCode"),
+        (home / ".copilot" / "skills", "copilot", "SKILL.md", "GitHub Copilot"),
+        (home / ".cursor" / "skills", "cursor", "SKILL.md", "Cursor"),
+        (home / ".config" / "goose" / "recipes", "goose", "recipe", "Goose"),
+        (goose_app, "goose", "recipe", "Goose"),
     ):
         if not root.is_dir():
             continue
         for entry in sorted(root.iterdir()):
-            manifest = entry / "SKILL.md"
-            if not manifest.is_file():
+            if kind == "recipe":
+                manifest, name = entry, entry.stem
+                if entry.suffix.lower() not in (".yaml", ".yml") or not entry.is_file():
+                    continue
+            else:
+                manifest, name = entry / kind, entry.name
+                if not manifest.is_file():
+                    continue
+            if (source, name) in seen:
                 continue
-            if (source, entry.name) in seen:
-                continue
-            seen.add((source, entry.name))
+            seen.add((source, name))
             text = manifest.read_text(encoding="utf-8", errors="replace")
-            description = _skill_description(text)
+            if kind == "gemini-extension.json":
+                try:
+                    description = str(json.loads(text).get("description") or "")[:240]
+                except (ValueError, AttributeError):
+                    continue
+            else:
+                description = _skill_description(text)
             record = {
-                "name": entry.name, "source": source,
+                "name": name, "source": source, "agent": agent,
                 "description": description,
                 "path": str(manifest),
             }
             if wanted and wanted not in (
-                entry.name + " " + description
+                name + " " + description
             ).casefold():
                 continue
             found.append(record)

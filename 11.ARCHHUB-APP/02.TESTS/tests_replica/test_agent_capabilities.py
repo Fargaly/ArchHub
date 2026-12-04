@@ -234,6 +234,38 @@ def test_a_gemini_extension_is_adopted_with_its_context_file(tmp_path):
     assert agent['type'] == 'agent.universal' and 'List every door under 900 mm.' in agent['params']['instructions']
 
 
+def test_the_library_lists_every_installed_agents_skills_and_adopts_one(tmp_path, monkeypatch):
+    """Library > Add a node or plugin > Adopt a skill: one listing over every agent's skills folder, one click adopts."""
+    from nodelang.session_files import SessionFiles
+    home = tmp_path / 'home'
+    skill = '---\nname: %s\ndescription: %s\n---\n\nList every door under 900 mm.\n'
+    for folder, name in (('.claude/skills', 'door-claude'), ('.config/opencode/skills', 'door-opencode'),
+                         ('.copilot/skills', 'door-copilot'), ('.agents/skills', 'door-shared')):
+        (home / folder / name).mkdir(parents=True)
+        (home / folder / name / 'SKILL.md').write_text(skill % (name, 'Doors by ' + name), encoding='utf-8')
+    (home / '.gemini/extensions/door-gemini').mkdir(parents=True)
+    (home / '.gemini/extensions/door-gemini/gemini-extension.json').write_text(json.dumps({'name': 'door-gemini', 'description': 'Gemini doors'}))
+    (home / '.gemini/extensions/door-gemini/GEMINI.md').write_text('List every door under 900 mm.', encoding='utf-8')
+    (home / '.config/goose/recipes').mkdir(parents=True)
+    (home / '.config/goose/recipes/door-goose.yaml').write_text('title: door-goose\ndescription: Goose doors\ninstructions: List every door under 900 mm.\n', encoding='utf-8')
+    monkeypatch.setattr('os.path.expanduser', lambda p: str(home))
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'noappdata'))
+    files = SessionFiles()
+    listed = files.dispatch({'action': 'agent-skills'})['skills']
+    found = {(row['agent'], row['name']) for row in listed}
+    assert {('Claude Code', 'door-claude'), ('OpenCode', 'door-opencode'), ('GitHub Copilot', 'door-copilot'),
+            ('Shared agent skills', 'door-shared'), ('Gemini CLI', 'door-gemini'), ('Goose', 'door-goose')} <= found, found
+    assert all('path' not in row for row in listed), 'the window never sees a file path'
+    for source, name in (('gemini', 'door-gemini'), ('goose', 'door-goose'), ('opencode', 'door-opencode')):
+        adopted = files.dispatch({'action': 'adopt-skill', 'source': source, 'name': name})
+        document = json.loads(Path(adopted['path']).read_text(encoding='utf-8'))
+        agent = next(n for n in document['nodes'] if n['id'] == 'sk-agent')
+        assert adopted['kind'] == 'skill' and agent['type'] == 'agent.universal' and agent['params']['route'] == ''
+        assert 'List every door under 900 mm.' in agent['params']['instructions']
+    with pytest.raises(ValueError, match='no longer'):
+        files.dispatch({'action': 'adopt-skill', 'source': 'claude', 'name': '../../secret'})
+
+
 class _Answer(io.BytesIO):
     def __enter__(self):
         return self

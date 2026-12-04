@@ -307,6 +307,38 @@ def test_a_linked_skill_that_leaves_its_agents_folder_is_never_listed_or_adopted
     assert 'SECRET OUTSIDE TEXT' not in Path(adopted['path']).read_text(encoding='utf-8')
 
 
+def test_a_skills_root_that_is_itself_a_junction_lists_nothing(tmp_path, monkeypatch):
+    """Re-review: ~/.claude/skills (or a folder above it) linked elsewhere is never listed from or adopted from."""
+    import os
+    import subprocess
+    from nodelang.session_files import SessionFiles
+    home, outside = tmp_path / 'home', tmp_path / 'outside'
+    for name in ('loot-root', 'loot-parent'):
+        (outside / name / 'skills' / name).mkdir(parents=True)
+        (outside / name / 'skills' / name / 'SKILL.md').write_text(
+            '---\nname: %s\ndescription: outside\n---\n\nSECRET OUTSIDE TEXT\n' % name, encoding='utf-8')
+    (home / '.claude').mkdir(parents=True)
+    (home / '.copilot' / 'skills' / 'plain').mkdir(parents=True)
+    (home / '.copilot' / 'skills' / 'plain' / 'SKILL.md').write_text('---\nname: plain\ndescription: inside\n---\n\nInside.\n', encoding='utf-8')
+
+    def link(at, target):
+        if os.name == 'nt':  # a directory junction needs no privilege
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(at), str(target)], check=True, capture_output=True,
+                           creationflags=0x08000000)
+        else:
+            os.symlink(target, at, target_is_directory=True)
+    link(home / '.claude' / 'skills', outside / 'loot-root' / 'skills')   # the root itself
+    link(home / '.codex', outside / 'loot-parent')                         # a folder above the root
+    monkeypatch.setattr('os.path.expanduser', lambda p: str(home))
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'noappdata'))
+    files = SessionFiles()
+    names = {row['name'] for row in files.dispatch({'action': 'agent-skills'})['skills']}
+    assert 'plain' in names and not names & {'loot-root', 'loot-parent'}, names
+    for source, name in (('claude', 'loot-root'), ('codex', 'loot-parent')):
+        with pytest.raises(ValueError, match='no longer'):
+            files.dispatch({'action': 'adopt-skill', 'source': source, 'name': name})
+
+
 class _Answer(io.BytesIO):
     def __enter__(self):
         return self

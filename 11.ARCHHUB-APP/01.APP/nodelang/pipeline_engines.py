@@ -490,6 +490,25 @@ def _is_link(path) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def expected_skills_root(base, parts):
+    """The skills folder at its expected place (the resolved home or app folder plus fixed names), or None when
+    any folder on the way is a link, junction or reparse point, or it resolves anywhere else. Fail closed."""
+    import os
+    from pathlib import Path
+    try:
+        expected = Path(base).resolve(strict=True)
+        for part in parts:
+            expected = expected / part
+            if _is_link(expected):
+                return None
+        same = os.path.normcase(str(expected.resolve(strict=True))) == os.path.normcase(str(expected))
+        return expected if same and expected.is_dir() else None
+    except (OSError, ValueError) as refused:
+        import logging
+        logging.getLogger(__name__).debug("Skills folder refused (missing, linked or redirected): %s", refused)
+        return None
+
+
 def contained_skill_file(manifest, entry, real_root):
     """The resolved skill file, only when it and its folder are plain (no link or junction) and stay inside
     the resolved skills root. Any error refuses: the caller skips it."""
@@ -518,34 +537,33 @@ def skills_catalogue(params: Mapping[str, object], feeds: Mapping[str, object]):
 
     wanted = str(params.get("match") or "").strip().casefold()
     home = Path(os.path.expanduser("~"))
-    shipped = Path(__file__).resolve().parents[1] / "skills"
+    app = Path(__file__).resolve().parents[1]
     found = []
     seen = set()
     # The founder's live folders first (his own edits win on his own desk),
     # then the library the installer ships, so a colleague's machine holds
     # the same skills he has.
-    goose_app = Path(os.environ.get("APPDATA") or home) / "Block" / "goose" / "config" / "recipes"
-    for root, source, kind, agent in (
-        (home / ".claude" / "skills", "claude", "SKILL.md", "Claude Code"),
-        (home / ".codex" / "skills", "codex", "SKILL.md", "Codex"),
-        (shipped / "claude", "claude", "SKILL.md", "Claude Code"),
-        (shipped / "codex", "codex", "SKILL.md", "Codex"),
+    for base, parts, source, kind, agent in (
+        (home, (".claude", "skills"), "claude", "SKILL.md", "Claude Code"),
+        (home, (".codex", "skills"), "codex", "SKILL.md", "Codex"),
+        (app, ("skills", "claude"), "claude", "SKILL.md", "Claude Code"),
+        (app, ("skills", "codex"), "codex", "SKILL.md", "Codex"),
         # Every other installed agent's own skills folder (model agnostic: any vendor's skill is adoptable).
-        (home / ".agents" / "skills", "agents", "SKILL.md", "Shared agent skills"),
-        (home / ".gemini" / "skills", "gemini", "SKILL.md", "Gemini CLI"),
-        (home / ".gemini" / "extensions", "gemini", "gemini-extension.json", "Gemini CLI"),
-        (home / ".config" / "opencode" / "skills", "opencode", "SKILL.md", "OpenCode"),
-        (home / ".config" / "opencode" / "skill", "opencode", "SKILL.md", "OpenCode"),
-        (home / ".copilot" / "skills", "copilot", "SKILL.md", "GitHub Copilot"),
-        (home / ".cursor" / "skills", "cursor", "SKILL.md", "Cursor"),
-        (home / ".config" / "goose" / "recipes", "goose", "recipe", "Goose"),
-        (goose_app, "goose", "recipe", "Goose"),
+        (home, (".agents", "skills"), "agents", "SKILL.md", "Shared agent skills"),
+        (home, (".gemini", "skills"), "gemini", "SKILL.md", "Gemini CLI"),
+        (home, (".gemini", "extensions"), "gemini", "gemini-extension.json", "Gemini CLI"),
+        (home, (".config", "opencode", "skills"), "opencode", "SKILL.md", "OpenCode"),
+        (home, (".config", "opencode", "skill"), "opencode", "SKILL.md", "OpenCode"),
+        (home, (".copilot", "skills"), "copilot", "SKILL.md", "GitHub Copilot"),
+        (home, (".cursor", "skills"), "cursor", "SKILL.md", "Cursor"),
+        (home, (".config", "goose", "recipes"), "goose", "recipe", "Goose"),
+        (Path(os.environ.get("APPDATA") or home), ("Block", "goose", "config", "recipes"), "goose", "recipe", "Goose"),
     ):
+        real_root = expected_skills_root(base, parts)
+        if real_root is None:
+            continue
         try:
-            if not root.is_dir():
-                continue
-            entries = sorted(root.iterdir())
-            real_root = root.resolve(strict=True)
+            entries = sorted(real_root.iterdir())
         except OSError:
             continue
         for entry in entries:

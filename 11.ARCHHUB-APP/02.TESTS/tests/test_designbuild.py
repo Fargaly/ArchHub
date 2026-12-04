@@ -134,7 +134,7 @@ def test_designbuild_appearance_owner(tmp_path, monkeypatch):
         saved = json.loads(owner.read_text(encoding='utf8'))
         assert saved['appearanceInspectorWidth'] == 400 and 'homeLayout' not in saved
         before = owner.read_bytes()
-        for name, value in [('Inspector width', 481), ('Inspector width', True), ('Row spacing', -1), ('Node radius', 25), ('Node header colour', 'red')]:
+        for name, value in [('Inspector width', 561), ('Inspector width', 239), ('Inspector width', True), ('Row spacing', -1), ('Node radius', 25), ('Node header colour', 'red')]:
             status, body = setting('setAppearance', 'Appearance.' + name, value)
             assert status >= 400 or body.get('ok') is False
             assert owner.read_bytes() == before

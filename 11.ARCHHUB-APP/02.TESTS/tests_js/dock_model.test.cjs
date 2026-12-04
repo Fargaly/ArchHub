@@ -23,6 +23,11 @@ test('default layout: Workshop over Library|Map on the left, Inspector on the ri
   assert.equal(dock.defaultLayout(1009).left.c, false);
 });
 
+test('design gap 4: the right panel widens to the design limit, 240 to 560 px (design app.js:31)', () => {
+  assert.equal(dock.RIGHT.min, 240);
+  assert.equal(dock.RIGHT.max, 560);
+});
+
 test('dropping on the upper half stacks above, the lower half stacks below', () => {
   const start = dock.defaultLayout(1920);
   const above = dock.place(start, 'map', 'right', 0, 'above');

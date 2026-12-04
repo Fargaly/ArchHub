@@ -957,7 +957,7 @@ def appearance_settings(function='readControls', args=(), settings=None):
     tokens = json.loads((Path(__file__).with_name('studio') / 'design-tokens.json').read_text(encoding='utf-8'))
     design = tokens['archhub-design-parameters']
     dimensions = {
-        'appearanceInspectorWidth': {'min': 280, 'max': 480, 'tokenId': 'layout.inspectorWidth'},
+        'appearanceInspectorWidth': {'min': 240, 'max': 560, 'tokenId': 'layout.inspectorWidth'},
         'appearanceRowSpacing': {'min': 0, 'max': 16, 'tokenId': 'layout.nodeRowGap'},
         'appearanceNodeRadius': {'min': 0, 'max': 24, 'tokenId': 'node.radius'},
         'appearanceNodeHeader': {'tokenId': 'color.bgPanel'},

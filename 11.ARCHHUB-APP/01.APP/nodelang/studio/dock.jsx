@@ -13,7 +13,7 @@
   const HOME = {workshop: 'left', library: 'left', map: 'left', insp: 'right', people: 'right', thread: 'right'};
   const SIDES = ['left', 'right'];
   const ALL_SIDES = ['left', 'right', 'bottom'];
-  const LEFT = {min: 200, max: 520, base: 268}, RIGHT = {min: 280, max: 480, base: 320}, BOTTOM = {min: 140, max: 480, base: 220};
+  const LEFT = {min: 200, max: 520, base: 268}, RIGHT = {min: 240, max: 560, base: 320}, BOTTOM = {min: 140, max: 480, base: 220};
   const clone = layout => JSON.parse(JSON.stringify(layout));
   const slot = id => ({p: [id], a: id, h: 1, c: false});
   const NARROW = 1280;  // below this window width the right dock starts folded to icons, so the canvas keeps its room

@@ -468,3 +468,34 @@ def test_a_workspace_change_follows_the_account_even_before_the_server_registere
 def test_a_restore_of_a_namespace_no_owner_registered_is_skipped_not_crashed(pcs):
     pcs('A')
     assert account_sync.pull_and_restore('nobody/') == {'nobody/': {'skipped': 'no owner registered'}}
+
+
+def test_joining_the_account_keeps_the_workspaces_only_this_pc_had(every):
+    every('A')
+    settings_owner._workspaces_file().write({'roots': [{'root_id': 'workspace:1', 'label': 'On A', 'path': 'C:/a'}]})
+    account_sync.pull_and_restore('settings/')
+    every('B')
+    settings_owner._workspaces_file().write({'roots': [{'root_id': 'workspace:2', 'label': 'On B', 'path': 'C:/b'}]})
+    account_sync.pull_and_restore('settings/')
+    assert {row['label'] for row in settings_owner._workspaces_file().read()['roots']} == {'On A', 'On B'}
+    every('A')
+    account_sync.pull_and_restore('settings/')
+    assert {row['label'] for row in settings_owner._workspaces_file().read()['roots']} == {'On A', 'On B'}
+
+
+def test_a_first_restore_cut_short_keeps_what_it_already_agreed(every, monkeypatch):
+    every('A')
+    _task('t1', 'Moves first')
+    _session('Big file')
+    sessions = account_sync._NAMESPACES.pop('sessions/')
+    account_sync._NAMESPACES['sessions/'] = sessions  # the server's order: tasks before the session files
+    real = every.cloud.__call__
+
+    def closes_on_a_session(method, url, bearer=None, body=None):
+        if body and str(body.get('logical_path', '')).startswith('sessions/'):
+            raise SystemExit('the app closed')
+        return real(method, url, bearer=bearer, body=body)
+    monkeypatch.setattr(account_sync, '_http', closes_on_a_session)
+    with pytest.raises(SystemExit):
+        account_sync.pull_and_restore()
+    assert 'tasks/t1.json' in account_sync._state()['base']

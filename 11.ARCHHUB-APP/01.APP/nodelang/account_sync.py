@@ -31,15 +31,17 @@ _access = None   # tests replace the DesktopAccess admission
 _LOG = logging.getLogger(__name__)
 
 
-def register(prefix, *, items, cache, drop, conflict_copies=True, keep_copy=None):
+def register(prefix, *, items, cache, drop, conflict_copies=True, keep_copy=None, merge=None):
     """items() -> {logical_path: (meta, bytes)}; cache(path, bytes); drop(path, meta).
 
     conflict_copies=False for items whose newest version is simply right (a rotated token).
     keep_copy(path, bytes) keeps a conflicting local copy on this PC instead of uploading it beside the head
     (a shared item: only its owner's path exists on the account).
+    merge(path, local, account) -> bytes joins this PC's copy into the account's the first time this PC meets an
+    item it already holds (no agreement yet), so joining an account never drops what was only on this PC.
     """
     _NAMESPACES[prefix] = {"items": items, "cache": cache, "drop": drop, "conflicts": conflict_copies,
-                           "keep_copy": keep_copy}
+                           "keep_copy": keep_copy, "merge": merge}
 
 
 def canonical(record):
@@ -120,6 +122,8 @@ def _upload(path, content, state):
     if code == 200 and isinstance(answer.get("sha256"), str):
         state["base"][path] = answer["sha256"]
         state["pending_delete"].discard(path)
+        if len(state["base"]) % 25 == 0:  # a first upload of many sessions keeps its progress
+            _save_state(state)
         return True
     return False
 
@@ -217,7 +221,7 @@ def pull_and_restore(prefix=None):
                 done[name] = {"skipped": "no owner registered"}
                 continue
             done[name] = _restore(name, hooks, heads, state)
-        _save_state(state)
+            _save_state(state)  # a long first restore keeps what it agreed even if the app closes mid-way
         return done
 
 
@@ -264,6 +268,8 @@ def _restore(prefix, hooks, heads, state):
                 _upload(path.rsplit(".", 1)[0] + " (conflict " + _device() + ")." + path.rsplit(".", 1)[-1],
                         held[1], state)
         content = _fetch(path, row["sha256"])
+        if content is not None and held and path not in state["base"] and hooks.get("merge"):
+            content = hooks["merge"](path, held[1], content)
         if content is not None:
             try:
                 hooks["cache"](path, content)
@@ -271,8 +277,13 @@ def _restore(prefix, hooks, heads, state):
                 _LOG.warning("account item %s not cached on this PC (%s)", path, type(refused).__name__)
                 _NEEDS_RECONNECT.add(path)
                 continue
-            state["base"][path] = row["sha256"]
+            if hashlib.sha256(content).hexdigest() != row["sha256"] and _upload(path, content, state):
+                counts["uploaded"] += 1  # the merged copy becomes the account's head
+            else:
+                state["base"][path] = row["sha256"]
             counts["pulled"] += 1
+            if sum(counts.values()) % 25 == 0:
+                _save_state(state)
     return counts
 
 

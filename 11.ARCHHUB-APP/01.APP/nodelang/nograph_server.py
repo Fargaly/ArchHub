@@ -335,7 +335,9 @@ class NoGraphServer:
         request_profiles()
         from .settings_owner import apply_network_settings, register_settings_sync
         from .session_files import register_sessions_sync
+        from .workshop_tasks import register_tasks_sync
         register_settings_sync()
+        register_tasks_sync()  # before sessions/: a first restore sends the small items first, the files after
         register_sessions_sync()
         try:  # Spec §9.3: a 2026-05 plain settings.json cloud bearer moves to Credential Manager once
             from app.secrets_store import migrate_legacy_cloud_token
@@ -347,8 +349,6 @@ class NoGraphServer:
             migrate_tool_modes()
         except (OSError, ValueError, ImportError) as error:
             logging.getLogger(__name__).warning('Tool modes not migrated: %s', type(error).__name__)
-        from .workshop_tasks import register_tasks_sync
-        register_tasks_sync()
         try:
             apply_network_settings()
         except (OSError, ValueError) as error:  # an unreadable settings file keeps direct connections

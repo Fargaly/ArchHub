@@ -2230,6 +2230,20 @@ def follow_settings_files():
     threading.Thread(target=account_sync.pull_and_restore, args=('settings/',), name='settings-sync', daemon=True).start()
 
 
+def _merge_workspaces(path, local, account):
+    """First meeting with the account: its workspaces plus the ones only this PC had registered (by folder)."""
+    if path != _WORKSPACES_PATH:
+        return account
+    theirs, mine = json.loads(account), json.loads(local)
+    seen = {str(row.get('path') or '').casefold() for row in theirs.get('roots', [])}
+    extra = [row for row in mine.get('roots', []) if str(row.get('path') or '').casefold() not in seen]
+    if not extra:
+        return account
+    from . import account_sync
+    return account_sync.canonical({**theirs, 'roots': sorted(theirs.get('roots', []) + extra,
+                                                             key=lambda row: str(row.get('root_id')))})
+
+
 def _sync_cache(path, content):
     settings = _settings_file()
     if not settings.read().get('syncSettings', True):
@@ -2340,7 +2354,7 @@ def register_settings_sync():
     """The settings/ namespace of the account-sync owner (idempotent), next to connections/."""
     from . import account_sync
     account_sync.register('settings/', items=_sync_items, cache=_sync_cache, drop=lambda path, meta: None,
-                          conflict_copies=False)
+                          conflict_copies=False, merge=_merge_workspaces)
 
 
 def preference_scope(document=None):

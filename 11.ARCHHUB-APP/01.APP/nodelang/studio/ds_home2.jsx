@@ -528,7 +528,7 @@
         try {
           const legacy = s.homeLayout?.inner || JSON.parse(window.localStorage.getItem(KEY) || 'null')?.inner;
           if (legacy) {
-            const width = inspectorSetting.overridden ? inspectorWidth : Math.max(280, Math.min(480, Math.round((window.innerWidth - 64) * legacy.params / 100)));
+            const width = inspectorSetting.overridden ? inspectorWidth : Math.max(240, Math.min(560, Math.round((window.innerWidth - 64) * legacy.params / 100)));
             const result = await writeInspectorWidth(width);
             if (result?.ok === false) throw Error(result.error || 'Could not migrate the Properties width.');
           }
@@ -1189,7 +1189,7 @@
         ...(b.w < 4 ? [['Wider', () => size('w', 1)]] : []), ...(b.w > 1 ? [['Narrower', () => size('w', -1)]] : []), ...(b.h < 4 ? [['Taller', () => size('h', 1)]] : []), ...(b.h > 1 ? [['Shorter', () => size('h', -1)]] : []),
         ...(i > 0 ? [['Move earlier', () => move(b.id, -1, '')]] : []), ...(i < board.blocks.length - 1 ? [['Move later', () => move(b.id, 1, '')]] : []), ['-'],
         ['Duplicate', () => edit(n => { const c = JSON.parse(JSON.stringify(b)); c.id = 'b' + Date.now(); c.p.title = t + ' (copy)'; n.blocks.splice(i + 1, 0, c); })],
-        ['Remove block', () => { edit(n => n.blocks.splice(i, 1)); u.setToast(t + ' removed from Home.'); }], ['-'], ...addMenu()]; };
+        ['Remove block', () => { const was = board; edit(n => n.blocks.splice(i, 1)); u.setToast({text: t + ' removed from Home.', label: 'Undo', action: () => save(was)}); }], ['-'], ...addMenu()]; };
     const Cfg = ({b}) => <div className="hbcfg" role="group" aria-label={pv(b, 'title') + ' parameters'}>{P[b.type].map(([k, l, o, , m]) => { const v = pv(b, k);
       return <div className="hbcr" key={k}><span className="hbcrl">{l}</span>{o === 'text' ? <input className="hbfield" aria-label={l} defaultValue={v} onBlur={ev => { const x = ev.target.value.trim(); if (x !== v) setP(b, k, x || HB_T[b.type][0]); }} onKeyDown={ev => { if (ev.key === 'Enter') ev.target.blur(); }} />
         : m === 'multi' ? <span className="hbsw">{o.map(x => <button type="button" key={x} className={v.includes(x) ? 'on' : ''} aria-pressed={v.includes(x)} onClick={ev => executeAction('ui.select', () => setP(b, k, v.includes(x) ? v.filter(y => y !== x) : [...v, x]), ev)}>{x}</button>)}</span>
@@ -1275,7 +1275,7 @@
         <div className="hbtop"><div className="hbhi"><h1>Good {hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening'}, {String(s.profile?.name || 'there').split(' ')[0]}</h1><p data-home-status="">{sum}</p></div><span className="fill" />
           <Btn sm plain p={cust} id="hbcust" aria-pressed={cust} onClick={ev => executeAction('ui.select', () => setCust(!cust), ev)}><Icon name="arrange" size={13} /> {cust ? 'Done' : 'Customise'}</Btn></div>
         {cust ? <div className="hbcbar" role="toolbar" aria-label="Customise Home"><b>Customising Home</b><span className="hbcl">Drag a title to move a block, its corner to resize it.</span><span className="fill" />
-          <Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}><Icon name="plus" size={13} /> Add block</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => { const was = board; save(HB_DEF()); setCfg(''); u.setToast('Home is back as it was first.', '', ['Undo', () => save(was)]); }, ev)}>Reset Home</Btn></div> : null}
+          <Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}><Icon name="plus" size={13} /> Add block</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => { const was = board; save(HB_DEF()); setCfg(''); u.setToast({text: 'Home is back as it was first.', label: 'Undo', action: () => save(was)}); }, ev)}>Reset Home</Btn></div> : null}
         <div className="hbgrid" ref={gridRef} style={{gridAutoRows: rowH + 'px'}}>{board.blocks.length ? board.blocks.map(b => Block({b})) : <div className="hbempty"><Icon name="arrange" size={22} /><b>Home has no blocks</b><p>Add the blocks you want to see here.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}>Add block</Btn></div>}</div>
       </div>
       {/* The composer floats over the board; the selected session is its recipient, none selected starts a new session. */}

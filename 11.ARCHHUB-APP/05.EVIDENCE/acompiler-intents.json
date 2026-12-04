@@ -1,6 +1,25 @@
 {
   "schema_version": 1,
   "intents": {
+    "DESIGNGAPS": {
+      "source": "Founder 2026-12-03: \"exactly as designed, everything parametric and customizable\", \"I can read it, understand it and act on it\", \"without breaking the design\". Closes the build-list gaps of the design-parametric audit (gaps.json) inside the existing design controls: Home remove-block Undo, rail right-click on every item, right panel 560 px, Inspector This task, Session tab rows, session node header and sockets, wire inspector, Settings Put on Canvas and dead clicks, Home composer pill, Thread dock panel removed.",
+      "scope": [
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/dock.jsx",
+        "01.APP/nodelang/studio/ds_screens.jsx",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/studio/ds_library.jsx",
+        "01.APP/nodelang/studio/ui.jsx",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/style.css",
+        "01.APP/nodelang/settings_owner.py",
+        "02.TESTS/tests_js/account_rail_header_whole_design.test.cjs",
+        "02.TESTS/tests_js/dock_model.test.cjs",
+        "02.TESTS/tests_js/design_gaps.test.cjs",
+        "02.TESTS/tests/test_design_gaps.py"
+      ]
+    },
     "WHOLEDESIGN-C771": {
       "source": "Approved whole-design inventory c771 slice (A1 Account popover, rail, avatars; A2 Home bar, map wires, river, wire inspector, customise Home + 1009px Session history clip fix; A3 Canvas toolbar, tabs, peek, nodes, groups, notes, embed, converter, Find node, Handoff map, Run view; A4 Dock presets, bottom/float, Focus mode, Inspector, Session, Automate; A5 Context menus, header, toasts, confirm, approval popover; B:313 prefer_no_agent). Workshop a673112922f34a3ca39189269a59794a and 64fafbe1e17f46a4a792ef8a6cb8a038.",
       "scope": [

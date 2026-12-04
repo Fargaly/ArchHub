@@ -80,14 +80,16 @@ STARTERS = [
 # Supply air check: rooms (architecture model) against MEP spaces (mechanical model) and a requirements table.
 # Revit totals each Space's air terminals into "Actual Supply Airflow"; the corrected value goes to the
 # writable "Specified Supply Airflow". Room and space names match ("Office 101"), as Revit makes spaces from rooms.
-SUPPLY_AIR_CHECK = '''def run(rooms, airflow, requirements):
+SUPPLY_AIR_CHECK = '''def run(rooms, shared_rooms, airflow, requirements):
     rates = dict([(str(r.get('room_type') or '').strip().lower(), float(r.get('litres_per_second_per_m2') or 0)) for r in requirements])
     flows = dict([(str(s.get('name') or '').strip().lower(), float(str(s.get('value') or '0').split()[0].replace(',', ''))) for s in airflow])
     spaces = dict([(str(s.get('name') or '').strip().lower(), s.get('id')) for s in airflow])
     base = [{'room': str(r.get('name') or '').strip(), 'key': str(r.get('name') or '').strip().lower(),
              'type': str(r.get('name') or '')[:len(str(r.get('name') or '')) - len(str(r.get('number') or ''))].strip().lower(),
-             'area_m2': round(float(r.get('area') or 0) * 0.09290304, 2)} for r in rooms]
-    rows = [{'room': b['room'], 'area_m2': b['area_m2'], 'space_id': spaces.get(b['key']),
+             'area_m2': round(float(r.get('area') or 0) * 0.09290304, 2)} for r in rooms + shared_rooms]
+    unique = dict([(b['key'], b) for b in base])
+    base = [unique[key] for key in unique]
+    rows =[{'room': b['room'], 'area_m2': b['area_m2'], 'space_id': spaces.get(b['key']),
              'required': round(rates.get(b['type'], 0) * b['area_m2'], 1), 'actual': flows.get(b['key'], 0),
              'status': 'No requirement' if b['type'] not in rates else 'No MEP space' if b['key'] not in spaces
              else 'Short' if flows.get(b['key'], 0) < rates.get(b['type'], 0) * b['area_m2'] else 'OK'} for b in base]
@@ -115,17 +117,19 @@ STARTERS += [
     {'id': 'starter:supply-air', 'title': 'Supply air check', 'programs': ['revit'],
      'stops_at': 'Stops at your Approve before any corrected value is written to the model',
      # (item, title, params[, node extras]); 'wires' are (from step, socket, to step, socket), 1-based.
-     'steps': [('tr_file', 'When the model is published', {'pattern': '*.rvt', 'ask_before_running': True}),
-               ('revit_list_rooms', 'Rooms (architecture model)', {'session': ''}),
+     # Rooms come from the architecture model linked into the mechanical model, or from its Speckle branch
+     # when it is not linked; the check merges both by room name.
+     'steps': [('tr_host', 'When the model is published', {'event': 'revit.published', 'armed': False,
+                                                           'ask_before_running': True}),
+               ('revit_list_rooms', 'Rooms (linked architecture model)', {'session': '', 'include_links': True}),
                ('b_all_category', 'MEP spaces (mechanical model)', {'category': 'Spaces', 'session': ''}),
                ('b_get_parameter', 'Supply air in each space', {'parameter': 'Actual Supply Airflow', 'session': ''}),
-               ('o_spk', 'Rooms over Speckle', {'branch': 'supply-air/rooms', 'message': 'Rooms for the supply air check'}),
-               ('o_spk', 'Supply air over Speckle', {'branch': 'supply-air/spaces', 'message': 'Supply air per space'}),
+               ('h_speckle_receive', 'Rooms over Speckle', {'branch': 'supply-air/rooms'}),
                ('data.dataset', 'Required supply air per room type', {},
                 {'fields': [('Room type', 'text'), ('Litres per second per m2', 'number')],
                  'rows': [('office', 5.0), ('meeting room', 7.5), ('corridor', 2.0), ('lobby', 4.0)]}),
                ('script_python', 'Check: flag shortfalls', {},
-                _script(SUPPLY_AIR_CHECK, ('rooms', 'airflow', 'requirements'), ('report', 'shortfalls'))),
+                _script(SUPPLY_AIR_CHECK, ('rooms', 'shared_rooms', 'airflow', 'requirements'), ('report', 'shortfalls'))),
                ('script_python', 'Propose corrected values', {},
                 _script(SUPPLY_AIR_PROPOSAL, ('shortfalls',), ('proposals', 'spaces', 'values'))),
                ('g_approval_gate', 'Review before writing to the model', {'operation': 'revit.write'}),
@@ -134,11 +138,11 @@ STARTERS += [
                ('b_set_parameter', 'Write corrected supply air', {'parameter': 'Specified Supply Airflow', 'session': ''})],
      'wires': [(1, 'fire', 2, 'in'),
                (3, 'elements', 4, 'elements'),
-               (2, 'out', 5, 'in'), (4, 'values', 6, 'in'),
-               (2, 'out', 8, 'rooms'), (4, 'values', 8, 'airflow'), (7, 'records', 8, 'requirements'),
-               (8, 'shortfalls', 9, 'shortfalls'),
-               (9, 'spaces', 10, 'in'), (10, 'out', 11, 'items'), (9, 'values', 12, 'items'),
-               (11, 'each', 13, 'elements'), (12, 'each', 13, 'value')]}]
+               (2, 'out', 7, 'rooms'), (5, 'out', 7, 'shared_rooms'), (4, 'values', 7, 'airflow'),
+               (6, 'records', 7, 'requirements'),
+               (7, 'shortfalls', 8, 'shortfalls'),
+               (8, 'spaces', 9, 'in'), (9, 'out', 10, 'items'), (8, 'values', 11, 'items'),
+               (10, 'each', 12, 'elements'), (11, 'each', 12, 'value'), (9, 'grant', 12, 'grant')]}]
 
 PROGRAM_NAMES = {'revit': 'Revit', 'acad': 'AutoCAD', 'outlook': 'Outlook', 'notion': 'Notion'}
 

@@ -516,9 +516,11 @@ def test_approved_run_does_not_drain_a_superseded_timed_occurrence(profile, monk
         service.close()
 
 def test_pause_all_persists_and_drops_automatic_starts(profile, monkeypatch):
+    from nodelang import canvas_triggers
     from nodelang.canvas_triggers import TriggerService
     from nodelang.nograph_server import JsonFile
     from nodelang.session_files import read_runs
+    monkeypatch.setattr(canvas_triggers, 'host_event_feed', lambda params, state: (state, False))
 
     chosen = profile / 'armed.archhub'
     other = profile / 'also-armed.archhub'
@@ -543,7 +545,8 @@ def test_pause_all_persists_and_drops_automatic_starts(profile, monkeypatch):
         timer.function()
 
     try:
-        assert {row['path'] for row in service.refresh()} == {str(chosen), str(other), str(watch)}
+        # A host trigger arms on the Revit bridge's event feed (stubbed: no host here).
+        assert {row['path'] for row in service.refresh()} == {str(chosen), str(other), str(watch), str(host)}
         tick(service, watch)
         assert service.set_paused(True) is True
         tick(service, chosen)
@@ -560,7 +563,7 @@ def test_pause_all_persists_and_drops_automatic_starts(profile, monkeypatch):
     restored = TriggerService(pause_settings=settings)
     try:
         assert restored.paused is True
-        assert {row['path'] for row in restored.refresh()} == {str(chosen), str(other), str(watch)}
+        assert {row['path'] for row in restored.refresh()} == {str(chosen), str(other), str(watch), str(host)}
         tick(restored, watch)
         (folder / 'more.txt').write_text('changed between the last tick and Resume all')
         assert restored.set_paused(False) is False

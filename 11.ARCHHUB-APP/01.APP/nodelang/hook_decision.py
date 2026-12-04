@@ -3292,6 +3292,11 @@ def _ask_text(action, data):
             return '\n'.join(['Model: ' + str(target.get('path') or target.get('document') or ''),
                               'Title block: ' + (request.get('title_block') or 'None'),
                               *[str(row.get('number', '')) + '  ' + str(row.get('name', '')) for row in rows]]), 'Create sheets'
+        if data['node'].get('type') == 'revit.set_parameter_by_name':
+            request = data['node'].get('params', {}).get('_param_effect') or {}
+            ids = [str(row.get('id', '')) for row in request.get('elements') or [] if isinstance(row, dict)]
+            return '\n'.join(('Parameter: ' + str(request.get('name', '')), 'New value: ' + str(request.get('value', '')),
+                              'Elements: ' + ', '.join(ids))), 'Write parameter'
         if data['node'].get('type') == 'revit.export_dwg':
             request = data['node'].get('params', {}).get('_dwg_effect') or {}
             return '\n'.join(('Source: ' + str(request.get('document', '')),
@@ -4176,7 +4181,7 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder"):
 
 
 def _current_revit_card(operation):
-    if operation not in ("revit.create_sheets", "revit.export_ifc", "revit.export_dwg"):
+    if operation not in ("revit.create_sheets", "revit.export_ifc", "revit.export_dwg", "revit.set_parameter_by_name"):
         raise ValueError("Unsupported Canvas approval operation.")
     active = _CLAIMED_ASK.get()
     if not active or active['used']:
@@ -4193,7 +4198,8 @@ def _current_revit_card(operation):
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     if digest != row['input_digest']:
         raise ValueError('The reviewed Revit payload changed.')
-    effect = node.get('params', {}).get({'revit.export_ifc':'_ifc_effect', 'revit.export_dwg':'_dwg_effect', 'revit.create_sheets':'_sheet_effect'}[operation])
+    effect = node.get('params', {}).get({'revit.export_ifc':'_ifc_effect', 'revit.export_dwg':'_dwg_effect', 'revit.create_sheets':'_sheet_effect',
+                                         'revit.set_parameter_by_name':'_param_effect'}[operation])
     if not isinstance(effect, dict) or effect.get('pending_write', {}).get('author') != 'archhub/canvas':
         raise ValueError('The reviewed Revit request has no Canvas service origin.')
     return active, row, node, effect

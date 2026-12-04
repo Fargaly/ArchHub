@@ -5,7 +5,7 @@ trigger.schedule or trigger.file node gets one timer for that node while the app
 fires, the nodes downstream of the trigger run once through the existing engines (Run's
 approval rules unchanged) and the outputs are saved into the same file, attributed
 "trigger:<kind>", so the open window shows them. Timers are rebuilt when a workflow is saved.
-Host-event triggers (trigger.host) need a host event feed; they are listed as not armed.
+Host-event triggers (trigger.host) read the Revit bridge's own save/sync event feed (/events) on the same timer.
 
 Routines (Paperclip routines / Open Duet, research note 2026-10-30 gap 6): each fire also posts one
 Workshop message: param 'to' (agent handles) pushes it live through the composer's send_as_founder;
@@ -140,7 +140,7 @@ class TriggerService:
                 continue
             for node in document['nodes']:
                 # Armed is the stored switch (default on); it times only while the app is open.
-                if node['type'] in ('trigger.schedule', 'trigger.file') and not node.get('frozen') and not _off(node['params'].get('armed', True)):
+                if node['type'] in ('trigger.schedule', 'trigger.file', 'trigger.host') and not node.get('frozen') and not _off(node['params'].get('armed', True)):
                     params = _effective_params(node, path)
                     wanted[(path, node['id'])] = (node['type'], params, node.get('title', ''),
                                                   (node.get('result') or {}).get('fired_at'))
@@ -284,6 +284,8 @@ class TriggerService:
             snapshot = folder_snapshot(params)
             changed = state is not None and snapshot != state
             state = snapshot
+        elif kind == 'trigger.host':
+            state, changed = host_event_feed(params, state)
         else:
             changed = True
         with self.lock:
@@ -577,6 +579,34 @@ def next_delay(params, now=None):
     if target <= now:
         target += datetime.timedelta(days=1)
     return target.timestamp() - now.timestamp()  # real seconds, also across a daylight-saving change
+
+
+HOST_EVENTS = {'revit.document_saved', 'revit.document_synchronized'}
+
+
+def host_event_feed(params, state, *, sessions=None, call=None):
+    """(new state, fired) from each live Revit bridge's /events feed. Read-only, one signed HTTP call each.
+
+    The first answer from a session only sets its baseline, so a save before arming never fires.
+    'revit.published' accepts a save or a sync with central; otherwise the event must match."""
+    from . import clean_revit_adapter as revit
+    wanted = str(params.get('event') or 'revit.document_saved')
+    accepted = HOST_EVENTS if wanted == 'revit.published' else {wanted}
+    seen, fired = dict(state or {}), False
+    for session in (revit.live_sessions() if sessions is None else sessions):
+        if not session.get('revit_version'):
+            continue
+        key = str(session.get('pid') or session.get('port'))
+        try:
+            answer = (call or revit._call)(session['port'], '/events', {'since': seen.get(key, 0)}, timeout=revit._PING_TIMEOUT)
+        except Exception:  # noqa: BLE001 - a closed Revit is not a fire; the timer stays armed
+            continue
+        if answer.get('status') != 'ok':
+            continue
+        if key in seen and any(row.get('event') in accepted for row in answer.get('events') or ()):
+            fired = True
+        seen[key] = int(answer.get('seq') or 0)
+    return seen, fired
 
 
 def folder_snapshot(params):

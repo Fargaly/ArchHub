@@ -233,7 +233,15 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
         if _RELEASING.get(False) and params.get('_sheet_effect') != effect:
             raise ValueError('Sheet inputs or the target model changed after approval. Run again.')
         params = {**params, '_sheet_effect': effect}
-    exports = {'revit.export_ifc': 'ifc', 'revit.export_dwg': 'dwg'}
+    # A parameter write waits at its own Approve card showing the exact values; the release binds that call.
+    param_write = engine == 'revit.set_parameter_by_name'
+    if param_write:
+        from .nodeslib_v2_engines import parameter_effect
+        effect = parameter_effect(params, feeds)
+        if _RELEASING.get(False) and params.get('_param_effect') != effect:
+            raise ValueError('The values to write changed after approval. Run again.')
+        params = {**params, '_param_effect': effect}
+    exports ={'revit.export_ifc': 'ifc', 'revit.export_dwg': 'dwg'}
     export = exports.get(engine)
     if export:
         from .nodeslib_v2_engines import ifc_export_request, dwg_export_request
@@ -281,7 +289,7 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
                 return run_thing(engine, params, feeds, document=document)
             finally:
                 _RELEASING.reset(token)
-    if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or engine in ('thing.file.write', 'script.python', 'account.share') or needs_approval(engine, params))):
+    if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or param_write or engine in ('thing.file.write', 'script.python', 'account.share') or needs_approval(engine, params))):
         from .agent_work import request_approval
         card = request_approval(node, params, feeds, continuation=continuation)
         return {'approvalId': card['id']}, 'Waiting for approval'
@@ -350,7 +358,7 @@ def dormant_copy(document, source_path=None, target_path=None):
     """Copy workflow data without transferring permission to run its automations."""
     nodes = [
         {**node, 'params': {**node['params'], 'armed': False}}
-        if node['type'] in ('trigger.schedule', 'trigger.file') else node
+        if node['type'] in ('trigger.schedule', 'trigger.file', 'trigger.host') else node
         for node in document['nodes']
     ]
     if source_path and target_path and Path(source_path).parent != Path(target_path).parent:

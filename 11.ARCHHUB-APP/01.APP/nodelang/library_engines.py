@@ -1775,11 +1775,55 @@ def host_write(params: Mapping[str, object], feeds: Mapping[str, object]):
     )
 
 
-def speckle_receive(params: Mapping[str, object], feeds: Mapping[str, object]):
-    """Receive-from-Speckle handoff node, bounded at the credential edge."""
-    if not _text(params, "project"):
+_LATEST_ON_BRANCH = ("query Latest($s: String!, $b: String!) { stream(id: $s) { branch(name: $b) "
+                     "{ commits(limit: 1) { items { id referencedObject } } } } }")
+_ONE_COMMIT = "query One($s: String!, $c: String!) { stream(id: $s) { commit(id: $c) { id referencedObject } } }"
+
+
+def speckle_receive(params: Mapping[str, object], feeds: Mapping[str, object], *,
+                    opener=None, environ=None, secrets_loader=None):
+    """Read one Speckle commit (or the newest on a branch) back into rows. Reads only.
+
+    Same wire as push_speckle: GraphQL for the commit's object id, then the
+    object itself from /objects/<project>/<id>/single; the token from the
+    environment or the Credential Manager key "speckle", never in a file."""
+    import urllib.request
+    project = _text(params, "project")
+    if not project:
         return {"out": []}, "set the Speckle project before receiving"
-    return {"out": []}, "Speckle receive needs the Speckle download adapter"
+    server = (_text(params, "server") or SPECKLE_SERVER).rstrip("/")
+    if not server.startswith("https://"):
+        return {"out": []}, "the Speckle server must be an https address"
+    token = _speckle_token(environ, secrets_loader)
+    if not token:
+        return {"out": []}, "no Speckle token: set SPECKLE_TOKEN or store a key named speckle"
+    commit = _text(params, "commit")
+    branch = _text(params, "branch", "archhub/main")
+    try:
+        if commit:
+            answer = _speckle_call("%s/graphql" % server, {"query": _ONE_COMMIT,
+                                   "variables": {"s": project, "c": commit}}, token, opener)
+            found = ((answer.get("data") or {}).get("stream") or {}).get("commit") or {}
+        else:
+            answer = _speckle_call("%s/graphql" % server, {"query": _LATEST_ON_BRANCH,
+                                   "variables": {"s": project, "b": branch}}, token, opener)
+            items = ((((answer.get("data") or {}).get("stream") or {}).get("branch") or {})
+                     .get("commits") or {}).get("items") or []
+            found = items[0] if items else {}
+        object_id = str(found.get("referencedObject") or "")
+        if not object_id:
+            return {"out": []}, "no Speckle commit found on %s" % (commit or branch)
+        request = urllib.request.Request(
+            "%s/objects/%s/%s/single" % (server, project, object_id), method="GET",
+            headers={"Accept": "application/json", "Authorization": "Bearer " + token})
+        obj = _speckle_send(request, opener)
+    except Exception as failed:
+        return {"out": []}, "Speckle refused: %s" % str(failed)[:160]
+    rows = obj.get("rows")
+    if not isinstance(rows, list):
+        rows = [{k: v for k, v in obj.items() if not k.startswith("__")}] if obj else []
+    return {"out": rows, "commit_id": str(found.get("id") or ""), "object_id": object_id}, (
+        "%d row(s) from Speckle %s" % (len(rows), str(found.get("id") or "")[:8]))
 
 
 def speckle_diff(params: Mapping[str, object], feeds: Mapping[str, object]):
@@ -1794,7 +1838,11 @@ def speckle_diff(params: Mapping[str, object], feeds: Mapping[str, object]):
 LIBRARY_ENGINES.update({
     "host.read": host_read,
     "speckle.send": push_speckle,
+    # ".read" makes it a pure node (canvas_documents._READ): it re-solves, it never writes.
+    "speckle.read": speckle_receive,
 })
+LIBRARY_ITEM_ENGINES["h_speckle_receive"] = {"engine": "speckle.read",
+                                             "params": {"project": "", "branch": "archhub/main", "commit": "", "server": ""}}
 
 # Terminal: a real shell in a folder inside this ArchHub's admitted workspace
 # root. The application server owns the sessions (terminal_sessions.py) and binds
@@ -1814,6 +1862,7 @@ LIBRARY_ITEMS_WITHOUT_ENGINE.pop("o_term", None)
 # the library says a card does is what can be wired to it.
 ENGINE_SOCKETS = {
     "revit.read": {"source": ("out",), "target": ("in", "operation", "session")},
+    "speckle.read": {"source": ("out",), "target": ("in", "project", "branch", "commit", "server")},
     'research.weighted': {'source':('out',), 'target':('in','criteria','method')},
     "tool.workshop": {"source": ("out",), "target": (
         "tool", "stale_claim_after_idle_minutes", "archive_after_idle_days",
@@ -2237,6 +2286,7 @@ LIBRARY_PRESENTATION = (
         ('r_xl_sheets', 'excel worksheets', 'sheets of the workbook in front'),
         ('r_doc_paras', 'word paragraphs', 'paragraphs of the document in front'),
         ('r_ppt_slides', 'powerpoint slides', 'slides of the deck in front'),
+        ('h_speckle_receive', 'receive_speckle', 'rows from a Speckle commit or branch'),
     )),
     ('shape', (
         ('f_type', 'where type', 'by family/type'),

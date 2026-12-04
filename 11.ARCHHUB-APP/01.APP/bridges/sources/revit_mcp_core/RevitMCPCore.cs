@@ -170,6 +170,7 @@ namespace RevitMCPCore
         public void Stop()
         {
             try { _cts?.Cancel(); } catch { }
+            ReleaseEventHooks();
             try { _listener?.Stop(); } catch { }
             try { _listener?.Close(); } catch { }
             try { _heartbeat?.Dispose(); } catch { }
@@ -296,9 +297,95 @@ namespace RevitMCPCore
                 case "/reload":
                     return await ReloadAsync(body).ConfigureAwait(false);
 
+                case "/events":
+                    return await EventsAsync(body).ConfigureAwait(false);
+
                 default:
                     return JsonError("Unknown route: " + path);
             }
+        }
+
+        // ─── publish events (read-only feed for the Host event trigger) ───
+        // Revit's own DocumentSaved / DocumentSynchronizedWithCentral hooks append
+        // one small record each; /events {"since": n} returns the newer ones.
+        // Subscribed on the first /events call (API context via the ExternalEvent),
+        // released in Stop(). Nothing here writes to the model.
+        private readonly object _eventLock = new object();
+        private readonly List<string> _events = new List<string>();
+        private long _eventSeq;
+        private Autodesk.Revit.ApplicationServices.Application _eventApp;
+        private EventHandler<Autodesk.Revit.DB.Events.DocumentSavedEventArgs> _onSaved;
+        private EventHandler<Autodesk.Revit.DB.Events.DocumentSynchronizedWithCentralEventArgs> _onSynced;
+        private const int EventKeep = 50;
+
+        private void RecordEvent(string name, Document doc)
+        {
+            lock (_eventLock)
+            {
+                _eventSeq++;
+                _events.Add("{\"seq\":" + _eventSeq + ",\"event\":\"" + name + "\","
+                    + "\"document\":\"" + JsonEscape(doc?.Title ?? "") + "\","
+                    + "\"path\":\"" + JsonEscape(doc?.PathName ?? "") + "\","
+                    + "\"at\":\"" + DateTime.UtcNow.ToString("o") + "\"}");
+                if (_events.Count > EventKeep) _events.RemoveAt(0);
+            }
+        }
+
+        private async Task<string> EventsAsync(string body)
+        {
+            long since = 0;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(body))
+                {
+                    using var json = JsonDocument.Parse(body);
+                    if (json.RootElement.TryGetProperty("since", out var s)) since = s.GetInt64();
+                }
+            }
+            catch (Exception ex) { return JsonError("Bad JSON: " + ex.Message); }
+            if (_eventApp == null)
+            {
+                var subscribed = await _submit(a =>
+                {
+                    if (_eventApp != null) return "ok";
+                    var app = ((UIApplication)a).Application;
+                    _onSaved = (sender, e) => RecordEvent("revit.document_saved", e.Document);
+                    _onSynced = (sender, e) => RecordEvent("revit.document_synchronized", e.Document);
+                    app.DocumentSaved += _onSaved;
+                    app.DocumentSynchronizedWithCentral += _onSynced;
+                    _eventApp = app;
+                    return "ok";
+                }).ConfigureAwait(false);
+                if (subscribed != "ok") return JsonError("event hooks not available");
+            }
+            var sb = new StringBuilder();
+            lock (_eventLock)
+            {
+                sb.Append("{\"status\":\"ok\",\"seq\":").Append(_eventSeq).Append(",\"events\":[");
+                bool first = true;
+                long seq = _eventSeq - _events.Count;
+                foreach (var row in _events)
+                {
+                    seq++;
+                    if (seq <= since) continue;
+                    if (!first) sb.Append(',');
+                    sb.Append(row);
+                    first = false;
+                }
+                sb.Append("]}");
+            }
+            return sb.ToString();
+        }
+
+        private void ReleaseEventHooks()
+        {
+            var app = _eventApp;
+            _eventApp = null;
+            if (app == null) return;
+            try { app.DocumentSaved -= _onSaved; }
+            catch (Exception ex) { _log("event unhook (saved): " + ex.Message); }
+            try { app.DocumentSynchronizedWithCentral -= _onSynced; }
+            catch (Exception ex) { _log("event unhook (synced): " + ex.Message); }
         }
 
         // App-level work runs through the shim's ExternalEvent, never Idling

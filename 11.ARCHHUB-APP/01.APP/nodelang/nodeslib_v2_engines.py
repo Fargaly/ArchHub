@@ -122,7 +122,8 @@ def _verified_write_grant(
     if path is not None and Path(str(grant.get("path"))).resolve() != path.resolve():
         raise ValueError("approval grant path does not match")
     verifier = _WRITE_GRANT_VERIFIER
-    if verifier is None and operation in ("revit.create_sheets", "revit.export_ifc", "revit.export_dwg"):
+    if verifier is None and operation in ("revit.create_sheets", "revit.export_ifc", "revit.export_dwg",
+                                          "revit.set_parameter_by_name"):
         from .hook_decision import verify_canvas_ifc_grant
         verifier = verify_canvas_ifc_grant
     if verifier is None:
@@ -228,9 +229,7 @@ def revit_get_parameter(params: Mapping[str, object], feeds: Mapping[str, object
     return {"values": values, "out": values}, "%d value(s) for %s" % (len(values), name)
 
 
-def revit_set_parameter(params: Mapping[str, object], feeds: Mapping[str, object]):
-    params = _params_with_wired_grant(params, feeds)
-    operation = "revit.set_parameter_by_name"
+def parameter_request(params: Mapping[str, object], feeds: Mapping[str, object]) -> dict:
     name = (
         _text(params, "parameter")
         or _text(params, "name")
@@ -242,14 +241,33 @@ def revit_set_parameter(params: Mapping[str, object], feeds: Mapping[str, object
     value = params.get("value")
     if value in (None, ""):
         value = _wired(feeds, "value")
-    elements = _rows(_wired(feeds, "elements", "els", "in"))
-    request = {
-        "elements": elements, "name": name, "value": value,
-    }
-    grant = _require_grant(
-        params, operation=operation, scope="revit.write",
-        input_digest=_digest_payload(request),
-    )
+    return {"elements": _rows(_wired(feeds, "elements", "els", "in")), "name": name, "value": value}
+
+
+def parameter_effect(params: Mapping[str, object], feeds: Mapping[str, object]) -> dict:
+    """The exact write a Canvas Approve card shows and binds (same shape as sheet_effect)."""
+    content = parameter_request(params, feeds)
+    pending = {"kind": "parameter-set", "operation": "revit.set_parameter_by_name", "intent": "PARAMSET",
+               "author": "archhub/canvas", "why": "Write the reviewed parameter value in the Revit model.",
+               "target": "revit://parameter-set/" + content["name"], "content": content}
+    return {**content, "pending_write": pending}
+
+
+def revit_set_parameter(params: Mapping[str, object], feeds: Mapping[str, object]):
+    params = _params_with_wired_grant(params, feeds)
+    operation = "revit.set_parameter_by_name"
+    request = parameter_request(params, feeds)
+    name = request["name"]
+    if "_param_effect" in params:
+        # Released by its own Canvas Approve card: the grant binds exactly the reviewed call.
+        from .hook_decision import canvas_revit_grant
+        request = parameter_effect(params, feeds)
+        grant = canvas_revit_grant(operation, request)
+    else:
+        grant = _require_grant(
+            params, operation=operation, scope="revit.write",
+            input_digest=_digest_payload(request),
+        )
     answer = _confirmed_write(_revit(operation, {"grant": grant, "mods_store": params.get("mods_store"), **request}), operation)
     rows = answer.get("result") or answer.get("elements") or []
     return {"elements": rows, "out": rows}, "set %s on %d element(s)" % (name, len(rows))

@@ -52,6 +52,15 @@ def script_is_pure(code):
     calls = {'str', 'int', 'float', 'bool', 'len', 'min', 'max', 'sum', 'abs', 'round', 'sorted', 'list', 'dict', 'tuple'}
     # Read-only text and record methods on wired values; any other attribute is refused.
     methods = {'get', 'split', 'strip', 'lower', 'replace'}
+    # No bound name (argument, assignment or comprehension target) may shadow a builtin, so every allowed
+    # call reaches the real builtin; and no other builtin may be named at all, so none can be smuggled in.
+    import builtins
+    reserved = set(dir(builtins)) | calls
+    bound = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    bound |= {n.arg for n in ast.walk(tree) if isinstance(n, ast.arg)}
+    if bound & reserved or any(isinstance(n, ast.Name) and n.id in reserved and n.id not in calls
+                               for n in ast.walk(tree)):
+        return False
     return (len(tree.body) == 1 and isinstance(tree.body[0], ast.FunctionDef)
             and tree.body[0].name == 'run' and not tree.body[0].decorator_list
             and all(isinstance(n, allowed)

@@ -46,7 +46,7 @@ def test_palette_uses_one_engine_set_and_hides_engine_less_speckle_cards():
     from nodelang.pipeline_engines import PIPELINE_ENGINES
 
     served = {item["id"]: item for group in library_catalogue() for item in group["items"]}
-    assert "h_speckle_receive" not in served
+    assert served["h_speckle_receive"]["engine"] == "speckle.read"
     assert "s_speckle_diff" not in served
     assert "h_write" not in served
     for item in ("b_override_colour", "file_write_excel", "file_write_csv", "file_schedule_excel"):

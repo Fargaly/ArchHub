@@ -1816,6 +1816,36 @@ def _ifc_export(arguments):
 def _script_for(op_id: str, arguments: Mapping[str, object]) -> str | None:
     if op_id in _GEOMETRY_VERBS:
         return _GEO_PRELUDE + _GEOMETRY_VERBS[op_id](arguments)
+    if op_id == "revit.list_rooms" and _flag(arguments, "include_links") == "true":
+        # Read-only: each loaded link's document is collected too; its rows name the link they came from.
+        return """
+var rows = new List<Dictionary<string,object>>();
+var docs = new List<KeyValuePair<string, Document>> { new KeyValuePair<string, Document>("", Doc) };
+foreach (RevitLinkInstance li in new FilteredElementCollector(Doc).OfClass(typeof(RevitLinkInstance))) {
+    var ld = li.GetLinkDocument();
+    if (ld != null) docs.Add(new KeyValuePair<string, Document>(li.Name, ld));
+}
+foreach (var pair in docs) {
+    var col = new FilteredElementCollector(pair.Value)
+        .OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType();
+    foreach (var e in col) {
+        double area = 0;
+        try { var ap = e.get_Parameter(BuiltInParameter.ROOM_AREA);
+              if (ap != null) area = ap.AsDouble(); } catch {}
+        string num = "";
+        try { var np = e.get_Parameter(BuiltInParameter.ROOM_NUMBER);
+              if (np != null) num = np.AsString() ?? ""; } catch {}
+        rows.Add(new Dictionary<string,object>{
+            {"id", global::RevitMCPCore.RevitIds.Of(e.Id)},
+            {"name", e.Name},
+            {"number", num},
+            {"area", area},
+            {"link", pair.Key}
+        });
+    }
+}
+result = rows;
+"""
     if op_id == "revit.elements_of_category":
         category_name = _cs_string(arguments.get("category"))
         return """

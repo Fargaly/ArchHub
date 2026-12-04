@@ -267,6 +267,15 @@
         error => { if (current) setLoad({status: 'error', message: error.message}); });
       return () => { current = false; };
     }, [stamp]);
+    // Per-session Density (design app.js:2188): this session's value wins while it is open; leaving it restores the Settings value.
+    const sessionDensity = load.row?.settings?.['Appearance.Density'] || '', globalDensity = (s.settings || []).find(row => row.id === 'Appearance.Density')?.value;
+    React.useEffect(() => {
+      if (!sessionDensity) return undefined;
+      document.body.classList.toggle('compact', sessionDensity === 'Compact');
+      return () => document.body.classList.toggle('compact', globalDensity === 'Compact');
+    }, [sessionDensity, globalDensity]);
+    const setDensity = value => u.act(() => api.setSessionModel(path, {settings: {'Appearance.Density': value === 'Same as Settings' ? null : value}})
+      .then(row => { if (row) setLoad(held => ({...held, row})); return row; }));
     if (!path) return null;
     if (load.status === 'waiting') return <section className="v48-session-inspector" aria-label="Session"><h3>Session</h3><p role="status">Reading this session…</p></section>;
     if (load.status === 'error') return <section className="v48-session-inspector" aria-label="Session"><h3>Session</h3><p role="alert">{load.message}</p><button type="button" className="dx-link" onClick={event => executeAction('ui.select', () => setAttempt(value => value + 1), event)}>Retry session</button></section>;
@@ -310,8 +319,13 @@
       <div className="sst-group"><span className="eyebrow">How it runs</span>
         {budget && window.UI.ValueWidget && <label className="grid">Run budget<window.UI.ValueWidget n={session} p={budget} value={session.params.run_budget} u={u}/></label>}
         <div className="sst-row"><span>Automation<em>{armedCount ? armedCount + ' armed' : triggers.length ? 'Paused' : 'No triggers'}</em></span>{onOpenAutomate && <button type="button" className="dx-link" onClick={event => executeAction('ui.select', () => onOpenAutomate(), event)}>{triggers.length ? 'Open Automate' : 'Make one'}</button>}</div>
-        {task && <div className="flex"><button type="button" className="dx-quiet" onClick={event => executeAction('ui.select', () => u.act(() => api.duplicateHomeTask(task.id, path)), event)}>Duplicate</button><button type="button" className="dx-quiet" onClick={event => executeAction('ui.select', () => u.act(() => api.setTaskSession(task.id, {status: 'ARCHIVED'})), event)}>Archive</button></div>}
       </div>
+      {/* Design app.js:2188: Look for this session. Only Look settings differ per session; the value lives in this session file's settings. */}
+      <div className="sst-group"><span className="eyebrow">Look for this session</span>
+        <label className="sst-row"><span>Density<em>Only Look settings can differ per session</em></span><select aria-label="Density for this session" value={sessionDensity || 'Same as Settings'} onChange={event => setDensity(event.target.value)}>{['Same as Settings', 'Compact', 'Comfortable'].map(o => <option key={o}>{o}</option>)}</select></label>
+      </div>
+      {/* Design app.js:2190: the session's actions sit together at the end. */}
+      {task && <div className="ssact"><Btn sm onClick={event => executeAction('ui.select', () => onOpenAutomate && onOpenAutomate(), event)}><Icon name="clock" size={13}/> Make an automation from it</Btn><button type="button" className="dx-quiet" onClick={event => executeAction('ui.select', () => u.act(() => api.duplicateHomeTask(task.id, path)), event)}>Duplicate</button><button type="button" className="dx-quiet" onClick={event => executeAction('ui.select', () => u.act(() => api.setTaskSession(task.id, {status: 'ARCHIVED'})), event)}>Archive</button></div>}
     </section>;
     return null;
   }

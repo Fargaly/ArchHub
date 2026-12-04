@@ -66,8 +66,24 @@ def test_gap05_06_inspector_shows_this_task_on_an_open_canvas(studio):
     studio('inspector-task')
 
 
+def test_gap07_08_09_session_tab_density_and_actions(studio):
+    studio('session-tab')
+
+
 def test_gap10_11_session_node_header_and_sockets(studio):
     studio('session-node')
+
+
+def test_gap15_16_17_settings_put_on_canvas(studio):
+    studio('settings-put')
+
+
+def test_gap18_settings_on_this_page_answers_in_view(studio):
+    studio('settings-outline')
+
+
+def test_gap23_home_composer_has_no_agent_pill(studio):
+    studio('home-composer')
 
 
 def test_receipts_copy_report_says_when_the_clipboard_refuses(studio):

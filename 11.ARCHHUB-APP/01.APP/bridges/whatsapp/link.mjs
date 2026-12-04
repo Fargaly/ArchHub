@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
 import { authorize, bare, nextRow } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
-import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, downloadContentFromMessage, initAuthCreds, proto } from '@whiskeysockets/baileys';
+import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, initAuthCreds, proto } from '@whiskeysockets/baileys';
 
 // Credentials at rest: Baileys' multi-file layout, each file sealed with AES-256-GCM under the key the app
 // hands over in ARCHHUB_WA_KEY (kept DPAPI-protected by nodelang/whatsapp_link). A plain file left by an
@@ -193,9 +193,8 @@ async function drainVoice() {
     try {
       const c = m?.message || {};
       const audio = (c.ephemeralMessage?.message || c.viewOnceMessage?.message || c).audioMessage;
-      // The host is pinned to the one voice.mjs checked, so Baileys fetches exactly that URL.
-      const said = await hear(audio, { bin: WHISPER.bin, model: WHISPER.model,
-        download: (a, url) => downloadContentFromMessage(a, 'audio', { host: new URL(url).hostname }) });
+      // voice.mjs fetches (no redirects), decrypts and hears it itself, inside one budget.
+      const said = await hear(audio, { bin: WHISPER.bin, model: WHISPER.model });
       if (said) text = '[voice] ' + said;
     } catch (error) { warn('voice note not transcribed:', error?.message || error); }
     store(m, text);

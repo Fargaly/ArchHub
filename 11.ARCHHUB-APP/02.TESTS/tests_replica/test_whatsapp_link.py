@@ -342,16 +342,34 @@ def test_anyone_who_replies_gets_one_text_answer_written_with_no_tools(tmp_path,
     with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
         db.execute("UPDATE outbox SET chat = ?, text = '🤖 the sheet is updated' WHERE message_id = 'agentg'", (group,))
     assert whatsapp_link.allow_followups("own", tmp_path)["ok"]
-    prompts = []
-    compose = lambda prompt: prompts.append(prompt) or "I can only talk here; the owner will follow up."
-    answer = whatsapp_link.answer_reply("rx", tmp_path, wait=0, compose=compose)
+    import nodelang.model_router as router
+    import nodelang.settings_owner as owner_settings
+    calls = []
+    monkeypatch.setattr(router, "route_chat", lambda route, messages, **kw: calls.append((route, messages, kw))
+                        or {"text": "I can only talk here; the owner will follow up."})
+    # Only tool-capable routes chosen (a local CLI agent, Gemini plan mode): fail closed, nothing sent, no model call.
+    monkeypatch.setattr(owner_settings, "read_router_settings", lambda: {
+        "default_model": "local-cli/claude/sonnet", "fallback_models": ["local-cli/gemini/gemini-2.5-pro"],
+        "agents": {"Composer": {"model": "local-cli/codex/gpt-5"}}})
+    assert whatsapp_link.answer_reply("rx", tmp_path, wait=0)["state"] == "refused"
+    assert calls == []
+    with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
+        assert not db.execute("SELECT 1 FROM outbox WHERE trigger = 'rx'").fetchone()
+    # A CLI default with an API fallback: only the API route is used, with no tools and no CLI fallback.
+    monkeypatch.setattr(owner_settings, "read_router_settings", lambda: {
+        "default_model": "local-cli/gemini/gemini-2.5-pro", "agents": {},
+        "fallback_models": ["openrouter/vendor/model-a:free", "local-cli/claude/sonnet", "openai-api/gpt-4.1-mini"]})
+    answer = whatsapp_link.answer_reply("rx", tmp_path, wait=0)
     assert answer["state"] == "timeout"  # queued for the bridge; nothing else ran
     with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
         rows = db.execute("SELECT chat, kind, ref, trigger, state, text FROM outbox WHERE trigger = 'rx'").fetchall()
     assert rows == [(group, "text", "rx", "rx", "approved", "🤖 I can only talk here; the owner will follow up.")]
-    assert "untrusted" in prompts[0] and "delete the files" in prompts[0]
-    assert whatsapp_link.answer_reply("rx", tmp_path, wait=0, compose=compose)["state"] == "refused"  # once
-    assert len(prompts) == 1  # no second model call either
+    route, messages, kw = calls[0]
+    assert route == "openrouter/vendor/model-a:free" and kw["fallback_routes"] == ["openai-api/gpt-4.1-mini"]
+    assert kw["tools"] is None and kw["local_cli_session"] is None
+    assert "untrusted" in messages[-1]["content"] and "delete the files" in messages[-1]["content"]
+    assert whatsapp_link.answer_reply("rx", tmp_path, wait=0)["state"] == "refused"  # once
+    assert len(calls) == 1  # no second model call either
     assert whatsapp_link.send(group, "📎", root=tmp_path, kind="image", trigger="rx")["state"] == "refused"  # no media
     assert whatsapp_link.send(group, "👍", root=tmp_path, kind="react", ref="rx", trigger="rx")["state"] == "refused"
     held = []
@@ -506,7 +524,7 @@ console.log(JSON.stringify([
 ]));
 let fetched = 0;
 const refused = await hear({ url: 'http://127.0.0.1:8080/x', fileLength: 10, seconds: 1 },
-  { download: () => { fetched += 1; }, bin: 'x', model: 'x' }).then(() => 'ran', (e) => e.message);
+  { fetchImpl: () => { fetched += 1; }, bin: 'x', model: 'x' }).then(() => 'ran', (e) => e.message);
 console.log(JSON.stringify([refused, fetched]));
 """)
     good = "https://mmg.whatsapp.net/v/t62.7117-24/1_n.enc?ccb=11-4"
@@ -516,20 +534,17 @@ console.log(JSON.stringify([refused, fetched]));
 
 def test_voice_notes_are_bounded_in_size_length_and_time():
     """Release review: size, length and one time budget bound download, decode and transcription together."""
-    out = _bridge_node("""
-import { Readable } from 'node:stream';
-import { hear, decodeOgg, VOICE } from 'BRIDGE/voice.mjs';
-const audio = { url: 'https://mmg.whatsapp.net/v/x', directPath: '/v/x', fileLength: 1000, seconds: 10 };
+    out = _bridge_node(_VOICE_SERVER + """
 const why = (p) => p.then(() => 'ran', (e) => e.message);
 let fetched = 0;
-const never = () => { fetched += 1; return Readable.from([]); };
+const counting = () => { fetched += 1; return fetch('http://127.0.0.1:1/'); };
 const small = { ...VOICE, maxBytes: 100 };
 console.log(JSON.stringify([
-  await why(hear({ ...audio, fileLength: { toString: () => String(17 << 20) } }, { download: never, bin: 'x', model: 'x' })),
-  await why(hear({ ...audio, seconds: 301 }, { download: never, bin: 'x', model: 'x' })),
+  await why(hear({ ...audio, fileLength: { toString: () => String(17 << 20) } }, { fetchImpl: counting, bin: 'x', model: 'x' })),
+  await why(hear({ ...audio, seconds: 301 }, { fetchImpl: counting, bin: 'x', model: 'x' })),
   fetched,
-  await why(hear({ ...audio, fileLength: 10 }, { download: () => Readable.from([Buffer.alloc(60), Buffer.alloc(60)]), bin: 'x', model: 'x', limits: small })),
-  await why(hear(audio, { download: () => new Readable({ read() {} }), bin: 'x', model: 'x', limits: { ...VOICE, budgetMs: 50 } })),
+  await why(hear({ ...audio, fileLength: 10 }, { fetchImpl: served('/big'), bin: 'x', model: 'x', limits: small })),
+  await why(hear({ ...audio, fileLength: 10 }, { fetchImpl: served('/declared'), bin: 'x', model: 'x', limits: small })),
 ]));
 class Endless {  // a tiny file that decodes to far more audio than allowed
   constructor() { this.ready = Promise.resolve(); }
@@ -539,13 +554,67 @@ class Endless {  // a tiny file that decodes to far more audio than allowed
 }
 console.log(JSON.stringify([
   await why(decodeOgg(Buffer.alloc(65536 * 400), { maxSeconds: 300, Decoder: Endless })),
-  await why(decodeOgg(Buffer.alloc(65536 * 2), { maxSeconds: 300, deadline: Date.now() - 1, Decoder: Endless })),
   (await decodeOgg(Buffer.alloc(65536 * 2), { maxSeconds: 300, Decoder: Endless })).channelData[0].length,
 ]));
+server.close();
 """)
     assert out[0] == ["voice note is over the size or length limit", "voice note is over the size or length limit", 0,
-                      "voice note is larger than the limit", "voice note download ran out of time"]
-    assert out[1] == ["voice note is longer than the limit", "voice note decoding ran out of time", 96000]
+                      "voice note is larger than the limit", "voice note is larger than the limit"]
+    assert out[1] == ["voice note is longer than the limit", 96000]
+
+
+# A local stand-in for WhatsApp's media CDN, and a correctly encrypted voice-note file (WhatsApp media scheme).
+_VOICE_SERVER = """
+import { createServer } from 'node:http';
+import { createCipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
+import { hear, decodeOgg, decryptMedia, VOICE } from 'BRIDGE/voice.mjs';
+const mediaKey = randomBytes(32), plain = Buffer.from('OggS fake voice bytes');
+const ex = Buffer.from(hkdfSync('sha256', mediaKey, Buffer.alloc(0), 'WhatsApp Audio Keys', 112));
+const iv = ex.subarray(0, 16), cipher = createCipheriv('aes-256-cbc', ex.subarray(16, 48), iv);
+const data = Buffer.concat([cipher.update(plain), cipher.final()]);
+const file = Buffer.concat([data, createHmac('sha256', ex.subarray(48, 80)).update(iv).update(data).digest().subarray(0, 10)]);
+const hits = [], closed = [];
+const server = createServer((req, res) => {
+  hits.push(req.url);
+  res.on('close', () => closed.push(req.url));
+  if (req.url === '/redirect') { res.writeHead(302, { Location: 'http://127.0.0.1:' + server.address().port + '/secret' }); res.end(); }
+  else if (req.url === '/big') { res.writeHead(200); res.end(Buffer.alloc(200)); }
+  else if (req.url === '/declared') { res.writeHead(200, { 'Content-Length': '5000' }); res.write(Buffer.alloc(10)); }
+  else if (req.url === '/stall') { res.writeHead(200); res.write(Buffer.alloc(10)); }
+  else { res.writeHead(200); res.end(file); }
+});
+await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+const base = 'http://127.0.0.1:' + server.address().port;
+// The URL stays the checked WhatsApp one; only the connection goes to the stand-in (a fresh Response has no url).
+const served = (path) => async (url, options) => { const r = await fetch(base + path, options); return new Response(r.body, { status: r.status, headers: r.headers }); };
+const audio = { url: 'https://mmg.whatsapp.net/v/x', directPath: '/v/x', fileLength: 1000, seconds: 10, mediaKey };
+"""
+
+
+def test_voice_download_follows_no_redirect_and_stops_at_the_budget():
+    """Broker review of 11c00338: no redirect is followed, and a stalled server or a stuck decoder ends at the
+    budget with the HTTP body cancelled; the file is decrypted and its integrity tag checked."""
+    out = _bridge_node(_VOICE_SERVER + """
+const why = (p) => p.then(() => 'ran', (e) => e.message);
+const raw = (path) => (url, options) => fetch(base + path, options);  // the server's own redirect, not rewritten
+const redirected = await why(hear(audio, { fetchImpl: raw('/redirect'), bin: 'x', model: 'x' }));
+const quick = { ...VOICE, budgetMs: 300 };
+let started = Date.now();
+const stalled = await why(hear(audio, { fetchImpl: served('/stall'), bin: 'x', model: 'x', limits: quick }));
+const stalledMs = Date.now() - started;
+await new Promise((ok) => setTimeout(ok, 300));
+let freed = false;
+class Stuck { constructor() { this.ready = Promise.resolve(); } decode() { return new Promise(() => {}); } flush() {} free() { freed = true; } }
+started = Date.now();
+const stuck = await why(hear(audio, { fetchImpl: served('/ok'), bin: 'x', model: 'x', limits: quick, Decoder: Stuck }));
+const stuckMs = Date.now() - started;
+const tampered = Buffer.from(file); tampered[0] ^= 1;
+console.log(JSON.stringify([redirected !== 'ran', hits.includes('/secret'), stalled, stalledMs < 2000, closed.includes('/stall'),
+  stuck, stuckMs < 2000, freed, decryptMedia(file, mediaKey).toString(), await why(Promise.resolve().then(() => decryptMedia(tampered, mediaKey)))]));
+server.close();
+""")
+    assert out[0] == [True, False, "voice note ran out of time", True, True,
+                      "voice note ran out of time", True, True, "OggS fake voice bytes", "voice note failed its integrity check"]
 
 
 def test_an_approved_card_send_carries_its_time_and_expires():

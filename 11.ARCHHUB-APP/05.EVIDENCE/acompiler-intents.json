@@ -25,7 +25,9 @@
         "02.TESTS/tests_js/account_rail_header_whole_design.test.cjs",
         "02.TESTS/tests_js/dock_model.test.cjs",
         "02.TESTS/tests_js/design_gaps.test.cjs",
-        "02.TESTS/tests/test_design_gaps.py"
+        "02.TESTS/tests/test_design_gaps.py",
+        "02.TESTS/tests_js/home_dock_automate_whole_design.test.cjs",
+        "02.TESTS/tests_js/dock_single_owner_propagation.test.cjs"
       ]
     },
     "WHOLEDESIGN-C771": {

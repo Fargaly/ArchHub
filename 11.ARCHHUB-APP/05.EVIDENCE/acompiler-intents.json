@@ -13567,6 +13567,9 @@
       "source": "Founder 2026-12-03 (WhatsApp): \"ArchHub easily adopts any skill from any other agent, teaches and learns those skills, and can improve itself; did we build the ArchHub Browse node, Desktop control and Agent desktop inside ArchHub?\"; and: \"model agnostic means every permission and capability of any model is available to any model; the agent built into ArchHub must be universal and provider agnostic\". Ledger F367 (BROWSER-BROKER, DESKTOP-BROKER), F287 folded. Browse node (Playwright on the installed Edge/Chrome), Desktop node (UI Automation patterns, never while he works, F13), ArchHub's own universal agent (native_agentic_loop on any model_router route, every archhub-agent tool, the one Approve card), skill adoption from SKILL.md / Goose recipe / Gemini extension / AGENTS.md onto that agent, and skill teaching back as SKILL.md.",
       "scope": [
         "01.APP/nodelang/computer_tools.py",
+        "01.APP/nodelang/pipeline_engines.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/integration-states.jsx",
         "01.APP/nodelang/native_agentic_loop.py",
         "01.APP/nodelang/native_host_tools.py",
         "01.APP/nodelang/command_registry.py",

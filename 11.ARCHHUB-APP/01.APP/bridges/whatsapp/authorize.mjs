@@ -4,13 +4,18 @@
 //     queued within cardWindowS;
 //   - an ask id: his own 🤖 reaction on that chat, within triggerWindowS;
 //   - a message id: his own message in his channel chat, within triggerWindowS;
-//   - when he allowed followups (his standing order, D-070): his own message (the sender WhatsApp reports)
-//     that replies to one this bridge sent, answered in that same chat, with text, once, within triggerWindowS.
+//   - when he allowed followups (his standing order, D-070, "anyone: talk only"): a message that replies to
+//     one this bridge sent, answered in that same chat, with text, once, within triggerWindowS; anyone else's
+//     reply (by the sender WhatsApp reports) only as a text that quotes that very reply.
 // Anything this bridge itself sent (its outbox message ids) can never be a trigger, so agent output
 // cannot renew its own permission. Identity is the sender WhatsApp reports, never message text.
 import { createHash } from 'node:crypto';
 
 export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
+
+// The next approved outbox row, with every column authorize() reads (created: a card's window starts there).
+export const nextRow = (db) => db.prepare(
+  "SELECT seq, chat, text, kind, ref, ref_from_me, trigger, created FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1").get();
 
 export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS, followups = false }) {
   if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
@@ -33,7 +38,8 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   if (!followups || row.kind !== 'text') return false;
   const reply = db.prepare('SELECT chat, sender, from_me, quoted, ts FROM messages WHERE id = ?').get(trigger);
   if (!reply || !reply.quoted || reply.chat !== row.chat || now - reply.ts > triggerWindowS) return false;
-  if (!reply.from_me && !founderIds.has(bare(reply.sender))) return false;  // a stranger's reply never drives an agent
+  // Anyone else's reply: talk only (D-070), a text answer to that very reply; the owner composed it with no tools.
+  if (!reply.from_me && !founderIds.has(bare(reply.sender)) && row.ref !== trigger) return false;
   const ours = db.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent'").get(reply.quoted, reply.chat);
   const used = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent')")
     .get(trigger, row.seq);

@@ -8,9 +8,9 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { authorize, bare } from './authorize.mjs';
-import { transcribe } from './voice.mjs';
-import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, downloadMediaMessage, initAuthCreds, proto } from '@whiskeysockets/baileys';
+import { authorize, bare, nextRow } from './authorize.mjs';
+import { hear, VOICE } from './voice.mjs';
+import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, downloadContentFromMessage, initAuthCreds, proto } from '@whiskeysockets/baileys';
 
 // Credentials at rest: Baileys' multi-file layout, each file sealed with AES-256-GCM under the key the app
 // hands over in ARCHHUB_WA_KEY (kept DPAPI-protected by nodelang/whatsapp_link). A plain file left by an
@@ -67,7 +67,7 @@ async function useSealedAuthState(folder) {
 }
 
 // The link node's typed parameters (milliseconds).
-const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖', voiceTimeoutMs: 300000 } };
+const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖' } };  // voice limits: VOICE in voice.mjs
 const PARAMS = NODE.params;
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
@@ -92,8 +92,6 @@ const present = new Set(db.prepare('PRAGMA table_info(outbox)').all().map((row) 
 for (const column of ['kind TEXT', 'ref TEXT', 'ref_from_me INTEGER', 'trigger TEXT']) {
   if (!present.has(column.split(' ')[0])) db.exec('ALTER TABLE outbox ADD COLUMN ' + column);
 }
-const nextApproved = db.prepare(
-  "SELECT seq, chat, text, kind, ref, ref_from_me, trigger FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1");
 db.exec('CREATE TABLE IF NOT EXISTS names (jid TEXT PRIMARY KEY, name TEXT)');
 const nameOf = db.prepare('INSERT INTO names (jid, name) VALUES (?, ?) ON CONFLICT(jid) DO UPDATE SET name = excluded.name');
 function keepNames(list, field) {
@@ -179,6 +177,10 @@ const voiceQueue = [];
 let voiceBusy = false;
 
 function voiceLater(m) {
+  if (voiceQueue.length >= VOICE.maxQueue) {  // a flood of notes: the oldest waiting one stays unheard, kept as text
+    warn('voice queue full: oldest note stored unheard');
+    store(voiceQueue.shift(), '[voice note]');
+  }
   voiceQueue.push(m);
   if (!voiceBusy) drainVoice();
 }
@@ -189,8 +191,11 @@ async function drainVoice() {
     const m = voiceQueue.shift();
     let text = '[voice note]';
     try {
-      const said = await transcribe(await downloadMediaMessage(m, 'buffer', {}),
-        { bin: WHISPER.bin, model: WHISPER.model, timeoutMs: NODE.params.voiceTimeoutMs });
+      const c = m?.message || {};
+      const audio = (c.ephemeralMessage?.message || c.viewOnceMessage?.message || c).audioMessage;
+      // The host is pinned to the one voice.mjs checked, so Baileys fetches exactly that URL.
+      const said = await hear(audio, { bin: WHISPER.bin, model: WHISPER.model,
+        download: (a, url) => downloadContentFromMessage(a, 'audio', { host: new URL(url).hostname }) });
       if (said) text = '[voice] ' + said;
     } catch (error) { warn('voice note not transcribed:', error?.message || error); }
     store(m, text);
@@ -262,7 +267,7 @@ let live = null;
 let busy = false;
 setInterval(async () => {
   if (!live || busy) return;
-  const row = nextApproved.get();
+  const row = nextRow(db);
   if (!row || claim.run(row.seq).changes !== 1) return;
   if (!authorized(row)) { finish.run('refused', null, 'not asked for by the user', row.seq); return; }
   busy = true;

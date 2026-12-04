@@ -3295,7 +3295,9 @@ def _ask_text(action, data):
         if data['node'].get('type') == 'revit.set_parameter_by_name':
             request = data['node'].get('params', {}).get('_param_effect') or {}
             ids = [str(row.get('id', '')) for row in request.get('elements') or [] if isinstance(row, dict)]
-            return '\n'.join(('Parameter: ' + str(request.get('name', '')), 'New value: ' + str(request.get('value', '')),
+            target = request.get('model_target') or {}
+            return '\n'.join(('Model: ' + str(target.get('path') or target.get('document') or ''),
+                              'Parameter: ' + str(request.get('name', '')),'New value: ' + str(request.get('value', '')),
                               'Elements: ' + ', '.join(ids))), 'Write parameter'
         if data['node'].get('type') == 'revit.export_dwg':
             request = data['node'].get('params', {}).get('_dwg_effect') or {}

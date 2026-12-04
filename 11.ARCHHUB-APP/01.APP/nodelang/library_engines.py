@@ -1678,9 +1678,29 @@ def _speckle_objects(url: str, objects: list, token: str, opener=None) -> dict:
     return _speckle_send(request, opener)
 
 
+def _speckle_origin_refusal(server: str) -> str:
+    """The stored token belongs to SPECKLE_SERVER only; any other origin gets no token ("" = admitted)."""
+    import urllib.parse
+    wanted, given = urllib.parse.urlsplit(SPECKLE_SERVER), urllib.parse.urlsplit(server)
+    if (given.scheme, given.hostname, given.port) != (wanted.scheme, wanted.hostname, wanted.port):
+        return "the stored Speckle token is only sent to %s" % SPECKLE_SERVER
+    return ""
+
+
+def _speckle_no_redirect_opener():
+    """urlopen without redirects: a 3xx is an error, so Authorization never follows a hop."""
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    return urllib.request.build_opener(_NoRedirect).open
+
+
 def _speckle_send(request, opener=None) -> dict:
     import json
     import urllib.request
+    opener = opener or _speckle_no_redirect_opener()
     with (opener or urllib.request.urlopen)(request, timeout=60) as response:
         raw = response.read()
     try:
@@ -1702,6 +1722,9 @@ def push_speckle(params: Mapping[str, object], feeds: Mapping[str, object], *,
     branch = _text(params, "branch", "archhub/main")
     message = _text(params, "message", "ArchHub push")
     server = (_text(params, "server") or SPECKLE_SERVER).rstrip("/")
+    refused = _speckle_origin_refusal(server)
+    if refused:
+        return {"out": []}, refused
     token = _speckle_token(environ, secrets_loader)
     if not token:
         return {"out": []}, "no Speckle token: set SPECKLE_TOKEN or store a key named speckle"
@@ -1792,8 +1815,9 @@ def speckle_receive(params: Mapping[str, object], feeds: Mapping[str, object], *
     if not project:
         return {"out": []}, "set the Speckle project before receiving"
     server = (_text(params, "server") or SPECKLE_SERVER).rstrip("/")
-    if not server.startswith("https://"):
-        return {"out": []}, "the Speckle server must be an https address"
+    refused = _speckle_origin_refusal(server)
+    if refused:
+        return {"out": []}, refused
     token = _speckle_token(environ, secrets_loader)
     if not token:
         return {"out": []}, "no Speckle token: set SPECKLE_TOKEN or store a key named speckle"

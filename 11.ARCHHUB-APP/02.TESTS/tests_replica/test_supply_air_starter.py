@@ -129,8 +129,65 @@ def test_speckle_receive_refuses_without_project_token_or_https():
     assert speckle_receive({}, {}, opener=opener)[0]['out'] == []
     assert 'no Speckle token' in speckle_receive({'project': 'p'}, {}, opener=opener, environ={},
                                                  secrets_loader=lambda n: '')[1]
-    assert 'https' in speckle_receive({'project': 'p', 'server': 'http://10.0.0.1'}, {}, opener=opener,
-                                      environ={'SPECKLE_TOKEN': 't'})[1]
+    assert 'only sent to' in speckle_receive({'project': 'p', 'server': 'http://10.0.0.1'}, {}, opener=opener,
+                                             environ={'SPECKLE_TOKEN': 't'})[1]
+
+
+@pytest.mark.parametrize('server', ['https://evil.example', 'https://app.speckle.systems.evil.example',
+                                    'https://app.speckle.systems:8443', 'http://app.speckle.systems'])
+def test_the_stored_speckle_token_goes_to_no_other_host(server):
+    from nodelang.library_engines import speckle_receive, push_speckle
+
+    def opener(*a, **k):
+        raise AssertionError('the token must not leave for ' + server)
+    loader = lambda name: 'tok'  # noqa: E731
+    assert 'only sent to' in speckle_receive({'project': 'p', 'server': server}, {}, opener=opener,
+                                             environ={}, secrets_loader=loader)[1]
+    assert 'only sent to' in push_speckle({'project': 'p', 'server': server}, {'in': [{'a': 1}]}, opener=opener,
+                                          environ={}, secrets_loader=loader)[1]
+
+
+def test_a_redirect_never_carries_the_token_to_another_host():
+    import threading
+    from urllib import error as url_error, request as url_request
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from nodelang.library_engines import _speckle_send
+    reached = []
+
+    class Other(BaseHTTPRequestHandler):
+        def do_GET(self):
+            reached.append(self.headers.get('Authorization'))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{}')
+
+        def log_message(self, *a):
+            pass
+
+    other = HTTPServer(('127.0.0.1', 0), Other)
+
+    class Hop(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header('Location', 'http://127.0.0.1:%d/steal' % other.server_port)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    hop = HTTPServer(('127.0.0.1', 0), Hop)
+    for server in (other, hop):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        request = url_request.Request('http://127.0.0.1:%d/objects' % hop.server_port,
+                                      headers={'Authorization': 'Bearer tok'})
+        with pytest.raises(url_error.HTTPError):
+            _speckle_send(request)
+        assert reached == []  # the redirect was never followed, so no hop saw the token
+    finally:
+        for server in (other, hop):
+            server.shutdown()
+            server.server_close()
 
 
 # --------------------------------------------- host publish event trigger --
@@ -281,15 +338,56 @@ def _write_document(root):
     return path
 
 
+MODEL_A = {'port': 48884, 'pid': 7, 'document': 'Mechanical A', 'path': 'C:/court/A.rvt', 'project_id': 'model-a'}
+MODEL_B = {'port': 48884, 'pid': 7, 'document': 'Mechanical B', 'path': 'C:/court/B.rvt', 'project_id': 'model-b'}
+ACTIVE = {}
+
+
 def _fixture_broker(monkeypatch):
-    from nodelang import nodeslib_v2_engines as nodes
+    from nodelang import nodeslib_v2_engines as nodes, clean_revit_adapter as adapter
     calls = []
+    ACTIVE['model'] = MODEL_A
+    monkeypatch.setattr(adapter, 'sheet_target', lambda instance=None: dict(ACTIVE['model']))
 
     def broker(operation, arguments):
-        calls.append((operation, {k: arguments[k] for k in ('elements', 'name', 'value')}, arguments['grant']))
+        calls.append((operation, {k: arguments[k] for k in ('elements', 'name', 'value', 'model_target')}, arguments['grant']))
         return {'ok': True, 'receipt': {'operation': operation}, 'result': [{'id': 22, 'changed': True}]}
     monkeypatch.setattr(nodes, '_REVIT_BROKER', broker)
     return calls
+
+
+def test_approve_on_model_a_then_switch_to_b_refuses_the_write(project, monkeypatch):
+    from nodelang.hook_decision import ask_apply, ask_reviews
+    calls = _fixture_broker(monkeypatch)
+    path = _write_document(project)
+    owner = session_files.SessionFiles(project / 'sessions')
+    waiting = owner.dispatch({'action': 'run', 'path': str(path), 'document': session_files.read_document(path)})
+    card = next(row for row in ask_reviews() if row['id'] == waiting['approvalId'])
+    assert 'C:/court/A.rvt' in card['text']
+    ACTIVE['model'] = MODEL_B  # the user switches Revit to another model after review
+    ask_apply(card['id'], card['input_digest'], 'approve')
+    result = next(n for n in session_files.read_document(path)['nodes'] if n['id'] == 'write')['result']
+    assert result['status'] == 'Error' and 'target model changed after approval' in result['error'], result
+    assert calls == []
+
+
+def test_the_adapter_writes_only_into_the_reviewed_active_model(monkeypatch):
+    from nodelang import clean_revit_adapter as adapter
+    monkeypatch.setattr(adapter, '_require_write_grant', lambda op, args: {'digest': 'reviewed'})
+    monkeypatch.setattr(adapter, 'live_sessions', lambda: [{'port': 48884, 'pid': 7, 'revit_version': '2027'}])
+    sent = []
+    monkeypatch.setattr(adapter, '_execute', lambda session, script, transaction, **k: sent.append(script) or {'status': 'ok', 'result': []})
+    request = {'elements': [{'id': 22}], 'name': 'Specified Supply Airflow', 'value': '225', 'grant': {}}
+    with pytest.raises(adapter.RevitUnreachable, match='no reviewed Revit model'):
+        adapter.invoke('revit.set_parameter_by_name', request)
+    with pytest.raises(adapter.RevitUnreachable, match='session changed'):
+        adapter.invoke('revit.set_parameter_by_name', {**request, 'model_target': dict(MODEL_A, pid=99)})
+    assert sent == []
+    adapter.invoke('revit.set_parameter_by_name', {**request, 'model_target': MODEL_A})
+    # Revit itself throws before any write unless the active document is still model A.
+    assert sent[0].startswith('if (Doc.Title != "Mechanical A" || Doc.PathName != "C:/court/A.rvt" '
+                              '|| Doc.ProjectInformation.UniqueId != "model-a") throw')
+    assert sent[0].index('throw') < sent[0].index('p.Set')
 
 
 def test_approving_the_card_runs_exactly_the_reviewed_write(project, monkeypatch):
@@ -303,7 +401,8 @@ def test_approving_the_card_runs_exactly_the_reviewed_write(project, monkeypatch
     assert 'Specified Supply Airflow' in card['text'] and '225' in card['text'] and '_param_effect' not in card['text']
     assert ask_apply(card['id'], card['input_digest'], 'approve')['status'] == 'approved'
     assert [c[:2] for c in calls] == [('revit.set_parameter_by_name',
-                                       {'elements': [{'id': 22}], 'name': 'Specified Supply Airflow', 'value': '225'})]
+                                       {'elements': [{'id': 22}], 'name': 'Specified Supply Airflow', 'value': '225',
+                                        'model_target': MODEL_A})]
     grant = calls[0][2]
     assert grant['action'] == 'revit.set_parameter_by_name' and grant['approval_id'] == card['id']
     result = next(n for n in session_files.read_document(path)['nodes'] if n['id'] == 'write')['result']

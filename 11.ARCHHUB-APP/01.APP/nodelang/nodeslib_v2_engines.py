@@ -244,12 +244,15 @@ def parameter_request(params: Mapping[str, object], feeds: Mapping[str, object])
     return {"elements": _rows(_wired(feeds, "elements", "els", "in")), "name": name, "value": value}
 
 
-def parameter_effect(params: Mapping[str, object], feeds: Mapping[str, object]) -> dict:
-    """The exact write a Canvas Approve card shows and binds (same shape as sheet_effect)."""
-    content = parameter_request(params, feeds)
+def parameter_effect(params: Mapping[str, object], feeds: Mapping[str, object], target: Mapping[str, object]) -> dict:
+    """The exact write a Canvas Approve card shows and binds (same shape as sheet_effect).
+
+    ``target`` is the reviewed Revit session and model (clean_revit_adapter.sheet_target); the
+    adapter refuses the write unless the active document is still that model."""
+    content = {**parameter_request(params, feeds), "model_target": dict(target)}
     pending = {"kind": "parameter-set", "operation": "revit.set_parameter_by_name", "intent": "PARAMSET",
                "author": "archhub/canvas", "why": "Write the reviewed parameter value in the Revit model.",
-               "target": "revit://parameter-set/" + content["name"], "content": content}
+               "target": "revit://parameter-set/" + str(target.get("project_id", "")), "content": content}
     return {**content, "pending_write": pending}
 
 
@@ -261,7 +264,8 @@ def revit_set_parameter(params: Mapping[str, object], feeds: Mapping[str, object
     if "_param_effect" in params:
         # Released by its own Canvas Approve card: the grant binds exactly the reviewed call.
         from .hook_decision import canvas_revit_grant
-        request = parameter_effect(params, feeds)
+        reviewed = params["_param_effect"] if isinstance(params["_param_effect"], Mapping) else {}
+        request = parameter_effect(params, feeds, reviewed.get("model_target") or {})
         grant = canvas_revit_grant(operation, request)
     else:
         grant = _require_grant(

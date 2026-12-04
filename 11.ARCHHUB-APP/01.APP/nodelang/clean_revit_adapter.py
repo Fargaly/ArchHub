@@ -2149,6 +2149,11 @@ def invoke(op_id: str, arguments: Mapping[str, object]) -> dict:
             )
         sessions = live_sessions()
         target = arguments.get("sheet_target") if op_id == "revit.create_sheets" else None
+        if op_id == "revit.set_parameter_by_name":
+            # A parameter write lands only in the reviewed model: no named target, no write.
+            target = arguments.get("model_target")
+            if not isinstance(target, Mapping) or not target.get("project_id") or not target.get("pid"):
+                raise RevitUnreachable("The parameter write names no reviewed Revit model.")
         session = _session_for(target["port"] if target else arguments.get("instance"), sessions)
         if target:
             if target["pid"] != session["pid"]:

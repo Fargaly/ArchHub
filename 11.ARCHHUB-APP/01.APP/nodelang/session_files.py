@@ -237,9 +237,11 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
     param_write = engine == 'revit.set_parameter_by_name'
     if param_write:
         from .nodeslib_v2_engines import parameter_effect
-        effect = parameter_effect(params, feeds)
+        from .clean_revit_adapter import sheet_target as reviewed_model
+        # The card binds the reviewed session and model; a different model at release is refused.
+        effect = parameter_effect(params, feeds, reviewed_model(params.get('instance') or params.get('session')))
         if _RELEASING.get(False) and params.get('_param_effect') != effect:
-            raise ValueError('The values to write changed after approval. Run again.')
+            raise ValueError('The values or the target model changed after approval. Run again.')
         params = {**params, '_param_effect': effect}
     exports ={'revit.export_ifc': 'ifc', 'revit.export_dwg': 'dwg'}
     export = exports.get(engine)

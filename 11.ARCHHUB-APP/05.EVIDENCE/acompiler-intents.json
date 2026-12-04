@@ -21,6 +21,7 @@
         "02.TESTS/tests_js/design_gaps.cjs",
         "02.TESTS/tests_js/settings_design_areas.test.cjs",
         "02.TESTS/tests_js/studio_ds_port.test.cjs",
+        "02.TESTS/tests_js/studio_canvasold.test.cjs",
         "02.TESTS/tests_js/account_rail_header_whole_design.test.cjs",
         "02.TESTS/tests_js/dock_model.test.cjs",
         "02.TESTS/tests_js/design_gaps.test.cjs",

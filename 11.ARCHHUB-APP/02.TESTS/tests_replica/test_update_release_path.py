@@ -2570,3 +2570,56 @@ def test_an_active_desktop_never_runs_the_connector_scan(monkeypatch):
     assert update.install_if_safe(canvas_running=True, user_idle=True) is False and scans == [1, 1]
     update._restart_refusal = lambda: None
     assert update.install_if_safe(user_idle=True) is True and reloads == [1]
+
+
+def _hold_update_lock_elsewhere(state):
+    """Another process's handle on operation.lock (a closing desktop's update check), not this thread's lock."""
+    updates = state / "updates"
+    updates.mkdir(parents=True, exist_ok=True)
+    stream = (updates / "operation.lock").open("a+b")
+    stream.write(b"0")
+    stream.flush()
+    stream.seek(0)
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return stream
+
+
+@pytest.mark.parametrize("phase", ["confirmed", "staged", None, "awaiting_boot"])
+def test_a_lock_held_by_another_process_refuses_only_a_pending_install(tmp_path, phase):
+    """2026-12-04 17:20, build 20261203-1323: staged.json said "confirmed", the closing desktop still held
+    operation.lock, Windows answered PermissionError, and startup was refused as "previous installation is unresolved"."""
+    state = tmp_path / "state"
+    (state / "updates").mkdir(parents=True)
+    if phase:
+        qu._marker(state / "updates", {"build_id": "20261203-1323-81342e1", "sha256": "0" * 64, "phase": phase})
+    waits = []
+    held = _hold_update_lock_elsewhere(state)
+    try:
+        boot = qu.begin_update_boot(state, tmp_path / "ArchHub", attempts=3, sleep=waits.append)
+    finally:
+        held.close()
+    if phase == "awaiting_boot":
+        assert boot["status"] == "applying" and len(waits) == 3   # a real pending install still refuses, after waiting
+    else:
+        assert boot["status"] != "applying"                         # startup proceeds
+
+
+def test_a_drain_request_held_open_never_turns_a_finished_setup_into_unresolved(tmp_path, monkeypatch):
+    """2026-11-25: Setup finished, a supervisor held drain-request.json past the retries (WinError 32), and the
+    launcher refused startup as "installation is unresolved"."""
+    release = _build_output(tmp_path / "release", "20261204-1700-abc1234", "2026-12-04T14:00:00Z")
+    app = _installed_app(tmp_path / "LOCAL" / "ArchHub", "20261203-1323-81342e1", "2026-12-03T09:23:09Z")
+    state = tmp_path / "updater-state"
+    assert qu.stage_if_newer(state, app, opener=_local_github(release))["staged"]
+
+    def held(_app, _attempt, **_kw):
+        raise OSError("connector drain request could not be removed: [WinError 32] in use")
+    monkeypatch.setattr(qu, "reopen_connectors", held)
+    result = qu.apply_staged(state, app, runner=_fake_installer([]), stop_runtime=None, drain=lambda _d, _a: None)
+    assert result["status"] == "awaiting_boot" and result["applied"] is True
+    assert qu.begin_update_boot(state, app)["status"] == "awaiting_boot"   # the next start boots the new build

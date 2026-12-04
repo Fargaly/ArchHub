@@ -2581,6 +2581,8 @@ def create_baboom_native_companion_window(
                 self._approval_channel = QWebChannel(self._approval.page())
                 self._approval_channel.registerObject("baboom", self._approval_bridge)
                 self._approval.page().setWebChannel(self._approval_channel)
+                from .window_commands import ReviveStudio  # a dead renderer redraws the card, never a blank box
+                ReviveStudio(self._approval.page(), "", stuck=self._approval.hide)
             self._approval_binding = hashlib.sha256((str(self._interaction_generation) + self._pending_task_utterance).encode()).hexdigest()
             approval = {**dict(self._approval_detail), "id": self._approval_binding, "state": "needs-user",
                 "title": self._approval_label, "summary": self._transient_report,

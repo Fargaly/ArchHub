@@ -671,12 +671,17 @@ def _locked(state_dir):
             stream.write(b"0")
             stream.flush()
         stream.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as held:
+            # Another process (a closing desktop's update check) holds it: busy, not a failed install.
+            # 2026-12-04 17:20: this PermissionError refused startup beside a confirmed marker.
+            raise ValueError("update operation busy") from held
         acquired = True
         yield updates
     finally:
@@ -1441,7 +1446,12 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                                  *(["/ARCHHUBDRAIN=" + attempt] if drain is not None else [])], **options)
             finally:
                 if drain is not None:
-                    reopen_connectors(Path(app_dir), attempt)  # Setup has ended or never started: calls flow again
+                    try:
+                        reopen_connectors(Path(app_dir), attempt)  # Setup has ended or never started: calls flow again
+                    except OSError as held:
+                        # A request held open past the retries never turns a finished Setup into "unresolved":
+                        # supervisors ignore an attempt whose build is installed (mcp_supervisor._drain_attempt).
+                        append_update_log(state_dir, "update: %s" % held)
             exit_code = getattr(result, "returncode", 1)
             if exit_code != 0 or not _installed_matches_target(app_dir, data):
                 reason = ("installer failed (exit %s)" % exit_code) if exit_code != 0 else "installer did not confirm its outcome"
@@ -1521,17 +1531,20 @@ def _begin_update_boot(state_dir: Path, app_dir: Path) -> dict:
             return data
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         # A pending install must never degrade into a normal startup on error.
-        # An update check holding the lock is not an install: beside a confirmed, staged or
-        # absent marker it never refuses startup (20261130-2217 read it as "unresolved").
-        if "update operation busy" in str(exc):
-            try:
-                phase = _read_stage_marker(Path(state_dir) / "updates").get("phase", "staged")
-            except FileNotFoundError:
-                phase = "none"
-            except (OSError, ValueError):
-                phase = "applying"
-            if phase not in ("applying", "awaiting_boot"):
-                return _failure(exc)
+        # Any other error (a busy lock, a file held for a moment) is not an install: beside a confirmed,
+        # staged or absent marker it never refuses startup (20261130-2217 and 20261203-1323 read it as "unresolved").
+        try:
+            marker = _read_stage_marker(Path(state_dir) / "updates")
+            phase = marker.get("phase", "staged")
+            if phase in ("staged", "rolled_back") and installed_build_id(app_dir) == marker.get("build_id"):
+                phase = "awaiting_boot"  # a matching build installed by direct Setup still awaits reconciliation
+        except FileNotFoundError:
+            phase = "none"
+        except (OSError, ValueError):
+            phase = "applying"
+        if phase not in ("applying", "awaiting_boot"):
+            append_update_log(state_dir, "update: boot check skipped beside a %s marker (%s)" % (phase, exc))
+            return _failure(exc)
         return {**_failure(exc), "status": "applying"}
 
 

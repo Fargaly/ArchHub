@@ -4,6 +4,8 @@ import logging
 import math
 import re
 import threading
+import time
+from html import escape
 
 from PyQt6.QtCore import QEvent, QFile, QIODevice, QObject, QPoint, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QGuiApplication
@@ -261,6 +263,37 @@ class StudioGone(QObject):
                                        or (kind == QEvent.Type.WindowStateChange and self.window.isMinimized())):
             self.clear('')
         return False
+
+
+class ReviveStudio(QObject):
+    """A dead renderer (the PC slept, the GPU process died) reloads the page instead of leaving a black window.
+
+    Bounded: `limit` reloads per `span` seconds, then a plain notice with a Reload link. The Studio autosaves each
+    edit to its file within the debounce and keeps a recovery draft, so a reload loses no saved work.
+    """
+
+    NOTICE = ('<!doctype html><meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-items:center;'
+              'background:#0e0e11;color:#e8e8ea;font:15px Segoe UI,sans-serif"><div style="text-align:center">'
+              '<p>ArchHub stopped drawing its window several times in a row.</p><p>Your work is saved.</p>'
+              '<a href="%s" style="display:inline-block;margin-top:8px;padding:8px 18px;border-radius:6px;'
+              'background:#2d6cdf;color:#fff;text-decoration:none">Reload</a></div></body>')
+
+    def __init__(self, page, home, *, limit=3, span=300.0, clock=time.monotonic, stuck=None):
+        super().__init__(page)
+        self.page, self.home, self.limit, self.span, self.clock = page, home, limit, span, clock
+        self.stuck = stuck or (lambda: self.page.setHtml(self.NOTICE % escape(self.home, quote=True), QUrl(self.home)))
+        self.reloads = []
+        page.renderProcessTerminated.connect(self.terminated)
+
+    def terminated(self, *_status):
+        now = self.clock()
+        self.reloads = [at for at in self.reloads if now - at < self.span]
+        if len(self.reloads) < self.limit:
+            self.reloads.append(now)
+            from PyQt6.QtWebEngineCore import QWebEnginePage
+            QTimer.singleShot(0, lambda: self.page.triggerAction(QWebEnginePage.WebAction.Reload))
+        else:
+            QTimer.singleShot(0, self.stuck)
 
 
 class CloseToTray(QObject):

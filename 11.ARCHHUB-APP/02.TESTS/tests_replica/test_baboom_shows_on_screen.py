@@ -69,3 +69,41 @@ def test_the_pet_returns_when_the_studio_is_gone(tmp_path, monkeypatch):
         assert frame() == 'Screen'
     del gone
     window.close()
+
+
+def test_a_dead_renderer_reloads_the_studio_bounded_then_says_so(monkeypatch):
+    """2026-12-04 17:18, build 20261203-1323: after the PC slept the renderer and GPU processes died and the
+    window stayed black; renderProcessTerminated only cleared the surface. Now it reloads, 3 per 5 minutes."""
+    import os
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PyQt6.QtCore import QObject, pyqtSignal
+    from PyQt6.QtWebEngineCore import QWebEnginePage
+    from PyQt6.QtWidgets import QApplication
+    from nodelang.window_commands import ReviveStudio
+    app = QApplication.instance() or QApplication([])
+
+    class Page(QObject):
+        renderProcessTerminated = pyqtSignal(object, int)
+
+        def __init__(self):
+            super().__init__()
+            self.done = []
+
+        def triggerAction(self, action):  # noqa: N802 - Qt name
+            self.done.append('reload' if action == QWebEnginePage.WebAction.Reload else action)
+
+        def setHtml(self, html, base):  # noqa: N802 - Qt name
+            self.done.append(('notice', base.toString(), 'Reload' in html and 'http://127.0.0.1:1/studio' in html))
+
+    now = [1000.0]
+    page = Page()
+    revive = ReviveStudio(page, 'http://127.0.0.1:1/studio', clock=lambda: now[0])
+    for _ in range(4):
+        page.renderProcessTerminated.emit(None, 1)
+        app.processEvents()
+    assert page.done == ['reload'] * 3 + [('notice', 'http://127.0.0.1:1/studio', True)]
+    now[0] += 301   # the bound is a rolling window: a later crash reloads again
+    page.renderProcessTerminated.emit(None, 0)
+    app.processEvents()
+    assert page.done[-1] == 'reload'
+    del revive

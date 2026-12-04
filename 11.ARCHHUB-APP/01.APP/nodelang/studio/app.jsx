@@ -467,16 +467,22 @@
       }
       return last;
     });
-    const pinnedRailIds = Array.isArray(s.railTasks)
+    // Design rail (app.js RAIL_ITEMS): Home, Canvas and Library sit in the same ordered list as pinned tasks, each moved or removed by right-click.
+    const RAIL_FIXED = {'rail-home': ['home', 'Home', 'home'], 'rail-canvas': ['canvas', 'Canvas', 'canvas'], 'rail-library': ['library', 'Library', 'library']};
+    const storedRail = Array.isArray(s.railTasks)
       ? s.railTasks.map(item => typeof item === 'string' ? item : item.id).filter(Boolean)
       : Array.isArray(canvasTabs.rail)
         ? canvasTabs.rail
         : (canvasTabs.tabs || []).filter(t => t.pinned).map(t => t.id);
-    const setPinnedRail = async nextIds => {
-      const unique = [...new Set(nextIds.filter(Boolean))];
+    const railOrder = storedRail.some(k => RAIL_FIXED[k]) ? storedRail : ['rail-home', 'rail-canvas', ...storedRail];
+    const pinnedRailIds = railOrder.filter(k => !RAIL_FIXED[k]);
+    const setRailOrder = async next => {
+      const unique = [...new Set(next.filter(Boolean))];
       if (typeof api.setRailTasks === 'function') await act(() => api.setRailTasks(unique));
       return saveCanvasTabs({...tabsRef.current, rail: unique});
     };
+    // Pinned tasks keep their slots between Home, Canvas and Library; extra pins go last.
+    const setPinnedRail = nextIds => { const q = [...new Set(nextIds.filter(Boolean))]; return setRailOrder([...railOrder.map(k => RAIL_FIXED[k] ? k : q.shift()), ...q]); };
     const pinTaskToRail = id => setPinnedRail([...pinnedRailIds, id]);
     const schedule = id => show('Schedule', {
       id
@@ -542,6 +548,9 @@
       canvasTabs,
       saveCanvasTabs,
       pinnedRailIds,
+      railOrder,
+      setRailOrder,
+      railFixed: RAIL_FIXED,
       setPinnedRail,
       pinTaskToRail,
       saveProfileFields,
@@ -715,7 +724,6 @@
     React.useEffect(() => {
       document.title = 'ArchHub · ' + ((route.startsWith("settings/") ? "Settings" : route === "task-file" ? (taskFace === "workshop" ? "Workshop" : "Canvas") : routeNames[route]) || route.split('/').at(-1));
     }, [route, taskFace, desktopAccess?.admitted]);
-    const rail = [['home', 'Home', 'home'], ['canvas', 'Canvas', 'canvas']];
     const screen = route === 'home' ? <window.UI.HomeBoard key="home" /> : route === 'task-file' ? <window.UI.Home key={task} /> : route === 'canvas' ? null : route === 'agents' ? <window.UI.AgentsCanvas /> : route === 'docs' ? <window.UI.Docs /> : route.startsWith('settings/') ? <window.UI.Settings key={route} page={route.slice(9)} /> : <window.UI.Settings key={route} page={{
       account: 'Account',
       connections: 'Connections',
@@ -802,22 +810,27 @@
             padding: '10px 0 8px',
             gap: 0,
             overflow: 'auto'
-          }}>{rail.map(([g, l, r]) => <D.Rail key={r} variant="home" glyph={<window.AHIcon name={g} size={18} />} label={navLabel(l)} active={route === r || (route === "task-file" && r === "canvas")} onDragOver={e => {
-              if (r === 'canvas') e.preventDefault();
-            }} onDragEnter={() => {
-              if (r === 'canvas') go(r);
-            }} onClick={event => executeAction("appShell.Control.10", {
-              go,
-              r
-            }, event)} badge={r === 'workshop' ? s.tasks.filter(t => t.status === 'IN REVIEW').length || undefined : undefined} style={{
-              flex: 'none', width: 64, height: 58
-            }} />)}{pinnedRailIds.length > 0 && pinnedRailIds.map((tid, idx) => {
-              const tRow = (s.tasks || []).find(item => item.id === tid) || (Array.isArray(s.railTasks) ? s.railTasks.find(item => item?.id === tid) : null) || {id: tid, title: tid};
-              return <D.Rail key={'pin:' + tid} variant="home" glyph={<window.AHIcon name="pin" size={15} />} label={tRow.title || tid} active={route === 'task-file' && task === tid} onClick={event => executeAction('appShell.RailOpenTask', {openTaskFile, tid}, event)} onContextMenu={e => {
+          }}>{railOrder.map((key, idx) => {
+              const railMenu = e => {
                 e.preventDefault();
                 e.stopPropagation();
-                show('Rail item menu', {taskId: tid, index: idx, anchor: {x: e.clientX || 72, y: e.clientY || 140}});
-              }} style={{flex: 'none', width: 64, height: 52}} />;
+                show('Rail item menu', {railKey: key, index: idx, anchor: {x: e.clientX || 72, y: e.clientY || 140}});
+              };
+              if (RAIL_FIXED[key]) {
+                const [g, l, r] = RAIL_FIXED[key];
+                return <D.Rail key={key} data-rail={key} variant="home" glyph={<window.AHIcon name={g} size={18} />} label={navLabel(l)} active={r === 'library' ? false : route === r || (route === "task-file" && r === "canvas")} onDragOver={e => {
+                  if (r === 'canvas') e.preventDefault();
+                }} onDragEnter={() => {
+                  if (r === 'canvas') go(r);
+                }} onClick={event => r === 'library'
+                  // shortcut: the Library is a Canvas dock panel; a closed-then-open flip re-shows it even when it was already "open" but hidden.
+                  ? executeAction('ui.select', () => { go('canvas'); setLibraryOpen(false); requestAnimationFrame(() => setLibraryOpen(true)); }, event)
+                  : executeAction("appShell.Control.10", {go, r}, event)} onContextMenu={railMenu} style={{
+                  flex: 'none', width: 64, height: 58
+                }} />;
+              }
+              const tRow = (s.tasks || []).find(item => item.id === key) || (Array.isArray(s.railTasks) ? s.railTasks.find(item => item?.id === key) : null) || {id: key, title: key};
+              return <D.Rail key={'pin:' + key} data-rail={key} variant="home" glyph={<window.AHIcon name="pin" size={15} />} label={tRow.title || key} active={route === 'task-file' && task === key} onClick={event => executeAction('appShell.RailOpenTask', {openTaskFile, tid: key}, event)} onContextMenu={railMenu} style={{flex: 'none', width: 64, height: 52}} />;
             })}<span className="fill" /><D.Rail variant="home" glyph={<window.AHIcon name="docs" size={18} />} label="Docs" active={route==='docs'} onClick={event => executeAction("appShell.Control.10", {go, r: 'docs'}, event)} style={{flex:'none',width:64,height:58}} /><D.Rail variant="home" glyph={<window.AHIcon name="settings" size={18} />} label="Settings" active={route.startsWith('settings/')} onClick={event => executeAction("appShell.Control.11", {
               go
             }, event)} style={{
@@ -1234,23 +1247,31 @@
         </section>;
     }
     if (k === 'Rail item menu') {
-      const idx = m.index ?? u.pinnedRailIds.indexOf(m.taskId);
+      const list = u.railOrder, idx = m.index ?? list.indexOf(m.railKey), fixed = u.railFixed;
       const reorder = delta => {
-        const next = [...u.pinnedRailIds];
+        const next = [...list];
         const target = idx + delta;
         if (idx < 0 || target < 0 || target >= next.length) return;
         [next[idx], next[target]] = [next[target], next[idx]];
         close();
-        return u.setPinnedRail(next);
+        return u.setRailOrder(next);
       };
+      const remove = () => {
+        close();
+        if (fixed[m.railKey] && list.filter(x => fixed[x]).length < 2) return u.setToast('Keep Home, Canvas or Library on the rail.');
+        const was = list;
+        return u.setRailOrder(list.filter(x => x !== m.railKey)).then(() => u.setToast({text: 'Removed. It still exists.', label: 'Undo', action: () => u.setRailOrder(was)}));
+      };
+      const missing = Object.keys(fixed).filter(x => !list.includes(x));
       return <section ref={ref} role="menu" aria-label="Rail item menu" data-design="rail.menu" style={{
           position: 'fixed', left: 72, top: Math.max(56, Math.min(m.anchor?.y || 140, window.innerHeight - 160)), minWidth: 196, zIndex: 1050,
           background: 'var(--color-bg-panel, #15151a)', border: '1px solid var(--color-line, #26262e)',
           borderRadius: 10, padding: 6, boxShadow: '0 14px 36px rgba(0,0,0,0.5)', display: 'grid', gap: 2
         }}>
           <button type="button" role="menuitem" disabled={idx <= 0} className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => reorder(-1)}, event)}>Move up</button>
-          <button type="button" role="menuitem" disabled={idx < 0 || idx >= u.pinnedRailIds.length - 1} className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => reorder(1)}, event)}>Move down</button>
-          <button type="button" role="menuitem" className="listbutton" style={{color: 'var(--color-err, #e6705f)'}} onClick={event => executeAction('projects.controls.activate', {handler: () => { close(); return u.setPinnedRail(u.pinnedRailIds.filter(id => id !== m.taskId)); }}, event)}>Remove from the rail</button>
+          <button type="button" role="menuitem" disabled={idx < 0 || idx >= list.length - 1} className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => reorder(1)}, event)}>Move down</button>
+          <button type="button" role="menuitem" className="listbutton" style={{color: 'var(--color-err, #e6705f)'}} onClick={event => executeAction('projects.controls.activate', {handler: remove}, event)}>Remove from the rail</button>
+          {missing.map(x => <button type="button" role="menuitem" key={x} className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => { close(); return u.setRailOrder([...list.slice(0, idx + 1), x, ...list.slice(idx + 1)]); }}, event)}>Put {fixed[x][1]} on the rail</button>)}
         </section>;
     }
     if (k === 'Notifications') {

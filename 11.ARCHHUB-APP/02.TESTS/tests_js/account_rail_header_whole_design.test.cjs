@@ -318,6 +318,7 @@ async function mountAppShell(page) {
         React.createElement(window.UI.Composer, null)
       );
     };
+    window.UI.HomeBoard = () => React.createElement(window.UI.Home);  // the app opens on Home's board; this shell test mounts the same stub there
   });
 
   const appCode = transformSync(fs.readFileSync(path.join(studio, 'app.jsx'), 'utf8'), {loader: 'jsx', target: 'es2022'}).code;
@@ -562,6 +563,43 @@ test('P2-A5: Header mark/workspace/bell popovers, Add node filters+keys+value, C
     await toast.getByRole('button', {name: 'Inspect', exact: true}).click();
     assert.equal(await page.evaluate(() => window.toastActed), true);
 
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('design gap 2+3: Home, Canvas and Library on the rail move, leave with Undo and come back by right-click', async () => {
+  const browser = await chromium.launch({headless: true, executablePath: chromiumExecutable()});
+  try {
+    const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+    const errors = await mountAppShell(page);
+    const nav = page.getByRole('navigation', {name: 'Main navigation'});
+    const order = () => page.evaluate(() => window.appCtx.railOrder);
+    const menuOn = async name => { await nav.getByRole('button', {name, exact: true}).click({button: 'right'}); const m = page.getByRole('menu', {name: 'Rail item menu'}); await m.waitFor(); return m; };
+    await page.evaluate(async () => { await window.appCtx.setPinnedRail(['task-alpha']); });
+    assert.deepEqual(await order(), ['rail-home', 'rail-canvas', 'task-alpha']);
+
+    const canvasMenu = await menuOn('Canvas');
+    await canvasMenu.getByRole('menuitem', {name: 'Move up', exact: true}).click();
+    assert.deepEqual(await order(), ['rail-canvas', 'rail-home', 'task-alpha'], 'Canvas moves above Home');
+
+    const menu = await menuOn('Home');
+    assert.equal(await menu.getByRole('menuitem', {name: 'Put Library on the rail', exact: true}).count(), 1, 'Library is offered on the rail');
+    await menu.getByRole('menuitem', {name: 'Put Library on the rail', exact: true}).click();
+    assert.deepEqual(await order(), ['rail-canvas', 'rail-home', 'rail-library', 'task-alpha']);
+    await nav.getByRole('button', {name: 'Library', exact: true}).waitFor();
+
+    const homeMenu = await menuOn('Home');
+    await homeMenu.getByRole('menuitem', {name: 'Remove from the rail', exact: true}).click();
+    assert.deepEqual(await order(), ['rail-canvas', 'rail-library', 'task-alpha']);
+    const toast = page.locator('[data-toast]');
+    await toast.getByText('Removed. It still exists.').waitFor();
+    await toast.getByRole('button', {name: 'Undo', exact: true}).click();
+    await page.waitForFunction(() => window.appCtx.railOrder.join() === 'rail-canvas,rail-home,rail-library,task-alpha');
+
+    await page.evaluate(async () => { await window.appCtx.setPinnedRail([]); });
+    assert.deepEqual(await order(), ['rail-canvas', 'rail-home', 'rail-library'], 'unpinning a task keeps the fixed items in their order');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

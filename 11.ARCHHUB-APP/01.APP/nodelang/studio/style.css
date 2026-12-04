@@ -1425,7 +1425,7 @@ body{min-width:900px;overflow-x:auto}.app-window{min-width:900px}.app-window>div
 .settings-reference .sheet-outline{display:grid;gap:2px;position:sticky;top:0;padding:12px;border:1px solid var(--color-line-soft);border-radius:10px}
 .settings-reference .sheet-outline>b{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--color-ink-soft);margin-bottom:4px}
 .settings-reference .sheet-outline>button{text-align:left;padding:5px 8px;border:0;border-radius:6px;background:transparent;color:var(--color-ink-soft);font-family:inherit;font-size:calc(12.5px * var(--text-scale,1))}
-.settings-reference .sheet-outline>button:hover{background:var(--color-bg-hover);color:var(--color-ink)}
+.settings-reference .sheet-outline>button:hover,.settings-reference .sheet-outline>button[aria-current="true"]{background:var(--color-bg-hover);color:var(--color-ink)}
 .settings-reference .sheet-page-heading>.flex{margin-left:auto;flex-wrap:wrap}
 .settings-reference .sheet-page-heading>.flex .sheet-action{width:auto;height:28px;min-height:28px;padding:0 10px;font-size:calc(12px * var(--text-scale,1))}
 .settings-reference .sheet-area-icon{flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:10px;background:var(--color-accent-soft);color:var(--color-accent-hi)}

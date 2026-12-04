@@ -63,14 +63,17 @@ const {chromium} = require('playwright');
         await openCanvas();
         await pane.getByRole('tab', {name: 'Session'}).click();
         const sess = pane.locator('.shared-properties-task:not([hidden])');
-        const density = sess.getByRole('group', {name: 'Density for this session'});
+        const density = sess.getByRole('combobox', {name: 'Density for this session'});
         await density.waitFor();
-        for (const o of ['Same as Settings', 'Compact', 'Comfortable']) await density.getByRole('button', {name: o, exact: true}).waitFor();
-        assert.equal(await density.getByRole('button', {name: 'Same as Settings', exact: true}).getAttribute('aria-pressed'), 'true');
-        await density.getByRole('button', {name: 'Compact', exact: true}).click();
-        await held(() => document.querySelector('.dx-home-root[data-screen="task-file"]')?.dataset.density === 'Compact');
-        await held(t => (window.ArchHubAPI.getSnapshot().graph.properties?.session?.density || window.ArchHubAPI.getSnapshot().graph.session?.density) === 'Compact', input.task).catch(async () => {
-          const props = await page.evaluate(() => JSON.stringify(window.ArchHubAPI.getSnapshot().graph).slice(0, 800)); throw new Error('density not saved in the session: ' + props); });
+        assert.deepEqual(await density.locator('option').allInnerTexts(), ['Same as Settings', 'Compact', 'Comfortable']);
+        assert.equal(await density.inputValue(), 'Same as Settings');
+        assert.equal(await page.evaluate(() => document.body.classList.contains('compact')), false);
+        await density.selectOption('Compact');
+        await held(() => document.body.classList.contains('compact'));
+        const saved = await page.evaluate(() => window.ArchHubAPI.readSessionModel(window.ArchHubAPI.getSessionPath()));
+        assert.equal(saved.settings['Appearance.Density'], 'Compact', 'kept in this session file');
+        await density.selectOption('Same as Settings');
+        await held(() => !document.body.classList.contains('compact'));
         for (const name of ['Make an automation from it', 'Duplicate', 'Archive']) await sess.getByRole('button', {name, exact: true}).waitFor();
         await sess.getByRole('button', {name: 'Make an automation from it', exact: true}).click();
         assert.equal(await pane.getByRole('tab', {name: 'Automate'}).getAttribute('aria-selected'), 'true', 'Make an automation opens Automate');
@@ -94,6 +97,38 @@ const {chromium} = require('playwright');
         await page.locator('[data-design="header.receipts"]').click();
         await page.getByRole('button', {name: 'Copy report', exact: true}).click();
         await toast.getByText('Could not copy the report: Write permission denied.').waitFor();
+      },
+      // Gaps 15-17 (ds_library.jsx placeSettingsArea): Settings › Put on Canvas places the page as a node, from an area page too.
+      async 'settings-put'() {
+        await openCanvas();
+        const before = await page.evaluate(() => window.ArchHubAPI.getSnapshot().graph.nodes.length);
+        await page.getByRole('navigation', {name: 'Main navigation'}).getByRole('button', {name: 'Settings', exact: true}).click();
+        const put = page.getByRole('button', {name: 'Put on Canvas', exact: true});
+        await put.waitFor();
+        assert.equal(await put.evaluate(e => e.tagName), 'BUTTON', 'a live button, not the inert Soon chip');
+        await put.click();
+        await toast.getByText('is on the canvas', {exact: false}).waitFor();
+        await held(n => window.ArchHubAPI.getSnapshot().graph.nodes.length > n, before);
+      },
+      // Gap 18 (crawl DEAD rows): an On this page entry answers even when its section is already in view.
+      async 'settings-outline'() {
+        await page.getByRole('navigation', {name: 'Main navigation'}).getByRole('button', {name: 'Settings', exact: true}).click();
+        const nav = page.getByRole('navigation', {name: 'On this page'});
+        await nav.waitFor();
+        for (const name of ['Account', 'Social media']) {
+          const entry = nav.getByRole('button', {name, exact: true});
+          await entry.click();
+          assert.equal(await entry.getAttribute('aria-current'), 'true', name + ' shows as current');
+          assert.ok(await page.evaluate(n => document.activeElement?.querySelector('h2,h3')?.textContent === n, name), name + ' card takes focus');
+        }
+      },
+      // Gap 23 (design_Home.png): the Home composer is New session, + and Send; the agent pill stays on the canvas composer.
+      async 'home-composer'() {
+        const home = page.locator('[data-design="composer.surface"]').filter({visible: true}).first();
+        await home.locator('[data-design="composer.send"]').waitFor();
+        assert.equal(await home.getByRole('button', {name: 'Recipient', exact: true}).count(), 0, 'no agent pill on Home');
+        await openCanvas();
+        await page.locator('[data-design="composer.surface"]').filter({visible: true}).getByRole('button', {name: 'Recipient', exact: true}).first().waitFor();
       },
       async probe() {
         await openCanvas();

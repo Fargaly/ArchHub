@@ -249,7 +249,7 @@ test('the five Settings pages show all 45 design cards in order with live owners
    await page.locator('[data-screen="settings/'+(area==='This PC'?'Appearance':area)+'"]').waitFor();
    assert.deepEqual(await content.locator('section[data-design-section] > header h3').allTextContents(),expected,area+' exact card order');
    const soon=content.locator('[data-soon]');
-   assert.ok(await soon.count(),area+' names unsupported controls');
+   // An area may have no unsupported control (This PC's Put on Canvas now places the page, design gaps 15-17); any it has stays inert.
    assert.ok(await soon.evaluateAll(parts=>parts.every(node=>node.getAttribute('aria-disabled')==='true'&&node.querySelector('.soon-part[inert]'))),area+' unsupported controls must stay inert');
   }
   // The new doors open the existing owner screens.

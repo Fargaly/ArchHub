@@ -13680,7 +13680,7 @@
         "02.TESTS/tests/test_phone_approve_live.py",
         "02.TESTS/tests/test_settings_declared_rows.py",
         "02.TESTS/tests_js/phone_studio_live.cjs",
-      "02.TESTS/tests_replica/test_nograph_cloud_reach.py",
+        "02.TESTS/tests_replica/test_nograph_cloud_reach.py",
         "02.TESTS/tests_js/phone_approve_live.cjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
@@ -13698,7 +13698,7 @@
         "02.TESTS/tests_js/phone_offline_live.cjs",
         "02.TESTS/tests_js/phone_canvas_live.cjs"
       ]
-    },  
+    },
     "SUPPLYAIR": {
       "source": "Founder 2026-12-04, from a Speckle post on an agent that checks every room's required supply air across architecture and MEP models: one ready workflow, Supply air check, built from existing nodes. Revit rooms and MEP spaces, the existing push_speckle wire, a requirements Dataset, a pure check, a proposal, write-back held at the Approve card, run on model publish.",
       "scope": [
@@ -13706,6 +13706,17 @@
         "01.APP/nodelang/host_exec.py",
         "02.TESTS/tests_replica/test_supply_air_starter.py",
         "02.TESTS/tests_replica/test_one_library_catalogue.py"
+      ]
+    },
+    "BLACKWINDOW": {
+      "source": "Founder's installed build 20261203-1323, 2026-12-04 17:18: the window went black after sleep (renderer and GPU processes dead, renderProcessTerminated only cleared the surface), and a restart was refused as 'previous installation is unresolved' beside a confirmed marker while the closing desktop held the update lock. A dead renderer reloads the page, bounded; a busy or held file never refuses startup unless an install is truly pending.",
+      "scope": [
+        "01.APP/nodelang/window_commands.py",
+        "01.APP/nodelang/nograph_launcher.py",
+        "01.APP/nodelang/baboom_native_companion.py",
+        "01.APP/nodelang/quiet_update.py",
+        "02.TESTS/tests_replica/test_baboom_shows_on_screen.py",
+        "02.TESTS/tests_replica/test_update_release_path.py"
       ]
     }
   }

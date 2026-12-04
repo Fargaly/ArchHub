@@ -164,11 +164,14 @@ test('clicking a wire inspects its type, both sockets and its value',async t=>{
  });
  await page.locator('[data-graph-wire]').first().evaluate(el=>el.parentNode.querySelector('.react-flow__edge-interaction').dispatchEvent(new window.MouseEvent('click',{bubbles:true})));
  const text=await page.locator('[data-wire-inspection]').innerText();
- for(const label of ['Data','From','To','Value','Matching','Route','State'])assert.match(text,new RegExp(label));
+ for(const label of ['Data','From','To','Value','Matching','Route','State','Enabled'])assert.match(text,new RegExp(label));
+ assert.doesNotMatch(text,/Access|Direction|observed/,'design app.js:2234: no technical rows on the wire');
  assert.match(text,/Number/);
  assert.match(text,/By index/);
  assert.match(text,/Bezier/);
- assert.match(text,/Not observed/);
+ assert.match(text,/Not run/);
+ assert.match(await page.locator('[data-wire-inspection]').locator('xpath=..').innerText(),/Level → Filter/,'design heading: Source → Target');
+ assert.equal(await page.locator('[data-wire-inspection]').getByRole('switch',{name:'Enabled'}).getAttribute('aria-checked'),'true','design app.js:2236: the wire has its on/off switch');
 });test('logical type mismatch never writes a wire; compatible socket activation writes the real IDs',async t=>{
  const page=await mount(t);
  const key=key=>page.locator('[data-port-key="'+key+'"]');

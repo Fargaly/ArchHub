@@ -891,20 +891,21 @@
     const shown = (name, choices) => choices.includes(wire[name]) ? wire[name] : choices[0];
     const read = (name, text, note) => <div data-wire-param={name} style={{display: 'grid', gap: 2}}><span style={labelStyle}>{name}</span><div style={field}><span style={{color: A.ink}}>{text}</span>{note && <span style={{color: A.inkMuted}}>{' · ' + note}</span>}</div></div>;
     return <Tag className={embedded ? "inspector-content" : "pane inspector"} style={{borderLeft: embedded ? 0 : '1px solid ' + A.line, padding: embedded ? 0 : 16, overflow: 'auto', minHeight: 0}} aria-label="Wire">
-      <div className="spread" style={{position:'sticky',top:0,zIndex:1,background:A.bgRaised}}><h2 style={{margin: 0, fontSize: 'calc(16px * var(--text-scale,1))', fontWeight: 500}}>Connection</h2><Btn variant="controls" sm ghost aria-label="Close wire" onClick={event=>executeAction('projects.controls.activate',{handler:onClose},event)}>×</Btn></div>
+      <div className="spread" style={{position:'sticky',top:0,zIndex:1,background:A.bgRaised}}><div><span className="eyebrow">Connection</span><h2 style={{margin: 0, fontSize: 'calc(16px * var(--text-scale,1))', fontWeight: 500}}>{(a?.title || wire.from) + ' → ' + (b?.title || wire.to)}</h2></div><Btn variant="controls" sm ghost aria-label="Close wire" onClick={event=>executeAction('projects.controls.activate',{handler:onClose},event)}>×</Btn></div>
       <div data-wire-inspection="" style={{display: 'grid', gap: window.AH.sp.sm, marginTop: window.AH.sp.md}}>
         {read('From', (a?.title || wire.from) + '.' + (out?.name || wire.fromPort), '')}
         {read('To', (b?.title || wire.to) + '.' + (into?.name || wire.toPort), '')}
         <label data-wire-param="Rule" style={{display: 'grid', gap: 2}}><span style={labelStyle}>Rule</span><input aria-label="Rule" key={wire.id+':'+wire.rule} defaultValue={wire.rule || ''} placeholder="None" onBlur={e=>{if(e.target.value!==wire.rule)u.act(()=>api.setWireRule(wire.id,e.target.value));}} style={field} /></label>
-        {read('Data', out ? typeName(out) : (wire.type || 'Any'), 'derived')}
-        {read('Access', listSocket ? 'List' : 'Item', 'derived')}
-        {read('Direction', 'Output to input', 'derived')}
+        {read('Data', (out ? typeName(out) : (wire.type || 'Any')) + (listSocket ? ' list' : ''), 'derived')}
+        {/* Design app.js:2236: the wire switches off in place; off carries nothing and draws dashed. */}
+        <div data-wire-param="Enabled" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8}}><span style={labelStyle}>Enabled</span><D.Toggle className="nodrag" label="Enabled" checked={wire.enabled !== false} onCheckedChange={next => u.act(() => api.setWireEnabled(wire.id, Boolean(next)))} /></div>
         {(api.wireMenus || []).map(([name, choices]) => <label key={name} data-wire-param={name.slice(0,1).toUpperCase()+name.slice(1)} style={{display: 'grid', gap: 2}}>
           <span style={labelStyle}>{name.slice(0,1).toUpperCase()+name.slice(1)}</span>
           <select aria-label={name.slice(0,1).toUpperCase()+name.slice(1)} value={shown(name, choices)} title={name === 'units' ? 'Saved on the wire. Run does not convert units.' : name === 'route' ? 'Draws the cable. Run does not read it.' : 'Applied when the wire runs.'} onChange={e=>u.act(()=>api.setWireParam(wire.id, name, e.target.value))} style={{...field, cursor: 'pointer'}}>{choices.map(choice => <option key={choice} value={choice}>{choice}</option>)}</select>
         </label>)}
-        {read('State', observed, 'observed')}
+        {read('State', observed === 'Not observed' ? 'Not run' : observed === 'Compatible' ? 'Done' : observed === 'Affected' ? 'Out of date' : observed, '')}
         {read('Value', carried === undefined ? 'Not run yet' : summary(carried) || 'empty', '')}
+        <p className="hint" style={{margin: 0, color: A.inkMuted, fontSize: 'calc(12px * var(--text-scale,1))'}}>Run applies the Rule as the wire condition. A disabled wire carries nothing and draws dashed.</p>
         <Btn variant="controls" danger sm onClick={event=>executeAction('projects.ds_screens.DeleteWire.28',{api,u,wire},event)}>Delete wire</Btn>
       </div>
     </Tag>;

@@ -256,7 +256,7 @@ function Test-CandidateInput([string]$Source, [string]$Path) {
                          'bridges/README.md', 'bridges/sources/PROVENANCE.md',
                          'bridges/sources/NOTICE.txt', 'bridges/sources/BUILD-PROPOSAL.md')) { return $true }
         # The WhatsApp linked-device bridge (D-058..D-066): whatsapp_link.py stages exactly these files.
-        if ($Path -cin @('bridges/whatsapp/link.mjs', 'bridges/whatsapp/authorize.mjs',
+        if ($Path -cin @('bridges/whatsapp/link.mjs', 'bridges/whatsapp/authorize.mjs', 'bridges/whatsapp/voice.mjs',
                          'bridges/whatsapp/package.json', 'bridges/whatsapp/package-lock.json.txt')) { return $true }
         if ($Path -cmatch '^bridges/sources/(revit_mcp|revit_mcp_core|shared|acad_mcp|legacy-build-evidence)/[A-Za-z0-9][A-Za-z0-9_.-]*\.(cs|csproj|addin|json)$') { return $true }
         return $Path -cmatch '^nodelang/.+\.(py|jsx|js|mjs|cjs|html|png)$'

@@ -46,14 +46,21 @@ def script_is_pure(code):
                ast.If, ast.IfExp, ast.Expr, ast.Dict, ast.List, ast.Tuple, ast.Constant,
                ast.Name, ast.Load, ast.Store, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare,
                ast.Subscript, ast.Slice, ast.Call, ast.keyword, ast.operator, ast.unaryop,
-               ast.boolop, ast.cmpop)
+               ast.boolop, ast.cmpop,
+               # Comprehensions walk a wired list (a table check); they add no reach beyond the calls below.
+               ast.ListComp, ast.DictComp, ast.comprehension, ast.Attribute)
     calls = {'str', 'int', 'float', 'bool', 'len', 'min', 'max', 'sum', 'abs', 'round', 'sorted', 'list', 'dict', 'tuple'}
+    # Read-only text and record methods on wired values; any other attribute is refused.
+    methods = {'get', 'split', 'strip', 'lower', 'replace'}
     return (len(tree.body) == 1 and isinstance(tree.body[0], ast.FunctionDef)
             and tree.body[0].name == 'run' and not tree.body[0].decorator_list
             and all(isinstance(n, allowed)
                     and not (isinstance(n, ast.FunctionDef) and n is not tree.body[0])
                     and not (isinstance(n, (ast.Name, ast.arg)) and (getattr(n, 'id', getattr(n, 'arg', '')).startswith('_')))
-                    and not (isinstance(n, ast.Call) and (not isinstance(n.func, ast.Name) or n.func.id not in calls))
+                    and not (isinstance(n, ast.Attribute) and n.attr not in methods)
+                    and not (isinstance(n, ast.comprehension) and n.is_async)
+                    and not (isinstance(n, ast.Call) and not (isinstance(n.func, ast.Name) and n.func.id in calls
+                                                              or isinstance(n.func, ast.Attribute)))
                     for n in ast.walk(tree)))
 
 

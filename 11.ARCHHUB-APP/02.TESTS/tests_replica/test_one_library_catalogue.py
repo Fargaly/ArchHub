@@ -78,7 +78,7 @@ def test_the_studio_boot_reads_the_shipped_starters_without_opening_any_saved_fi
 
     starters = r_node_library(server, SimpleNamespace(query={"starters": ["1"]}))["templates"]
     assert reads == [], "the starters-only read opens no saved file"
-    assert len(starters) == 9 and all(str(row["id"]).startswith("starter:") and row["children"] for row in starters)
+    assert len(starters) == 10 and all(str(row["id"]).startswith("starter:") and row["children"] for row in starters)
     assert "starter:submittal" in {row["id"] for row in starters}
 
     # The combined reply keeps serving its consumers, and it is the one that reads every saved file.

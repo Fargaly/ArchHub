@@ -1,4 +1,4 @@
-"""The nine built-in starters (Book ch.12 "Your daily work, one click"), each a real .archhub workflow.
+"""The built-in starters (Book ch.12 "Your daily work, one click"), each a real .archhub workflow.
 
 Every step is a node the canvas already has. A step no host node does yet is an agent node whose
 instructions say the step, so a connected agent does it through its own tools; nothing fakes output.
@@ -77,6 +77,69 @@ STARTERS = [
                ('g_approval_gate', 'Your move out of WIP', {'operation': 'workspace-cleanup'})]},
 ]
 
+# Supply air check: rooms (architecture model) against MEP spaces (mechanical model) and a requirements table.
+# Revit totals each Space's air terminals into "Actual Supply Airflow"; the corrected value goes to the
+# writable "Specified Supply Airflow". Room and space names match ("Office 101"), as Revit makes spaces from rooms.
+SUPPLY_AIR_CHECK = '''def run(rooms, airflow, requirements):
+    rates = dict([(str(r.get('room_type') or '').strip().lower(), float(r.get('litres_per_second_per_m2') or 0)) for r in requirements])
+    flows = dict([(str(s.get('name') or '').strip().lower(), float(str(s.get('value') or '0').split()[0].replace(',', ''))) for s in airflow])
+    spaces = dict([(str(s.get('name') or '').strip().lower(), s.get('id')) for s in airflow])
+    base = [{'room': str(r.get('name') or '').strip(), 'key': str(r.get('name') or '').strip().lower(),
+             'type': str(r.get('name') or '')[:len(str(r.get('name') or '')) - len(str(r.get('number') or ''))].strip().lower(),
+             'area_m2': round(float(r.get('area') or 0) * 0.09290304, 2)} for r in rooms]
+    rows = [{'room': b['room'], 'area_m2': b['area_m2'], 'space_id': spaces.get(b['key']),
+             'required': round(rates.get(b['type'], 0) * b['area_m2'], 1), 'actual': flows.get(b['key'], 0),
+             'status': 'No requirement' if b['type'] not in rates else 'No MEP space' if b['key'] not in spaces
+             else 'Short' if flows.get(b['key'], 0) < rates.get(b['type'], 0) * b['area_m2'] else 'OK'} for b in base]
+    return {'report': rows, 'shortfalls': [r for r in rows if r['status'] == 'Short']}
+'''
+
+# Rounds each shortfall up to the next 5 L/s; values go to Revit in the project's airflow display unit.
+SUPPLY_AIR_PROPOSAL = '''def run(shortfalls):
+    rows = [{'room': s['room'], 'space_id': s['space_id'], 'actual': s['actual'], 'required': s['required'],
+             'proposed': int(-(-s['required'] // 5)) * 5} for s in shortfalls]
+    return {'proposals': rows, 'spaces': [[{'id': r['space_id']}] for r in rows],
+            'values': [str(r['proposed']) for r in rows]}
+'''
+
+_ANY = 'any'
+
+
+def _script(code, inputs, outputs):
+    return {'params': {'code': code, 'kind': 'pure'},
+            'ports': {'target': [{'id': name, 'type': _ANY} for name in inputs],
+                      'source': [{'id': name, 'type': _ANY} for name in outputs]}}
+
+
+STARTERS += [
+    {'id': 'starter:supply-air', 'title': 'Supply air check', 'programs': ['revit'],
+     'stops_at': 'Stops at your Approve before any corrected value is written to the model',
+     # (item, title, params[, node extras]); 'wires' are (from step, socket, to step, socket), 1-based.
+     'steps': [('tr_file', 'When the model is published', {'pattern': '*.rvt', 'ask_before_running': True}),
+               ('revit_list_rooms', 'Rooms (architecture model)', {'session': ''}),
+               ('b_all_category', 'MEP spaces (mechanical model)', {'category': 'Spaces', 'session': ''}),
+               ('b_get_parameter', 'Supply air in each space', {'parameter': 'Actual Supply Airflow', 'session': ''}),
+               ('o_spk', 'Rooms over Speckle', {'branch': 'supply-air/rooms', 'message': 'Rooms for the supply air check'}),
+               ('o_spk', 'Supply air over Speckle', {'branch': 'supply-air/spaces', 'message': 'Supply air per space'}),
+               ('data.dataset', 'Required supply air per room type', {},
+                {'fields': [('Room type', 'text'), ('Litres per second per m2', 'number')],
+                 'rows': [('office', 5.0), ('meeting room', 7.5), ('corridor', 2.0), ('lobby', 4.0)]}),
+               ('script_python', 'Check: flag shortfalls', {},
+                _script(SUPPLY_AIR_CHECK, ('rooms', 'airflow', 'requirements'), ('report', 'shortfalls'))),
+               ('script_python', 'Propose corrected values', {},
+                _script(SUPPLY_AIR_PROPOSAL, ('shortfalls',), ('proposals', 'spaces', 'values'))),
+               ('g_approval_gate', 'Review before writing to the model', {'operation': 'revit.write'}),
+               ('l_foreach', 'Each space to correct', {}),
+               ('l_foreach', 'Each corrected value', {}),
+               ('b_set_parameter', 'Write corrected supply air', {'parameter': 'Specified Supply Airflow', 'session': ''})],
+     'wires': [(1, 'fire', 2, 'in'),
+               (3, 'elements', 4, 'elements'),
+               (2, 'out', 5, 'in'), (4, 'values', 6, 'in'),
+               (2, 'out', 8, 'rooms'), (4, 'values', 8, 'airflow'), (7, 'records', 8, 'requirements'),
+               (8, 'shortfalls', 9, 'shortfalls'),
+               (9, 'spaces', 10, 'in'), (10, 'out', 11, 'items'), (9, 'values', 12, 'items'),
+               (11, 'each', 13, 'elements'), (12, 'each', 13, 'value')]}]
+
 PROGRAM_NAMES = {'revit': 'Revit', 'acad': 'AutoCAD', 'outlook': 'Outlook', 'notion': 'Notion'}
 
 
@@ -89,7 +152,7 @@ def missing_programs(starter, host_rows):
 def listing(host_rows):
     """Home cards: name, chain, Stops-at line, Needs chips. Book order; no counters before real runs."""
     return [{'id': s['id'], 'title': s['title'], 'stops_at': s['stops_at'], 'needs': missing_programs(s, host_rows),
-             'children': [{'title': title} for _item, title, _params in s['steps']], 'run_count': None}
+             'children': [{'title': step[1]} for step in s['steps']], 'run_count': None}
             for s in STARTERS]
 
 
@@ -101,12 +164,26 @@ def document(starter_id):
         raise ValueError('No built-in starter %r' % starter_id)
     items = {row['id']: row for row in catalogue()}
     doc = new_document(starter['title'])
+    from .node_datasets import add_field, add_record
     previous = None
-    for index, (item_id, title, params) in enumerate(starter['steps']):
+    for index, step in enumerate(starter['steps']):
+        item_id, title, params = step[:3]
+        extras = step[3] if len(step) > 3 else {}
         item = items[item_id]
         node = {'id': 'n%d' % (index + 1), 'item': item_id, 'type': item['engine'], 'title': title,
-                'params': {**copy.deepcopy(item.get('params') or {}), **params}, 'position': {'x': 40 + index * 260, 'y': 120}}
+                'params': {**copy.deepcopy(item.get('params') or {}), **params, **extras.get('params', {})},
+                'position': {'x': 40 + index * 260, 'y': 120}}
+        if 'ports' in extras:
+            # Named Script sockets replace the default input 'a', which the Script would otherwise pass to run().
+            node['ports'] = copy.deepcopy(extras['ports'])
+            node['params'].pop('a', None)
         doc['nodes'].append(node)
+        for name, kind in extras.get('fields', ()):
+            add_field(doc, node['id'], name, kind)
+        for row in extras.get('rows', ()):
+            add_record(doc, node['id'], {d['id']: value for d, value in zip(node['paramDefs'], row)})
+        if 'wires' in starter:
+            continue
         if previous is not None:
             out = (previous[1].get('ports') or {}).get('source') or []
             into = (item.get('ports') or {}).get('target') or []
@@ -115,6 +192,9 @@ def document(starter_id):
                 doc['wires'].append({'id': 'w%d' % index, 'from': {'node': previous[0]['id'], 'socket': out[0]['id']},
                                      'to': {'node': node['id'], 'socket': target['id']}})
         previous = (node, item)
+    for index, (source, out, target, into) in enumerate(starter.get('wires', ())):
+        doc['wires'].append({'id': 'w%d' % (index + 1), 'from': {'node': 'n%d' % source, 'socket': out},
+                             'to': {'node': 'n%d' % target, 'socket': into}})
     doc['notes'] = [{'text': starter['stops_at']}]
     return validate(doc)
 

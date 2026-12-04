@@ -7,10 +7,9 @@
     map: ['Map', 'canvas'],
     insp: ['Inspector', 'settings'],
     people: ['People and agents', 'users'],
-    thread: ['Thread', 'workshop'],
   };
   const CORE = ['workshop', 'library', 'map', 'insp'];
-  const HOME = {workshop: 'left', library: 'left', map: 'left', insp: 'right', people: 'right', thread: 'right'};
+  const HOME = {workshop: 'left', library: 'left', map: 'left', insp: 'right', people: 'right'};
   const SIDES = ['left', 'right'];
   const ALL_SIDES = ['left', 'right', 'bottom'];
   const LEFT = {min: 200, max: 520, base: 268}, RIGHT = {min: 240, max: 560, base: 320}, BOTTOM = {min: 140, max: 480, base: 220};
@@ -258,12 +257,11 @@
 
   window.UI = window.UI || {};
   // The Build preset is the default layout. A layout is named by where its panels sit and whether cmd moved; widths and folds do not rename it.
-  // The Thread comes and goes with its session (Show the thread), so it never renames a layout.
-  const slotsOf = list => (list || []).map(sl => sl.p.filter(id => id !== 'thread')).filter(p => p.length);
+  const slotsOf = list => (list || []).map(sl => sl.p);
   const places = layout => JSON.stringify([
     ...SIDES.map(side => slotsOf(layout[side]?.st)),
     slotsOf(layout.bottom?.st),
-    (layout.float || []).map(f => f.id).filter(id => id !== 'thread'),
+    (layout.float || []).map(f => f.id),
   ]);
   const presetName = layout => {
     if (!layout?.cmd) {
@@ -392,18 +390,7 @@
     }
     const narrow = React.useSyncExternalStore(onResize, () => window.innerWidth < NARROW, () => false);
     const opened = React.useSyncExternalStore(narrowOpen.subscribe, narrowOpen.read, () => false);
-    // A panel this screen does not supply (Home has no Thread) is left out of its layout.
-    // shortcut: a layout change made on such a screen forgets where that panel sat; it returns to its home side when shown again.
-    const absent = panels?.thread ? '' : 'thread';
-    const kept = React.useMemo(() => {
-      const held = local ? (local.layout ? normalize(local.layout, window.innerWidth) : defaultLayout(window.innerWidth)) : normalize(record, window.innerWidth);
-      const gone = absent ? absent.split(',').filter(id => where(held, id)) : [];
-      if (!gone.length) return held;
-      const next = clone(held);
-      for (const id of gone) stripPanel(next, id);
-      delete next.savedChanged;
-      return next;
-    }, [local, recordJson, absent]);
+    const kept = React.useMemo(() => local ? (local.layout ? normalize(local.layout, window.innerWidth) : defaultLayout(window.innerWidth)) : normalize(record, window.innerWidth), [local, recordJson]);
     const current = React.useRef(kept), pending = React.useRef(null);
     if (pending.current === kept) pending.current = null;
     current.current = pending.current || kept;

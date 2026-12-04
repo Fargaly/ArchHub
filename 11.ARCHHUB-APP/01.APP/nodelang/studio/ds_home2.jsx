@@ -638,28 +638,11 @@
       focusAsk = {task: target.id, from: target.id === task?.id ? '' : task?.id || ''};   // settled by placeComposer below
     };
     const [layoutName, setLayoutName] = React.useState('Build'), [dockCmd, setDockCmd] = React.useState(undefined);
-    const [threadDocked, setThreadDocked] = React.useState(null), threadWas = React.useRef(null);
     const syncDock = layout => {  // a report only; the effect above mirrors it
       setLibraryShown(window.UI.dockModel.visible(layout, 'library'));
-      setThreadDocked(Boolean(window.UI.dockModel.where(layout, 'thread')));
       setLayoutName(window.UI.dockModel.presetName(layout));  // read from the dock's own layout record, never kept beside it
       setDockCmd(layout.cmd || null);
     };
-    // The Thread is a dock panel like the others. Show the thread puts it in the dock (first time: its own slot at the top of the right dock);
-    // Hide the thread closes that panel. Closing it from the dock hides the thread; moving, stacking, tabbing and folding keep it shown.
-    React.useEffect(() => {
-      const dock = dockRef.current;
-      if (!dock) return;
-      const docked = Boolean(window.UI.dockModel.where(dock.layout(), 'thread'));
-      if (face === 'split' && !docked) { dock.place('thread', 'right', 0, 'above'); dock.show('thread'); }
-      else if (face !== 'split' && docked) dock.close('thread');
-    }, [face, Boolean(s.dockLayout)]);
-    React.useEffect(() => {
-      const was = threadWas.current;
-      threadWas.current = threadDocked;
-      if (was === null || threadDocked === null || was === threadDocked) return;
-      if (threadDocked !== (face === 'split')) setFace(threadDocked ? 'split' : 'canvas');
-    }, [threadDocked]);
     // Agents working on other tasks right now (the live agent owner); the toolbar pill lists them and opens their task.
     const workingElsewhere = (s.agentGraph?.sessions || []).filter(agent => agent.status === 'working' && agent.task !== task?.id);
     const saveSession = patch => {
@@ -926,7 +909,7 @@
       if (event.key === 'Escape' && (inspection.nodeId || inspection.wireId)) { event.preventDefault(); event.stopPropagation(); clearInspection(); return; }
       fileKeys(event);
     };
-    // The thread of this session: its own dock panel (dock.jsx 'thread').
+    // The thread of this session opens beside the canvas, split by a sash (design app.js:795 .views: vcanvas | sash | vthread).
     const threadPane = <div className="dx-main v22g-thread" data-dx="main" data-home-face="split">
                   <div className="dx-thread-layout"><aside className="dx-threads" aria-label="Threads"><header><h2>Threads</h2><button type="button" className="dx-quiet" onClick={() => executeAction('ui.select', () => u.go('home'))}>All tasks</button></header>{tasks.map(t => <button type="button" className="dx-thread-row" key={t.id} aria-selected={t.id === task?.id} onClick={() => executeAction('ui.select', () => u.openTaskFile(t.id, 'workshop'))}><b>{t.title}</b>{ownerOf(t) ? <span>You → {ownerOf(t)}</span> : null}<span>{window.UI.taskRowReason(t) || statusText(t.status)}{reasonOf(t) ? ' · ' + reasonOf(t) : ''}</span></button>)}</aside>
                   <div className="dx-work-scroll">
@@ -1012,9 +995,9 @@
                 </div>}</div><button type="button" data-design="toolbar.thread" className="dx-quiet v22g-foldable" aria-label="Thread" aria-pressed={face === 'split'} onClick={event=>executeAction('ui.select',() => setFace(face === 'split' ? 'canvas' : 'split'),event)}><Icon name="workshop" size={14} /></button><button type="button" data-design="toolbar.more" className="dx-quiet" aria-label="More canvas actions" onClick={event=>executeAction('ui.select',() => canvasRef.current?.more(),event)}>…</button></div>
             </div>
             <window.UI.Dock rightWidth={inspectorWidth} onRightWidth={persistWidth} onSave={saveDock} onLayout={syncDock} controls={dockRef} onMapHost={setMapHost}
-              panels={{workshop: <window.UI.DockWorkshop onShow={showWork} />, library: <window.UI.LibraryShelf onClose={() => u.setLibraryOpen(false)} />, insp: propertiesPane, thread: threadPane, onShowWork: showWork}}>
+              panels={{workshop: <window.UI.DockWorkshop onShow={showWork} />, library: <window.UI.LibraryShelf onClose={() => u.setLibraryOpen(false)} />, insp: propertiesPane, onShowWork: showWork}}>
               <div className="dx-col dx-task-column">
-                <div className="dx-surface-body"><div className="v22g-views-frame" ref={viewsRef}>{singleCanvas&&<div className="v22g-canvas-switch" role="group" aria-label="Visible canvas"><button type="button" aria-pressed={!besideShown} onClick={()=>executeAction('ui.select',()=>setBesideShown(false))}>{task?.title}</button><button type="button" aria-pressed={besideShown} onClick={()=>executeAction('ui.select',()=>setBesideShown(true))}>{s.tasks.find(row=>row.id===beside)?.title}</button></div>}<Group className="v22g-views" orientation="horizontal">{(!singleCanvas||!besideShown)&&<Column id="task-canvas" minSize={320}><div className="v22g-canvas" data-design="canvas.stage"><window.UI.Canvas active embedded externalInspector steps={canvasSteps} planned={canvasPlanned} controlsRef={canvasRef} onInspect={inspect} onHandoff={showCanvas} docked mapHost={mapHost} onResetDock={resetDock} /></div></Column>}{beside&&(!singleCanvas||besideShown) && <>{!singleCanvas&&<Separator className="pane-splitter" aria-label="Resize session split" />}<Column id="beside-canvas" minSize={320}><div className="v22g-beside" data-peek-pane=""><header className="v22g-peek-head"><span className="v22g-tab-state" aria-hidden="true" style={{background:'var(--color-accent)'}} /><b>{s.tasks.find(row=>row.id===beside)?.title || 'Task'}</b><span className="v22g-peek-hint">Its own file. Click inside to work here</span><span className="fill" /><button type="button" className="dx-quiet" data-peek-work-here="" onClick={event=>executeAction('ui.select',()=>u.openTaskFile(beside),event)}>Work here</button><button type="button" className="dx-quiet" aria-label="Close split" onClick={event=>executeAction('ui.select',()=>u.act(()=>u.saveCanvasTabs({...u.canvasTabs,split:''})),event)}>×</button></header>{previewError ? <p role="alert">{previewError}</p> : preview ? <window.UI.Canvas key={beside} active embedded externalInspector preview={preview} onActivate={()=>u.openTaskFile(beside)} /> : <p role="status">Loading task…</p>}</div></Column></>}</Group></div></div>
+                <div className="dx-surface-body"><div className="v22g-views-frame" ref={viewsRef}>{singleCanvas&&<div className="v22g-canvas-switch" role="group" aria-label="Visible canvas"><button type="button" aria-pressed={!besideShown} onClick={()=>executeAction('ui.select',()=>setBesideShown(false))}>{task?.title}</button><button type="button" aria-pressed={besideShown} onClick={()=>executeAction('ui.select',()=>setBesideShown(true))}>{s.tasks.find(row=>row.id===beside)?.title}</button></div>}<Group className="v22g-views" orientation="horizontal">{(!singleCanvas||!besideShown)&&<Column id="task-canvas" minSize={320}><div className="v22g-canvas" data-design="canvas.stage"><window.UI.Canvas active embedded externalInspector steps={canvasSteps} planned={canvasPlanned} controlsRef={canvasRef} onInspect={inspect} onHandoff={showCanvas} docked mapHost={mapHost} onResetDock={resetDock} /></div></Column>}{beside&&(!singleCanvas||besideShown) && <>{!singleCanvas&&<Separator className="pane-splitter" aria-label="Resize session split" />}<Column id="beside-canvas" minSize={320}><div className="v22g-beside" data-peek-pane=""><header className="v22g-peek-head"><span className="v22g-tab-state" aria-hidden="true" style={{background:'var(--color-accent)'}} /><b>{s.tasks.find(row=>row.id===beside)?.title || 'Task'}</b><span className="v22g-peek-hint">Its own file. Click inside to work here</span><span className="fill" /><button type="button" className="dx-quiet" data-peek-work-here="" onClick={event=>executeAction('ui.select',()=>u.openTaskFile(beside),event)}>Work here</button><button type="button" className="dx-quiet" aria-label="Close split" onClick={event=>executeAction('ui.select',()=>u.act(()=>u.saveCanvasTabs({...u.canvasTabs,split:''})),event)}>×</button></header>{previewError ? <p role="alert">{previewError}</p> : preview ? <window.UI.Canvas key={beside} active embedded externalInspector preview={preview} onActivate={()=>u.openTaskFile(beside)} /> : <p role="status">Loading task…</p>}</div></Column></>}{face === 'split' && <><Separator className="pane-splitter" aria-label="Resize Canvas and thread" /><Column id="task-thread" defaultSize="44%" minSize={240}>{threadPane}</Column></>}</Group></div></div>
               </div>
             </window.UI.Dock>
           </div>

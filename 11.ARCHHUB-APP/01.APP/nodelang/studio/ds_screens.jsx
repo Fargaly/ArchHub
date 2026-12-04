@@ -903,6 +903,12 @@
           <span style={labelStyle}>{name.slice(0,1).toUpperCase()+name.slice(1)}</span>
           <select aria-label={name.slice(0,1).toUpperCase()+name.slice(1)} value={shown(name, choices)} title={name === 'units' ? 'Saved on the wire. Run does not convert units.' : name === 'route' ? 'Draws the cable. Run does not read it.' : 'Applied when the wire runs.'} onChange={e=>u.act(()=>api.setWireParam(wire.id, name, e.target.value))} style={{...field, cursor: 'pointer'}}>{choices.map(choice => <option key={choice} value={choice}>{choice}</option>)}</select>
         </label>)}
+        {/* Design app.js:2237-2240: Tree, On block, Throttle and Operation. The run engine applies none of them yet, so each is drawn inert (UI.Soon). */}
+        {[['Tree', ['Keep', 'Flatten', 'Graft']], ['On block', ['Stop', 'Skip item', 'Use last value']], ['Throttle'], ['Operation', ['Pass', 'Sum', 'Join as text', 'First item']]].map(([name, choices]) => <div key={name} data-wire-param={name} style={{display: 'grid', gap: 2}}>
+          <span style={labelStyle}>{name}</span>
+          <window.UI.Soon label={'Wire ' + name.toLowerCase()}>{choices ? <select disabled aria-label={name} style={field}>{choices.map(choice => <option key={choice}>{choice}</option>)}</select>
+            : <span style={{display: 'flex', alignItems: 'center', gap: 8}}><input disabled type="range" min={0} max={2000} step={50} defaultValue={0} aria-label={name} /><code>0 ms</code></span>}</window.UI.Soon>
+        </div>)}
         {read('State', observed === 'Not observed' ? 'Not run' : observed === 'Compatible' ? 'Done' : observed === 'Affected' ? 'Out of date' : observed, '')}
         {read('Value', carried === undefined ? 'Not run yet' : summary(carried) || 'empty', '')}
         <p className="hint" style={{margin: 0, color: A.inkMuted, fontSize: 'calc(12px * var(--text-scale,1))'}}>Run applies the Rule as the wire condition. A disabled wire carries nothing and draws dashed.</p>

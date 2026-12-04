@@ -172,6 +172,15 @@ test('clicking a wire inspects its type, both sockets and its value',async t=>{
  assert.match(text,/Not run/);
  assert.match(await page.locator('[data-wire-inspection]').locator('xpath=..').innerText(),/Level → Filter/,'design heading: Source → Target');
  assert.equal(await page.locator('[data-wire-inspection]').getByRole('switch',{name:'Enabled'}).getAttribute('aria-checked'),'true','design app.js:2236: the wire has its on/off switch');
+ // Design app.js:2237-2240: Tree, On block, Throttle and Operation are drawn, inert, each with one Coming soon chip; no engine behaviour is faked.
+ for(const name of ['Tree','On block','Throttle','Operation']){
+  const row=page.locator('[data-wire-inspection] [data-wire-param="'+name+'"]');
+  assert.equal(await row.count(),1,name+' row is drawn');
+  assert.equal(await row.locator('[data-soon] .soon-chip').innerText(),'Coming soon',name+' says Coming soon');
+  assert.equal(await row.locator('.soon-part').evaluate(el=>el.hasAttribute('inert')),true,name+' cannot be changed');
+  assert.equal(await row.locator('select,input').evaluate(el=>el.disabled),true,name+' control is disabled');
+ }
+ assert.match(await page.locator('[data-wire-param="Throttle"]').innerText(),/0 ms/);
 });test('logical type mismatch never writes a wire; compatible socket activation writes the real IDs',async t=>{
  const page=await mount(t);
  const key=key=>page.locator('[data-port-key="'+key+'"]');

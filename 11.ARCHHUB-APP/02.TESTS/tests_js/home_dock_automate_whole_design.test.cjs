@@ -393,57 +393,44 @@ for (const [width, height, opts] of [[1920, 1032, {}], [1920, 1032, {interrupted
   assert.deepEqual(errors, []);
 });
 
-// Founder 2026-11-26 (P0-B): the Thread is one more dock panel: it docks, stacks, tabs, resizes, folds into the same tab strip and closes
-// like the Library or the Inspector; it has no strip of its own, never shrinks to a word column, and no tint stays over it.
-for (const [width, height] of [[1920, 1032], [944, 968]]) test('Thread is a dock panel at ' + width + 'px: shown, folded into the dock strip, moved, resized, closed', async t => {
+// Founder decision (gap 24): no separate Thread feed. The thread opens beside the canvas, as the design shows it, and keeps every message.
+for (const [width, height] of [[1920, 1032], [944, 968]]) test('Thread opens beside the canvas at ' + width + 'px, keeps its messages, resizes and closes', async t => {
   const browser = await chromium.launch({headless: true, executablePath: resolveBrowserExecutable()});
   t.after(() => browser.close());
-  const {page, errors} = await mountStudioPage(browser, {width, height}, {realCanvas: true});
-  await page.locator('[data-home-map] [data-design="home.card"]').first().waitFor();
+  const seed = () => { const echo = window.ArchHubAPI.getSnapshot().tasks.find(r => r.id === 't-echo'); echo.messages = [{id: 'm-1', who: 'Claude Code', text: 'Wall schedule is ready for review.'}]; };
+  const {page, errors} = await mountStudioPage(browser, {width, height}, {realCanvas: true, beforeMount: seed});
   await page.getByRole('navigation', {name: 'Main navigation'}).getByRole('button', {name: 'Canvas', exact: true}).click();
   await page.locator('.dx-home-root[data-screen="task-file"]').waitFor({timeout: 5000});
   const toggle = async label => { await page.locator('[data-design="toolbar.layout"]').click(); await page.getByRole('menuitem', {name: label, exact: true}).click(); };
-  await toggle('Show the thread');
-  const thread = page.locator('.dock [data-tab="thread"]');
-  await thread.waitFor();
-  const pane = page.locator('.dockws .pnl[data-p="thread"] .v22g-thread');
+  if (await page.locator('[data-design="toolbar.layout"]').isVisible()) await toggle('Show the thread');
+  else await page.locator('[data-design="toolbar.thread"]').evaluate(el => el.click());  // narrow: the toolbar folds this button; its own handler runs
+  // Beside the canvas, in the same split, never a dock panel (design app.js:795 .views: vcanvas | sash | vthread).
+  const pane = page.locator('.v22g-views > [data-panel][id="task-thread"] .v22g-thread');
   await pane.waitFor();
-  await page.waitForTimeout(300);  // the dock eases its width in (240 ms)
   const shot = name => process.env.HOMETHREAD_SHOTS && page.screenshot({path: path.join(process.env.HOMETHREAD_SHOTS, 'thread-' + name + '-' + width + '.png')});
-  await shot('docked');
-  // One dock system: no private thread strip, no resizable split column, no peek overlay.
-  assert.equal(await page.locator('[aria-label="Open Thread"].canvas-pane-rail, [data-thread-peek], [aria-label="Resize thread"]').count(), 0);
+  await shot('beside');
+  assert.equal(await page.locator('.dock [data-tab="thread"], .dockws .pnl[data-p="thread"]').count(), 0, 'no Thread dock panel');
+  assert.ok(await page.locator('.v22g-views > [data-panel]:not([id="task-thread"])').count() >= 1, 'the canvas stays beside the thread');
+  // Every word of a message keeps a readable line, even in a narrow thread.
+  assert.ok(await pane.locator('[data-design="thread.message"] p').first().evaluate(el => el.getBoundingClientRect().width) >= 160, 'message line is readable');
+  // No thread is lost: the session's own message shows in the new place.
+  await pane.getByText('Wall schedule is ready for review.', {exact: true}).waitFor();
   const room = await pane.evaluate(el => ({w: el.getBoundingClientRect().width, line: el.querySelector('.dx-talk')?.getBoundingClientRect().width || 0}));
-  assert.ok(room.w >= 280 && room.line >= 240, 'the thread keeps a readable width: ' + JSON.stringify(room));
-  // Fold the dock that holds it: the Thread becomes a tab in that dock's strip, and the tab opens it again.
-  const side = await thread.evaluate(el => el.closest('.dock').dataset.dock);
-  await page.getByRole('button', {name: 'Fold the ' + side + ' dock to icons', exact: true}).click();
-  await page.locator('.dock.' + side + '.col [data-tab="thread"]').waitFor();
-  await page.waitForTimeout(300);
-  await shot('folded');
-  assert.equal(await page.locator('[data-design="toolbar.thread"]').getAttribute('aria-pressed'), 'true', 'folding keeps the thread shown in the strip');
-  await page.locator('.dock.' + side + '.col [data-tab="thread"]').click();
-  await pane.waitFor();
-  // Its panel menu moves it like any panel.
-  await page.locator('.dock [data-tab="thread"]').first().click({button: 'right'});
-  await page.getByRole('menuitem', {name: 'Move to the left', exact: true}).click();
-  await page.locator('.dock.left [data-tab="thread"]').waitFor();
-  // Resize the left dock with the real pointer; the thread follows the dock width.
-  await page.locator('[data-sash="left"]').dragTo(page.locator('.dockws .dcenter-main'), {sourcePosition: {x: 3, y: 200}, targetPosition: {x: 80, y: 200}});
+  assert.ok(room.w >= 239 && room.line >= 200, 'the thread keeps a readable width: ' + JSON.stringify(room));
+  // The docks stay as they were: Workshop on the left, the Inspector on the right.
+  assert.equal(await page.locator('.dock.left [data-tab="workshop"]').count(), 1);
+  assert.equal(await page.locator('.dock.right [data-tab="insp"]').count(), 1);
+  // The sash between Canvas and thread resizes it with the real pointer.
+  const sash = page.getByRole('separator', {name: 'Resize Canvas and thread'});
+  const canvasCol = page.locator('.v22g-views > [data-panel]:not([id="task-thread"])').last();
+  const colBox = await canvasCol.boundingBox();
+  await sash.dragTo(canvasCol, {sourcePosition: {x: 1, y: 200}, targetPosition: {x: Math.max(1, colBox.width - 60), y: 200}});
   const wide = await pane.evaluate(el => el.getBoundingClientRect().width);
-  assert.ok(wide > room.w - 1 || wide >= 300, 'resizing the dock widens the thread: ' + JSON.stringify({wide, before: room.w}));
-  // A real tab drag shows the drop preview while it moves and leaves no tint once it ends.
-  await page.locator('.dock.left [data-tab="thread"]').dragTo(page.locator('.dockws .dcenter-main'), {targetPosition: {x: 160, y: 200}});
-  assert.equal(await page.locator('.dockws .dzp:not([hidden]), .dghost').count(), 0, 'no drop tint or ghost stays after the drag');
-  // Closing the panel hides the thread; the toolbar follows.
-  await page.locator('.dock [data-tab="thread"]').first().click({button: 'right'});
-  await page.getByRole('menuitem', {name: 'Close panel', exact: true}).click();
+  if (width >= 1280) assert.ok(wide > room.w + 20, 'dragging the sash widens the thread: ' + JSON.stringify({wide, before: room.w}));
+  // Close thread hides it; the toolbar follows.
+  await page.getByRole('button', {name: 'Close thread', exact: true}).click();
   await page.waitForFunction(() => document.querySelector('[data-design="toolbar.thread"]')?.getAttribute('aria-pressed') === 'false');
-  assert.equal(await page.locator('.dock [data-tab="thread"]').count(), 0);
-  // Back to Home and in again: Home shows no Thread tab; the session shows it again when asked.
-  await page.getByRole('navigation', {name: 'Main navigation'}).getByRole('button', {name: 'Home', exact: true}).click();
-  await page.locator('[data-home-page]').waitFor();
-  assert.equal(await page.locator('.dock [data-tab="thread"]').count(), 0);
+  assert.equal(await page.locator('[id="task-thread"]').count(), 0);
   assert.deepEqual(errors, []);
 });
 

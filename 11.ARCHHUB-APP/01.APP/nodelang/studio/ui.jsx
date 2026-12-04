@@ -378,7 +378,7 @@
           u
         }, event)}><window.AHIcon name="plus" size={16} /></button><button type="button" className="icon-button" title="Commands" aria-label="Commands" onClick={event => executeAction("sharedUI.Commands.6", {
           u
-        }, event)}><span>/</span></button>{window.UI.AgentPicker && <window.UI.AgentPicker choices={choices} to={to} setTo={setTo} />}<span className="fill" />{u.route!=='home' && api.supportsAction?.('startVoiceInput') !== false && <Btn sm onClick={event => executeAction("sharedUI.TalkF2.8", {
+        }, event)}><span>/</span></button>{/* Design_Home.png: the Home composer is New session, + and Send; an agent is picked with @ in the text there. */}{u.route!=='home' && window.UI.AgentPicker && <window.UI.AgentPicker choices={choices} to={to} setTo={setTo} />}<span className="fill" />{u.route!=='home' && api.supportsAction?.('startVoiceInput') !== false && <Btn sm onClick={event => executeAction("sharedUI.TalkF2.8", {
           setText,
           u
         }, event)} title="Talk · F2">🎙 Talk</Btn>}<Btn data-design="composer.send" p sm type="submit" aria-label="Send ↵" title="Send · Enter" aria-busy={sending} disabled={!text.trim()}><window.AHIcon name="send" size={15} />{u.route==='home'?'Send':null}</Btn></div>

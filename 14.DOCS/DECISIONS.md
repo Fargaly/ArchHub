@@ -868,3 +868,12 @@ Request: F426 and spec §9.7. The founder wrote in his own channel (2026-12-04):
 Prior art: Gmail vacation responder -> a standing grant set by the account owner, answering only messages addressed to him, once per sender thread; Slack app scopes -> a bot may answer in a thread it joined only, never broadcast.
 
 Replaces: the "report followups, never auto-answer" rule. whatsapp.allow_followups(grant_message_id) records the grant only when the cited message is his own (his JID or from_me) in his channel chat; "" stops it. The grant sits with the channel in channel.json (atomic write) and travels in the main number's account item, so a new PC gets it. With the grant, a message whose quoted id is one this bridge sent (outbox, state sent, same chat) authorizes one text answer in that same chat, within the 30-minute window, used once. Both checks enforce it: the owner's authorized() and the bridge's authorize.mjs, which reads the grant per row. Reactions and mark-read still need his own request. Untested boundary: a chat whose other side is itself an auto-responder can trade one answer per reply until he stops the grant.
+
+
+## D-071 — New WhatsApp voice notes are heard on this PC
+
+Request: F426 and the founder in his channel (2026-12-04): "اتفاعل معاهم" (interact with them) and "شوف طريقة تسمع بيها الفويسات بتاعتهم" (find a way to hear their voice notes). Until now a voice note was stored only as "[voice note]".
+
+Prior art: WhatsApp's own voice-message transcripts -> on-device, the text shown in place of the audio; whisper.cpp (MIT) -> local multilingual speech recognition, already shipped as the app's Meeting minutes runtime (daily_work_nodes).
+
+Replaces: the "[voice note]" placeholder for new messages. The bridge downloads a new voice note (messages.upsert notify), decodes Ogg/Opus in WASM (ogg-opus-decoder 1.7.5, MIT, pinned in the lockfile; no native build), averages to 16 kHz mono WAV in a private temporary folder, runs the app's verified whisper.cpp runtime with the small-q5_1 multilingual model (Egyptian Arabic needs it), and stores "[voice] <transcript>" as the message text; the audio is removed at once. One note at a time, 5-minute cap each; old history is not transcribed. No outside service: it runs on any PC. If the runtime cannot be fetched, messages still flow and voice notes stay "[voice note]". Measured: an 11 s Ogg/Opus speech sample transcribed correctly in 6 s on this PC.

@@ -379,3 +379,26 @@ def test_reply_waits_for_approve_then_sends_exactly_once(monkeypatch):
     assert owner.apply(card["id"], card["input_digest"], "approve")["status"] == "posted" and len(sent) == 1
     denied = owner.prepare_whatsapp_reply("1203630@g.us", "no", "Group")
     assert owner.apply(denied["id"], denied["input_digest"], "deny")["status"] == "denied" and len(sent) == 1
+
+
+def test_voice_note_audio_becomes_16k_mono_wav_and_the_bridge_waits_for_its_text():
+    """D-071: the WAV handed to whisper.cpp is 16 kHz mono PCM; a new voice note is stored once heard."""
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+        pytest.skip("Node.js not on PATH")
+    here = Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp"
+    script = f"""
+import {{ wav16k }} from '{(here / "voice.mjs").as_uri()}';
+const tone = new Float32Array(48000).map((_, i) => Math.sin(i / 10) * 0.5);
+const w = wav16k([tone], 48000);
+console.log(JSON.stringify([w.toString('ascii', 0, 4), w.readUInt32LE(24), w.readUInt16LE(22), w.readUInt32LE(40), w.length]));
+"""
+    run = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr[-500:]
+    assert json.loads(run.stdout.strip().splitlines()[-1]) == ["RIFF", 16000, 1, 32000, 32044]
+    bridge = (here / "link.mjs").read_text(encoding="utf-8")
+    assert "keep(messages, type === 'notify')" in bridge and "voiceLater(m); continue;" in bridge
+    assert "voice.mjs" in Path(whatsapp_link.__file__).read_text(encoding="utf-8")  # shipped to the bridge folder

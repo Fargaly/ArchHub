@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
 import { authorize, bare } from './authorize.mjs';
-import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, initAuthCreds, proto } from '@whiskeysockets/baileys';
+import { transcribe } from './voice.mjs';
+import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, downloadMediaMessage, initAuthCreds, proto } from '@whiskeysockets/baileys';
 
 // Credentials at rest: Baileys' multi-file layout, each file sealed with AES-256-GCM under the key the app
 // hands over in ARCHHUB_WA_KEY (kept DPAPI-protected by nodelang/whatsapp_link). A plain file left by an
@@ -66,7 +67,7 @@ async function useSealedAuthState(folder) {
 }
 
 // The link node's typed parameters (milliseconds).
-const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖' } };
+const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖', voiceTimeoutMs: 300000 } };
 const PARAMS = NODE.params;
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
@@ -147,7 +148,7 @@ function allowed() {
   catch (error) { if (error?.code !== 'ENOENT') warn('allow.json unreadable:', error.message); return new Set(); }
 }
 
-function keep(list) {
+function keep(list, live = false) {
   const only = allowed();
   for (const m of list || []) {
     const reaction = m?.message?.reactionMessage;
@@ -161,9 +162,40 @@ function keep(list) {
     const text = textOf(m);
     if (!m?.key?.id || !text || m.key.remoteJid === 'status@broadcast') continue;
     if (only.size && !only.has(m.key.remoteJid)) continue;
-    insert.run(m.key.id, m.key.remoteJid || '', m.key.participant || m.key.remoteJid || '', m.pushName || '',
-      m.key.fromMe ? 1 : 0, Number(m.messageTimestamp || 0), text.slice(0, 8000), quotedId(m));
+    if (live && text === '[voice note]' && WHISPER.bin && WHISPER.model) { voiceLater(m); continue; }
+    store(m, text);
   }
+}
+
+function store(m, text) {
+  insert.run(m.key.id, m.key.remoteJid || '', m.key.participant || m.key.remoteJid || '', m.pushName || '',
+    m.key.fromMe ? 1 : 0, Number(m.messageTimestamp || 0), text.slice(0, 8000), quotedId(m));
+}
+
+// A new voice note is stored once heard (voice.mjs, D-071), so readers get "[voice] <text>", or
+// "[voice note]" if it could not be heard. One at a time; history is not heard.
+const WHISPER = { bin: process.env.ARCHHUB_WA_WHISPER_BIN || '', model: process.env.ARCHHUB_WA_WHISPER_MODEL || '' };
+const voiceQueue = [];
+let voiceBusy = false;
+
+function voiceLater(m) {
+  voiceQueue.push(m);
+  if (!voiceBusy) drainVoice();
+}
+
+async function drainVoice() {
+  voiceBusy = true;
+  while (voiceQueue.length) {
+    const m = voiceQueue.shift();
+    let text = '[voice note]';
+    try {
+      const said = await transcribe(await downloadMediaMessage(m, 'buffer', {}),
+        { bin: WHISPER.bin, model: WHISPER.model, timeoutMs: NODE.params.voiceTimeoutMs });
+      if (said) text = '[voice] ' + said;
+    } catch (error) { warn('voice note not transcribed:', error?.message || error); }
+    store(m, text);
+  }
+  voiceBusy = false;
 }
 
 async function connect() {
@@ -172,7 +204,7 @@ async function connect() {
   const sock = makeWASocket({ auth: state, browser: Browsers.windows('Desktop'), markOnlineOnConnect: false,
     syncFullHistory: true, logger: (await import('pino')).default({ level: 'silent' }) });
   sock.ev.on('creds.update', saveCreds);
-  sock.ev.on('messages.upsert', ({ messages }) => keep(messages));
+  sock.ev.on('messages.upsert', ({ messages, type }) => keep(messages, type === 'notify'));
   sock.ev.on('messaging-history.set', ({ messages, chats, contacts }) => {
     keep(messages); keepNames(chats, 'name'); keepNames(contacts, 'name');
   });

@@ -21,7 +21,8 @@ _SOURCE = Path(__file__).resolve().parent.parent / "bridges" / "whatsapp"
 # The WhatsApp link node's typed parameters (seconds); every wait in this owner reads them.
 WHATSAPP_LINK_NODE = {"id": "whatsapp.link", "params": {
     "probe_timeout": 10, "download_timeout": 120, "install_timeout": 600, "resume_delay": 20,
-    "store_timeout": 10, "read_timeout": 5, "send_poll": 1, "trigger_window": 1800, "card_window": 60}}
+    "store_timeout": 10, "read_timeout": 5, "send_poll": 1, "trigger_window": 1800, "card_window": 60,
+    "voice_model": "small-q5_1"}}  # Egyptian Arabic needs small; base mishears it
 _P = WHATSAPP_LINK_NODE["params"]
 
 
@@ -150,8 +151,8 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
     import os
     env = {**os.environ, "ARCHHUB_WA_KEY": link_key(home),  # handed to the bridge only; never on a command line
            "ARCHHUB_WA_FOUNDER_IDS": ",".join(sorted(founder_jids())), "ARCHHUB_WA_CHANNEL": channel(),
-           "ARCHHUB_WA_MAIN_DB": str(link_directory() / "link.sqlite3")}
-    for name in ("link.mjs", "authorize.mjs", "package.json"):
+           "ARCHHUB_WA_MAIN_DB": str(link_directory() / "link.sqlite3"), **_whisper()}
+    for name in ("link.mjs", "authorize.mjs", "voice.mjs", "package.json"):
         shutil.copyfile(source / name, bridge / name)
     # Shipped as .txt (the compiler would read a .json lockfile as configuration); npm needs its real name.
     shutil.copyfile(source / "package-lock.json.txt", bridge / "package-lock.json")
@@ -214,6 +215,20 @@ def _link_for(path: str, root: Optional[Path] = None) -> Optional[Path]:
         return root
     name = path[len("whatsapp-link/"):-len(".json")]
     return account_root(name, root)
+
+
+def _whisper() -> dict:
+    """The app's own whisper.cpp runtime and multilingual model (daily_work_nodes, fetched and verified once),
+    so the bridge hears new voice notes on this PC (D-071). Without them voice notes stay "[voice note]"."""
+    try:
+        from .daily_work_nodes import ensure_runtime, ensure_whisper_model
+        binary = next(iter(sorted(ensure_runtime("whisper", budget_s=_P["install_timeout"]).glob("bin/**/whisper-cli.exe"))), None)
+        model = ensure_whisper_model(_P["voice_model"])
+    except Exception as failed:  # offline or refused: messages still flow, voice notes stay untranscribed
+        import logging
+        logging.getLogger(__name__).warning("WhatsApp voice notes not transcribed: %s", str(failed)[:200])
+        return {}
+    return {"ARCHHUB_WA_WHISPER_BIN": str(binary), "ARCHHUB_WA_WHISPER_MODEL": str(model)} if binary else {}
 
 
 def _session_items(root: Optional[Path] = None) -> dict:

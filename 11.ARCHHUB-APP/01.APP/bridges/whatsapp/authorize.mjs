@@ -3,14 +3,16 @@
 //   - "card:<id>:<sha256 of the exact text>": his Approve on that card, for this very text, used once,
 //     queued within cardWindowS;
 //   - an ask id: his own 🤖 reaction on that chat, within triggerWindowS;
-//   - a message id: his own message in his channel chat, within triggerWindowS.
+//   - a message id: his own message in his channel chat, within triggerWindowS;
+//   - when he allowed followups (his standing order, D-070): a message that replies to one this bridge sent,
+//     answered in that same chat, with text, once, within triggerWindowS.
 // Anything this bridge itself sent (its outbox message ids) can never be a trigger, so agent output
 // cannot renew its own permission. Identity is the sender WhatsApp reports, never message text.
 import { createHash } from 'node:crypto';
 
 export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
 
-export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS }) {
+export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS, followups = false }) {
   if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
   const trigger = row.trigger || '';
   if (!trigger) return false;
@@ -26,6 +28,13 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   const ask = db.prepare('SELECT chat, ts FROM asks WHERE id = ?').get(trigger);
   if (ask && ask.chat === row.chat && now - ask.ts <= triggerWindowS) return true;
   const said = channelDb.prepare('SELECT chat, sender, from_me, ts FROM messages WHERE id = ?').get(trigger);
-  return Boolean(said && channel && said.chat === channel && (said.from_me || founderIds.has(bare(said.sender)))
-    && now - said.ts <= triggerWindowS);
+  if (said && channel && said.chat === channel && (said.from_me || founderIds.has(bare(said.sender)))
+    && now - said.ts <= triggerWindowS) return true;
+  if (!followups || row.kind !== 'text') return false;
+  const reply = db.prepare('SELECT chat, quoted, ts FROM messages WHERE id = ?').get(trigger);
+  if (!reply || !reply.quoted || reply.chat !== row.chat || now - reply.ts > triggerWindowS) return false;
+  const ours = db.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent'").get(reply.quoted, reply.chat);
+  const used = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent')")
+    .get(trigger, row.seq);
+  return Boolean(ours && !used);
 }

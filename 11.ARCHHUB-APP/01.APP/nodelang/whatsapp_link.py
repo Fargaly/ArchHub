@@ -227,6 +227,8 @@ def _session_items(root: Optional[Path] = None) -> dict:
         if (auth / "creds.json").is_file():
             files = {p.name: p.read_text(encoding="utf-8") for p in sorted(auth.glob("*.json"))}
             record = {"format": "archhub-whatsapp-link-1", "files": files}
+            if path == _ACCOUNT_ITEM and _channel_settings(link_root):
+                record["channel"] = _channel_settings(link_root)  # his channel + standing grants follow him
             wrap = getattr(account_sync, "wrap", None)
             if (home / "auth.key").is_file() and wrap is not None:
                 # Never the key next to the data: only a copy wrapped by the account's own key (F426).
@@ -257,6 +259,9 @@ def _session_cache(path: str, content: bytes, root: Optional[Path] = None) -> No
         if Path(name).name != name or not name.endswith(".json"):
             raise ValueError("unsafe session file name")
         (auth / name).write_text(text, encoding="utf-8")
+    if path == _ACCOUNT_ITEM and isinstance(record.get("channel"), dict):
+        _write_channel({k: str(v) for k, v in record["channel"].items() if k in ("chat", "followups") and v},
+                       _link_for(path, root))
 
 
 def _session_drop(path: str, meta: dict, root: Optional[Path] = None) -> None:
@@ -305,19 +310,56 @@ def founder_jids(base: Optional[Path] = None) -> set:
     return ids
 
 
-def channel(base: Optional[Path] = None) -> str:
+def _channel_settings(base: Optional[Path] = None) -> dict:
     try:
-        return json.loads((link_directory(base) / "channel.json").read_text(encoding="utf-8")).get("chat", "")
+        found = json.loads((link_directory(base) / "channel.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ""
+        return {}
+    return {k: str(found[k]) for k in ("chat", "followups") if isinstance(found, dict) and found.get(k)}
+
+
+def _write_channel(settings: dict, base: Optional[Path] = None) -> None:
+    path = link_directory(base) / "channel.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(settings), encoding="utf-8")
+    temporary.replace(path)  # atomic: a failed write keeps the old settings
+
+
+def channel(base: Optional[Path] = None) -> str:
+    return _channel_settings(base).get("chat", "")
 
 
 def set_channel(chat_id: str, base: Optional[Path] = None) -> dict:
     """The founder's channel chat: his own messages there instruct the agent (his choice, 2026-12-03)."""
     if "@" not in chat_id:
         raise ValueError("a WhatsApp chat id")
-    (link_directory(base) / "channel.json").write_text(json.dumps({"chat": chat_id}), encoding="utf-8")
+    _write_channel({**_channel_settings(base), "chat": chat_id}, base)
     return {"ok": True, "chat": chat_id}
+
+
+def allow_followups(grant_message_id: str, base: Optional[Path] = None) -> dict:
+    """His standing order "reply to anyone who replies to you" (D-070): replies to messages the agent sent may
+    be answered in the same chat, once each. Granted only by citing his own message in his channel; "" stops it.
+    Kept with the channel on his account, so it follows him to any PC."""
+    settings = _channel_settings(base)
+    if not grant_message_id:
+        settings.pop("followups", None)
+    else:
+        jids, chan = founder_jids(base), settings.get("chat", "")
+        own = False
+        for link_root in _links(base).values():
+            store = link_directory(link_root) / "link.sqlite3"
+            if chan and store.exists():
+                with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
+                    said = db.execute("SELECT chat, sender, from_me FROM messages WHERE id = ?",
+                                      (grant_message_id,)).fetchone()
+                own = own or bool(said and said[0] == chan and (said[2] or said[1] in jids))
+        if not own:
+            return {"ok": False, "reason": "Only the user's own message in his channel can grant this."}
+        settings["followups"] = grant_message_id
+    _write_channel(settings, base)
+    return {"ok": True, "followups": settings.get("followups", "")}
 
 
 def card_trigger(card_id: str, text: str) -> str:
@@ -327,13 +369,15 @@ def card_trigger(card_id: str, text: str) -> str:
 
 
 def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Optional[float] = None,
-               text: str = "") -> bool:
+               text: str = "", kind: str = "text") -> bool:
     """True only for an action the founder himself asked for (spec §9.7, broker reviews 2026-12-03):
     - card_trigger(id, text): his Approve on that card, for this exact text (sha256), while it dispatches,
       within card_window of his Approve, and used once;
     - an ask id: his own 🤖 reaction, for that chat, within trigger_window;
     - a message id: his own message (one of his JIDs, as WhatsApp reports the sender, never message text)
-      in his channel chat, within trigger_window.
+      in his channel chat, within trigger_window;
+    - after allow_followups: a reply to a message this bridge sent, answered with text in that chat, once,
+      within trigger_window.
     Nothing this bridge itself sent (outbox message ids) can be a trigger, so agent output can never renew
     its own permission."""
     import hashlib
@@ -374,6 +418,18 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
         said = queried(store, "SELECT chat, sender, from_me, ts FROM messages WHERE id = ?", (trigger,))
         if said and chan and said[0] == chan and (said[2] or said[1] in jids) and now - said[3] <= _P["trigger_window"]:
             return True
+    if kind != "text" or not _channel_settings(base).get("followups"):
+        return False
+    for store in stores:  # D-070: a reply to a message this bridge sent, answered in that chat, once
+        try:
+            reply = queried(store, "SELECT chat, quoted, ts FROM messages WHERE id = ?", (trigger,))
+        except sqlite3.OperationalError:  # a store from before the quoted column
+            continue
+        if (reply and reply[1] and reply[0] == chat_id and now - reply[2] <= _P["trigger_window"]
+                and queried(store, "SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent'",
+                            (reply[1], chat_id))):
+            return not any(queried(s, "SELECT 1 FROM outbox WHERE trigger = ? AND state IN ('sending', 'sent', 'approved')",
+                                   (trigger,)) for s in stores)
     return False
 
 
@@ -392,7 +448,7 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
         return {"ok": False, "state": "refused", "reason": "Text, or the message_id to react to or mark read, is missing."}
     if status(root).get("state") != "linked":
         return {"ok": False, "state": "not_linked", "reason": "Link WhatsApp first; nothing was sent."}
-    if kind != "history" and not authorized(trigger, chat_id, text=text):
+    if kind != "history" and not authorized(trigger, chat_id, text=text, kind=kind):
         if kind != "text":
             return {"ok": False, "state": "refused", "reason": "Only the user's own message or 🤖 reaction can ask for this."}
         from .social_surface import SocialSurface

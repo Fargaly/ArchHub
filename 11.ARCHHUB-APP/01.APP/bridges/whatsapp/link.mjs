@@ -219,8 +219,11 @@ const founderIds = new Set((process.env.ARCHHUB_WA_FOUNDER_IDS || '').split(',')
 const CHANNEL = process.env.ARCHHUB_WA_CHANNEL || '';
 const channelDb = process.env.ARCHHUB_WA_MAIN_DB && process.env.ARCHHUB_WA_MAIN_DB !== join(dir, 'link.sqlite3')
   ? new DatabaseSync(process.env.ARCHHUB_WA_MAIN_DB, { readOnly: true }) : db;
+// His followups grant lives beside his channel (main number's folder); read per row, so a change applies at once.
+const channelFile = join(process.env.ARCHHUB_WA_MAIN_DB ? join(process.env.ARCHHUB_WA_MAIN_DB, '..') : dir, 'channel.json');
+const followups = () => { try { return Boolean(JSON.parse(readFileSync(channelFile, 'utf8')).followups); } catch { return false; } };
 const authorized = (row) => authorize({ db, channelDb, row, founderIds, channel: CHANNEL, now: Date.now() / 1000,
-  triggerWindowS: NODE.params.triggerWindowS, cardWindowS: NODE.params.cardWindowS });
+  triggerWindowS: NODE.params.triggerWindowS, cardWindowS: NODE.params.cardWindowS, followups: followups() });
 
 // One outbox action at a time, at human pace, and only for an authorized row.
 let live = null;

@@ -859,3 +859,12 @@ How: api.archhub.io/studio/, /assets/* and /api/* are queued per account and dev
 Budgets (measured 2026-12-04 at 390 px, real Chromium, local uvicorn cloud plus a real PC Studio server on this PC, machine under load): Home ready straight from the PC 3.4-4.1 s; the same Home through the tunnel 14.5-20.2 s for 134-137 Studio requests (PC time 8-10 s of it); a session's thread opens in 3.0-4.0 s. Not yet measured over the internet to Fly; the boot is mostly sequential, so each request adds a round trip there. Next lever: serve the Studio's static files from the cloud copy T4 keeps (by integrity hash) instead of a PC round trip. One studio_calls row per in-flight request; the PC holds 6 lanes (one long poll each).
 
 Open: the cloud deploy waits on the Fly sign-in; with no PC online the Studio cannot load (T4 owns the offline shell and cloud-model chat).
+
+
+## D-070 — His standing order: answer anyone who replies to an agent message
+
+Request: F426 and spec §9.7. The founder wrote in his own channel (2026-12-04): "اي حد يرد عليك رد عليه" (reply to anyone who replies to you). Before this, followups to agent replies were reported only and needed a new request from him each time, valid for 30 minutes.
+
+Prior art: Gmail vacation responder -> a standing grant set by the account owner, answering only messages addressed to him, once per sender thread; Slack app scopes -> a bot may answer in a thread it joined only, never broadcast.
+
+Replaces: the "report followups, never auto-answer" rule. whatsapp.allow_followups(grant_message_id) records the grant only when the cited message is his own (his JID or from_me) in his channel chat; "" stops it. The grant sits with the channel in channel.json (atomic write) and travels in the main number's account item, so a new PC gets it. With the grant, a message whose quoted id is one this bridge sent (outbox, state sent, same chat) authorizes one text answer in that same chat, within the 30-minute window, used once. Both checks enforce it: the owner's authorized() and the bridge's authorize.mjs, which reads the grant per row. Reactions and mark-read still need his own request. Untested boundary: a chat whose other side is itself an auto-responder can trade one answer per reply until he stops the grant.

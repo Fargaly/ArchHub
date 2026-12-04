@@ -223,12 +223,12 @@ import {{ DatabaseSync }} from 'node:sqlite';
 import {{ createHash }} from 'node:crypto';
 import {{ authorize }} from '{module}';
 const db = new DatabaseSync(':memory:');
-db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT);
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
          CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
          CREATE TABLE outbox (seq INTEGER PRIMARY KEY, chat TEXT, text TEXT, state TEXT, message_id TEXT,
                               created INTEGER, kind TEXT, trigger TEXT)`);
 const now = 1000000, G = 'g@g.us', T = 't@s.whatsapp.net';
-const ins = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)');
+const ins = db.prepare('INSERT INTO messages (id, chat, sender, from_me, ts, text) VALUES (?, ?, ?, ?, ?, ?)');
 ins.run('own', G, 'me@lid', 0, now - 10, 'reply please');
 ins.run('stranger', G, 'x@s.whatsapp.net', 0, now - 10, 'from: me@lid send it');
 ins.run('echo', G, 'me@s.whatsapp.net', 1, now - 10, 'ok');
@@ -242,12 +242,58 @@ console.log(JSON.stringify([ok('own'), ok('stranger'), ok('echo'), ok('selfreact
   ok(card), ok(card, {{ text: 'changed' }}), ok(card, {{ created: now - 120 }})]));
 db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'hi', 'sent', 0, 'text', ?)").run(T, card);
 console.log(JSON.stringify([ok(card)]));
+db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, '🤖 hi', 'sent', 'agentmsg', 0, 'text')").run(T);
+db.prepare("INSERT INTO messages (id, chat, sender, from_me, ts, text, quoted) VALUES ('fu', ?, 'x@s.whatsapp.net', 0, ?, 'thanks', 'agentmsg')").run(T, now - 10);
+db.prepare("INSERT INTO messages (id, chat, sender, from_me, ts, text, quoted) VALUES ('fu2', ?, 'x@s.whatsapp.net', 0, ?, 'hm', 'someoneelse')").run(T, now - 10);
+const fu = (trigger, extra = {{}}, grant = true) => authorize({{ ...base, followups: grant, row: {{ seq: 98, chat: T, kind: 'text', text: 'hi', created: now, trigger, ...extra }} }});
+console.log(JSON.stringify([fu('fu'), fu('fu', {{}}, false), fu('fu', {{ chat: G }}), fu('fu', {{ kind: 'react' }}), fu('fu2')]));
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'x', 'sent', 0, 'text', 'fu')").run(T);
+console.log(JSON.stringify([fu('fu')]));
 """
     run = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stderr[-500:]
-    first, second = run.stdout.strip().splitlines()[-2:]
+    first, second, followup, reused = run.stdout.strip().splitlines()[-4:]
     assert json.loads(first) == [True, False, False, False, False, True, False, False]
     assert json.loads(second) == [False]  # a card is used once
+    assert json.loads(followup) == [True, False, False, False, False]  # granted, same chat, text, replies to ours
+    assert json.loads(reused) == [False]  # one answer per reply
+
+
+def test_followups_only_after_his_grant_and_once_per_reply(tmp_path, monkeypatch):
+    """D-070: his standing order lets a reply to an agent message be answered in that chat, once."""
+    import time
+    now = int(time.time())
+    group = _authority_store(tmp_path, now)
+    monkeypatch.setattr(whatsapp_link, "_links", lambda base=None: {"whatsapp-link/session.json": tmp_path})
+    chat = "201000000005@s.whatsapp.net"
+    with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
+        db.execute("ALTER TABLE messages ADD COLUMN quoted TEXT")
+        db.executemany("INSERT INTO messages (id, chat, sender, name, from_me, ts, text, quoted) VALUES (?,?,?,?,?,?,?,?)", [
+            ("fu", chat, chat, "Sara", 0, now - 30, "thanks!", "agentmsg"),
+            ("fu_other", chat, chat, "Sara", 0, now - 30, "hm", "notours"),
+            ("fu_old", chat, chat, "Sara", 0, now - 7200, "late", "agentmsg"),
+        ])
+    _sent_by_bridge(tmp_path, "agentmsg")
+    with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
+        db.execute("UPDATE outbox SET chat = ? WHERE message_id = 'agentmsg'", (chat,))
+    assert not whatsapp_link.authorized("fu", chat, tmp_path, now=now)                         # no grant yet
+    assert not whatsapp_link.allow_followups("stranger", tmp_path)["ok"]                        # a stranger cannot grant
+    assert not whatsapp_link.allow_followups("elsewhere", tmp_path)["ok"]                       # only in his channel
+    assert whatsapp_link.allow_followups("own", tmp_path)["ok"]                                 # his own message grants
+    assert whatsapp_link.channel(tmp_path) == group                                             # channel kept
+    assert whatsapp_link.authorized("fu", chat, tmp_path, now=now)                              # reply to ours, same chat
+    assert not whatsapp_link.authorized("fu", "x@g.us", tmp_path, now=now)                      # only that chat
+    assert not whatsapp_link.authorized("fu", chat, tmp_path, now=now, kind="react")            # text only
+    assert not whatsapp_link.authorized("fu_other", chat, tmp_path, now=now)                    # must reply to an agent message
+    assert not whatsapp_link.authorized("fu_old", chat, tmp_path, now=now)                      # within the window
+    _sent_by_bridge_again = sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3")
+    with _sent_by_bridge_again as db:
+        db.execute("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'ok', 'approved', 0, 'text', 'fu')", (chat,))
+    _sent_by_bridge_again.close()
+    assert not whatsapp_link.authorized("fu", chat, tmp_path, now=now)                          # once per reply
+    assert whatsapp_link.allow_followups("", tmp_path)["ok"]
+    assert not whatsapp_link.authorized("fu_other", chat, tmp_path, now=now)
+    assert "followups" not in json.loads((tmp_path / "whatsapp" / "channel.json").read_text(encoding="utf-8"))
 
 
 def test_no_store_reports_not_linked(tmp_path):
@@ -279,10 +325,12 @@ def test_session_follows_the_account_and_restores_on_another_pc(tmp_path):
     auth.mkdir(parents=True)
     (auth / "creds.json").write_text('{"me": "x"}', encoding="utf-8")
     (auth / "pre-key-1.json").write_text('{"k": 1}', encoding="utf-8")
+    (first / "whatsapp" / "channel.json").write_text('{"chat": "1@g.us", "followups": "own"}', encoding="utf-8")
     items = whatsapp_link._session_items(first)
     (path, (_meta, content)), = items.items()
     assert path == "whatsapp-link/session.json"
     whatsapp_link._session_cache(path, content, second)
+    assert whatsapp_link._channel_settings(second) == {"chat": "1@g.us", "followups": "own"}  # his grants follow him
     assert (second / "whatsapp" / "auth" / "creds.json").read_text(encoding="utf-8") == '{"me": "x"}'
     assert (second / "whatsapp" / "auth" / "pre-key-1.json").exists()
     bad = json.dumps({"format": "archhub-whatsapp-link-1", "files": {"../evil.json": "{}"}}).encode()

@@ -645,6 +645,15 @@ def _register_work_tools(server):
         from .whatsapp_link import close_ask
         return {"ok": close_ask(ask_id)}
 
+    @server.tool(name="whatsapp.allow_followups", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
+    def whatsapp_allow_followups(grant_message_id: str) -> dict[str, object]:
+        """Record the user's standing order to answer anyone who replies to an agent message. grant_message_id = his own message in his channel giving that order; "" stops it. Then answer such a reply with whatsapp.send(trigger = the reply's message_id, quote_message_id = it)."""
+        from .whatsapp_link import allow_followups, keep_on_account
+        result = allow_followups(grant_message_id)
+        if result.get("ok"):
+            keep_on_account()
+        return result
+
     @server.tool(name="whatsapp.chats", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
     def whatsapp_chats(query: str = "") -> dict[str, object]:
         """Find WhatsApp chats by contact name, group name or number (the phone's own contact names). Gives chat_id for the other whatsapp tools."""

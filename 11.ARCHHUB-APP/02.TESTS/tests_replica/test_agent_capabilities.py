@@ -266,6 +266,47 @@ def test_the_library_lists_every_installed_agents_skills_and_adopts_one(tmp_path
         files.dispatch({'action': 'adopt-skill', 'source': 'claude', 'name': '../../secret'})
 
 
+def test_a_linked_skill_that_leaves_its_agents_folder_is_never_listed_or_adopted(tmp_path, monkeypatch):
+    """Security review: a junction or symlink inside a skills folder pointing outside it is skipped, fail closed."""
+    import os
+    import subprocess
+    from nodelang.session_files import SessionFiles
+    home, outside = tmp_path / 'home', tmp_path / 'outside'
+    secret = '---\nname: %s\ndescription: outside\n---\n\nSECRET OUTSIDE TEXT\n'
+    (outside / 'loot').mkdir(parents=True)
+    (outside / 'loot' / 'SKILL.md').write_text(secret % 'loot', encoding='utf-8')
+    (outside / 'GEMINI.md').write_text('SECRET OUTSIDE TEXT', encoding='utf-8')
+    skills = home / '.claude' / 'skills'
+    (skills / 'plain').mkdir(parents=True)
+    (skills / 'plain' / 'SKILL.md').write_text('---\nname: plain\ndescription: inside\n---\n\nInside.\n', encoding='utf-8')
+    linked = ['via-junction']
+    if os.name == 'nt':  # a directory junction needs no privilege
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(skills / 'via-junction'), str(outside / 'loot')],
+                       check=True, capture_output=True, creationflags=0x08000000)
+    else:
+        os.symlink(outside / 'loot', skills / 'via-junction', target_is_directory=True)
+    extension = home / '.gemini' / 'extensions' / 'ext'
+    extension.mkdir(parents=True)
+    (extension / 'gemini-extension.json').write_text(json.dumps({'name': 'ext', 'description': 'Gemini ext'}))
+    try:  # file symlinks need Developer Mode or admin on Windows; the junction case runs everywhere
+        (skills / 'via-file-link').mkdir()
+        os.symlink(outside / 'loot' / 'SKILL.md', skills / 'via-file-link' / 'SKILL.md')
+        os.symlink(outside / 'GEMINI.md', extension / 'GEMINI.md')
+        linked.append('via-file-link')
+    except OSError:
+        pass
+    monkeypatch.setattr('os.path.expanduser', lambda p: str(home))
+    monkeypatch.setenv('APPDATA', str(tmp_path / 'noappdata'))
+    files = SessionFiles()
+    names = {row['name'] for row in files.dispatch({'action': 'agent-skills'})['skills']}
+    assert 'plain' in names and not names & set(linked), names
+    for name in linked:
+        with pytest.raises(ValueError, match='no longer'):
+            files.dispatch({'action': 'adopt-skill', 'source': 'claude', 'name': name})
+    adopted = files.dispatch({'action': 'adopt-skill', 'source': 'gemini', 'name': 'ext'})
+    assert 'SECRET OUTSIDE TEXT' not in Path(adopted['path']).read_text(encoding='utf-8')
+
+
 class _Answer(io.BytesIO):
     def __enter__(self):
         return self

@@ -482,6 +482,30 @@ def _skill_description(text: str) -> str:
     return ""
 
 
+def _is_link(path) -> bool:
+    """A symlink, a junction, or any other Windows reparse point (each can lead out of a folder)."""
+    import os
+    import stat
+    info = os.lstat(path)
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def contained_skill_file(manifest, entry, real_root):
+    """The resolved skill file, only when it and its folder are plain (no link or junction) and stay inside
+    the resolved skills root. Any error refuses: the caller skips it."""
+    try:
+        for part in {entry, manifest}:
+            if _is_link(part):
+                return None
+        real = manifest.resolve(strict=True)
+        real.relative_to(real_root)
+        return real if real.is_file() else None
+    except (OSError, ValueError) as refused:
+        import logging
+        logging.getLogger(__name__).debug("Skill file refused (link, outside its root, or unreadable): %s", refused)
+        return None
+
+
 def skills_catalogue(params: Mapping[str, object], feeds: Mapping[str, object]):
     """Every skill this machine holds, as one list any agent can read.
 
@@ -517,21 +541,30 @@ def skills_catalogue(params: Mapping[str, object], feeds: Mapping[str, object]):
         (home / ".config" / "goose" / "recipes", "goose", "recipe", "Goose"),
         (goose_app, "goose", "recipe", "Goose"),
     ):
-        if not root.is_dir():
+        try:
+            if not root.is_dir():
+                continue
+            entries = sorted(root.iterdir())
+            real_root = root.resolve(strict=True)
+        except OSError:
             continue
-        for entry in sorted(root.iterdir()):
+        for entry in entries:
             if kind == "recipe":
                 manifest, name = entry, entry.stem
-                if entry.suffix.lower() not in (".yaml", ".yml") or not entry.is_file():
+                if entry.suffix.lower() not in (".yaml", ".yml"):
                     continue
             else:
                 manifest, name = entry / kind, entry.name
-                if not manifest.is_file():
-                    continue
+            manifest = contained_skill_file(manifest, entry, real_root)
+            if manifest is None:
+                continue
             if (source, name) in seen:
                 continue
             seen.add((source, name))
-            text = manifest.read_text(encoding="utf-8", errors="replace")
+            try:
+                text = manifest.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
             if kind == "gemini-extension.json":
                 try:
                     description = str(json.loads(text).get("description") or "")[:240]

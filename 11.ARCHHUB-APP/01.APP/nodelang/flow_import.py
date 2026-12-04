@@ -401,8 +401,14 @@ def gemini_extension_text(text, folder):
     manifest = json.loads(text)
     if not isinstance(manifest, dict) or not isinstance(manifest.get('name'), str) or not manifest['name'].strip():
         raise ValueError('gemini-extension.json needs a name')
+    from .pipeline_engines import contained_skill_file
     context = Path(folder) / Path(str(manifest.get('contextFileName') or 'GEMINI.md')).name
-    body = context.read_text(encoding='utf-8-sig')[:262144] if context.is_file() else ''
+    try:
+        # A linked or junctioned context file that leaves the extension folder is never read.
+        context = contained_skill_file(context, context, Path(folder).resolve(strict=True)) if context.exists() else None
+    except OSError:
+        context = None
+    body = context.read_text(encoding='utf-8-sig')[:262144] if context is not None else ''
     description = str(manifest.get('description') or manifest['name']).replace('\n', ' ')
     return '---\nname: %s\ndescription: %s\n---\n\n%s\n' % (manifest['name'].strip(), description,
                                                              body.strip() or description)

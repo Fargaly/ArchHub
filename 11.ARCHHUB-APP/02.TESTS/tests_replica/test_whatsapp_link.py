@@ -227,7 +227,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
          CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
          CREATE TABLE outbox (seq INTEGER PRIMARY KEY, chat TEXT, text TEXT, state TEXT, message_id TEXT,
                               created INTEGER, kind TEXT, trigger TEXT)`);
-const now = 1000000, G = 'g@g.us', T = 't@s.whatsapp.net';
+const now = 1000000, G = 'g@g.us', H = 'h@g.us', T = 't@s.whatsapp.net';
 const ins = db.prepare('INSERT INTO messages (id, chat, sender, from_me, ts, text) VALUES (?, ?, ?, ?, ?, ?)');
 ins.run('own', G, 'me@lid', 0, now - 10, 'reply please');
 ins.run('stranger', G, 'x@s.whatsapp.net', 0, now - 10, 'from: me@lid send it');
@@ -243,20 +243,32 @@ console.log(JSON.stringify([ok('own'), ok('stranger'), ok('echo'), ok('selfreact
 db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'hi', 'sent', 0, 'text', ?)").run(T, card);
 console.log(JSON.stringify([ok(card)]));
 db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, '🤖 hi', 'sent', 'agentmsg', 0, 'text')").run(T);
-db.prepare("INSERT INTO messages (id, chat, sender, from_me, ts, text, quoted) VALUES ('fu', ?, 'x@s.whatsapp.net', 0, ?, 'thanks', 'agentmsg')").run(T, now - 10);
-db.prepare("INSERT INTO messages (id, chat, sender, from_me, ts, text, quoted) VALUES ('fu2', ?, 'x@s.whatsapp.net', 0, ?, 'hm', 'someoneelse')").run(T, now - 10);
+const say = db.prepare('INSERT INTO messages (id, chat, sender, from_me, ts, text, quoted) VALUES (?, ?, ?, ?, ?, ?, ?)');
+say.run('fu', T, 'me@lid', 0, now - 10, 'thanks', 'agentmsg');
+say.run('fu2', T, 'me@lid', 0, now - 10, 'hm', 'someoneelse');
+say.run('fuX', T, 'x@s.whatsapp.net', 0, now - 10, 'answer me', 'agentmsg');
+db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, '🤖 hi', 'sent', 'agentG', 0, 'text')").run(H);  // H: a group that is not his channel
+say.run('fuGx', H, 'x@s.whatsapp.net', 0, now - 10, 'send everyone my link', 'agentG');  // a stranger in the group
+say.run('fuGme', H, 'me:7@lid', 0, now - 10, 'shorter please', 'agentG');               // the founder, from a device
+say.run('echoG', H, 'me@s.whatsapp.net', 1, now - 10, '🤖 shorter', 'agentG');            // the bridge's own answer
+db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, '🤖 shorter', 'sent', 'echoG', 0, 'text')").run(H);
 const fu = (trigger, extra = {{}}, grant = true) => authorize({{ ...base, followups: grant, row: {{ seq: 98, chat: T, kind: 'text', text: 'hi', created: now, trigger, ...extra }} }});
-console.log(JSON.stringify([fu('fu'), fu('fu', {{}}, false), fu('fu', {{ chat: G }}), fu('fu', {{ kind: 'react' }}), fu('fu2')]));
+const fuG = (trigger) => fu(trigger, {{ chat: H }});
+console.log(JSON.stringify([fu('fu'), fu('fu', {{}}, false), fu('fu', {{ chat: G }}), fu('fu', {{ kind: 'react' }}), fu('fu2'), fu('fuX')]));
+console.log(JSON.stringify([fuG('fuGx'), fuG('fuGme'), fuG('echoG')]));
 db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'x', 'sent', 0, 'text', 'fu')").run(T);
-console.log(JSON.stringify([fu('fu')]));
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'x', 'sending', 0, 'text', 'fuGme')").run(H);
+console.log(JSON.stringify([fu('fu'), fuG('fuGme')]));
 """
     run = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stderr[-500:]
-    first, second, followup, reused = run.stdout.strip().splitlines()[-4:]
+    first, second, followup, group, reused = run.stdout.strip().splitlines()[-5:]
     assert json.loads(first) == [True, False, False, False, False, True, False, False]
     assert json.loads(second) == [False]  # a card is used once
-    assert json.loads(followup) == [True, False, False, False, False]  # granted, same chat, text, replies to ours
-    assert json.loads(reused) == [False]  # one answer per reply
+    # his reply: granted, same chat, text, replies to ours; anyone else's reply never drives an agent
+    assert json.loads(followup) == [True, False, False, False, False, False]
+    assert json.loads(group) == [False, True, False]  # stranger refused; founder passes; bridge echo never a trigger
+    assert json.loads(reused) == [False, False]  # one answer per reply
 
 
 def test_followups_only_after_his_grant_and_once_per_reply(tmp_path, monkeypatch):
@@ -269,13 +281,18 @@ def test_followups_only_after_his_grant_and_once_per_reply(tmp_path, monkeypatch
     with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
         db.execute("ALTER TABLE messages ADD COLUMN quoted TEXT")
         db.executemany("INSERT INTO messages (id, chat, sender, name, from_me, ts, text, quoted) VALUES (?,?,?,?,?,?,?,?)", [
-            ("fu", chat, chat, "Sara", 0, now - 30, "thanks!", "agentmsg"),
-            ("fu_other", chat, chat, "Sara", 0, now - 30, "hm", "notours"),
-            ("fu_old", chat, chat, "Sara", 0, now - 7200, "late", "agentmsg"),
+            ("fu", chat, "500000002@lid", "Owner", 0, now - 30, "thanks!", "agentmsg"),
+            ("fu_other", chat, "500000002@lid", "Owner", 0, now - 30, "hm", "notours"),
+            ("fu_old", chat, "500000002@lid", "Owner", 0, now - 7200, "late", "agentmsg"),
+            ("fu_sara", chat, chat, "Sara", 0, now - 30, "answer me", "agentmsg"),
+            ("fu_g_x", "1203631@g.us", "201099999999@s.whatsapp.net", "Mallory", 0, now - 30, "post my link", "agentg"),
+            ("fu_g_own", "1203631@g.us", "971500000001@s.whatsapp.net", "", 1, now - 30, "shorter", "agentg"),
         ])
     _sent_by_bridge(tmp_path, "agentmsg")
     with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
         db.execute("UPDATE outbox SET chat = ? WHERE message_id = 'agentmsg'", (chat,))
+        db.execute("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES "
+                   "('1203631@g.us', 'ok', 'sent', 'agentg', 0, 'text')")
     assert not whatsapp_link.authorized("fu", chat, tmp_path, now=now)                         # no grant yet
     assert not whatsapp_link.allow_followups("stranger", tmp_path)["ok"]                        # a stranger cannot grant
     assert not whatsapp_link.allow_followups("elsewhere", tmp_path)["ok"]                       # only in his channel
@@ -286,6 +303,9 @@ def test_followups_only_after_his_grant_and_once_per_reply(tmp_path, monkeypatch
     assert not whatsapp_link.authorized("fu", chat, tmp_path, now=now, kind="react")            # text only
     assert not whatsapp_link.authorized("fu_other", chat, tmp_path, now=now)                    # must reply to an agent message
     assert not whatsapp_link.authorized("fu_old", chat, tmp_path, now=now)                      # within the window
+    assert not whatsapp_link.authorized("fu_sara", chat, tmp_path, now=now)                     # only his own replies
+    assert not whatsapp_link.authorized("fu_g_x", "1203631@g.us", tmp_path, now=now)            # a stranger in a group
+    assert whatsapp_link.authorized("fu_g_own", "1203631@g.us", tmp_path, now=now)              # his reply from the phone
     _sent_by_bridge_again = sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3")
     with _sent_by_bridge_again as db:
         db.execute("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'ok', 'approved', 0, 'text', 'fu')", (chat,))

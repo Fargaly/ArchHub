@@ -391,8 +391,8 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
     - an ask id: his own 🤖 reaction, for that chat, within trigger_window;
     - a message id: his own message (one of his JIDs, as WhatsApp reports the sender, never message text)
       in his channel chat, within trigger_window;
-    - after allow_followups: a reply to a message this bridge sent, answered with text in that chat, once,
-      within trigger_window.
+    - after allow_followups: his own reply (one of his JIDs or from_me, as WhatsApp reports the sender) to a
+      message this bridge sent, answered with text in that chat, once, within trigger_window.
     Nothing this bridge itself sent (outbox message ids) can be a trigger, so agent output can never renew
     its own permission."""
     import hashlib
@@ -437,10 +437,11 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
         return False
     for store in stores:  # D-070: a reply to a message this bridge sent, answered in that chat, once
         try:
-            reply = queried(store, "SELECT chat, quoted, ts FROM messages WHERE id = ?", (trigger,))
+            reply = queried(store, "SELECT chat, quoted, ts, sender, from_me FROM messages WHERE id = ?", (trigger,))
         except sqlite3.OperationalError:  # a store from before the quoted column
             continue
         if (reply and reply[1] and reply[0] == chat_id and now - reply[2] <= _P["trigger_window"]
+                and (reply[4] or reply[3] in jids)  # his own reply only: a stranger never drives an agent
                 and queried(store, "SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent'",
                             (reply[1], chat_id))):
             return not any(queried(s, "SELECT 1 FROM outbox WHERE trigger = ? AND state IN ('sending', 'sent', 'approved')",

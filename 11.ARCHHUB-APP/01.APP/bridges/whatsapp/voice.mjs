@@ -40,5 +40,5 @@ export async function transcribe(bytes, { bin, model, timeoutMs }) {
       { timeout: timeoutMs, windowsHide: true, maxBuffer: 1 << 22, encoding: 'utf8' },
       (error, stdout) => (error ? reject(error) : resolve(stdout))));
     return said.replace(/\[BLANK_AUDIO\]/g, '').replace(/\s+/g, ' ').trim();
-  } finally { rmSync(scratch, { recursive: true, force: true }); }
+  } finally { rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }); }  // a killed whisper can hold the WAV briefly
 }

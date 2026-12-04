@@ -4,8 +4,8 @@
 //     queued within cardWindowS;
 //   - an ask id: his own 🤖 reaction on that chat, within triggerWindowS;
 //   - a message id: his own message in his channel chat, within triggerWindowS;
-//   - when he allowed followups (his standing order, D-070): a message that replies to one this bridge sent,
-//     answered in that same chat, with text, once, within triggerWindowS.
+//   - when he allowed followups (his standing order, D-070): his own message (the sender WhatsApp reports)
+//     that replies to one this bridge sent, answered in that same chat, with text, once, within triggerWindowS.
 // Anything this bridge itself sent (its outbox message ids) can never be a trigger, so agent output
 // cannot renew its own permission. Identity is the sender WhatsApp reports, never message text.
 import { createHash } from 'node:crypto';
@@ -31,8 +31,9 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   if (said && channel && said.chat === channel && (said.from_me || founderIds.has(bare(said.sender)))
     && now - said.ts <= triggerWindowS) return true;
   if (!followups || row.kind !== 'text') return false;
-  const reply = db.prepare('SELECT chat, quoted, ts FROM messages WHERE id = ?').get(trigger);
+  const reply = db.prepare('SELECT chat, sender, from_me, quoted, ts FROM messages WHERE id = ?').get(trigger);
   if (!reply || !reply.quoted || reply.chat !== row.chat || now - reply.ts > triggerWindowS) return false;
+  if (!reply.from_me && !founderIds.has(bare(reply.sender))) return false;  // a stranger's reply never drives an agent
   const ours = db.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent'").get(reply.quoted, reply.chat);
   const used = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent')")
     .get(trigger, row.seq);

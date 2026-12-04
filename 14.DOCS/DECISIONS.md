@@ -869,6 +869,8 @@ Prior art: Gmail vacation responder -> a standing grant set by the account owner
 
 Replaces: the "report followups, never auto-answer" rule. whatsapp.allow_followups(grant_message_id) records the grant only when the cited message is his own (his JID or from_me) in his channel chat; "" stops it. The grant sits with the channel in channel.json (atomic write) and travels in the main number's account item, so a new PC gets it. With the grant, a message whose quoted id is one this bridge sent (outbox, state sent, same chat) authorizes one text answer in that same chat, within the 30-minute window, used once. Both checks enforce it: the owner's authorized() and the bridge's authorize.mjs, which reads the grant per row. Reactions and mark-read still need his own request. Untested boundary: a chat whose other side is itself an auto-responder can trade one answer per reply until he stops the grant.
 
+Amended (release review of b7910e1a): the reply must also be his own (one of his JIDs as WhatsApp reports the sender, or from_me), never decided from text. Without this, anyone in a group could reply to an agent message and make it send. Answering other people's replies, as his words say, stays an open item until a safe form is agreed with him.
+
 
 ## D-071 — New WhatsApp voice notes are heard on this PC
 

@@ -578,6 +578,9 @@
     const thread = fixed.find(row => row.type === 'thing.workshop');
     const name = agent?.params.agent || task?.agents?.[0] || 'Session';
     const live = (s.liveAgents || []).find(row=>[row.agent,row.name,row.handle].includes(name));
+    // Design header: the agent's own name over "<agent> session"; with no agent yet it says so instead of "Session / Session".
+    const agentName = live?.name || (s.providers || []).find(p => p.id === name)?.name || name;
+    const headerName = name === 'Session' ? 'Session' : (agent?.title && agent.title !== agentName && !/^agent$/i.test(agent.title) ? agent.title : agentName);
     const expanded = !!u.canvasTabs?.expanded;
     const connectedCount = (s.hosts || []).filter(h => h.state === 'connected').length;
     const panels = [
@@ -612,15 +615,16 @@
     const toolsOff = n.params.tools_off || [];
     const setToolOff = (name, off) => u.act(() => api.setNodeParam(n.id, 'tools_off', off ? [...new Set([...toolsOff, name])] : toolsOff.filter(row => row !== name)));
     return <div className={'v48-session' + (selected ? ' selected' : '')} data-design="session.node">
-      <header className="node-header"><window.UI.Av id={name} size={24}/><div><b>{name}</b>{projectNumber && <small>Project {projectNumber}</small>}<small>{agent?.params.agent ? 'Agent session' : 'Session'}</small></div><span className="v48-state-dot"/>
+      <header className="node-header"><window.UI.Av id={name} size={24}/><div><b>{headerName}</b>{projectNumber && <small>Project {projectNumber}</small>}<small>{name === 'Session' ? 'No agent on it yet' : agentName + ' session'}</small></div><span className="v48-state-dot"/>
         {/* Folded by default as the design draws it; he can show the profile, thread and agent as their own cards and fold them again. A view, never a file write. */}
         <button type="button" className="button-reset nodrag v48-session-pins" data-design="session.pins" aria-expanded={expanded} aria-label={'On every canvas · ' + (expanded ? 'Collapse' : 'Expand')} title={expanded ? 'Fold the profile, thread and agent into this card' : 'Show the profile, thread and agent as their own cards'} onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>u.saveCanvasTabs({...u.canvasTabs, expanded: !expanded}))},event)}><window.AHIcon name={expanded ? 'minus' : 'plus'} size={12}/></button></header>
       <div className="v48-session-body"><div><span>Task</span><b>{task?.title || s.graph.name}</b></div><div><span>Runs</span><b>{n.params.model || sessionAgents.find(row=>row.params.model)?.params.model || agent?.params.model || live?.model || 'No active agent'}</b></div>{messages.length > 0 && <p>{messages.at(-1).text}</p>}<button type="button" className="button-reset nodrag" onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.setTaskFace('split')},event)}>Open thread</button></div>
-      {/* The session's own outputs are always there to wire from (the design's task socket); its inputs show when wired. */}
-      {(((n.outputs || []).some(p => !panelPorts.has(p.id))) || usedPorts(n, 'in').length > 0) && <div className="v48-session-ports" data-port-band="">{['in', 'out'].map(side => {
-        const ports = side === 'out' ? (n.outputs || []).filter(p => !panelPorts.has(p.id)) : usedPorts(n, side);
+      {/* Design app.js:1374: the task socket is always there to wire from; every other socket shows only where something outside reads or feeds it. */}
+      {(() => { const usedOut = new Set(usedPorts(n, 'out').map(p => p.id)), outs = (n.outputs || []).filter(p => !panelPorts.has(p.id) && (p.id === 'value' || p.name === 'task' || usedOut.has(p.id)));
+        return (outs.length > 0 || usedPorts(n, 'in').length > 0) && <div className="v48-session-ports" data-port-band="">{['in', 'out'].map(side => {
+        const ports = side === 'out' ? outs : usedPorts(n, side);
         return <div key={side} className={'v48-session-port-col ' + side} data-port-col={side}>{ports.map(p => <div key={side + p.id} className={'v48-session-port-row ' + side} data-side={side}><span className="v48-session-port-handle">{panelSocket(n, p, side)}</span><span className="v48-session-port-name">{p.id === 'value' ? 'task' : p.name}</span></div>)}</div>;
-      })}</div>}
+      })}</div>; })()}
       <div className="v48-session-panels">{panels.filter(([,,,owner]) => !expanded || !owner?.fixed || owner === n).map(([label, icon, summary, owner]) => <section key={label} className="v48-session-panel">
         <button type="button" data-design={'session.panel.' + label.toLowerCase()} className="button-reset nodrag v48-session-panel-head" aria-expanded={label === 'Thread' ? undefined : !!open[label]} onClick={event=>executeAction('projects.controls.activate',{handler:()=>label === 'Thread' ? u.setTaskFace(u.taskFace === 'split' ? 'canvas' : 'split') : setOpen(v => ({...v,[label]:!v[label]}))},event)}>
           {label==='Agent'?<window.UI.Av id={name} size={22}/>:<span className="v48-panel-tile"><window.AHIcon name={icon} size={12}/></span>}<b>{label}</b><em>{summary}</em><span>{open[label] ? '⌄' : '→'}</span>

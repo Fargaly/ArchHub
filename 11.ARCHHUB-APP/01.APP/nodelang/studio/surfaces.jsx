@@ -57,7 +57,7 @@
       {(s.tasks || []).some(t => t.status === 'STOPPED') && <><h3>Stopped work</h3>{s.tasks.filter(t => t.status === 'STOPPED').map(t => <div className="drow" key={t.id}><span /><b>{t.title}</b><span>stopped</span>
         <Btn sm onClick={event => executeAction('ui.select', () => u.act(() => api.reassignTask(t.id)), event)}>Retry</Btn></div>)}</>}
       <div className="flex">
-        <Btn sm onClick={event => executeAction('ui.select', () => navigator.clipboard?.writeText(report).then(() => u.setToast('Report copied.')), event)}>Copy report</Btn>
+        <Btn sm onClick={event => executeAction('ui.select', () => Promise.resolve().then(() => navigator.clipboard.writeText(report)).then(() => u.setToast('Report copied.'), e => u.setToast('Could not copy the report: ' + e.message)), event)}>Copy report</Btn>
         <Btn sm disabled={!activity.length} onClick={event => executeAction('ui.select', () => u.download('Receipts', activity), event)}>Export</Btn>
         <Btn sm disabled={!undoName} title={undoName ? 'Undo ' + undoName : 'Nothing to undo'} onClick={event => executeAction('ui.select', () => u.act(api.undo), event)}>{undoName ? 'Undo ' + undoName : 'Nothing to undo'}</Btn>
       </div>

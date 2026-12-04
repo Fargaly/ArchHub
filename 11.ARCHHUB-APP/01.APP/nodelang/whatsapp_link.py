@@ -152,7 +152,7 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
     env = {**os.environ, "ARCHHUB_WA_KEY": link_key(home),  # handed to the bridge only; never on a command line
            "ARCHHUB_WA_FOUNDER_IDS": ",".join(sorted(founder_jids())), "ARCHHUB_WA_CHANNEL": channel(),
            "ARCHHUB_WA_MAIN_DB": str(link_directory() / "link.sqlite3"), **_whisper()}
-    for name in ("link.mjs", "authorize.mjs", "voice.mjs", "package.json"):
+    for name in ("link.mjs", "authorize.mjs", "voice.mjs", "voice-decode.mjs", "package.json"):
         shutil.copyfile(source / name, bridge / name)
     # Shipped as .txt (the compiler would read a .json lockfile as configuration); npm needs its real name.
     shutil.copyfile(source / "package-lock.json.txt", bridge / "package-lock.json")

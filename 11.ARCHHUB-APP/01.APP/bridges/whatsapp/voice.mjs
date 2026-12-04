@@ -8,6 +8,7 @@ import { createDecipheriv, createHmac, hkdfSync, timingSafeEqual } from 'node:cr
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 
 // The voice node's typed parameters: bytes, seconds, notes waiting, and one budget (ms) for the whole hearing.
 const NODE = { id: 'whatsapp.voice', params: { maxBytes: 16 << 20, maxSeconds: 300, maxQueue: 20, budgetMs: 300000 } };
@@ -95,8 +96,9 @@ export function wav16k(channelData, sampleRate) {
 }
 
 // Decoded in 64 KB pieces, so a short file that expands to hours of audio stops at maxSeconds, not in memory.
-export async function decodeOgg(bytes, { maxSeconds = VOICE.maxSeconds, signal = new AbortController().signal, Decoder } = {}) {
-  const Make = Decoder || (await guard(import('ogg-opus-decoder'), signal)).OggOpusDecoder;
+// Runs inside the voice-decode.mjs worker, never on the bridge's own thread (see prepareInWorker).
+export async function decodeOgg(bytes, { maxSeconds = VOICE.maxSeconds, Decoder } = {}) {
+  const Make = Decoder || (await import('ogg-opus-decoder')).OggOpusDecoder;
   const decoder = new Make();
   const kept = [];
   let samples = 0, sampleRate = 48000;
@@ -107,9 +109,9 @@ export async function decodeOgg(bytes, { maxSeconds = VOICE.maxSeconds, signal =
     if (samples > maxSeconds * sampleRate) throw new Error('voice note is longer than the limit');
   };
   try {
-    await guard(decoder.ready, signal);
-    for (let at = 0; at < bytes.length; at += 65536) take(await guard(decoder.decode(bytes.subarray(at, at + 65536)), signal));
-    take(await guard(decoder.flush(), signal));
+    await decoder.ready;
+    for (let at = 0; at < bytes.length; at += 65536) take(await decoder.decode(bytes.subarray(at, at + 65536)));
+    take(await decoder.flush());
   } finally { decoder.free(); }
   const merged = new (kept[0]?.constructor || Array)(samples).fill(0);  // the decoder's own sample array type
   let at = 0;
@@ -117,13 +119,30 @@ export async function decodeOgg(bytes, { maxSeconds = VOICE.maxSeconds, signal =
   return { channelData: [merged], sampleRate };
 }
 
-export async function transcribe(bytes, { bin, model, signal, maxSeconds = VOICE.maxSeconds, Decoder }) {
-  const decoded = await decodeOgg(bytes, { maxSeconds, signal, Decoder });
+// Decrypt, decode and resample are CPU-bound (synchronous parsing and WASM), so they run in a worker thread:
+// the bridge's thread keeps the budget and stops the worker with terminate(), which no busy loop can resist.
+export function prepareInWorker(file, mediaKey, { maxSeconds = VOICE.maxSeconds, signal, decoderModule } = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(signal.reason); return; }
+    const worker = new Worker(new URL('./voice-decode.mjs', import.meta.url),
+      { workerData: { file, mediaKey, maxSeconds, decoderModule }, execArgv: [] });  // no inherited process flags
+    const end = () => worker.terminate().then(undefined,
+      (error) => process.stderr.write('voice decoder not stopped: ' + (error?.message || error) + '\n'));
+    const stop = () => { end(); reject(signal.reason); };
+    signal.addEventListener('abort', stop, { once: true });
+    const settle = (fn) => (value) => { signal.removeEventListener('abort', stop); end(); fn(value); };
+    worker.once('message', settle((wav) => resolve(Buffer.from(wav.buffer, wav.byteOffset, wav.byteLength))));
+    worker.once('error', settle(reject));
+    worker.once('exit', settle((code) => reject(new Error('voice decoder stopped early (' + code + ')'))));
+  });
+}
+
+export async function transcribe(wav, { bin, model, signal }) {
   if (signal.aborted) throw signal.reason;
   const scratch = mkdtempSync(join(tmpdir(), 'archhub-voice-'));
   try {
     const file = join(scratch, 'voice.wav');
-    writeFileSync(file, wav16k(decoded.channelData, decoded.sampleRate));
+    writeFileSync(file, wav);
     const threads = String(Math.max(1, Math.floor(cpus().length / 2)));
     const said = await new Promise((resolve, reject) => execFile(bin,
       ['-m', model, '-f', file, '-l', 'auto', '-t', threads, '-nt', '-np'],
@@ -135,7 +154,7 @@ export async function transcribe(bytes, { bin, model, signal, maxSeconds = VOICE
 
 // One voice note, start to finish, inside one budget that starts before the first await: download, decrypt,
 // decode and transcription all stop at it, the HTTP body is cancelled and whisper is killed.
-export async function hear(audio, { bin, model, limits = VOICE, Decoder, fetchImpl = fetch }) {
+export async function hear(audio, { bin, model, limits = VOICE, decoderModule, fetchImpl = fetch }) {
   const control = new AbortController();
   const timer = setTimeout(() => control.abort(new Error('voice note ran out of time')), limits.budgetMs);
   try {
@@ -145,7 +164,8 @@ export async function hear(audio, { bin, model, limits = VOICE, Decoder, fetchIm
       throw new Error('voice note is over the size or length limit');
     }
     const file = await fetchMedia(url, { signal: control.signal, maxBytes: limits.maxBytes + 10, fetchImpl });
-    return await transcribe(decryptMedia(file, audio.mediaKey),
-      { bin, model, signal: control.signal, maxSeconds: limits.maxSeconds, Decoder });
+    const wav = await prepareInWorker(file, audio.mediaKey,
+      { maxSeconds: limits.maxSeconds, signal: control.signal, decoderModule });
+    return await transcribe(wav, { bin, model, signal: control.signal });
   } finally { clearTimeout(timer); }
 }

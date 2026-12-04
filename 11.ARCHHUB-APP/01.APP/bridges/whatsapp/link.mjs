@@ -8,7 +8,7 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { authorize, bare, nextRow } from './authorize.mjs';
+import { authorize, bare, nextRow, textContent } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, initAuthCreds, proto } from '@whiskeysockets/baileys';
 
@@ -286,7 +286,7 @@ setInterval(async () => {
     } else {
       const quoted = row.kind !== 'react' && key
         ? { quoted: { key, message: { conversation: quotedText.get(row.ref)?.text || '' } } } : {};
-      const content = row.kind === 'react' ? { react: { text: row.text, key } } : { text: row.text };
+      const content = row.kind === 'react' ? { react: { text: row.text, key } } : textContent(row.text);
       const sent = await live.sendMessage(row.chat, content, quoted);
       finish.run('sent', sent?.key?.id || '', null, row.seq);
     }

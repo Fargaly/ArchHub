@@ -588,6 +588,9 @@ const base = 'http://127.0.0.1:' + server.address().port;
 // The URL stays the checked WhatsApp one; only the connection goes to the stand-in (a fresh Response has no url).
 const served = (path) => async (url, options) => { const r = await fetch(base + path, options); return new Response(r.body, { status: r.status, headers: r.headers }); };
 const audio = { url: 'https://mmg.whatsapp.net/v/x', directPath: '/v/x', fileLength: 1000, seconds: 10, mediaKey };
+// A decoder stuck in synchronous code: no await, no yield, only terminate() ends it.
+const BUSY = 'data:text/javascript,' + encodeURIComponent(
+  'export class OggOpusDecoder { constructor() { this.ready = Promise.resolve(); } decode() { for (;;) {} } flush() {} free() {} }');
 """
 
 
@@ -603,18 +606,63 @@ let started = Date.now();
 const stalled = await why(hear(audio, { fetchImpl: served('/stall'), bin: 'x', model: 'x', limits: quick }));
 const stalledMs = Date.now() - started;
 await new Promise((ok) => setTimeout(ok, 300));
-let freed = false;
-class Stuck { constructor() { this.ready = Promise.resolve(); } decode() { return new Promise(() => {}); } flush() {} free() { freed = true; } }
 started = Date.now();
-const stuck = await why(hear(audio, { fetchImpl: served('/ok'), bin: 'x', model: 'x', limits: quick, Decoder: Stuck }));
+const stuck = await why(hear(audio, { fetchImpl: served('/ok'), bin: 'x', model: 'x', limits: quick, decoderModule: BUSY }));
 const stuckMs = Date.now() - started;
 const tampered = Buffer.from(file); tampered[0] ^= 1;
 console.log(JSON.stringify([redirected !== 'ran', hits.includes('/secret'), stalled, stalledMs < 2000, closed.includes('/stall'),
-  stuck, stuckMs < 2000, freed, decryptMedia(file, mediaKey).toString(), await why(Promise.resolve().then(() => decryptMedia(tampered, mediaKey)))]));
+  stuck, stuckMs < 2000, decryptMedia(file, mediaKey).toString(), await why(Promise.resolve().then(() => decryptMedia(tampered, mediaKey)))]));
 server.close();
 """)
     assert out[0] == [True, False, "voice note ran out of time", True, True,
-                      "voice note ran out of time", True, True, "OggS fake voice bytes", "voice note failed its integrity check"]
+                      "voice note ran out of time", True, "OggS fake voice bytes", "voice note failed its integrity check"]
+
+
+def test_a_decoder_that_never_yields_is_terminated_at_the_budget():
+    """Broker review of 864cd908: a decoder stuck in synchronous code cannot be interrupted by promise guards;
+    it runs in a worker thread that the bridge terminates at the deadline, and the promise rejects at once."""
+    out = _bridge_node(_VOICE_SERVER + """
+import { prepareInWorker } from 'BRIDGE/voice.mjs';
+const control = new AbortController();
+setTimeout(() => control.abort(new Error('voice note ran out of time')), 200);
+const started = Date.now();
+const result = await prepareInWorker(file, mediaKey, { maxSeconds: 300, signal: control.signal, decoderModule: BUSY })
+  .then(() => 'ran', (e) => e.message);
+const tookMs = Date.now() - started;
+console.log(JSON.stringify([result, control.signal.aborted, tookMs < 1200]));
+server.close();
+""")
+    assert out[0] == ["voice note ran out of time", True, True]
+
+
+def test_text_sends_never_build_a_link_preview():
+    """Broker review of 864cd908: Baileys 7 fetches a URL in a text to build its preview unless linkPreview is
+    given; every text the bridge sends sets it to null, so a reply someone else induced makes no fetch."""
+    import os
+    baileys = Path(os.environ.get("LOCALAPPDATA", "")) / "ArchHub" / "whatsapp" / "bridge" / "node_modules" / "@whiskeysockets" / "baileys" / "lib" / "index.js"
+    installed = repr(baileys.as_uri() if baileys.is_file() else "")
+    out = _bridge_node(installed.join(_PREVIEW_JS.split("REAL")))
+    assert out[0][0] == ["details at https://example.invalid/page", None]
+    if out[0][1] is not None:  # the old shape asks for a preview (last item); ours never does
+        assert out[0][1] == [1, None, 0, True]
+
+
+_PREVIEW_JS = """
+import { textContent } from 'BRIDGE/authorize.mjs';
+const content = textContent('details at https://example.invalid/page');
+const shape = [content.text, content.linkPreview];
+let real = null;
+if (REAL) {  // the installed Baileys itself, when present: the preview hook is never called
+  const { generateWAMessageContent } = await import(REAL);
+  let asked = 0;
+  const getUrlInfo = async () => { asked += 1; return { 'matched-text': 'https://example.invalid/page', jpegThumbnail: Buffer.alloc(4), title: 't' }; };
+  const ours = await generateWAMessageContent(content, { getUrlInfo, upload: async () => ({}) });
+  const ext = ours.extendedTextMessage || {};
+  const plain = await generateWAMessageContent({ text: content.text }, { getUrlInfo, upload: async () => ({}) });
+  real = [asked, ext.matchedText || null, ext.jpegThumbnail ? 1 : 0, Boolean((plain.extendedTextMessage || {}).matchedText)];
+}
+console.log(JSON.stringify([shape, real]));
+"""
 
 
 def test_an_approved_card_send_carries_its_time_and_expires():

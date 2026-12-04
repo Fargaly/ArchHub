@@ -13,6 +13,11 @@ import { createHash } from 'node:crypto';
 
 export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
 
+// Every text the bridge sends, with link previews off: Baileys 7 builds a preview (fetching the URL and
+// attaching its thumbnail) unless linkPreview is given; null skips generateLinkPreviewIfRequired entirely.
+// A reply someone else induced can therefore never make this PC fetch a URL.
+export const textContent = (text) => ({ text: String(text ?? ''), linkPreview: null });
+
 // The next approved outbox row, with every column authorize() reads (created: a card's window starts there).
 export const nextRow = (db) => db.prepare(
   "SELECT seq, chat, text, kind, ref, ref_from_me, trigger, created FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1").get();

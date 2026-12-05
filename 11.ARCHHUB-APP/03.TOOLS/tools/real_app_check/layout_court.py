@@ -40,12 +40,6 @@ REGION_ROWS = {
 # Bands at 1920x1032 (x0, y0, x1, y1): fixed chrome that a design change in the centre never moves.
 BANDS = {'header': (0, 0, 1920, 48), 'rail': (0, 48, 64, 1032), 'left dock': (64, 88, 332, 1032), 'right dock': (1600, 88, 1920, 1032)}
 DESIGN_SCREENS = {'Home': 'design_Home.png', 'Canvas': 'design_Canvas.png'}
-# Founder 2026-12-05 "No panels on Home": Home is the blocks only; a dock on Home fails, a dock gone from Home is right.
-DOCKS = ('left dock', 'right dock')
-
-
-def dockless(where: tuple) -> bool:
-    return where[0] == 'Home'
 
 
 def read(folder: Path) -> tuple[dict, dict, dict]:
@@ -89,18 +83,14 @@ def court(base_dir: Path, cand_dir: Path, band_limit: float, design_dir: Path | 
         else:
             row['regions_baseline'] = sorted(regions(block, base_marks))
             row['regions_candidate'] = sorted(regions(now, cand_marks))
-            need = set(row['regions_baseline']) - (set(DOCKS) if dockless(where) else set())
-            row['fail'] += ['region lost: ' + r for r in sorted(need - set(row['regions_candidate']))]
-            if dockless(where):
-                row['fail'] += ['panel on Home: ' + r for r in DOCKS if r in row['regions_candidate']]
-            in_dock = lambda r: dockless(where) and any(REGION_ROWS[d].search(r.get('name') or '') for d in DOCKS)
-            lost = [k for k, r in before.items() if r['_where'] == where and r.get('cls') in WORKED and k not in after and counterpart(r, after) is None and not in_dock(r)]
+            row['fail'] += ['region lost: ' + r for r in sorted(set(row['regions_baseline']) - set(row['regions_candidate']))]
+            lost = [k for k, r in before.items() if r['_where'] == where and r.get('cls') in WORKED and k not in after and counterpart(r, after) is None]
             row['elements_lost'] = len(lost)
             row['fail'] += ['element lost: ' + k.split('|', 2)[2] for k in lost]
             if where[1] == '1920x1032' and block.get('shot') and now.get('shot'):
                 a, b = base_dir / block['shot'], cand_dir / now['shot']
                 if a.exists() and b.exists():
-                    row['bands'] = {name: band_diff(a, b, box) for name, box in BANDS.items() if not (dockless(where) and name in DOCKS)}
+                    row['bands'] = {name: band_diff(a, b, box) for name, box in BANDS.items()}
                     row['fail'] += ['band changed: %s %.1f > %.1f' % (n, v, band_limit) for n, v in row['bands'].items() if v > band_limit]
                     if design_dir and where[0] in DESIGN_SCREENS and (design_dir / DESIGN_SCREENS[where[0]]).exists():
                         row['design_diff'] = {n: band_diff(design_dir / DESIGN_SCREENS[where[0]], b, box) for n, box in BANDS.items()}

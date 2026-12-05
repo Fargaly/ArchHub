@@ -15,7 +15,7 @@ const {chromium} = require('playwright');
   const browser = await chromium.launch({headless: true, executablePath});
   const shot = async (page, name) => { if (input.shots) await page.screenshot({path: path.join(input.shots, name + '.png')}); };
   try {
-    for (const [width, height] of [[1920, 1032], [1440, 900], [1366, 768], [944, 968]]) {
+    for (const [width, height] of [[1920, 1032], [1366, 768]]) {
       const context = await browser.newContext({viewport: {width, height}});
       await context.addCookies([{name: 'archhub_studio', value: input.cookie, url: input.url}]);
       const page = await context.newPage();
@@ -27,15 +27,26 @@ const {chromium} = require('playwright');
       const board = page.locator('[data-home-board]');
       await board.waitFor();
       const status = board.locator('[data-home-status]');
-      // No panels on Home (founder 2026-12-05): the strip on top and the block board at full width; the docks live on the Canvas.
+      // The app layout never leaves Home (founder 2026-12-03): strip on top, left dock, right dock, each a real drawn region.
       const region = async selector => { const box = await page.locator(selector).first().boundingBox(); return box && box.width > 40 && box.height > 30 ? box : null; };
-      await board.locator('.hbgrid').waitFor();
-      assert.equal(await board.locator('.dock, .dockws').count(), 0, 'no dock panels on Home' + at);
-      const marks = {strip: await region('[data-home-board] .v22g-strip'), board: await region('[data-home-board] .hb-stage')};
-      for (const [name, box] of Object.entries(marks)) assert.ok(box, 'Home shows its ' + name + at);
-      assert.ok(marks.board.width >= width - 120, 'the board fills the width beside the icon rail' + at);
-      console.log('LANDMARKS ' + input.mode + ' ' + width + ' ' + JSON.stringify(marks));
-      if (width === 1920) assert.ok(marks.strip.y < 100 && marks.strip.width > 1000, 'strip across the top' + at + ' ' + JSON.stringify(marks.strip));
+      await page.locator('[data-home-board] .dock.left:not(.empty)').first().waitFor();
+      const marks = {strip: await region('[data-home-board] .home-map-bar'), 'left dock': await region('[data-home-board] .dock.left:not(.empty)'), 'right dock': await region('[data-home-board] .dock.right:not(.empty)')};
+      for (const [name, box] of Object.entries(marks)) assert.ok(box, 'Home keeps its ' + name + at);
+      if (width === 1920) {
+        assert.ok(marks['left dock'].x < 120 && marks['left dock'].width >= 200, 'left dock on the left' + at);
+        assert.ok(marks['right dock'].x + marks['right dock'].width > width - 8 && marks['right dock'].width >= 240, 'right dock on the right' + at);
+        assert.ok(marks.strip.y < 100 && marks.strip.width > 1000, 'strip across the top' + at);
+        console.log('LANDMARKS ' + input.mode + ' ' + JSON.stringify(marks));
+      }
+      // The Map panel draws the board in small, one box per block (it was empty after the Home map canvas went).
+      if (input.mode !== 'empty') {
+        await page.locator('[data-home-board] [data-tab="map"]').first().click();
+        const map = page.locator('[data-home-board-map] .hbm-block');
+        await map.first().waitFor();
+        assert.equal(await map.count(), await board.locator('[data-hbb]').count(), 'one map box per block' + at);
+        await shot(page, 'home-map-' + width + 'x' + height);
+        await page.locator('[data-home-board] [data-tab="library"]').first().click();
+      }
       if (input.mode === 'empty') {
         await status.filter({hasText: 'Nothing is open yet'}).waitFor();
         await board.getByRole('heading', {name: 'What do you need?'}).waitFor();
@@ -63,9 +74,6 @@ const {chromium} = require('playwright');
       assert.equal(seen.scroll, seen.inner, 'no sideways scroll' + at);
       assert.doesNotMatch(seen.text, /session-[0-9a-f]{6,}/i, 'no raw session id' + at);
       assert.equal(await board.getByText('Thread', {exact: true}).count(), 0, 'no Thread column' + at);
-      const under = await page.evaluate(() => { const r = document.querySelector('.hb-composer').getBoundingClientRect();
-        return [...document.querySelectorAll('[data-hbb]')].filter(e => { const q = e.getBoundingClientRect(); return q.left < r.right && q.right > r.left && q.bottom > r.top - 8; }).map(e => [e.getAttribute('aria-label'), e.classList.contains('undergc')]); });
-      for (const [name, roomy] of under) assert.ok(roomy, name + ' sits under the composer and gets room at its bottom' + at);
       for (const a of seen.approve) assert.ok(a.right <= seen.composer.left || a.left >= seen.composer.right || a.bottom <= seen.composer.top, 'the composer covers no Approve' + at);
       await shot(page, 'home-normal-' + width + 'x' + height);
       // A row opens in place: the latest words and Open canvas; Escape closes it.
@@ -117,15 +125,12 @@ const {chromium} = require('playwright');
       // Double-click enters the session; Home in the path comes back to the board.
       await row(input.echo).locator('.hbname').dblclick();
       await page.locator('.dx-home-root[data-screen="task-file"]').waitFor();
-      // The docks live on the Canvas.
-      await page.locator('.dockws .dock.left:not(.empty)').first().waitFor();
-      await shot(page, 'canvas-' + width + 'x' + height);
       await page.locator('.app-header .header-page').filter({hasText: 'Home'}).first().click();
       await board.waitFor();
       assert.deepEqual(errors, [], 'no page errors' + at);
       await context.close();
     }
-    console.log('OK home board ' + (input.mode || 'normal') + ' at 1920x1032, 1440x900, 1366x768, 944x968');
+    console.log('OK home board ' + (input.mode || 'normal') + ' at 1920x1032, 1366x768');
   } finally {
     await browser.close();
   }

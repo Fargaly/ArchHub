@@ -661,12 +661,12 @@
           else if ((route === 'task-file' || route === 'canvas') && !e.defaultPrevented && !e.target?.closest?.('input,textarea,select,[contenteditable="true"],[role="menu"],[role="dialog"]')
             && !document.querySelector('.dockws.focus-mode, [data-design="group.breadcrumb"], .react-flow__node.selected, .react-flow__edge.selected, .context-menu, .dtab-menu-pop')) go('home');
         }
-        if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !modal && ['home', 'canvas', 'task-file'].includes(route)
+        if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !modal && ['canvas', 'task-file'].includes(route)
             && !e.target.isContentEditable && e.target.contentEditable !== 'true'
             && !e.target.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="dialog"],[role="menu"]')) {
           e.preventDefault();
           const snap = api.getSnapshot(), dm = window.UI.dockModel;
-          if ((route === 'home' || route === 'task-file') && dm && snap.dockLayout) {
+          if (route === 'task-file' && dm && snap.dockLayout) {
             const cur = dm.normalize(snap.dockLayout.layout, window.innerWidth);
             const nextOpen = !dm.visible(cur, 'library');
             setLibraryOpen(nextOpen);

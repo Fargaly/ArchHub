@@ -15,7 +15,7 @@ const {chromium} = require('playwright');
   const browser = await chromium.launch({headless: true, executablePath});
   const shot = async (page, name) => { if (input.shots) await page.screenshot({path: path.join(input.shots, name + '.png')}); };
   try {
-    for (const [width, height] of [[1920, 1032], [1366, 768]]) {
+    for (const [width, height] of [[1920, 1032], [1440, 900], [1366, 768]]) {
       const context = await browser.newContext({viewport: {width, height}});
       await context.addCookies([{name: 'archhub_studio', value: input.cookie, url: input.url}]);
       const page = await context.newPage();
@@ -27,26 +27,15 @@ const {chromium} = require('playwright');
       const board = page.locator('[data-home-board]');
       await board.waitFor();
       const status = board.locator('[data-home-status]');
-      // The app layout never leaves Home (founder 2026-12-03): strip on top, left dock, right dock, each a real drawn region.
+      // No panels on Home (founder 2026-12-05): the strip on top and the block board at full width; the docks live on the Canvas.
       const region = async selector => { const box = await page.locator(selector).first().boundingBox(); return box && box.width > 40 && box.height > 30 ? box : null; };
-      await page.locator('[data-home-board] .dock.left:not(.empty)').first().waitFor();
-      const marks = {strip: await region('[data-home-board] .home-map-bar'), 'left dock': await region('[data-home-board] .dock.left:not(.empty)'), 'right dock': await region('[data-home-board] .dock.right:not(.empty)')};
-      for (const [name, box] of Object.entries(marks)) assert.ok(box, 'Home keeps its ' + name + at);
-      if (width === 1920) {
-        assert.ok(marks['left dock'].x < 120 && marks['left dock'].width >= 200, 'left dock on the left' + at);
-        assert.ok(marks['right dock'].x + marks['right dock'].width > width - 8 && marks['right dock'].width >= 240, 'right dock on the right' + at);
-        assert.ok(marks.strip.y < 100 && marks.strip.width > 1000, 'strip across the top' + at);
-        console.log('LANDMARKS ' + input.mode + ' ' + JSON.stringify(marks));
-      }
-      // The Map panel draws the board in small, one box per block (it was empty after the Home map canvas went).
-      if (input.mode !== 'empty') {
-        await page.locator('[data-home-board] [data-tab="map"]').first().click();
-        const map = page.locator('[data-home-board-map] .hbm-block');
-        await map.first().waitFor();
-        assert.equal(await map.count(), await board.locator('[data-hbb]').count(), 'one map box per block' + at);
-        await shot(page, 'home-map-' + width + 'x' + height);
-        await page.locator('[data-home-board] [data-tab="library"]').first().click();
-      }
+      await board.locator('.hbgrid').waitFor();
+      assert.equal(await board.locator('.dock, .dockws').count(), 0, 'no dock panels on Home' + at);
+      const marks = {strip: await region('[data-home-board] .v22g-strip'), board: await region('[data-home-board] .hb-stage')};
+      for (const [name, box] of Object.entries(marks)) assert.ok(box, 'Home shows its ' + name + at);
+      assert.ok(marks.board.width >= width - 120, 'the board fills the width beside the icon rail' + at);
+      console.log('LANDMARKS ' + input.mode + ' ' + width + ' ' + JSON.stringify(marks));
+      if (width === 1920) assert.ok(marks.strip.y < 100 && marks.strip.width > 1000, 'strip across the top' + at + ' ' + JSON.stringify(marks.strip));
       if (input.mode === 'empty') {
         await status.filter({hasText: 'Nothing is open yet'}).waitFor();
         await board.getByRole('heading', {name: 'What do you need?'}).waitFor();
@@ -130,7 +119,7 @@ const {chromium} = require('playwright');
       assert.deepEqual(errors, [], 'no page errors' + at);
       await context.close();
     }
-    console.log('OK home board ' + (input.mode || 'normal') + ' at 1920x1032, 1366x768');
+    console.log('OK home board ' + (input.mode || 'normal') + ' at 1920x1032, 1440x900, 1366x768');
   } finally {
     await browser.close();
   }

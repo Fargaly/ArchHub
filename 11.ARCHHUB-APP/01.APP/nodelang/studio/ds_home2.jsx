@@ -1028,10 +1028,8 @@
     const [preview, setPreview] = React.useState(null), gridRef = React.useRef(null), [rowH, setRowH] = React.useState(180);
     const writes = React.useRef(Promise.resolve());
     const [commItem, setCommItem] = React.useState(null);
-    // Home keeps the app's one layout: the strip above, the left dock (Workshop, Library, Map) and the right dock (Inspector) around the board.
-    const [riverMode, setRiverMode] = React.useState('Off'), [floorOpen, setFloorOpen] = React.useState(false), dockRef = React.useRef(null);
-    // The Map panel shows the board in small: each block where it sits; a click scrolls the board to it.
-    const [mapHost, setMapHost] = React.useState(null), [mapBoxes, setMapBoxes] = React.useState({w: 1, h: 1, boxes: []});
+    // Home is the blocks only, full width (founder 2026-12-05 "No panels on Home"); the docks live on the Canvas.
+    const [riverMode, setRiverMode] = React.useState('Off'), [floorOpen, setFloorOpen] = React.useState(false);
     // Home reads its layout, the session files and the Community catalogue from their owners; each read shows its own state.
     const layoutRead = window.UI.useAction(), listRead = window.UI.useAction(), commRead = window.UI.useAction();
     const readHome = () => { const who = heldHome().who;
@@ -1050,11 +1048,6 @@
       inFlight.current += 1;
       writes.current = writes.current.then(() => api.setHomeLayout(value)).catch(e => u.setToast(e.message)).finally(() => { inFlight.current -= 1; }); };
     const edit = fn => { const next = JSON.parse(JSON.stringify(board)); fn(next); save(next); };
-    // Four rows fill the window; more rows scroll.
-    React.useLayoutEffect(() => { const g = gridRef.current; if (!g) return; const o = g.getBoundingClientRect();
-      const boxes = [...g.querySelectorAll('[data-hbb]')].map(el => { const r = el.getBoundingClientRect(); return {id: el.dataset.hbb, title: el.getAttribute('aria-label') || '', x: r.left - o.left, y: r.top - o.top + g.scrollTop, w: r.width, h: r.height}; });
-      const next = {w: Math.max(1, g.scrollWidth), h: Math.max(1, g.scrollHeight), boxes};
-      if (JSON.stringify(next) !== JSON.stringify(mapBoxes)) setMapBoxes(next); });
     React.useLayoutEffect(() => { const g = gridRef.current; if (!g) return undefined;
       const o = new window.ResizeObserver(() => setRowH(Math.max(120, (g.clientHeight - 36) / 4))); o.observe(g); return () => o.disconnect(); }, []);
     // --- data, from the owners ---
@@ -1216,20 +1209,6 @@
       window.addEventListener('keydown', esc); return () => window.removeEventListener('keydown', esc); }, [cfg, sel, cust, menu]);
     const sessionsBlock = board.blocks.find(b => b.type === 'sessions'), stateFilter = sessionsBlock ? pv(sessionsBlock, 'state') : 'All';
     const queuedCount = (s.tasks || []).reduce((sum, t) => sum + ((t.queuedMessages || []).length || (t.queued ? 1 : 0)), 0);
-    const showWork = async ({task: target, path, nodeId, approvalId}) => {
-      if (!target && path) { const opened = await u.act(() => api.openSession(path)); if (opened && !opened.cancelled) u.go('canvas', api.getSessionPath?.() || path); return; }
-      if (!target) { if (approvalId) u.show('Approve', {id: approvalId}); return; }
-      await u.openTaskFile(target.id);
-      if (nodeId) { window.UI.centreWhenShown = {nodeId, task: target.id}; u.setSelectedNodeId(nodeId); }
-    };
-    const selRow = selTask ? byId.get(selTask.id) || selTask : null, selSteps = selRow ? stepsOf(selRow) : [];
-    const homeInspector = <div className="home-inspector" data-home-inspector="">{selRow ? <>
-      <span className="eyebrow">Session</span><h2>{titleOf(selRow)}</h2>
-      <p className="muted">{[statusText(selRow.status), agentOf(selRow) || 'No agent yet'].filter(Boolean).join(' · ')}</p>
-      <p>{selSteps.length ? selSteps.filter(k => k === 'done').length + ' of ' + selSteps.length + ' steps done' : 'No steps yet'}</p>
-      <p className="muted">{projOf(selRow)}</p>
-      <Btn sm p onClick={ev => executeAction('ui.select', () => u.openTaskFile(selRow.id), ev)}>Open its Canvas</Btn></>
-      : <p className="muted">Select a session on Home to see it here.</p>}</div>;
     const strip = <div className="v22g-strip"><div className="v22g-toolbar v48-toolbar home-map-bar" role="toolbar" aria-label="Home">
       {[['Running', run, 'running', 'run'], ['Needs you', rows.needsYou, 'need you', 'wait']].map(([value, n, word, dot]) => <button type="button" className="dx-quiet" key={value} data-home-filter={value} aria-pressed={stateFilter === value} title={stateFilter === value ? 'Show every session' : 'Show only these sessions'}
         onClick={ev => executeAction('ui.select', () => sessionsBlock && setP(sessionsBlock, 'state', stateFilter === value ? undefined : value), ev)}><i className={'hm-dot ' + dot} aria-hidden="true" /><b>{n}</b> {word}</button>)}
@@ -1241,13 +1220,8 @@
       <button type="button" className="dx-quiet" data-home-history="" aria-pressed={stateFilter === 'Done'} onClick={ev => executeAction('ui.select', () => sessionsBlock && setP(sessionsBlock, 'state', stateFilter === 'Done' ? undefined : 'Done'), ev)}>Session history</button>
       <div className="home-map-kind" role="group" aria-label="Saved document filter">
         <button type="button" className="dx-quiet" data-home-kind="all" aria-pressed={stateFilter === 'All'} onClick={ev => executeAction('ui.select', () => sessionsBlock && edit(n => { const x = n.blocks.find(y => y.id === sessionsBlock.id); ['project', 'state', 'agent'].forEach(k => delete x.p[k]); }), ev)}>All</button>
-        <button type="button" className="dx-quiet" data-home-kind="workflow" onClick={ev => executeAction('ui.select', () => dockRef.current?.show('library'), ev)}>Workflows</button></div>
+        <button type="button" className="dx-quiet" data-home-kind="workflow" onClick={ev => executeAction('ui.select', () => { u.setLibraryOpen(true); u.go('canvas'); }, ev)}>Workflows</button></div>
     </div></div>;
-    const inspectorWidth = (s.settings || []).find(row => row.id === 'Appearance.Inspector width')?.value ?? 320;
-    const boardMap = <div className="home-board-map" data-home-board-map="">{mapBoxes.boxes.length ? <svg viewBox={'0 0 ' + mapBoxes.w + ' ' + mapBoxes.h} role="img" aria-label="Map of Home">
-      {mapBoxes.boxes.map(b => <g key={b.id} className="hbm-block" role="button" tabIndex={0} aria-label={'Show ' + b.title} onClick={ev => executeAction('ui.select', () => document.querySelector('[data-hbb="' + b.id + '"]')?.scrollIntoView({block: 'nearest'}), ev)}>
-        <rect x={b.x} y={b.y} width={b.w} height={b.h} rx="10" /><text x={b.x + 14} y={b.y + 34}>{b.title}</text></g>)}</svg>
-      : <p className="muted">Home has no blocks.</p>}<p className="muted">Click a block to show it.</p></div>;
     return <div className="dx-home-root" data-screen="home" data-home-page="" data-home-board="">
       <div className="dx-home"><div className="dx-workspace home-docked" data-dx="workspace">
       {strip}
@@ -1259,8 +1233,7 @@
         <span className="eyebrow">Programs on this PC</span>
         {(s.hosts || []).length ? s.hosts.map(h => <span className="home-floor-chip" key={h.id || h.name}><i aria-hidden="true" />{h.name || h.id}</span>) : <span className="muted">No host programs connected</span>}
         <span className="fill" /><button type="button" className="dx-link" onClick={ev => executeAction('ui.select', () => u.go('settings/Agents'), ev)}>Install what it needs</button></div>}
-      <window.UI.Dock rightWidth={inspectorWidth} onRightWidth={value => u.act(() => api.setInspectorWidth(value))} onSave={layout => u.act(() => api.setDockLayout(layout))} controls={dockRef} onMapHost={setMapHost}
-        panels={{workshop: <window.UI.DockWorkshop onShow={showWork} />, library: <window.UI.LibraryShelf onClose={() => u.setLibraryOpen(false)} />, insp: homeInspector, onShowWork: showWork}}>
+      {/* Founder 2026-12-05 "No panels on Home": Home is the blocks only, full width; the docks live on the Canvas. */}
       <div className="hb-stage">
       <div className={'hb' + (cust ? ' cust' : '')} onContextMenu={ev => { if (!ev.defaultPrevented && !ev.target.closest('[data-hbb]')) ctx(ev, [['New session', () => { setSel(''); document.querySelector('.hb-composer textarea')?.focus(); }], ...addMenu(), ['-'], [cust ? 'Finish customising' : 'Customise Home', () => setCust(!cust)], ['Reset Home', () => save(HB_DEF())]]); }}>
         {layoutRead.state === 'waiting' && <p className="hbstate" role="status">Reading Home…</p>}
@@ -1277,8 +1250,7 @@
       </div>
       {/* The composer floats over the board; the selected session is its recipient, none selected starts a new session. */}
       <div className="global-composer hb-composer"><window.UI.Composer compact homeSession={selTask || undefined} key={selTask?.id || ''} /></div>
-      </div></window.UI.Dock></div></div>
-      {mapHost && window.ReactDOM.createPortal(boardMap, mapHost)}
+      </div></div></div>
       {commItem && window.UI.CommunityPreview ? <window.UI.CommunityPreview item={commItem} onClose={() => setCommItem(null)} /> : null}
       {menu ? <div className="hbmenu-scrim" onClick={ev => executeAction('ui.select', () => setMenu(null), ev)} onContextMenu={ev => { ev.preventDefault(); setMenu(null); }}><div className="hbmenu" role="menu" aria-label="Block options" style={{left: Math.min(menu.x, window.innerWidth - 230), top: Math.min(menu.y, window.innerHeight - 40 - menu.items.length * 30)}} onClick={ev => executeAction('ui.select', () => ev.stopPropagation(), ev)}>
         {menu.items.map(([l, fn], i) => l === '-' ? <hr key={i} /> : <button type="button" role="menuitem" key={i} onClick={ev => { setMenu(null); executeAction('ui.select', fn, ev); }}>{l}</button>)}</div></div> : null}

@@ -13526,6 +13526,17 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "HOME-NO-PANELS": {
+      "source": "Founder 2026-12-05, on the candidate 28687bb Home at 1440x900 (\"الريلز في الهوم بيج بتعمل ايه\", what are the rails doing on the Home page), chose \"No panels on Home\": Home is the block board at full width; the Workshop, Library, Map and Inspector docks live on the Canvas. Coordinator session-3333a03fcbb6 assigned the build.",
+      "scope": [
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/app.jsx",
+        "02.TESTS/tests_js/home_look.cjs",
+        "02.TESTS/tests_replica/test_layout_court.py",
+        "03.TOOLS/tools/real_app_check/layout_court.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PHONEAPPROVE": {
       "source": "Founder 2026-12-03 (WhatsApp): \"have R&D digest the rest into ArchHub, fitted into the design\". R&D res-094 brief A (PhoneBox fit): the existing Approve card answered on the phone through archhub.io and the account relay; no second approval store. Requests R195, R184, R113.",
       "scope": [

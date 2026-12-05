@@ -1050,6 +1050,10 @@
     const edit = fn => { const next = JSON.parse(JSON.stringify(board)); fn(next); save(next); };
     React.useLayoutEffect(() => { const g = gridRef.current; if (!g) return undefined;
       const o = new window.ResizeObserver(() => setRowH(Math.max(120, (g.clientHeight - 36) / 4))); o.observe(g); return () => o.disconnect(); }, []);
+    // The composer floats over the board; a block it covers gets room at its bottom so nothing hides under it (design hbPlaceGc).
+    React.useLayoutEffect(() => { const c = document.querySelector('.hb-composer'), g = gridRef.current; if (!c || !g) return;
+      const r = c.getBoundingClientRect();
+      g.querySelectorAll('[data-hbb]').forEach(e => { const q = e.getBoundingClientRect(); e.classList.toggle('undergc', q.left < r.right && q.right > r.left && q.bottom > r.top - 8); }); });
     // --- data, from the owners ---
     const rows = homeRows(s, layout || s.homeLayout || {order: [], hidden: []});
     const all = rows.sessionRows.filter(r => !registration(r) && r.status !== 'ARCHIVED' && !r.stale);

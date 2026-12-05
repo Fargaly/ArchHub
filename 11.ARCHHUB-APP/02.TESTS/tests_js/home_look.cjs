@@ -15,7 +15,7 @@ const {chromium} = require('playwright');
   const browser = await chromium.launch({headless: true, executablePath});
   const shot = async (page, name) => { if (input.shots) await page.screenshot({path: path.join(input.shots, name + '.png')}); };
   try {
-    for (const [width, height] of [[1920, 1032], [1440, 900], [1366, 768]]) {
+    for (const [width, height] of [[1920, 1032], [1440, 900], [1366, 768], [944, 968]]) {
       const context = await browser.newContext({viewport: {width, height}});
       await context.addCookies([{name: 'archhub_studio', value: input.cookie, url: input.url}]);
       const page = await context.newPage();
@@ -63,6 +63,9 @@ const {chromium} = require('playwright');
       assert.equal(seen.scroll, seen.inner, 'no sideways scroll' + at);
       assert.doesNotMatch(seen.text, /session-[0-9a-f]{6,}/i, 'no raw session id' + at);
       assert.equal(await board.getByText('Thread', {exact: true}).count(), 0, 'no Thread column' + at);
+      const under = await page.evaluate(() => { const r = document.querySelector('.hb-composer').getBoundingClientRect();
+        return [...document.querySelectorAll('[data-hbb]')].filter(e => { const q = e.getBoundingClientRect(); return q.left < r.right && q.right > r.left && q.bottom > r.top - 8; }).map(e => [e.getAttribute('aria-label'), e.classList.contains('undergc')]); });
+      for (const [name, roomy] of under) assert.ok(roomy, name + ' sits under the composer and gets room at its bottom' + at);
       for (const a of seen.approve) assert.ok(a.right <= seen.composer.left || a.left >= seen.composer.right || a.bottom <= seen.composer.top, 'the composer covers no Approve' + at);
       await shot(page, 'home-normal-' + width + 'x' + height);
       // A row opens in place: the latest words and Open canvas; Escape closes it.
@@ -114,12 +117,15 @@ const {chromium} = require('playwright');
       // Double-click enters the session; Home in the path comes back to the board.
       await row(input.echo).locator('.hbname').dblclick();
       await page.locator('.dx-home-root[data-screen="task-file"]').waitFor();
+      // The docks live on the Canvas.
+      await page.locator('.dockws .dock.left:not(.empty)').first().waitFor();
+      await shot(page, 'canvas-' + width + 'x' + height);
       await page.locator('.app-header .header-page').filter({hasText: 'Home'}).first().click();
       await board.waitFor();
       assert.deepEqual(errors, [], 'no page errors' + at);
       await context.close();
     }
-    console.log('OK home board ' + (input.mode || 'normal') + ' at 1920x1032, 1440x900, 1366x768');
+    console.log('OK home board ' + (input.mode || 'normal') + ' at 1920x1032, 1440x900, 1366x768, 944x968');
   } finally {
     await browser.close();
   }

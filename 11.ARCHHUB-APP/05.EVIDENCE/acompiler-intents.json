@@ -13384,6 +13384,17 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "RESEARCHLINK": {
+      "source": "Founder (R113, asked 21 times; R131, 10; R205): \"مش لازم سكيل ممكن هوك او سيستم او تاسك\" (it can be a hook, a system or a task), \"هو أنا ببعتلك كسم الريسرش ده علشان تعمل لي تسجيل في اللايبراري وخلاص\" (do I send research only to file it in the library?), \"عاوزك تشوف الكونتنت كله بتاع الكرييتور\" (look at all the creator's content): Brief A, one Research Library owner and the Research link workflow (read or watch, creator scan, sandbox trial, adopt/fit/drop) on the one ArchHub MCP for every agent.",
+      "scope": [
+        "01.APP/nodelang/research_links.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/canvas_documents.py",
+        "01.APP/nodelang/social_surface.py",
+        "02.TESTS/tests/test_research_links.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "OPENROUTERFREEIDS": {
       "source": "R&D res-077/res-078 2026-11-25 (child of RELAYMODELS): live https://openrouter.ai/api/v1/models no longer lists dots-studio/dots-3-note-preview:free, cohere/north-mini-code:free or mistralai/mistral-small-3.2-24b-instruct:free; desktop and relay free defaults move to the live nemotron free ids, tests follow.",
       "scope": [

@@ -13841,6 +13841,8 @@
         "02.TESTS/tests/test_home_look.py",
         "02.TESTS/tests_replica/test_layout_court.py",
         "03.TOOLS/tools/real_app_check/layout_court.py",
+        "01.APP/nodelang/studio/style.css",
+        "02.TESTS/tests_js/account_rail_header_whole_design.test.cjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },

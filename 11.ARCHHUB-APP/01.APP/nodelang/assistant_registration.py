@@ -401,8 +401,11 @@ def render_opencode_plugin(install_root, state_root) -> str:
     # setup() and refuses a module without it. The named export stays for OpenCode before 1.18.29; a second
     # load in one process only adds its client (createWorkshopPlugin's per-process guard).
     # The person's own MCP servers (custom_mcp) as one local MCP server in OpenCode, from this install's venv.
+    # pythonw: OpenCode (Bun) starts MCP servers without hiding them, so python.exe flashed a console.
+    from .workshop_config import windowless_python
     root = Path(install_root)
-    tools = {"command": [str(root / ".venv" / "Scripts" / "python.exe"), "-I", "-B", "-c", GATEWAY_LOADER, str(root)],
+    tools = {"command": [str(windowless_python(root / ".venv" / "Scripts" / "python.exe")), "-I", "-B", "-c",
+                         GATEWAY_LOADER, str(root)],
              "cwd": str(root)}
     options = "{stateDirectory:%s,tools:%s}" % (literal(state), json.dumps(tools, ensure_ascii=True))
     return ("// ArchHub Workshop for OpenCode, written by ArchHub on your consent.\n"

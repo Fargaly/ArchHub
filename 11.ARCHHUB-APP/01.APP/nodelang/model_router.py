@@ -970,6 +970,22 @@ def provider_catalogue() -> list:
     return records
 
 
+def _npm_shim_target(executable: str) -> str:
+    """The exe an npm .cmd shim runs, so the probe starts it directly: through the shim it was
+    `cmd.exe /c opencode.CMD` every 30 s, a console process of its own."""
+    shim = Path(executable)
+    if shim.suffix.casefold() != ".cmd":
+        return executable
+    try:
+        with shim.open("rb") as stream:
+            text = stream.read(4096).decode("utf-8", "replace")
+    except OSError:
+        return executable
+    found = re.search(r'"%dp0%\\([^"%]+\.exe)"', text, re.I)
+    target = shim.parent / found.group(1) if found else None
+    return str(target) if target is not None and target.is_file() else executable
+
+
 def probe_opencode_status(executable: str) -> dict[str, object]:
     """Read OpenCode CLI readiness without claiming a chat route was tested."""
     status = {
@@ -982,6 +998,7 @@ def probe_opencode_status(executable: str) -> dict[str, object]:
     }
     if not executable:
         return status
+    executable = _npm_shim_target(executable)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         run_help = subprocess.run(

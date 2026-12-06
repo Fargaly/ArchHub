@@ -5,13 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {stateDir} from './paths.mjs';
+import {stateDir,workshopPython} from './paths.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 export function mailbox(method,body,timeoutMs=method==='send'?35_000:10_000){
  if(method==='send')body={...body,idempotency_key:body.idempotency_key||crypto.randomUUID()};
- const python=process.env.ARCHHUB_PYTHON||[
-  path.resolve(root,'../../.venv/Scripts/python.exe'),path.resolve(root,'../../runtime/python/python.exe')
- ].find(value=>fs.existsSync(value))||'python';
+ const python=workshopPython(root);
  const options={cwd:path.resolve(root,'../..'),input:JSON.stringify(body),encoding:'utf8',windowsHide:true,maxBuffer:1048576};
  options.timeout=timeoutMs;
  const result=spawnSync(python,['-m','nodelang.native_agent_mcp',method==='read'?'--mailbox-read':'--mailbox-send'],options);

@@ -5,7 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {homeDir,resolveCodexBin} from './vendor/src/platform.mjs';
-import {MESSAGE_LIMIT as limit} from './paths.mjs';
+import {MESSAGE_LIMIT as limit,workshopPython} from './paths.mjs';
 
 const directory=path.dirname(fileURLToPath(import.meta.url));
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -98,9 +98,7 @@ function wakeCommand(app,session,model){
    '--settings',JSON.stringify({env})]};
 }
 export function runDormantCommand(request){
- const python=process.env.ARCHHUB_PYTHON||[
-  path.resolve(directory,'../../../.venv/Scripts/python.exe'),path.resolve(directory,'../../runtime/python/python.exe')
- ].find(file=>fs.existsSync(file))||'python';
+ const python=workshopPython(directory);
  return new Promise(resolve=>{
   const child=execFile(python,[path.resolve(directory,'../workshop_transport.py'),'--dormant-wake'],
    {encoding:'utf8',windowsHide:true,timeout:request.timeoutMs,maxBuffer:1048576,signal:request.signal},(error,stdout)=>{

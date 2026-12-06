@@ -6,6 +6,16 @@ export function stateDir(){
  if(!value||!path.isAbsolute(value))throw new Error('An absolute WORKSHOP_STATE_DIR is required');
  return path.resolve(value);
 }
+// ArchHub's Python for a module in nodelang/workshop (installed tree, then source tree). pythonw.exe beside
+// python.exe: it opens no console under any parent, and Bun (OpenCode) ignores windowsHide.
+export function workshopPython(directory){
+ const found=process.env.ARCHHUB_PYTHON||[
+  path.resolve(directory,'../../.venv/Scripts/python.exe'),path.resolve(directory,'../../../.venv/Scripts/python.exe'),
+  path.resolve(directory,'../../runtime/python/python.exe')
+ ].find(file=>fs.existsSync(file))||'python';
+ const quiet=found.replace(/python\.exe$/i,'pythonw.exe');
+ return quiet!==found&&fs.existsSync(quiet)?quiet:found;
+}
 // Message text for ask/answer/send/reply: exactly one of --file or --stdin.
 // The text is data only: read as UTF-8, never evaluated or executed.
 export const MESSAGE_LIMIT=32000;

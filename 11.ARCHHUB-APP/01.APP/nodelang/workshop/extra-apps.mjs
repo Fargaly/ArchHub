@@ -5,23 +5,36 @@ import crypto from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
-import {stateDir} from './paths.mjs';
+import {stateDir,workshopPython} from './paths.mjs';
 import {validateModel,sendSelectedOpenCode} from './opencode-model.mjs';
 const root=stateDir();
-const ps=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
 const execute=promisify(execFile);
 let cachedAt=0,cached=[],pendingProcesses;
-async function agProcesses(){
+// Antigravity language servers, their CSRF token and loopback ports, listed with psutil under pythonw:
+// a powershell poll here flashed a console every 5 s under a parent that ignores windowsHide.
+const AG_SCRIPT=String.raw`import json,re,psutil
+rows=[]
+for p in psutil.process_iter(['pid','name','exe','cmdline']):
+    if (p.info['name'] or '').lower() not in ('language_server.exe','language_server_windows_x64.exe'):continue
+    exe=p.info['exe'] or ''
+    if not re.search(r'\\Programs\\Antigravity(?: IDE)?\\',exe,re.I):continue
+    m=re.search(r'--csrf_token[= ]+([^ ]+)',' '.join(p.info['cmdline'] or []))
+    if not m:continue
+    try:ports=[c.laddr.port for c in p.net_connections('tcp') if c.status==psutil.CONN_LISTEN and c.laddr.ip=='127.0.0.1']
+    except psutil.Error:ports=[]
+    rows.append({'pid':p.info['pid'],'app':'antigravity-ide' if re.search('Antigravity IDE',exe,re.I) else 'antigravity','token':m.group(1),'ports':ports})
+print(json.dumps(rows))`;
+const ANTIGRAVITY_LIST_NODE={id:'workshop.antigravity_list',params:{list_ms:15000}};
+export async function antigravityProcesses(){
  if(Date.now()-cachedAt<5000)return cached;
  if(pendingProcesses)return pendingProcesses;
- const script=`$p=Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'language_server.exe' -or $_.Name -eq 'language_server_windows_x64.exe' }; $rows=@(); foreach($x in $p){ if($x.ExecutablePath -notmatch '\\\\Programs\\\\Antigravity(?: IDE)?\\\\'){continue};$m=[regex]::Match($x.CommandLine,'--csrf_token[= ]+([^ ]+)');if(-not $m.Success){continue};$ports=@(Get-NetTCPConnection -State Listen -OwningProcess $x.ProcessId -ErrorAction SilentlyContinue | Where-Object LocalAddress -eq '127.0.0.1' | Select-Object -ExpandProperty LocalPort);$rows+=@{pid=$x.ProcessId;app=$(if($x.ExecutablePath -match 'Antigravity IDE'){'antigravity-ide'}else{'antigravity'});token=$m.Groups[1].Value;ports=$ports} }; ConvertTo-Json -InputObject @($rows) -Depth 4 -Compress`;
  // Authentication travels only through this child-process capture into memory.
- pendingProcesses=execute(ps,['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,timeout:15000,encoding:'utf8'})
+ pendingProcesses=execute(workshopPython(path.dirname(fileURLToPath(import.meta.url))),['-I','-c',AG_SCRIPT],{windowsHide:true,timeout:ANTIGRAVITY_LIST_NODE.params.list_ms,encoding:'utf8'})
   .then(({stdout})=>{cached=JSON.parse(stdout);cachedAt=Date.now();return cached;});
  try{return await pendingProcesses;}finally{pendingProcesses=undefined;}
 }
 export async function agCall(endpoint,method,body={}){
- const processInfo=(await agProcesses()).find(p=>p.pid===endpoint.pid&&p.app===endpoint.app&&p.ports.includes(endpoint.port));
+ const processInfo=(await antigravityProcesses()).find(p=>p.pid===endpoint.pid&&p.app===endpoint.app&&p.ports.includes(endpoint.port));
  if(!processInfo)throw new Error('Antigravity process or endpoint changed; reconnect');
  const res=await fetch(`http://127.0.0.1:${endpoint.port}/exa.language_server_pb.LanguageServerService/${method}`,{method:'POST',headers:{'Content-Type':'application/json','Connect-Protocol-Version':'1','x-codeium-csrf-token':processInfo.token},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
  if(!res.ok)throw new Error(`${endpoint.app} ${method}: HTTP ${res.status}; no automatic retry`);
@@ -46,7 +59,7 @@ export async function discoverExtra({apps=['opencode','antigravity','antigravity
   for(const dir of runtimeDirs()){try{for(const n of fs.readdirSync(dir))if(/^\d+\.json$/.test(n))ids.add(Number(n.slice(0,-5)));}catch(e){if(e.code!=='ENOENT')process.stderr.write('workshop: '+dir+' unreadable: '+e.message+'\n');}}
   for(const id of [...ids].filter(processAlive)){try{result.opencode.push(...await pluginRpc({operation:'list'},id));result.adapterStatus.opencode='live';onProgress(result);}catch(e){process.stderr.write('workshop: OpenCode '+id+' did not list sessions: '+e.message+'\n');}}
  }
- if(apps.some(app=>['antigravity','antigravity-ide'].includes(app)))try{for(const p of (await agProcesses()).filter(p=>apps.includes(p.app))){
+ if(apps.some(app=>['antigravity','antigravity-ide'].includes(app)))try{for(const p of (await antigravityProcesses()).filter(p=>apps.includes(p.app))){
    let found=false;
    for(const port of p.ports){try{const e={app:p.app,pid:p.pid,port};let r=await agCall(e,'GetAllCascadeTrajectories');
      if(!Object.keys(r.trajectorySummaries||{}).length){

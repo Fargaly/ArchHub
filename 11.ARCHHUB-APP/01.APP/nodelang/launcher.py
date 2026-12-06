@@ -14,6 +14,9 @@ from pathlib import Path
 # Python traceback. Software rendering is the fix that held.
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
 os.environ.setdefault("QT_OPENGL", "software")
+# OpenCode is a Bun program: when it crashes, Bun uploads a report through a visible powershell
+# (bun.report). DO_NOT_TRACK=1 turns that upload off for every agent this app starts.
+os.environ.setdefault("DO_NOT_TRACK", "1")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nodelang.user_paths import state_directory

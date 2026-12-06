@@ -150,3 +150,98 @@ def test_pythonw_hook_keeps_piped_stdio_and_the_block_exit_code(tmp_path):
     ran = subprocess.run([str(quiet), str(probe)], input='{"tool": "Bash"}', capture_output=True, text=True,
                          timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert (ran.returncode, ran.stdout.strip(), ran.stderr) == (2, '{"tool": "Bash"}', "blocked: Bash")
+
+
+# 2026-12-06 trace of new console processes while agents worked: OpenCode (a Bun program, and
+# Bun ignores windowsHide) started ArchHub's Python as python.exe, the OpenCode probe went through
+# cmd.exe, Bun's crash upload ran a visible powershell, and the Antigravity discovery polled powershell.
+WORKSHOP = ROOT / "01.APP" / "nodelang" / "workshop"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="console windows are a Windows behaviour")
+def test_opencode_tools_server_starts_windowless(tmp_path):
+    from nodelang import assistant_registration as registration
+    root = _installed(tmp_path)
+    (root / "nodelang/workshop").mkdir(parents=True)
+    (root / "nodelang/workshop/opencode-plugin.mjs").write_text("export {}", encoding="utf-8")
+    text = registration.render_opencode_plugin(root, tmp_path / "state")
+    quiet, console = (json.dumps(str(root / ".venv/Scripts" / name))[1:-1] for name in ("pythonw.exe", "python.exe"))
+    assert quiet in text and console not in text
+
+
+def test_opencode_probe_never_starts_cmd(tmp_path, monkeypatch):
+    import subprocess
+    from nodelang import model_router
+    npm = tmp_path / "npm"
+    real = npm / "node_modules/opencode-ai/bin/opencode.exe"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"MZ")
+    shim = npm / "opencode.cmd"  # the shim npm writes for a package that ships its own exe
+    shim.write_text('@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\n'
+                    'CALL :find_dp0\r\n' r'"%dp0%\node_modules\opencode-ai\bin\opencode.exe"   %*' '\r\n',
+                    encoding="ascii")
+    started = []
+    def run(argv, **options):
+        started.append((argv[0], "creationflags" in options))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+    monkeypatch.setattr(model_router.subprocess, "run", run)
+    model_router.probe_opencode_status(str(shim))
+    assert started == [(str(real), True), (str(real), True)]
+
+
+def test_launcher_turns_off_the_bun_crash_upload(tmp_path):
+    """Bun uploads a crash report through a visible powershell unless DO_NOT_TRACK=1; every agent
+    the app starts inherits the launcher's environment."""
+    import subprocess
+    import sys
+    seen = tmp_path / "seen.txt"
+    stub = ("import os, runpy, sys, types\n"
+            "def stop(*a, **k):\n"
+            "    open(%r, 'w').write(os.environ.get('DO_NOT_TRACK', 'unset'))\n"
+            "    raise SystemExit(0)\n"
+            "package = types.ModuleType('nodelang'); package.__path__ = []\n"
+            "paths = types.ModuleType('nodelang.user_paths'); paths.state_directory = stop\n"
+            "sys.modules.update({'nodelang': package, 'nodelang.user_paths': paths})\n"
+            "runpy.run_path(%r)\n") % (str(seen), str(ROOT / "01.APP/nodelang/launcher.py"))
+    env = {k: v for k, v in os.environ.items() if k != "DO_NOT_TRACK"}
+    subprocess.run([sys.executable, "-c", stub], env=env, timeout=60, capture_output=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert seen.read_text() == "1"
+
+
+def _node(script, env):
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    return subprocess.run([node, "--input-type=module", "-e", script], env=env, capture_output=True, text=True,
+                          timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="console windows are a Windows behaviour")
+def test_workshop_starts_python_windowless(tmp_path):
+    root = _installed(tmp_path)
+    folder = root / "nodelang/workshop"
+    folder.mkdir(parents=True)
+    (folder / "paths.mjs").write_bytes((WORKSHOP / "paths.mjs").read_bytes())
+    env = {k: v for k, v in os.environ.items() if k != "ARCHHUB_PYTHON"}
+    ran = _node("import {workshopPython} from %s; console.log(workshopPython(%s));"
+                % (json.dumps((folder / "paths.mjs").as_uri()), json.dumps(str(folder))), env)
+    assert ran.stdout.strip() == str(root / ".venv/Scripts/pythonw.exe"), ran.stderr
+    env["ARCHHUB_PYTHON"] = str(root / ".venv/Scripts/python.exe")
+    ran = _node("import {workshopPython} from %s; console.log(workshopPython(%s));"
+                % (json.dumps((folder / "paths.mjs").as_uri()), json.dumps(str(folder))), env)
+    assert ran.stdout.strip() == str(root / ".venv/Scripts/pythonw.exe"), ran.stderr
+
+
+@pytest.mark.skipif(os.name != "nt", reason="console windows are a Windows behaviour")
+def test_antigravity_discovery_runs_no_powershell(tmp_path):
+    """With powershell unreachable the discovery still answers: it lists processes in pythonw."""
+    import sys
+    env = dict(os.environ, SystemRoot=str(tmp_path / "no-windows"), WORKSHOP_STATE_DIR=str(tmp_path / "state"),
+               ARCHHUB_PYTHON=sys.executable)
+    ran = _node("import {antigravityProcesses} from %s; const rows=await antigravityProcesses();"
+                "console.log(Array.isArray(rows)&&rows.every(r=>Number.isInteger(r.pid)&&Array.isArray(r.ports)));"
+                % json.dumps((WORKSHOP / "extra-apps.mjs").as_uri()), env)
+    assert ran.stdout.strip() == "true", ran.stderr[-400:]

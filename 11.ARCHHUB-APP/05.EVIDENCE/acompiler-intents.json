@@ -1,6 +1,18 @@
 {
   "schema_version": 1,
   "intents": {
+    "OFFICE-NOTION": {
+      "source": "Founder (\"تعرف تعمل بروكر للاوتلوك ده؟\", can you make a broker for this Outlook?, R77; \"دي رول محتاجة تتحط لأي ايجنت بيعدل في نوشن\", this is a rule for any agent editing Notion, R138; Outlook drafts sit inside his signature template in his house style). Recurring-requests audit 001 brief B: every Outlook draft loads his own default signature with no parameter, drafts only; Notion rows go into an existing database through the existing Notion sign-in, never loose pages; no Notion token wording anywhere.",
+      "scope": [
+        "01.APP/nodelang/library_engines.py",
+        "01.APP/nodelang/notion_mcp.py",
+        "01.APP/nodelang/host_brokers.py",
+        "01.APP/nodelang/native_host_tools.py",
+        "01.APP/nodelang/connector_operation_evidence.py",
+        "02.TESTS/tests_replica/test_office_notion_integration.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "COHERENCE-B2": {
       "source": "Founder 2026-12-06 (\"اعمل بروباجيشن لكل حاجة بتتعدل وبتتعمل\", propagate everything that is edited or made; \"ده مثال لعدم وجود كوهيرنس في الابليكيشن\", this is an example of the app having no coherence; \"التزم بالديزاين\", stick to the design). Coherence audit 001 brief B2: one owner each for the active workspace, workspace policies, plan names, model routes and Settings row definitions; every surface reads the owner live and every duplicate copy is deleted, saved values migrated losing nothing.",
       "scope": [

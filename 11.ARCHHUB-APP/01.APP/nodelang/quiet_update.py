@@ -1722,6 +1722,150 @@ def check_for_update(state_dir: Path, app_dir: Path, opener=urllib.request.urlop
     return note_check(state_dir, app_dir, result)
 
 
+# Release status: one read-only owner for "what is released, installed here, staged, and the next train".
+# Every surface (MCP tool, canvas node, Studio update state, the WhatsApp answer) prints this one answer.
+RELEASE_STATUS_NODE = {'id': 'release.status', 'params': {'budget_seconds': 3, 'cache_seconds': 60}}
+_RELEASE_SEEN = {}           # feed url -> (monotonic time, published identity or None, cause)
+_RELEASE_READING = {}        # feed url -> the thread reading it now
+_RELEASE_LOCK = threading.Lock()
+_TRAIN_TITLE = re.compile(r"^release\b", re.I)
+_TRAIN_ETA = re.compile(r"~\s*([0-2]?[0-9]:[0-5][0-9])")
+
+
+def _published_release(opener, budget, cache_seconds, now):
+    """GitHub Latest, cached; a read slower than the budget keeps going and fills the cache for the next ask."""
+    url = release_feed_url()
+    with _RELEASE_LOCK:
+        seen = _RELEASE_SEEN.get(url)
+        if seen and now - seen[0] < cache_seconds:
+            return seen[1], seen[2]
+        reading = _RELEASE_READING.get(url)
+        if reading is None or not reading.is_alive():
+            def read():
+                found = read_latest_release(opener)
+                cause = "" if found else (read_latest_release.cause or "no published release")
+                with _RELEASE_LOCK:
+                    _RELEASE_SEEN[url] = (time.monotonic(), found, cause)
+                    _RELEASE_READING.pop(url, None)
+            reading = _RELEASE_READING[url] = threading.Thread(target=read, name="archhub-release-status", daemon=True)
+            reading.start()
+    reading.join(budget)
+    with _RELEASE_LOCK:
+        seen = _RELEASE_SEEN.get(url)
+    if seen and seen[0] >= now - cache_seconds:
+        return seen[1], seen[2]
+    return (seen[1], seen[2]) if seen else (None, "GitHub did not answer within %g s" % budget)
+
+
+def _open_train(rows=None):
+    """The newest open Workshop task titled "Release ...", read only (no settle, no write)."""
+    if rows is None:
+        # The Workshop's existing read-only task reader: it never creates or writes the store, and an unreadable
+        # store is its own empty answer.
+        from .baboom_work_presence import read_workshop_task_rows
+        rows = read_workshop_task_rows()
+    trains = [row for row in rows if str(row.get('status') or '').lower() not in ('done', 'archived') and not row.get('archived')
+              and _TRAIN_TITLE.match(str(row.get('title') or ''))]
+    if not trains:
+        return None
+    # A named train ("Release 2026...: staged") wins over the bare lane task called "Release".
+    row = max(trains, key=lambda r: (len(str(r['title']).split()) > 1, str(r.get('updated_at') or '')))
+    title = " ".join(str(row['title']).split())[:200]
+    eta = _TRAIN_ETA.search(title)
+    return {'title': title, 'eta': eta.group(1) if eta else None, 'status': row.get('status') or 'open'}
+
+
+def _updater_phase(state_dir):
+    """The staged marker's metadata only: never hashes the installer on a status read."""
+    try:
+        data = _read_stage_marker(Path(state_dir) / "updates")
+    except FileNotFoundError:
+        return {'phase': 'none', 'build_id': '', 'held': ''}
+    except (OSError, ValueError) as exc:
+        return {'phase': 'unknown', 'build_id': '', 'held': type(exc).__name__}
+    held = data.get('auto_held')
+    return {'phase': str(data.get('phase') or 'staged'), 'build_id': data['build_id'],
+            'held': held if isinstance(held, str) else ''}
+
+
+def _release_line(installed, published, cause, updater, train):
+    latest = (published or {}).get('build_id') or ''
+    if not installed:
+        line = "No installed build was found on this PC."
+    elif updater['phase'] == 'applying' and updater['build_id']:
+        line = "Build %s is installing now (installed: %s)." % (updater['build_id'], installed)
+    elif latest and installed == latest:
+        line = "Installed build %s is the latest release." % installed
+    elif latest and updater['phase'] == 'staged' and updater['build_id'] == latest:
+        line = "Installed build %s. Latest release %s is downloaded and installs when no agent runs." % (installed, latest)
+    elif latest:
+        line = "Installed build %s. Latest release is %s." % (installed, latest)
+    else:
+        line = "Installed build %s. The latest release could not be read (%s)." % (installed, cause or "unknown")
+    if train:
+        line += " Next release: %s%s." % (train['title'].rstrip('.'), " (by ~%s)" % train['eta'] if train['eta'] else "")
+    return line
+
+
+def release_status(state_dir=None, app_dir=None, opener=urllib.request.urlopen, *, train_rows=None, now=None):
+    """What is published on GitHub, what this PC runs (BUILD_ID), the updater's phase and the open release train.
+
+    Local parts are read live on every call, so a new BUILD_ID shows at once; only the GitHub read is cached
+    (RELEASE_STATUS_NODE cache_seconds) and the whole answer waits at most budget_seconds.
+    """
+    params = RELEASE_STATUS_NODE['params']
+    state_dir = Path(state_dir) if state_dir is not None else state_directory()
+    app_dir = Path(app_dir) if app_dir is not None else Path(__file__).resolve().parent.parent
+    now = time.monotonic() if now is None else now
+    installed = installed_build_id(app_dir)
+    published, cause = _published_release(opener, params['budget_seconds'], params['cache_seconds'], now)
+    updater = _updater_phase(state_dir)
+    train = _open_train(train_rows)
+    latest = (published or {}).get('build_id') or ''
+    return {'ok': True, 'installed': installed,
+            'published': ({'build_id': latest, 'tag': published.get('tag', ''), 'built_at': published.get('built_at')}
+                          if published else None),
+            'published_cause': '' if published else cause,
+            'up_to_date': (installed == latest) if (installed and latest) else None,
+            'updater': updater, 'train': train,
+            'line': _release_line(installed, published, cause, updater, train)}
+
+
+def _run_release_node(params, feeds, **_context):
+    answer = release_status()
+    return ({'installed': answer['installed'], 'latest': (answer['published'] or {}).get('build_id', ''),
+             'up_to_date': answer['up_to_date'], 'phase': answer['updater']['phase'],
+             'train': (answer['train'] or {}).get('title', ''), 'line': answer['line']}, answer['line'])
+
+
+# The canvas node: one pure read, sockets from the same answer the MCP tool returns.
+RELEASE_ENGINES = {
+    'release.status': {'pure': True, 'run': _run_release_node, 'in': [],
+                       'out': [{'id': 'installed', 'type': 'string'}, {'id': 'latest', 'type': 'string'},
+                               {'id': 'up_to_date', 'type': 'bool'}, {'id': 'phase', 'type': 'string'},
+                               {'id': 'train', 'type': 'string'}, {'id': 'line', 'type': 'string'}]},
+}
+
+# One entry for the integration-layer contract (D-076, archhub-cc-dec-integration-001); the registry reads it.
+INTEGRATION = {
+    'id': 'release.status', 'title': 'Release status', 'icon': 'update', 'type': 'core', 'owner': __name__,
+    'account': 'none',
+    'tools': [{'name': 'release.status', 'op': 'read', 'class': 'read', 'params': {}, 'engine': 'release_status',
+               'untrusted_output': False}],
+    'triggers': [], 'node': 'release.status', 'quality': 'bronze',
+}
+
+
+def release_items():
+    """The Library card, in the shape canvas_documents.thing_items serves."""
+    spec = RELEASE_ENGINES['release.status']
+    return [{'id': 'thing:release.status', 'cat': 'settings', 'title': 'Release status',
+             'sub': 'Latest release, the build on this PC, the update and the next release',
+             'engine': 'release.status', 'params': {}, 'pure': True,
+             'budget': {'seconds': RELEASE_STATUS_NODE['params']['budget_seconds']}, 'paramDefs': [],
+             'ports': {'source': list(spec['out']), 'target': []}}]
+
+
 def _check_policy():
     """The catalogue interval (default 30 minutes) and the idle wait."""
     try:

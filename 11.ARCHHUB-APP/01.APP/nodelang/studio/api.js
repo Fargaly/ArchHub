@@ -437,7 +437,11 @@ function projectUpdate(data) {
  const update={state:data.state||'unavailable',installed:data.current_build||'',next:data.available_build||'',
   available:data.state==='ready'&&!!data.available_build&&data.restart_supported===true,
   restartSupported:data.restart_supported===true,restartRefusal:data.restart_refusal||'',
-  detail:data.detail||'Update status unavailable',updatedFrom:data.updated_from||'',updatedTo:data.updated_to||''};
+  detail:data.detail||'Update status unavailable',updatedFrom:data.updated_from||'',updatedTo:data.updated_to||'',
+  // Release status (quiet_update.release_status), the same answer the release.status tool and node give.
+  release:data.release&&typeof data.release==='object'?{line:String(data.release.line||''),
+   latest:String(data.release.published?.build_id||''),upToDate:data.release.up_to_date===true,
+   train:data.release.train?{title:String(data.release.train.title||''),eta:String(data.release.train.eta||'')}:null}:(state.update?.release||null)};
  publish({update});return copy(update);
 }
 async function refreshApplicationUpdate(background=false) {

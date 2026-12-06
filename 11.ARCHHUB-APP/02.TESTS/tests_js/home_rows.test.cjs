@@ -87,4 +87,7 @@ test('one update word per updater state: "Up to date" only when the updater chec
   const word = context.window.UI.updateWord;
   assert.deepEqual(['ready', 'failed', 'checking', 'restarting', 'idle', 'unavailable', undefined].map(state => word({state})),
     ['Update ready', 'Update failed', 'Checking for updates', 'Restarting to update', 'Up to date', 'Update status unavailable', 'Update status unavailable']);
+  // The release status owner says a newer release is published: never "Up to date".
+  assert.equal(word({state: 'idle', release: {upToDate: false, latest: 'b2'}}), 'Release b2 is out');
+  assert.equal(word({state: 'idle', release: {upToDate: true, latest: 'b2'}}), 'Up to date');
 });

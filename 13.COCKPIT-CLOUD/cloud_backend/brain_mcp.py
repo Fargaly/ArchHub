@@ -83,6 +83,10 @@ HOST_TOOLS = [
     {"name": "hosts.status", "inputSchema": _NO_ARGS, "description": (
         "Live: every connector on the founder's desktop and the evidence behind "
         "each operation. Needs ArchHub open and signed in there.")},
+    {"name": "release.status", "inputSchema": _NO_ARGS, "description": (
+        "Live: the latest published release, the build installed on the founder's "
+        "desktop, its updater phase and the next release train, from the desktop's "
+        "one release status owner. `line` is the plain sentence to show.")},
     {"name": "revit.sessions", "inputSchema": _NO_ARGS, "description": (
         "Live: the Revit sessions listening on the founder's desktop.")},
     {"name": "connector.rows", "inputSchema": _NO_ARGS, "description": (

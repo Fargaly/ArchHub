@@ -45,7 +45,7 @@ APP_KINDS = ("app", "app-execute", HOST_READ, HOST_EFFECT)
 EFFECT_TOOLS = frozenset({"canvas.run", "host.exec", "connector.call"})
 HOST_READ_TOOLS = frozenset({
     "hosts.status", "revit.sessions", "connector.rows",
-    "office.read", "outlook.inbox", "dropbox.list",
+    "office.read", "outlook.inbox", "dropbox.list", "release.status",
 })
 OFFICE_READS = frozenset({
     "excel.list_workbooks", "excel.list_worksheets", "word.list_documents",
@@ -341,6 +341,9 @@ def host_read(tool: object, arguments: object) -> object:
     if tool == "hosts.status":
         from .connector_operation_evidence import host_projection
         return host_projection()
+    if tool == "release.status":
+        from .quiet_update import release_status
+        return release_status()
     if tool == "revit.sessions":
         from .clean_revit_adapter import live_sessions
         return {"ok": True, "sessions": live_sessions()}

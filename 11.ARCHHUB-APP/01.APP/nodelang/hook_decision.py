@@ -117,7 +117,7 @@ _READ = re.compile(r"^(read|glob|grep|ls|list|view|read_file|read_many_files|sea
 # Remote reads stay reads, so Ask first does not hold them. Effect tools leave the
 # machine (the answer goes back to the remote agent), so client data forbids them.
 _REMOTE_READS = frozenset({
-    "hosts.status", "hosts.state", "revit.sessions", "connector.rows", "office.read",
+    "hosts.status", "hosts.state", "release.status", "revit.sessions", "connector.rows", "office.read",
     "outlook.inbox", "dropbox.list", "list_sessions", "open_session",
     "read_messages", "workshop.read",
 })

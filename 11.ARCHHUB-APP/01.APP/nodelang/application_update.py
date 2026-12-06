@@ -491,12 +491,14 @@ class ApplicationUpdate:
 
 
 def application_update_status(owner):
+    from .quiet_update import release_status
     update = getattr(owner, "application_update", None)
     if update is None:
         return {"ok": True, "current_build": "Unversioned build", "state": "idle", "available_build": None,
             "detail": "Release updates are available in the installed desktop application.",
-            "restart_supported": False, "updated_from": None, "updated_to": None}
-    return update.status()
+            "restart_supported": False, "updated_from": None, "updated_to": None, "release": release_status()}
+    # The Studio's one update read also carries the release status owner's answer (quiet_update.release_status).
+    return {**update.status(), "release": release_status(update.state_dir, update.app_dir)}
 
 
 def application_update_action(owner, body):

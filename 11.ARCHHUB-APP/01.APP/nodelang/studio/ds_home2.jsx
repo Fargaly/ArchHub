@@ -1163,7 +1163,8 @@
       return <><div className="hbl">{cs.map(c => <div className="hbli" key={c.id} data-hbcomm={c.id} onClick={ev => { if (!ev.target.closest('button')) executeAction('ui.select', () => setCommItem(c), ev); }} onContextMenu={ev => ctx(ev, [['Preview', () => setCommItem(c)], ['Open Community', () => u.go('canvas')]])}><span className="hbtile"><Icon name={c.update ? 'update' : 'canvas'} size={13} /></span><span className="hblx"><b>{c.name}</b><em>{c.by}{c.update ? ' · new version' : c.uses != null ? ' · ' + c.uses + ' installs' : ''}</em></span><Btn sm plain onClick={ev => executeAction('ui.select', () => setCommItem(c), ev)}>{c.update ? 'Update' : 'Preview'}</Btn></div>)}</div>
         {commRead.state === 'loaded' && !cs.length ? <div className="hbempty sm"><b>Nothing shared with you yet</b><p>Workflows from your office and the people you follow appear here.</p></div> : null}<button type="button" className="hbmore" onClick={ev => executeAction('ui.select', () => { window.UI.openLibraryCommunity = true; window.dispatchEvent(new Event('archhub:library-community')); return u.go('canvas'); }, ev)}>Browse Community <Icon name="arrow" size={11} /></button></>; };
     const news = () => { const up = s.update || {}, ready = !!up.available, word = updateWord(up);
-      return [['update', word === 'Up to date' ? 'ArchHub is up to date' : word, ready ? (up.next || up.detail || 'Installs when no agent runs') : (up.installed ? 'Build ' + up.installed : up.detail || ''), ready ? 'Install' : '', () => u.act(() => api.installUpdate())],
+      // The sentence comes from the one release status owner (quiet_update.release_status).
+      return [['update', word === 'Up to date' ? 'ArchHub is up to date' : word, ready ? (up.next || up.detail || 'Installs when no agent runs') : (up.release?.line || (up.installed ? 'Build ' + up.installed : up.detail || '')), ready ? 'Install' : '', () => u.act(() => api.installUpdate())],
         ...(s.docs?.whatsNew || []).map(x => ['docs', x.title || x, x.summary || '', 'Open', () => u.go('docs')])]; };
     const News = ({b}) => <div className="hbl">{news().slice(0, +pv(b, 'rows')).map(([ic, l, t, bt, fn], i) => <div className="hbli" key={i}><span className="hbtile"><Icon name={ic} size={13} /></span><span className="hblx"><b>{l}</b><em>{t}</em></span>{bt ? <Btn sm plain onClick={ev => executeAction('ui.select', fn, ev)}>{bt}</Btn> : null}</div>)}</div>;
     const Account = ({b}) => { const show = pv(b, 'show'), pr = s.profile || {}, ags = [...new Set((s.providers || []).filter(x => x.enabled !== false && x.installed !== false).map(x => x.name))];
@@ -1278,9 +1279,10 @@
   window.UI.continueHomeWork = continueHomeWork;
   window.UI.homeRows = homeRows;
   // One word per update state (the update owner's s.update.state): the header, About and Home's New features say the same.
-  // "Up to date" only when the updater checked and found nothing newer.
-  const updateWord = up => { const st = up?.state;
-    return st === 'ready' ? 'Update ready' : st === 'failed' ? 'Update failed' : st === 'checking' ? 'Checking for updates' : st === 'restarting' ? 'Restarting to update' : st === 'idle' ? 'Up to date' : 'Update status unavailable'; };
+  // "Up to date" only when the updater checked and found nothing newer, and the release status owner
+  // (quiet_update.release_status) does not report a newer published release than the installed build.
+  const updateWord = up => { const st = up?.state, rel = up?.release, newer = rel && rel.upToDate === false && rel.latest;
+    return st === 'ready' ? 'Update ready' : st === 'failed' ? 'Update failed' : st === 'checking' ? 'Checking for updates' : st === 'restarting' ? 'Restarting to update' : st === 'idle' ? (newer ? 'Release ' + rel.latest + ' is out' : 'Up to date') : 'Update status unavailable'; };
   window.UI.updateWord = updateWord;
   window.UI.Sheet = Sheet;
   window.UI.SessionInspector = SessionInspector;

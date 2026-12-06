@@ -592,6 +592,12 @@ def _register_work_tools(server):
         from .native_host_tools import _host_state
         return _host_state()
 
+    @server.tool(name="release.status", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
+    def release_status() -> dict[str, object]:
+        """What is released and installed: the latest GitHub release, the build on this PC (BUILD_ID), the updater's phase (staged, applying) and the open release train with its ETA. `line` is the one plain sentence every surface shows; send it as is when he asks on WhatsApp. Reads only."""
+        from .quiet_update import release_status as read_release_status
+        return read_release_status()
+
     @server.tool(name="social.work_prepare")
     def social_work_prepare(work_root: str, note: str = "") -> dict[str, object]:
         """Hold one saved Social media draft (work_root = its draft id) on the user's Approve card. Posts nothing."""

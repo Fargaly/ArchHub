@@ -13885,6 +13885,7 @@
         "02.TESTS/tests_replica/test_release_status.py",
         "02.TESTS/tests_replica/test_release_status_court.py",
         "02.TESTS/tests_js/release_status_court.cjs",
+        "02.TESTS/tests_js/home_rows.test.cjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     }

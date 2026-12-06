@@ -13902,6 +13902,23 @@
         "02.TESTS/tests_js/home_rows.test.cjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "PROJCANVAS": {
+      "source": "Founder 2026-12-06 (\"لازم الكانفاس بتاع البروجيكت يبقى عليه كل الشغل بتاع البروجيكت\", the project canvas must hold all the project's work), decision D-074: the project canvas as a derived read-only view of a project's sessions, subsessions, workflows, skills, agents, release steps and approvals; Settings for <project> scoped by right-click; one project run mode that never widens past the real edges.",
+      "scope": [
+        "01.APP/nodelang/session_files.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/canvas_tools.py",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_screens.jsx",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/context-menus.jsx",
+        "01.APP/nodelang/studio/style.css",
+        "02.TESTS/tests_replica/test_project_canvas.py",
+        "02.TESTS/tests_replica/test_project_mode_edges.py"
+      ]
     }
   }
 }

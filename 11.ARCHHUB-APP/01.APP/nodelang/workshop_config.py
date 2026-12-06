@@ -798,6 +798,10 @@ def _hook_command_parts(hook):
         token = match.group()
         tokens.append(token[1:-1] if token[:1] in ('"', "'") else token)
         end = match.end()
+    # The workspace's one fixed hook launcher (`hook_entry.py <script> args`) runs that same script: read through it,
+    # so a gate routed through the launcher is still the same adapter (workspace propagation rule, 2026-12-06).
+    if len(tokens) >= 3 and Path(tokens[1]).name.casefold() == "hook_entry.py":
+        tokens = [tokens[0], *tokens[2:]]
     if command[end:].strip() or len(tokens) not in (2, 4):
         return None
     python, script = Path(tokens[0]), Path(tokens[1])

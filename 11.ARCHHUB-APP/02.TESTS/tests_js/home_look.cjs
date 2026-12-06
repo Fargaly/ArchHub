@@ -15,7 +15,7 @@ const {chromium} = require('playwright');
   const browser = await chromium.launch({headless: true, executablePath});
   const shot = async (page, name) => { if (input.shots) await page.screenshot({path: path.join(input.shots, name + '.png')}); };
   try {
-    for (const [width, height] of [[1920, 1032], [1366, 768]]) {
+    for (const [width, height] of [[1920, 1032], [1440, 900], [1366, 768], [944, 968]]) {
       const context = await browser.newContext({viewport: {width, height}});
       await context.addCookies([{name: 'archhub_studio', value: input.cookie, url: input.url}]);
       const page = await context.newPage();
@@ -27,25 +27,41 @@ const {chromium} = require('playwright');
       const board = page.locator('[data-home-board]');
       await board.waitFor();
       const status = board.locator('[data-home-status]');
-      // The app layout never leaves Home (founder 2026-12-03): strip on top, left dock, right dock, each a real drawn region.
+      // No panels on Home (founder 2026-12-05): the strip on top and the block board at full width; the docks live on the Canvas.
       const region = async selector => { const box = await page.locator(selector).first().boundingBox(); return box && box.width > 40 && box.height > 30 ? box : null; };
-      await page.locator('[data-home-board] .dock.left:not(.empty)').first().waitFor();
-      const marks = {strip: await region('[data-home-board] .home-map-bar'), 'left dock': await region('[data-home-board] .dock.left:not(.empty)'), 'right dock': await region('[data-home-board] .dock.right:not(.empty)')};
-      for (const [name, box] of Object.entries(marks)) assert.ok(box, 'Home keeps its ' + name + at);
-      if (width === 1920) {
-        assert.ok(marks['left dock'].x < 120 && marks['left dock'].width >= 200, 'left dock on the left' + at);
-        assert.ok(marks['right dock'].x + marks['right dock'].width > width - 8 && marks['right dock'].width >= 240, 'right dock on the right' + at);
-        assert.ok(marks.strip.y < 100 && marks.strip.width > 1000, 'strip across the top' + at);
-        console.log('LANDMARKS ' + input.mode + ' ' + JSON.stringify(marks));
-      }
-      // The Map panel draws the board in small, one box per block (it was empty after the Home map canvas went).
-      if (input.mode !== 'empty') {
-        await page.locator('[data-home-board] [data-tab="map"]').first().click();
-        const map = page.locator('[data-home-board-map] .hbm-block');
-        await map.first().waitFor();
-        assert.equal(await map.count(), await board.locator('[data-hbb]').count(), 'one map box per block' + at);
-        await shot(page, 'home-map-' + width + 'x' + height);
-        await page.locator('[data-home-board] [data-tab="library"]').first().click();
+      await board.locator('.hbgrid').waitFor();
+      assert.equal(await board.locator('.dock, .dockws').count(), 0, 'no dock panels on Home' + at);
+      const marks = {strip: await region('[data-home-board] .v22g-strip'), board: await region('[data-home-board] .hb-stage')};
+      for (const [name, box] of Object.entries(marks)) assert.ok(box, 'Home shows its ' + name + at);
+      assert.ok(marks.board.width >= width - 120, 'the board fills the width beside the icon rail' + at);
+      console.log('LANDMARKS ' + input.mode + ' ' + width + ' ' + JSON.stringify(marks));
+      if (width === 1920) assert.ok(marks.strip.y < 100 && marks.strip.width > 1000, 'strip across the top' + at + ' ' + JSON.stringify(marks.strip));
+      // The one "needs you" count (coherence audit B1): header button, status line, Sessions block, its Needs you group and the bell.
+      const counts = () => page.evaluate(() => {
+        const num = t => Number(String(t || '').match(/\d+/)?.[0] || 0);
+        const head = [...document.querySelectorAll('.header-status button')].map(b => b.textContent.trim()).find(t => t.endsWith('need you'));
+        return {header: num(head), line: num((document.querySelector('[data-home-status]')?.textContent.match(/^(\d+) need you/) || [])[1]),
+          block: num(document.querySelector('.hbb-sessions .hbph em')?.textContent), group: num(document.querySelector('[data-hbgrp="need"] .hbgh em')?.textContent),
+          bell: num(document.querySelector('[data-design="header.bell"] .header-count')?.textContent),
+          projects: (document.querySelector('[data-home-status]')?.textContent.match(/(\d+) projects?\./) || [])[1]};
+      });
+      if (input.mode === 'restart') {
+        // Survives a restart: the Sessions block's Density written before the server was closed is read back from the owner.
+        await board.locator('.hbb-sessions.compact').waitFor();
+        await board.locator('[data-hbgrp="need"] [data-hbok]').first().waitFor();
+        const c = await counts();
+        console.log('COUNTS restart ' + width + ' ' + JSON.stringify(c));
+        assert.ok(c.line >= 1 && [c.header, c.block, c.group, c.bell].every(n => n === c.line), 'one needs-you count after the restart' + at + ' ' + JSON.stringify(c));
+        await shot(page, 'home-restart-' + width + 'x' + height);
+        if (width === 944) {
+          await board.getByRole('button', {name: 'Sessions parameters', exact: true}).click();
+          await board.getByRole('group', {name: 'Sessions parameters'}).getByRole('button', {name: 'Reset block', exact: true}).click();
+          await page.waitForFunction(() => !(window.ArchHubAPI.getSnapshot().homeLayout?.board?.blocks || []).find(b => b.type === 'sessions')?.p?.density);
+          await board.locator('.hbb-sessions.compact').waitFor({state: 'detached'});
+        }
+        assert.deepEqual(errors, [], 'no page errors' + at);
+        await context.close();
+        continue;
       }
       if (input.mode === 'empty') {
         await status.filter({hasText: 'Nothing is open yet'}).waitFor();
@@ -70,10 +86,17 @@ const {chromium} = require('playwright');
       });
       assert.ok(seen.line >= 1, 'the held run needs him' + at);
       assert.equal(seen.header, seen.line, 'the header agrees with the status line' + at);
+      const one = await counts();
+      console.log('COUNTS normal ' + width + ' ' + JSON.stringify(one));
+      assert.ok([one.header, one.block, one.group, one.bell].every(n => n === one.line), 'one needs-you count on the header, status line, Sessions block, its group and the bell' + at + ' ' + JSON.stringify(one));
+      assert.equal(one.projects, '0', '"No project" is not counted as a project' + at);
       assert.deepEqual(seen.blocks, ['Sessions', 'Projects', 'Brain', 'Community', 'New features', 'Account'], 'the approved blocks' + at);
       assert.equal(seen.scroll, seen.inner, 'no sideways scroll' + at);
       assert.doesNotMatch(seen.text, /session-[0-9a-f]{6,}/i, 'no raw session id' + at);
       assert.equal(await board.getByText('Thread', {exact: true}).count(), 0, 'no Thread column' + at);
+      const under = await page.evaluate(() => { const r = document.querySelector('.hb-composer').getBoundingClientRect();
+        return [...document.querySelectorAll('[data-hbb]')].filter(e => { const q = e.getBoundingClientRect(); return q.left < r.right && q.right > r.left && q.bottom > r.top - 8; }).map(e => [e.getAttribute('aria-label'), e.classList.contains('undergc')]); });
+      for (const [name, roomy] of under) assert.ok(roomy, name + ' sits under the composer and gets room at its bottom' + at);
       for (const a of seen.approve) assert.ok(a.right <= seen.composer.left || a.left >= seen.composer.right || a.bottom <= seen.composer.top, 'the composer covers no Approve' + at);
       await shot(page, 'home-normal-' + width + 'x' + height);
       // A row opens in place: the latest words and Open canvas; Escape closes it.
@@ -122,15 +145,27 @@ const {chromium} = require('playwright');
       await board.getByRole('toolbar', {name: 'Customise Home'}).getByText('Reset Home').click();
       await held(() => (window.ArchHubAPI.getSnapshot().homeLayout?.board?.blocks || []).length === 6);
       await board.locator('#hbcust').click();
+      if (width === 944) {
+        // Persist through the design's pattern (block Parameters): Density Compact stays in the Home owner record for the restart run.
+        await board.getByRole('button', {name: 'Sessions parameters', exact: true}).click();
+        await board.getByRole('group', {name: 'Sessions parameters'}).getByRole('button', {name: 'Compact', exact: true}).click();
+        await page.waitForFunction(() => (window.ArchHubAPI.getSnapshot().homeLayout?.board?.blocks || []).find(b => b.type === 'sessions')?.p?.density === 'Compact');
+        await page.reload(); await board.locator('.hbb-sessions.compact').waitFor();
+      }
       // Double-click enters the session; Home in the path comes back to the board.
       await row(input.echo).locator('.hbname').dblclick();
       await page.locator('.dx-home-root[data-screen="task-file"]').waitFor();
+      // The docks live on the Canvas; the Workshop dock's "Waiting for you" is Home's one count.
+      await page.locator('.dockws .dock.left:not(.empty)').first().waitFor();
+      const dockCount = await page.locator('[aria-label="Waiting for you"] .eyebrow').first().textContent().catch(() => '');
+      if (dockCount) assert.equal(Number(dockCount.match(/·\s*(\d+)/)?.[1]), one.line, 'the Workshop dock counts what Home counts' + at + ' ' + dockCount);
+      await shot(page, 'canvas-' + width + 'x' + height);
       await page.locator('.app-header .header-page').filter({hasText: 'Home'}).first().click();
       await board.waitFor();
       assert.deepEqual(errors, [], 'no page errors' + at);
       await context.close();
     }
-    console.log('OK home board ' + (input.mode || 'normal') + ' at 1920x1032, 1366x768');
+    console.log('OK home board ' + (input.mode || 'normal') + ' at 1920x1032, 1440x900, 1366x768, 944x968');
   } finally {
     await browser.close();
   }

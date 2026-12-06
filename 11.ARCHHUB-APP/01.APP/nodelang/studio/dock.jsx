@@ -730,8 +730,8 @@
     const roomMore = previous.before ? previous.more : s.workshopMessagesMore;
     const roomShown = !(u.route === 'task-file' && u.task);
     const taskOf = card => all.find(task => [card.taskId, card.task_id, card.work, ...(card.taskIds || [])].includes(task.id));
-    const waiting = (s.approvals || []).filter(card => card.status === 'pending')
-      .filter((card, index, all) => all.findIndex(row => (row.input_digest || row.id) === (card.input_digest || card.id)) === index);
+    // One count of what needs him (Home's homeRows): the number here is Home's; the cards are its held runs.
+    const homeNeeds = window.UI.homeRows(s, s.homeLayout), waiting = homeNeeds.heldRuns;
     const stepTitle = (task, id) => (task.workflow || []).find(node => node.id === id)?.title || (task.sessionOpen ? s.graph.nodes.find(node => node.id === id)?.title : '') || 'A step';
     const failed = tasks.flatMap(task => (task.activity || []).filter(row => row.status === 'Error').map(row => ({task, row})));
     // Only agents working now: a task whose run record says it stopped (interrupted, limit reached) has nobody on it,
@@ -756,7 +756,7 @@
       await u.act(() => api.runNode(row.id));
     });
     return <div className="wsb" data-dock-workshop="">
-      <section className="wssec" aria-label="Waiting for you"><span className="eyebrow"><Icon name="shield" size={12} />Waiting for you · {waiting.length}{waiting.length > 0 && <Btn p sm data-ws-approve-all="" disabled={busy === 'all'} style={{marginLeft: 'auto'}} onClick={event => executeAction('ui.select', () => run('all', () => api.approveAll()), event)}>Approve all</Btn>}</span>
+      <section className="wssec" aria-label="Waiting for you"><span className="eyebrow"><Icon name="shield" size={12} />Waiting for you · {homeNeeds.needsYou}{waiting.length > 0 && <Btn p sm data-ws-approve-all="" disabled={busy === 'all'} style={{marginLeft: 'auto'}} onClick={event => executeAction('ui.select', () => run('all', () => api.approveAll()), event)}>Approve all</Btn>}</span>
         {waiting.map(card => { const task = taskOf(card), draft = card.draft || card.send;
           const whereLabel = task?.title || (card.path ? card.path.split(/[\\/]/).pop().replace(/\.archhub$/, '') : '');
           const step = card.nodeId && (task?.workflow || []).find(node => node.id === card.nodeId)?.title;
@@ -771,7 +771,8 @@
           <div className="wsca"><Btn p sm disabled={busy === card.id} onClick={event => executeAction('ui.select', () => decide(card, 'approve'), event)}>Approve</Btn>
             <Btn sm disabled={busy === card.id} onClick={event => executeAction('ui.select', () => decide(card, 'decline'), event)}>Reject</Btn>
             <Btn sm ghost aria-expanded={draft ? shown === card.id : undefined} onClick={event => executeAction('ui.select', () => draft ? setShown(shown === card.id ? '' : card.id) : onShow({task, path: card.path, nodeId: card.nodeId, approvalId: card.id}), event)}>{draft && shown === card.id ? 'Hide' : 'Show'}</Btn></div></div>; })}
-        {!waiting.length && <p className="hint">Nothing waits for you.</p>}</section>
+        {homeNeeds.needsYou > waiting.length && <p className="hint" data-ws-more-needs=""><button type="button" className="dx-link" onClick={event => executeAction('ui.select', () => u.go('home'), event)}>{(homeNeeds.needsYou - waiting.length) + ' more on Home'}</button></p>}
+        {!homeNeeds.needsYou && <p className="hint">Nothing waits for you.</p>}</section>
       {failed.length > 0 && <section className="wssec" aria-label="Failed"><span className="eyebrow"><Icon name="close" size={12} />Failed · {failed.length}</span>
         {failed.map(({task, row}) => <div className="wsc bad" key={task.id + ':' + row.id} data-ws-failed={row.id}>
           <div className="wsch"><Av id={task.owner || (task.agents || [])[0] || 'Agent'} size={22} /><b>{task.title}</b><em>{task.owner || (task.agents || [])[0]}</em></div>

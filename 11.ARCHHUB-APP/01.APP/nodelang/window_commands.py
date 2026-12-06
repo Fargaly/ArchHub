@@ -471,8 +471,8 @@ COMPANION_BRIDGE = """
   const messages = raw.slice(-6).map(m => ({text: typeof m.text === "string" ? m.text : String(m.text ?? ""),
    own: m.who === "You" || (Boolean(m.sender_key) && m.sender_key === m.viewer_key)}));
   const taskOf = card => tasks.find(t => [card.taskId, card.task_id, card.work, ...(card.taskIds || [])].includes(t.id));
-  const waiting = (data?.approvals || []).filter(card => card.status === "pending" || card.status === "approval")
-   .filter((card, idx, all) => all.findIndex(row => (row.input_digest || row.id) === (card.input_digest || card.id)) === idx)
+  const rows = window.UI?.homeRows && data ? window.UI.homeRows(data, data.homeLayout) : null;
+  const waiting = (rows ? rows.heldRuns : [])
    .map(card => {
     const parent = taskOf(card);
     const step = (card.nodeId && ((parent?.workflow || []).find(n => n.id === card.nodeId)?.title
@@ -480,9 +480,8 @@ COMPANION_BRIDGE = """
     const name = parent?.title || parent?.name || card.target || data?.graph?.name || "Workspace";
     return {id: String(card.id || ""), text: step + " in " + name + " needs your approval.", task: parent?.id || "", node: card.nodeId || ""};
    });
-  // The rest of what his badge counts (Home's "Needs you": a task in review, interrupted work) shows too, with Show.
-  const rows = window.UI?.homeRows && data ? window.UI.homeRows(data, data.homeLayout) : null;
-  if (rows) for (const row of rows.sessionRows.filter(row => rows.sectionOf(row) === "Needs you" && !row.approval && !rows.heldOf(row)))
+  // The rest of what his badge counts (Home's one "needs you": a task in review, interrupted work, a failed step) shows too, with Show.
+  if (rows) for (const row of rows.sessionRows.filter(row => rows.shown(row) && rows.needs(row) && !row.approval && !rows.heldOf(row)))
    waiting.push({id: String(row.id || ""), text: (row.title || row.name || "A session") + " needs you.", task: String(row.id || ""), node: "", approve: false});
   return {messages, waiting};
  };
@@ -499,8 +498,7 @@ COMPANION_BRIDGE = """
   const rows = window.UI && window.UI.homeRows;
   const inputs = data && [data.tasks, data.approvals, data.graphs, data.agentGraph?.sessions, data.homeLayout];
   if (rows && inputs && inputs.some((value, index) => value !== seen[index])) {
-   const {sessionRows, sectionOf} = rows(data, data.homeLayout);
-   needs = sessionRows.filter(row => sectionOf(row) === "Needs you").length;
+   needs = rows(data, data.homeLayout).needsYou;
    seen = inputs;
   }
   const open = !!document.querySelector("[aria-label='BABOOM companion']"), now = needs + "/" + open;

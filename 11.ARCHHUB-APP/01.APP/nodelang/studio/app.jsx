@@ -661,12 +661,12 @@
           else if ((route === 'task-file' || route === 'canvas') && !e.defaultPrevented && !e.target?.closest?.('input,textarea,select,[contenteditable="true"],[role="menu"],[role="dialog"]')
             && !document.querySelector('.dockws.focus-mode, [data-design="group.breadcrumb"], .react-flow__node.selected, .react-flow__edge.selected, .context-menu, .dtab-menu-pop')) go('home');
         }
-        if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !modal && ['home', 'canvas', 'task-file'].includes(route)
+        if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !modal && ['canvas', 'task-file'].includes(route)
             && !e.target.isContentEditable && e.target.contentEditable !== 'true'
             && !e.target.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="dialog"],[role="menu"]')) {
           e.preventDefault();
           const snap = api.getSnapshot(), dm = window.UI.dockModel;
-          if ((route === 'home' || route === 'task-file') && dm && snap.dockLayout) {
+          if (route === 'task-file' && dm && snap.dockLayout) {
             const cur = dm.normalize(snap.dockLayout.layout, window.innerWidth);
             const nextOpen = !dm.visible(cur, 'library');
             setLibraryOpen(nextOpen);
@@ -776,7 +776,7 @@
           {agentLoad.status === 'loaded' && <span className="sr-only" aria-label="Workshop settings ready" title="Workshop settings ready">✓</span>}
           <button data-design="header.pc" className="button-reset muted header-pc" title="This PC and its programs: Settings › Connections" onClick={event => executeAction("appShell.Control.13", {
             go
-            }, event)}><span data-design="status.on-this-pc">On this PC · {(() => { const ready = (s.hosts||[]).filter(h=>h.state==='connected'||h.state==='listening'); const liveCount = window.UI.homeRows(s, s.homeLayout).running || (s.liveAgents||[]).filter(a=>a.status==='working').length; return (ready.length ? ready.length + ' ready (' + ready.map(h=>h.name).join(', ') + ')' : (s.hostsProbing?'checking programs…':'no program connected')) + ' · ' + liveCount + ' live ' + (liveCount === 1 ? 'agent' : 'agents'); })()}</span></button>{(rows => [['Running', rows.running, 'running', 'Nothing running', s.agentSummary], ['Needs you', rows.needsYou, 'need you', 'Nothing needs you', 'Sessions that wait for you']].map(([filter, count, word, none, title]) => <button key={filter} data-design={'header.' + word.replace(' ', '-')} className="button-reset muted" title={title + ' · show them on Home'} onClick={event => executeAction("appShell.RunningWaitForYou.14", {act, api, go, filter}, event)}>{count ? count + ' ' + word : none}</button>))(window.UI.homeRows(s, s.homeLayout))}<button data-design="header.agents" className="button-reset muted" title={(s.agentSummary || 'Checking running agents…') + ' · open Agents on this PC'} onClick={event => executeAction('ui.select', () => go('agents'), event)}>Agents on this PC</button><span className="fill" /><button hidden={route==='task-file'} className="button-reset muted" onClick={event => executeAction("appShell.CtrlK.15", {
+            }, event)}><span data-design="status.on-this-pc">On this PC · {(() => { const ready = (s.hosts||[]).filter(h=>h.state==='connected'||h.state==='listening'); const liveCount = window.UI.homeRows(s, s.homeLayout).running; return (ready.length ? ready.length + ' ready (' + ready.map(h=>h.name).join(', ') + ')' : (s.hostsProbing?'checking programs…':'no program connected')) + ' · ' + liveCount + ' live ' + (liveCount === 1 ? 'agent' : 'agents'); })()}</span></button>{(rows => [['Running', rows.running, 'running', 'Nothing running', 'Sessions an agent works on now'], ['Needs you', rows.needsYou, 'need you', 'Nothing needs you', 'Sessions that wait for you']].map(([filter, count, word, none, title]) => <button key={filter} data-design={'header.' + word.replace(' ', '-')} className="button-reset muted" title={title + ' · show them on Home'} onClick={event => executeAction("appShell.RunningWaitForYou.14", {act, api, go, filter}, event)}>{count ? count + ' ' + word : none}</button>))(window.UI.homeRows(s, s.homeLayout))}<button data-design="header.agents" className="button-reset muted" title={(s.agentSummary || 'Checking running agents…') + ' · open Agents on this PC'} onClick={event => executeAction('ui.select', () => go('agents'), event)}>Agents on this PC</button><span className="fill" /><button hidden={route==='task-file'} className="button-reset muted" onClick={event => executeAction("appShell.CtrlK.15", {
             show
           }, event)}>Ctrl K</button><button data-design="header.receipts" className="button-reset muted" onClick={event => executeAction("appShell.Receipts.16", {
             show
@@ -787,13 +787,13 @@
             api,
             go,
             s
-          }, event)}>{s.update.state==='failed' ? 'Update failed' : 'Update'}</button>}<button data-design="header.tray" className="button-reset header-icon" aria-label="Tray menu" title="Tray menu" onClick={event => executeAction("appShell.TrayMenu.7", {
+          }, event)}>{s.update.state==='failed' ? window.UI.updateWord(s.update) : 'Update'}</button>}<button data-design="header.tray" className="button-reset header-icon" aria-label="Tray menu" title="Tray menu" onClick={event => executeAction("appShell.TrayMenu.7", {
             show
           }, event)}><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.3" /><circle cx="8" cy="8" r="1.3" /><circle cx="13" cy="8" r="1.3" /></svg></button><button data-design="header.bell" className="button-reset header-icon" aria-label="Notifications" aria-haspopup="dialog" aria-expanded={modal?.kind === 'Notifications'} title="Notifications" onClick={event => executeAction("appShell.Notifications.6", {
             close,
             modal,
             show
-          }, event)}><window.AHIcon name="bell" size={16} />{s.notifications.some(n => !n.read) && <b className="header-count">{s.notifications.filter(n => !n.read).length}</b>}</button>{window.ARCHHUB_ONE_TITLE_BAR && <div className="window-controls" role="group" aria-label="Window">{[['minimize', 'Minimize', '\uE921'], ['maximize', 'Maximize', '\uE922'], ['close', 'Close', '\uE8BB']].map(([action, name, glyph]) => [action, action === 'maximize' && document.documentElement.dataset.windowMaximized === 'true' ? 'Restore' : name, glyph]).map(([action, label, glyph]) => <button key={action} className="button-reset" data-window-button={action} aria-label={label} title={label} onClick={event => executeAction("appShell.WindowControl.99", {
+          }, event)}><window.AHIcon name="bell" size={16} />{(n => n > 0 && <b className="header-count" aria-label={n + (n === 1 ? ' needs you' : ' need you')}>{n}</b>)(window.UI.homeRows(s, s.homeLayout).needsYou)}</button>{window.ARCHHUB_ONE_TITLE_BAR && <div className="window-controls" role="group" aria-label="Window">{[['minimize', 'Minimize', '\uE921'], ['maximize', 'Maximize', '\uE922'], ['close', 'Close', '\uE8BB']].map(([action, name, glyph]) => [action, action === 'maximize' && document.documentElement.dataset.windowMaximized === 'true' ? 'Restore' : name, glyph]).map(([action, label, glyph]) => <button key={action} className="button-reset" data-window-button={action} aria-label={label} title={label} onClick={event => executeAction("appShell.WindowControl.99", {
             api,
             action
           }, event)}><span aria-hidden="true">{action === 'maximize' ? <><span className="when-normal">{glyph}</span><span className="when-maximized">{'\uE923'}</span></> : glyph}</span></button>)}</div>}</header>
@@ -1276,7 +1276,8 @@
     }
     if (k === 'Notifications') {
       const unreadIds = (s.notifications || []).filter(n => !n.read).map(n => n.id);
-      const pendingApprovals = (s.approvals || []).filter(c => ['pending', 'postponed', 'stale', 'refused', 'contested'].includes(c.status));
+      // The bell counts what Home counts (homeRows.needsYou); its list is those held runs, then the notices.
+      const homeNeeds = window.UI.homeRows(s, s.homeLayout), pendingApprovals = homeNeeds.heldRuns;
       const markAllRead = () => u.act(async () => {
         if (!unreadIds.length || api.supportsAction?.('readNotification') === false) return {ok: true};
         try {
@@ -1301,8 +1302,9 @@
           </header>
           <div className="grid" style={{gap: 4}}>
             {(s.notifications || []).map(n => (api.supportsAction?.('readNotification') !== false && <button type="button" className="listbutton" key={n.id} onClick={event => executeAction("appShell.Control.49", {api, n, u}, event)}>{n.read ? '✓' : '●'} {n.text}</button>))}
+            {homeNeeds.needsYou > 0 && <Btn data-bell-needs="" onClick={event => executeAction("appShell.RunningWaitForYou.14", {act: u.act, api, go: u.go}, event)}>{homeNeeds.needsYou + (homeNeeds.needsYou === 1 ? ' needs you' : ' need you')} · show on Home</Btn>}
             {pendingApprovals.map(c => <Btn key={c.id} onClick={event => executeAction("appShell.Review.50", {c, u}, event)}>Review · {c.title}</Btn>)}
-            {!(s.notifications || []).length && !pendingApprovals.length && <Empty>You are all caught up.</Empty>}
+            {!(s.notifications || []).length && !homeNeeds.needsYou && <Empty>You are all caught up.</Empty>}
           </div>
         </section>;
     }
@@ -1515,7 +1517,7 @@
       </div>;
     } else if (k === "What's new" || k === 'What’s new') {
       body = <div className="grid" style={{gap: 10}}>
-        <div className="spread"><b>Version {s.update?.installed || 'current'}</b><Chip c={A.ok}>{s.update?.available ? 'Update ready' : 'Up to date'}</Chip></div>
+        <div className="spread"><b>Version {s.update?.installed || 'current'}</b><Chip c={s.update?.state === 'idle' ? A.ok : s.update?.state === 'failed' ? A.err : A.warn}>{window.UI.updateWord(s.update)}</Chip></div>
         <p>{s.update?.detail || 'One companion, one Workshop, editable nodes and settings, and a clear review before a change.'}</p>
         <div className="flex"><Btn onClick={event => executeAction("appShell.UpdatesAbout.96", {u}, event)}>Updates &amp; About</Btn></div>
       </div>;

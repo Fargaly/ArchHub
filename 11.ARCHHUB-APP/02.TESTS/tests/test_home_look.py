@@ -124,6 +124,15 @@ def test_home_look_rendered(tmp_path, monkeypatch):
         # The board's parameters were written through the Home owner into the one settings file.
         saved = json.loads((state / 'settings' / 'settings.json').read_text(encoding='utf8'))
         assert [b['type'] for b in saved['homeLayout']['board']['blocks']] == ['sessions', 'projects', 'brain', 'community', 'news', 'account']
+        # Coherence (audit B1): the Density set through the block's Parameters is in the one owner file, and survives a restart.
+        assert saved['homeLayout']['board']['blocks'][0]['p'].get('density') == 'Compact', saved['homeLayout']['board']['blocks'][0]
+        client.close()
+        server.close()
+        server = NoGraphServer(state).start()
+        client = _Studio(server)
+        board('restart')
+        saved = json.loads((state / 'settings' / 'settings.json').read_text(encoding='utf8'))
+        assert 'density' not in saved['homeLayout']['board']['blocks'][0]['p'], 'Reset block clears the value at its owner'
     finally:
         client.close()
         server.close()

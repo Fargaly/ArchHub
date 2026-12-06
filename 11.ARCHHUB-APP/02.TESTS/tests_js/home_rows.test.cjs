@@ -66,3 +66,25 @@ test('a live agent on a known session is a member of its row; standalone presenc
   assert.deepEqual(Array.from(seen.sessionRows[0].members, member => member.name), ['Claude Code / 00.ARCHUB / session-62fdf0706b09']);
   assert.equal(state.tasks[0].workingNow, undefined, 'the owner\'s task records are not changed');
 });
+
+test('one "needs you" for every surface (design needCount/hbState): a held run, a session in review and a failed step; archived, stale and registration rows never count', () => {
+  const state = {
+    tasks: [task('held'), task('review', {status: 'IN REVIEW'}), task('kid', {status: 'IN REVIEW', parent: 'review'}), task('broke', {outcome: 'failed'}),
+      task('old', {status: 'ARCHIVED', outcome: 'failed'}), task('gone', {stale: true, status: 'IN REVIEW'}), task('declared-x', {declaration: true, status: 'IN REVIEW'}), task('plain')],
+    approvals: [{id: 'p1', status: 'pending', work: 'held', input_digest: 'run-1'}, {id: 'p2', status: 'pending', work: 'held', input_digest: 'run-1'}, {id: 'p3', status: 'approved', work: 'plain'}],
+    graphs: [], agentGraph: {sessions: []},
+  };
+  const seen = homeRows(state, {hidden: [], order: []});
+  const counted = Array.from(seen.sessionRows).filter(row => seen.shown(row) && seen.needs(row)).map(row => row.id).sort();
+  assert.deepEqual(counted, ['broke', 'held', 'kid', 'review'], 'a failed step needs him like a held run');
+  assert.equal(seen.needsYou, 4, 'the number every surface shows');
+  assert.deepEqual(Array.from(seen.heldRuns).map(card => card.id), ['p1'], 'two cards of one held run are one approval; decided cards are not held');
+  assert.equal(seen.isWaiting(state.approvals[0]), true);
+  assert.equal(seen.isWaiting(state.approvals[2]), false);
+});
+
+test('one update word per updater state: "Up to date" only when the updater checked and found nothing newer', () => {
+  const word = context.window.UI.updateWord;
+  assert.deepEqual(['ready', 'failed', 'checking', 'restarting', 'idle', 'unavailable', undefined].map(state => word({state})),
+    ['Update ready', 'Update failed', 'Checking for updates', 'Restarting to update', 'Up to date', 'Update status unavailable', 'Update status unavailable']);
+});

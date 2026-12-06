@@ -53,8 +53,8 @@
       : [];
     const recentMsgs = rawMsgs.slice(-6);
     const taskOf = card => (s.tasks || []).find(t => [card.taskId, card.task_id, card.work, ...(card.taskIds || [])].includes(t.id));
-    const waiting = (s.approvals || []).filter(card => card.status === 'pending' || card.status === 'approval')
-      .filter((card, idx, all) => all.findIndex(row => (row.input_digest || row.id) === (card.input_digest || card.id)) === idx);
+    // The held runs Home counts (homeRows): the same cards the Workshop dock, the bell and his badge count.
+    const waiting = window.UI.homeRows(s, s.homeLayout).heldRuns;
     React.useLayoutEffect(() => {
       if (!open) {
         wasOpen.current = false;

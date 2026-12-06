@@ -2542,8 +2542,6 @@ api.readSystemGraph=async()=>{
 };
 api.readAgentsGraph=async()=>{await refreshAgents();return state.agentGraph;};
 api.readAgentTranscript=session=>request('/api/universal/agents-transcript',{session});
-// D-074: one project's derived canvas (read only), the same JSON the canvas.project tool returns.
-api.readProjectCanvas=(project,archived=false)=>request('/api/universal/agents-canvas?project='+encodeURIComponent(project)+(archived?'&archived=1':''));
 api.readStepHistory=node=>sessionRequest('agent-history',{document:portableDocument(),node});
 api.setSessionViewport=viewport=>{
  if(!sessionDocument||sessionDocument.properties?.viewportSaved&&['x','y','zoom'].every(key=>sessionDocument.viewport?.[key]===viewport[key]))return;

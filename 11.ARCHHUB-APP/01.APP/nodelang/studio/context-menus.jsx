@@ -604,18 +604,17 @@
         const toggle = project.querySelector('button[data-design="group.collapse"],button[aria-label^="Expand "],button[aria-label^="Collapse "]');
         const isCollapsed = project.dataset.design === 'group.node' || /^Expand\b/i.test(toggle?.getAttribute('aria-label') || toggle?.textContent?.trim() || '');
         const openProject = () => u.act(async () => {
-          const ws = (s.workspaces || []).find(w => !w.builtIn && (w.id === projectName || w.name === projectName || (w.register?.number && (w.register.number + ' · ' + w.name) === projectName))) || (s.workspaces || []).find(w => w.id === projectName || w.name === projectName);
+          const ws = (s.workspaces || []).find(w => w.id === projectName || w.name === projectName || (w.register?.number && (w.register.number + ' · ' + w.name) === projectName));
           if (ws && api && 'selectWorkspace' in api && typeof api.selectWorkspace === 'function') await api.selectWorkspace(ws.id);
-          return window.UI.openProjectCanvas(u, ws ? ws.id : projectName);  // D-074: the project canvas
-        });
-        const projectSettings = () => u.act(async () => {  // D-074: Settings > Projects scoped to this project
-          const ws = (s.workspaces || []).find(w => !w.builtIn && (w.id === projectName || w.name === projectName || (w.register?.number && (w.register.number + ' · ' + w.name) === projectName))) || (s.workspaces || []).find(w => w.id === projectName || w.name === projectName);
-          return window.UI.openProjectSettings(u, ws?.id);
+          const firstTask = (s.tasks || []).find(t => t.status !== 'ARCHIVED' && (t.project === projectName || (ws && t.workspace === ws.id)));
+          if (firstTask) return u.openTaskFile(firstTask.id, 'canvas');
+          if (ws?.canvas) return u.openSavedSession(ws.canvas);
+          return u.go('canvas');
         });
         rawGroups = [[
           choice('menu.project.open', openProject, 'Open ' + projectName),
           toggle && click('menu.project.toggle', toggle, isCollapsed ? 'Expand' : 'Collapse'),
-          choice('menu.project.settings', projectSettings, 'Settings for ' + projectName)
+          choice('menu.project.settings', () => u.openSystem('Projects'), 'Settings for ' + projectName)
         ]];
       } else {
         return false;
@@ -631,24 +630,12 @@
         category ? click('menu.library.toggle', toggle, toggle?.getAttribute('aria-expanded') === 'true' ? 'Collapse category' : 'Expand category') :
         search(surface, '[data-design="library.search"]')]];
     } else if ((surface = target.closest('[data-screen^="settings/"]'))) {
-      const row = target.closest('[data-setting],.sheet-property-row');
+      const row = target.closest('[data-setting]');
       const control = row?.querySelector('input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)');
       owner = row || surface;
       context = row ? 'settings-row' : 'settings';
       label = 'Settings menu';
-      // D-074: right-click a row sets it in place, through the row's own control (so a project scope keeps the value
-      // for that project only, as the page does): each choice of a list, each segment, or on/off.
-      const select = row?.querySelector('select:not(:disabled)');
-      const segments = row && !select ? [...row.querySelectorAll('button[aria-pressed]:not(:disabled)')] : [];
-      const toggle = row && !select && !segments.length && row.querySelector('[role="switch"]:not(:disabled),input[type="checkbox"]:not(:disabled)');
-      const pickOption = option => () => {
-        Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set.call(select, option.value);
-        select.dispatchEvent(new Event('change', {bubbles: true}));
-      };
-      const setTo = select ? [...select.options].filter(option => !option.disabled).map(option => choice('menu.settings.set', pickOption(option), (option.selected ? '✓ ' : '') + option.text))
-        : segments.length ? segments.map(button => click('menu.settings.set', button, (button.getAttribute('aria-pressed') === 'true' ? '✓ ' : '') + (button.textContent.trim() || button.getAttribute('aria-label'))))
-        : toggle ? [click('menu.settings.set', toggle, toggle.checked || toggle.getAttribute('aria-checked') === 'true' ? 'Turn off' : 'Turn on')] : [];
-      rawGroups = [[row ? control && choice('menu.settings.focus', () => control.focus()) : search(surface, 'input[aria-label="Search settings"]')], setTo];
+      rawGroups = [[row ? control && choice('menu.settings.focus', () => control.focus()) : search(surface, 'input[aria-label="Search settings"]')]];
     } else if ((surface = target.closest('[data-screen="docs"]'))) {
       const topic = target.closest('.docs-toc button');
       const article = target.closest('.docs-article article');

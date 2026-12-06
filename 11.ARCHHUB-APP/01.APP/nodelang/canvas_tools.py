@@ -125,25 +125,6 @@ def register_canvas_tools(server):
         """Read an .archhub file: nodes (sockets, params, outputs, stale flags), wires and last edits."""
         return _summary(docs.read(_path(path), shared=True))
 
-    @server.tool(name='canvas.project')
-    def canvas_project(project: str = '', archived: bool = False) -> dict:
-        """A project's canvas (D-074): its sessions, subsessions, workflows, skills, agents, release steps and
-        pending approvals as nodes with live state; the same JSON the Studio draws. Read only. project: the
-        registered project id or name; empty lists the registered projects."""
-        from .session_files import read_project_canvas, _registered_roots
-        if not project:
-            return {'ok': True, 'projects': [{'id': key, 'name': row.get('label') or Path(str(row.get('path') or key)).name}
-                                             for key, row in _registered_roots().items()]}
-        try:
-            from .nograph_server import _SERVER, _list_approvals
-            approvals = _list_approvals() if _SERVER is not None else None
-        except Exception:  # noqa: BLE001 - outside the app process: the Ask cards the hook holds
-            approvals = None
-        if approvals is None:
-            from .hook_decision import ask_reviews
-            approvals = ask_reviews()
-        return read_project_canvas(project, approvals, show_archived=archived)
-
     @server.tool(name='canvas.add_node')
     def canvas_add_node(path: str, type: str, ctx: Context, params: dict | None = None, x: float = 0, y: float = 0,
                         title: str = '', task: str = '') -> dict:

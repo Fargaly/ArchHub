@@ -1019,9 +1019,6 @@
     const [layout, setLayout] = React.useState(() => s.homeLayout || null);
     const [listing, setListing] = React.useState({groups: null});
     const [sel, setSel] = React.useState(''), [cfg, setCfg] = React.useState(''), [cust, setCust] = React.useState(false), [menu, setMenu] = React.useState(null);
-    // D-074: one project's canvas on Home's surface ("All projects › <project>", design mapAHTML); '' = every project.
-    const [proj, setProj] = React.useState(() => window.UI.homeProject || '');
-    React.useEffect(() => { const follow = () => setProj(window.UI.homeProject || ''); window.addEventListener('archhub:home-project', follow); return () => window.removeEventListener('archhub:home-project', follow); }, []);
     // A block's menu closes on Esc like every other menu (it covered Home until clicked away).
     React.useEffect(() => { if (!menu) return; const key = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setMenu(null); } }; window.addEventListener('keydown', key, true); return () => window.removeEventListener('keydown', key, true); }, [menu]);
     const [preview, setPreview] = React.useState(null), gridRef = React.useRef(null), [rowH, setRowH] = React.useState(180);
@@ -1147,10 +1144,9 @@
       return projects.slice().sort((a, c) => pv(b, 'sort') === 'Name' ? a.localeCompare(c) : need(c) - need(a)).map(p => { const ts = all.filter(r => projOf(r) === p), cnt = k => ts.filter(r => stateOf(r) === k).length, team = [...new Set(ts.map(agentOf).filter(Boolean))], on = !!sessBlock && pv(sessBlock, 'project') === p;
         const scope = () => sessBlock ? setP(sessBlock, 'project', on ? undefined : p) : u.setToast('Add a Sessions block to filter by project.');
         const ws = (s.workspaces || []).find(w => [w.id, w.root_id, w.label, w.name].includes(p)), wid = ws && (ws.root_id || ws.id);
-        const own = (s.workspaces || []).find(w => !w.builtIn && [w.id, w.root_id, w.label, w.name].includes(p)) || ws;  // D-074: a registered project before the built-in one
         const upFront = (s.approvedProjects || []).find(x => x.id === wid)?.approved;
         const approveUpFront = () => u.act(() => api.setProjectApproved(wid, !upFront));
-        return <article className={'hbpj' + (on ? ' on' : '')} key={p} data-hbproj={p} onContextMenu={ev => ctx(ev, [[on ? 'Show every project in Sessions' : 'Show only ' + p + ' in Sessions', scope], ['Open its canvases', () => window.UI.openProjectCanvas(u, own ? own.id : p)], ...(wid ? [[upFront ? 'Stop approving ' + p + ' up front' : 'Approve everything in ' + p + ' up front', approveUpFront]] : []), ['Project settings', () => u.act(() => window.UI.openProjectSettings(u, own?.id))]])}>
+        return <article className={'hbpj' + (on ? ' on' : '')} key={p} data-hbproj={p} onContextMenu={ev => ctx(ev, [[on ? 'Show every project in Sessions' : 'Show only ' + p + ' in Sessions', scope], ['Open its canvases', () => ts[0] && open(ts[0])], ...(wid ? [[upFront ? 'Stop approving ' + p + ' up front' : 'Approve everything in ' + p + ' up front', approveUpFront]] : []), ['Project settings', () => u.go('settings/Projects')]])}>
           <div className="hbpjh"><span className="hbpji"><Icon name="folder" size={14} /></span><span className="hbpjt"><button type="button" className="hbpjn" aria-pressed={on} onClick={ev => executeAction('ui.select', scope, ev)}>{p}</button>{show.includes('Canvases') ? <span className="hbpjf"><span className="hbfile">{ts.length} canvas{ts.length === 1 ? '' : 'es'}</span></span> : null}</span>
             {show.includes('Team') ? <span className="hbavs"><window.UI.Av id={s.profile?.name || 'You'} size={22} />{team.map(x => <window.UI.Av key={x} id={x} size={22} />)}</span> : null}</div>
           {show.includes('Counts') ? <div className="hbpjb">{[['plan', 'Planned', 'ink-soft'], ['run', 'Running', 'accent'], ['need', 'Needs you', 'warn'], ['done', 'Done', 'ok']].map(([k, l, c]) => <button type="button" key={k} className={'hbpc' + (cnt(k) ? '' : ' z')} style={{'--k': 'var(--color-' + c + ')'}} title={'Show ' + l.toLowerCase() + ' in ' + p}
@@ -1223,12 +1219,11 @@
         {commRead.state === 'error' && <p className="hbstate" role="alert">{commRead.error} <button type="button" onClick={ev => executeAction('ui.select', readHome, ev)}>Retry</button></p>}
         {layoutRead.state === 'empty' && <span data-home-unread="" hidden />}
         {layoutRead.state === 'loaded' && <span data-home-ready="" hidden />}
-        {proj && window.UI.ProjectCanvas ? <window.UI.ProjectCanvas project={proj} onLeave={() => window.UI.openProjectCanvas(u, '')} /> : <>
         <div className="hbtop"><div className="hbhi"><h1>Good {hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening'}, {String(s.profile?.name || 'there').split(' ')[0]}</h1><p data-home-status="">{sum}</p></div><span className="fill" />
           <Btn sm plain p={cust} id="hbcust" aria-pressed={cust} onClick={ev => executeAction('ui.select', () => setCust(!cust), ev)}><Icon name="arrange" size={13} /> {cust ? 'Done' : 'Customise'}</Btn></div>
         {cust ? <div className="hbcbar" role="toolbar" aria-label="Customise Home"><b>Customising Home</b><span className="hbcl">Drag a title to move a block, its corner to resize it.</span><span className="fill" />
           <Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}><Icon name="plus" size={13} /> Add block</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => { const was = board; save(HB_DEF()); setCfg(''); u.setToast({text: 'Home is back as it was first.', label: 'Undo', action: () => save(was)}); }, ev)}>Reset Home</Btn></div> : null}
-        <div className="hbgrid" ref={gridRef} style={{gridAutoRows: rowH + 'px'}}>{board.blocks.length ? board.blocks.map(b => Block({b})) : <div className="hbempty"><Icon name="arrange" size={22} /><b>Home has no blocks</b><p>Add the blocks you want to see here.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}>Add block</Btn></div>}</div></>}
+        <div className="hbgrid" ref={gridRef} style={{gridAutoRows: rowH + 'px'}}>{board.blocks.length ? board.blocks.map(b => Block({b})) : <div className="hbempty"><Icon name="arrange" size={22} /><b>Home has no blocks</b><p>Add the blocks you want to see here.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}>Add block</Btn></div>}</div>
       </div>
       {/* The composer floats over the board; the selected session is its recipient, none selected starts a new session. */}
       <div className="global-composer hb-composer"><window.UI.Composer compact homeSession={selTask || undefined} key={selTask?.id || ''} {...(selTask ? {} : {placeholder: 'Start a new session: say what you need'})} /></div>

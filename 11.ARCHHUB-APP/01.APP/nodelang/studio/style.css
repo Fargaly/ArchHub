@@ -2019,27 +2019,3 @@ button.hbli{grid-template-columns:28px minmax(0,1fr)}
  .canvas-panes #canvas-inspection{position:absolute!important;left:0;right:0;top:auto!important;bottom:0;height:auto!important;max-height:58%!important;flex:none!important;z-index:20;overflow:auto;border-top:1px solid var(--color-line);border-radius:12px 12px 0 0;background:var(--color-bg-panel);box-shadow:0 -8px 28px rgba(0,0,0,.45)}
  [data-canvas-topbar]{left:8px!important;right:8px!important}
 }
-
-/* D-074 project canvas: the design's project frame, session node and breadcrumb (archhub-directions index.html .hs*) */
-.pcview{padding:8px 0 96px;overflow:auto;display:grid;gap:12px;align-content:start;min-height:0;height:100%}
-.hsbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.hsbar .fill{flex:1}
-.hsr{display:inline-flex;align-items:center;gap:6px;color:var(--color-ink-soft);font-size:13px}.hsr b{color:var(--color-ink);font-size:15px}
-.hsr .d{width:9px;height:9px;border-radius:50%}.hsr .d.run{background:var(--color-accent)}.hsr .d.wait{background:var(--color-warn)}
-.hscrumb{display:inline-flex;align-items:center;gap:8px;font:500 13px var(--type-family-ui);color:var(--color-ink-soft);margin-right:8px}.hscrumb b{color:var(--color-ink)}.hscrumb .link{color:var(--color-accent);background:none;border:0;padding:0;font:inherit;cursor:pointer}.hscrumb kbd{font:500 11px var(--type-family-mono);padding:1px 5px;border:1px solid var(--color-line);border-radius:4px;color:var(--color-ink-muted)}
-.pcmap{display:grid;gap:12px;padding:12px;border:1px solid var(--color-line);border-radius:12px;background:var(--color-bg-canvas);background-image:radial-gradient(var(--color-line) 1px,transparent 1px);background-size:16px 16px}
-.pcview .hsproj{border:1px solid var(--color-line);border-radius:12px;background:color-mix(in srgb,var(--color-bg-panel) 55%,transparent);padding:8px}
-.hsproj header{display:flex;align-items:center;gap:6px}.hsproj header .hsph{flex:1}
-.hsph{display:flex;align-items:center;gap:8px;width:100%;padding:4px 6px;color:var(--color-ink);font:600 13px var(--type-family-ui);text-align:left;background:none;border:0;cursor:pointer}.hsph em{font-style:normal;font-weight:400;color:var(--color-ink-muted);font-size:12px}
-.hsph svg{transform:rotate(90deg);transition:transform .12s}.hsproj.col .hsph svg{transform:none}
-.hsgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;padding:6px}
-.hscell{display:grid;gap:6px;align-content:start}
-.hssub{display:grid;gap:6px;margin-left:16px;padding-left:10px;border-left:1.6px solid var(--color-line)}
-.pcview .hsnode{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:center;padding:10px;border-radius:12px;border:1px solid var(--color-line);background:var(--color-bg-panel);text-align:left;color:var(--color-ink);box-shadow:var(--e1);transition:border-color .12s;cursor:default}
-.pcview .hsnode:hover,.pcview .hsnode:focus-visible{border-color:var(--color-accent)}.pcview .hsnode.s-wait{border-color:color-mix(in srgb,var(--color-warn) 60%,var(--color-line))}.pcview .hsnode.s-fail{border-color:color-mix(in srgb,var(--color-err) 60%,var(--color-line))}
-.pcview .hsnode[data-kind="agent"],.pcview .hsnode[data-kind="approval"]{padding:6px 10px;grid-template-columns:auto minmax(0,1fr)}
-.hsring{position:relative;display:grid;place-items:center}.hsring i{position:absolute;font:600 11px var(--type-family-mono);font-style:normal;color:var(--color-ink-soft)}
-.hring .rb{fill:none;stroke:var(--color-line);stroke-width:3}.hring .rf{fill:none;stroke-width:3;stroke-linecap:round;stroke:var(--color-ink-muted)}.hring.k-run .rf{stroke:var(--color-accent)}.hring.k-wait .rf{stroke:var(--color-warn)}.hring.k-fail .rf{stroke:var(--color-err)}.hring.k-idle .rf{stroke:var(--color-ok)}
-.hsn{display:grid;gap:2px;min-width:0}.hsn b{font:600 13px var(--type-family-ui)}.hsn em{font-style:normal;font-size:12px;color:var(--color-ink-soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hsav{display:flex;gap:3px;margin-top:2px}
-@media (max-width:640px){.hsgrid{grid-template-columns:minmax(0,1fr)}}
-@media (prefers-reduced-motion:reduce){.hsnode,.hsph svg{transition:none}}

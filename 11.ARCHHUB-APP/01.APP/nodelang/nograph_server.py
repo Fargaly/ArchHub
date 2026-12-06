@@ -2427,31 +2427,8 @@ def _has_transcript(runtime, native_id):
     return found is not None
 
 
-def _agent_processes():
-    """The live agent apps the roster already observed, each with its working folder (same user; at most 64)."""
-    import psutil
-    from .agent_runtime_registry import AGENT_APPS
-    rows = []
-    if _SERVER is None:
-        return rows
-    for process in ((_SERVER._live_agents.get() or {}).get('processes') or [])[:64]:
-        try:
-            cwd = psutil.Process(process['pid']).cwd()
-        except (psutil.Error, OSError, KeyError):
-            continue
-        rows.append({'pid': process['pid'], 'runtime': process.get('runtime') or '', 'cwd': cwd,
-                     'name': dict(AGENT_APPS).get(process.get('runtime')) or process.get('runtime') or ''})
-    return rows
-
-
 def r_agents_canvas(s, req):
-    """A read-only System view of the existing roster, task bindings and Workshop messages.
-    ?project=<root id>: that project's canvas (D-074); empty is "All projects", unchanged."""
-    project = ((getattr(req, 'query', None) or {}).get('project') or [''])[0]
-    if project:
-        from .session_files import read_project_canvas
-        return read_project_canvas(project, _list_approvals(), processes=_agent_processes(),
-                                   show_archived=((req.query.get('archived') or [''])[0] == '1'))
+    """A read-only System view of the existing roster, task bindings and Workshop messages."""
     from .workshop_mailbox import application_history, profile_database, read_declarations, ROOM
     from .workshop_tasks import rows, _declared_id
     from .session_files import read_document

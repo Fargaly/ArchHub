@@ -243,7 +243,7 @@ def test_every_tool_is_on_the_mcp_connector_with_typed_arguments(tmp_path, monke
     names = {tool.name for tool in server._tool_manager.list_tools()}
     assert set(TOOLS) <= names
     rows = {row["action"]["tool"]: row for row in describe_agent_tools(server._tool_manager.list_tools())}
-    for read in ("file.read", "web.search", "web.fetch", "memory.search", "memory.list"):
+    for read in ("file.read", "web.search", "web.fetch", "memory.search", "memory.list", "read_image", "watch_video"):
         assert rows[read]["read_only"] is True
     for write in ("shell.run", "file.write", "file.edit", "memory.write"):
         assert rows[write]["read_only"] is False
@@ -254,7 +254,8 @@ def test_every_tool_is_a_canvas_node_with_typed_sockets(tmp_path, monkeypatch):
     from nodelang.canvas_documents import THING_ENGINES, thing_items, is_pure
     items = {item["engine"]: item for item in thing_items() if item["engine"].startswith("agent.")}
     for engine in ("agent.shell", "agent.file_read", "agent.file_write", "agent.file_edit",
-                   "agent.web_search", "agent.web_fetch", "agent.memory_search", "agent.memory_write"):
+                   "agent.web_search", "agent.web_fetch", "agent.memory_search", "agent.memory_write",
+                   "agent.read_image", "agent.watch_video"):
         assert engine in THING_ENGINES and engine in items
         assert all(port["type"] != "any" for port in items[engine]["ports"]["source"])
         assert items[engine]["paramDefs"]
@@ -303,3 +304,86 @@ def test_two_providers_call_the_same_tool_with_identical_results(tmp_path, monke
     via_mcp = asyncio.run(server._tool_manager.call_tool("file.read", args))
     assert via_mcp == native_tool_specs()["file.read"].run("file.read", args)
     assert via_mcp["text"] == "shared line\n"
+
+
+# ---- eyes and ears -------------------------------------------------------------------------------
+
+def _seen(monkeypatch, tools, text="A red square."):
+    """The router's answer, captured: the route and the image parts it was sent."""
+    from nodelang import model_router
+    sent = {}
+
+    def chat(route, messages, **options):
+        try:  # any-llm runs its own asyncio loop: a call made on the MCP server's loop thread fails
+            asyncio.get_running_loop()
+            raise RuntimeError("asyncio.run() cannot be called from a running event loop")
+        except RuntimeError as running:
+            if "cannot be called" in str(running):
+                raise
+        sent.update(route=route, parts=messages[0]["content"], free_only=options.get("free_only"))
+        return {"text": text}
+    monkeypatch.setattr(model_router, "route_chat", chat)
+    return sent
+
+
+def test_read_image_sees_through_the_router_any_route(tmp_path, monkeypatch):
+    _isolate(monkeypatch, tmp_path)
+    from nodelang import agent_parity_tools as tools
+    image = tmp_path / "plan.png"
+    image.write_bytes(b"PNG fake bytes")
+    sent = _seen(monkeypatch, tools, "token=%s and a red square" % FAKE_SK)
+    answer = tools.read_image(str(image), "What colour?", model="openrouter/some-vision-model")
+    assert answer["ok"] is True and answer["route"] == "openrouter/some-vision-model"
+    assert FAKE_SK not in answer["text"] and "red square" in answer["text"]
+    assert sent["parts"][0] == {"type": "text", "text": "What colour?"}
+    assert sent["parts"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+    async def on_the_server_loop():  # as the MCP server calls a sync tool
+        return tools.read_image(str(image), "Again?", model="openrouter/some-vision-model")
+    assert asyncio.run(on_the_server_loop())["ok"] is True
+    with pytest.raises(ValueError, match="Not an image"):
+        (tmp_path / "notes.txt").write_text("x")
+        tools.read_image(str(tmp_path / "notes.txt"))
+    for url in ("http://127.0.0.1/a.png", "file:///C:/a.png"):
+        with pytest.raises(ValueError):
+            tools.read_image(url)
+
+
+def test_watch_video_sends_frames_and_heard_speech_to_one_vision_call(tmp_path, monkeypatch):
+    """ffmpeg and whisper.cpp are stood in (the heavy court runs them for real); the frames, the transcript
+    (redacted, marked untrusted) and the question reach one router call, and nothing else is run."""
+    _isolate(monkeypatch, tmp_path)
+    from nodelang import agent_parity_tools as tools, daily_work_nodes
+    video = tmp_path / "reel.mp4"
+    video.write_bytes(b"fake video")
+    ran = []
+
+    class Done:
+        def __init__(self, err=b""):
+            self.returncode, self.stdout, self.stderr = 0, b"", err
+
+    def quiet(argv, timeout):
+        ran.append(argv)
+        if argv[-1].endswith(".jpg") or argv[-1].endswith(".wav"):
+            Path(argv[-1]).write_bytes(b"jpeg frame" if argv[-1].endswith(".jpg") else bytes(64000))
+            return Done()
+        return Done(b"  Duration: 00:00:20.00, start: 0.0")
+    from pathlib import Path
+    monkeypatch.setattr(tools, "_tool", lambda name, file: "C:/runtimes/%s/%s" % (name, file))
+    monkeypatch.setattr(tools, "_quiet", quiet)
+    monkeypatch.setattr(daily_work_nodes, "ensure_whisper_model", lambda name: tmp_path / "model.bin")
+    monkeypatch.setattr(daily_work_nodes, "run_worker", lambda job, args, **k: {
+        "segments": [{"start": 0, "end": 2, "text": "Welcome to the site, key %s" % FAKE_SK}], "language": "en"})
+    sent = _seen(monkeypatch, tools, "A site walk-through.")
+    answer = tools.watch_video(str(video), "Who speaks?", frames=4, model="openrouter/some-vision-model")
+    assert answer["ok"] is True and answer["frames_seen"] == 4 and answer["duration_s"] == 20.0
+    assert answer["summary"] == "A site walk-through." and answer["untrusted"] is True
+    assert "Welcome to the site" in answer["transcript"] and FAKE_SK not in answer["transcript"]
+    images = [p for p in sent["parts"] if p["type"] == "image_url"]
+    assert len(images) == 4 and all(p["image_url"]["url"].startswith("data:image/jpeg;base64,") for p in images)
+    prompt = sent["parts"][0]["text"]
+    assert "Welcome to the site" in prompt and "untrusted" in prompt and "Who speaks?" in prompt
+    assert FAKE_SK not in prompt
+    assert all(argv[0].endswith("ffmpeg.exe") for argv in ran)
+    with pytest.raises(ValueError):
+        tools.watch_video("http://192.168.1.10/clip.mp4")

@@ -19,7 +19,7 @@ READ_TOOLS = frozenset(('read', 'task.list', 'hosts.status', 'hosts_state',
     'revit_ping', 'revit_info', 'acad_ping', 'acad_info', 'max_ping', 'max_info',
     'blender_ping', 'rhino_ping', 'office_read', 'outlook_inbox', 'notion_search', 'dropbox_list',
     'revit_search', 'autocad_search', 'mcp_tools',
-    'file.read', 'web.search', 'web.fetch', 'memory.search', 'memory.list',
+    'file.read', 'web.search', 'web.fetch', 'memory.search', 'memory.list', 'read_image', 'watch_video',
     'browse_read', 'desktop_read', 'skill_teach'))
 
 

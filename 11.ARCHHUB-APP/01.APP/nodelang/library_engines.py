@@ -1262,16 +1262,11 @@ LIBRARY_ITEM_ENGINES.update({
 })
 
 
-_IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-                ".webp": "image/webp", ".gif": "image/gif"}
-
-
 def vision(params: Mapping[str, object], feeds: Mapping[str, object]):
-    """Read a sketch or screenshot with the picked model; the image travels as a data URL."""
-    import base64
+    """Read a sketch or screenshot with the picked model (agent_parity_tools.look, the one vision call)."""
     from pathlib import Path
-    from . import model_router
     from .agent_composer import NO_MODEL_CHOSEN
+    from .agent_parity_tools import IMAGE_TYPES, look
     from .pipeline_engines import _local_input_path
     route = _model_route(params)
     if not route:
@@ -1281,27 +1276,20 @@ def vision(params: Mapping[str, object], feeds: Mapping[str, object]):
         path = _local_input_path(_text(params, "image_path") or (held if isinstance(held, str) else ""), label="image_path")
     except ValueError as missing:
         return {"out": []}, str(missing)
-    kind = _IMAGE_TYPES.get(Path(path).suffix.lower())
+    kind = IMAGE_TYPES.get(Path(path).suffix.lower())
     if not kind:
         return {"out": []}, "not an image this card reads: %s" % Path(path).name
     raw = Path(path).read_bytes()
     if len(raw) > 8_000_000:
         return {"out": []}, "image too large for a model call: %.1f MB (8 MB is the ceiling)" % (len(raw) / 1e6)
-    data = base64.b64encode(raw).decode("ascii")
     prompt = _text(params, "prompt") or (
         "Describe this architectural drawing: rooms, walls, openings, and any "
         "dimensions or text you can read. Millimetres. Be terse.")
-    messages = [{"role": "user", "content": [
-        {"type": "text", "text": prompt},
-        {"type": "image_url", "image_url": {"url": "data:%s;base64,%s" % (kind, data)}},
-    ]}]
     try:
-        answer = model_router.route_chat(
-            route, messages, max_tokens=int(_number(params, "max_tokens", 600)),
-            timeout=max(5.0, min(_number(params, "timeout_s", MODEL_CALL_SECONDS), 120.0)))
+        text, _route = look([(kind, raw)], prompt, route, int(_number(params, "max_tokens", 600)),
+                            max(5.0, min(_number(params, "timeout_s", MODEL_CALL_SECONDS), 120.0)))
     except Exception as refused:
         return {"out": []}, "%s refused: %s" % (route, str(refused)[:160])
-    text = str(answer.get("text") or "") if isinstance(answer, Mapping) else str(answer)
     return {"out": text, "image_path": path}, "%s read %s (%d chars)" % (route, Path(path).name, len(text))
 
 

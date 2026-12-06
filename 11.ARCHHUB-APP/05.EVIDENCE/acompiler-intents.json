@@ -13297,6 +13297,8 @@
         "01.APP/bridges/whatsapp/authorize.mjs",
         "01.APP/bridges/whatsapp/voice.mjs",
         "01.APP/bridges/whatsapp/voice-decode.mjs",
+        "01.APP/bridges/whatsapp/media.mjs",
+        "01.APP/nodelang/daily_work_nodes.py",
         "01.APP/bridges/README.md",
         "01.APP/nodelang/whatsapp_link.py",
         "01.APP/nodelang/native_agent_mcp.py",

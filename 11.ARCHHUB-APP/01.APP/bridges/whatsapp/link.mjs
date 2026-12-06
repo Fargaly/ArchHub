@@ -114,7 +114,7 @@ const insert = db.prepare('INSERT OR IGNORE INTO messages (id, chat, sender, nam
 db.exec(`CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, chat TEXT, target TEXT, ts INTEGER,
   state TEXT DEFAULT 'open')`);
 const askFor = db.prepare('INSERT OR IGNORE INTO asks (id, chat, target, ts) VALUES (?, ?, ?, ?)');
-// ✅/❌ reactions in his channel chat, as WhatsApp reports them (sender = the reacting member); the app decides.
+// Check and cross reactions in his channel chat, as WhatsApp reports them (sender = the reacting member); the app decides.
 db.exec(`CREATE TABLE IF NOT EXISTS reactions (id TEXT PRIMARY KEY, chat TEXT, target TEXT, sender TEXT,
   from_me INTEGER, emoji TEXT, ts INTEGER)`);
 const reacted = db.prepare('INSERT OR IGNORE INTO reactions (id, chat, target, sender, from_me, emoji, ts) VALUES (?, ?, ?, ?, ?, ?, ?)');

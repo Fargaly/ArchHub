@@ -343,7 +343,7 @@ def _bridge_node(module_js: str) -> list:
         pytest.skip("Node.js not on PATH")
     here = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp").as_uri()
     run = subprocess.run([node, "--input-type=module", "-e", here.join(module_js.split("BRIDGE"))],
-                         capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                         capture_output=True, text=True, encoding="utf-8", timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert run.returncode == 0, run.stderr[-800:]
     return [json.loads(line) for line in run.stdout.strip().splitlines()]
 
@@ -396,6 +396,8 @@ console.log(JSON.stringify([
 
 def _outbox(root):
     with _db(root) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'outbox'").fetchone():
+            return []
         return db.execute("SELECT chat, text, kind, ref, trigger FROM outbox ORDER BY seq").fetchall()
 
 
@@ -473,16 +475,25 @@ console.log(JSON.stringify(out));
     assert out[0] == [True, False, False, False, False, False, False, False, True, False]
 
 
-def test_an_agent_telling_the_founder_never_becomes_an_approve_card(tmp_path, monkeypatch):
-    """Today such a send became a card on his Home and the warning never reached him."""
-    from nodelang import hook_decision
+def test_an_agent_telling_the_founder_never_becomes_an_approve_card(tmp_path):
+    """Today such a send became a card on his Home and the warning never reached him. Decided in its own process:
+    decide() loads scanners and caches that change later tests' decisions in a shared process."""
+    import subprocess
+    import sys
     state, work = tmp_path / "state", tmp_path / "Project"
-    (state / "settings").mkdir(parents=True)
-    work.mkdir()
-    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(state))
+    (state / "settings").mkdir(parents=True, exist_ok=True)
+    work.mkdir(exist_ok=True)
     (state / "settings" / "workspaces.json").write_text(json.dumps({"roots": [
-        {"root_id": "p1", "path": str(work), "label": "Project", "settings": {}}]}), encoding="utf-8")
+        {"root_id": "waap-founder-now", "path": str(work), "label": "FounderNow", "settings": {}}]}), encoding="utf-8")
     call = {"tool_name": "mcp__archhub_agent_coordination__whatsapp_tell_founder", "tool_input": {"text": "build failed"},
             "cwd": str(work), "session_id": "founder-now", "hook_event_name": "PreToolUse"}
-    decision = hook_decision.decide(call, "claude", environment=dict(os.environ))
-    assert decision["verdict"] == "allow" and not decision.get("hold"), decision
+    code = ("import json, os, sys; from nodelang import hook_decision as h; "
+            "d = h.decide(json.loads(sys.argv[1]), 'claude', environment=dict(os.environ)); "
+            "print(json.dumps({'verdict': d.get('verdict'), 'hold': d.get('hold')}))")
+    app = Path(whatsapp_link.__file__).resolve().parent.parent
+    run = subprocess.run([sys.executable, "-c", code, json.dumps(call)], capture_output=True, text=True, encoding="utf-8",
+                         timeout=120, cwd=str(app), env={**os.environ, "ARCHHUB_TEST_STATE_DIR": str(state)},
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert run.returncode == 0, run.stderr[-800:]
+    decision = json.loads(run.stdout.strip().splitlines()[-1])
+    assert decision["verdict"] == "allow" and not decision["hold"], decision

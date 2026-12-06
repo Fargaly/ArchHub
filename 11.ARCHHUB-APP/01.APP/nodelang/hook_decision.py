@@ -537,8 +537,6 @@ def _own_workspace(tool: str, data) -> bool:
     name = tool.casefold()
     if "categorize" in name or name == "senduserfile":  # SendUserFile hands a file to him, the user
         return True
-    if re.fullmatch(r"(?:mcp__(?:archhub|archhub_agent_coordination)__)?whatsapp[._]tell_founder", name):
-        return True  # FOUNDER-NOW: its only destination is his own channel chat, fixed in code (no recipient argument)
     connector = str(data.get("connector") or "").casefold() if isinstance(data, dict) else ""
     # His own agents and sessions talking to each other (Workshop, Session Link, the desktop app's session messages,
     # SendMessage) stay in his account: only a person outside it or the public is a real edge.

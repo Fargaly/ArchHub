@@ -14044,6 +14044,16 @@
         "02.TESTS/tests_replica/test_install_prune.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "UPDATEWITHAGENTS": {
+      "source": "Coordinator brief 2026-12-06: the founder's PC has installed no update since 12-05 (81342e1 installed, 28687bb staged). 'The most important thing is that the updater works.' 8+ agents always hold ArchHub connectors, so 'wait until agents are idle' never ends. Updates install reliably while agents are connected and agents reconnect by themselves: a supervisor under any Python is recognised, supervised and unsupervised connectors never block, only a host write in flight gets a bounded wait (<= 2 min), a refusal by a process that has ended never holds the build, and the log says what it waited for.",
+      "scope": [
+        "01.APP/nodelang/quiet_update.py",
+        "01.APP/nodelang/mcp_supervisor.py",
+        "02.TESTS/tests_replica/test_update_release_path.py",
+        "02.TESTS/tests_replica/test_mcp_supervisor.py",
+        "02.TESTS/tests_replica/test_release_status.py"
+      ]
     }
   }
 }

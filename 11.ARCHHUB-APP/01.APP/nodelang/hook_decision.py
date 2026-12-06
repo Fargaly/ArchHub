@@ -1750,8 +1750,8 @@ def approval_scope(document, environment, path=None) -> dict:
             name = str(row.get("label") or row.get("name") or Path(str(row.get("path") or "")).name)
             if not locked and isinstance(row.get("settings"), dict):
                 held = row["settings"].get(RUN_MODE_ROW) or ""
-    if path is not None and _PRIVATE_PATH.search(str(path)) and not (row and _PRIVATE_PATH.search(str(row.get("path") or ""))):
-        held, own = "", ""  # D-074: client or personal tier inside a project: Everywhere or stricter, never the project's
+    if (path is not None and _PRIVATE_PATH.search(str(path))) or (row and _PRIVATE_PATH.search(str(row.get("path") or ""))):
+        held, own = "", ""  # D-074: any path or project under the client or personal tier takes the office-wide mode
     mode, level = resolve_run_mode(everywhere, locked, held, own)
     return {"mode": mode, "level": level, "session": str((document or {}).get("id") or ""), "project": project,
             "sessionName": str((document or {}).get("title") or ""), "projectName": name}

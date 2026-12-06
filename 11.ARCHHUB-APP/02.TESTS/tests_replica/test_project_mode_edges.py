@@ -77,3 +77,21 @@ def test_a_locked_everywhere_mode_still_wins_over_the_project(tmp_path, monkeypa
     work = _settings(tmp_path, monkeypatch, everywhere="Ask me", locked=True)
     scope = hook_decision.approval_scope(None, dict(os.environ), path=work / "notes.txt")
     assert (scope["mode"], scope["level"]) == ("Ask me", "Everywhere")
+
+
+def test_a_project_registered_inside_the_client_tier_still_takes_the_everywhere_mode(tmp_path, monkeypatch):
+    """Security review of D-074 (reproduction): Everywhere "Ask me", a registered project root inside the client tier
+    with Project "Run without asking". Any path under the tier, a registered root or not, takes the office-wide mode."""
+    state, job = tmp_path / "state", tmp_path / "Review" / "CLIENTS-TIER" / "Job"
+    (state / "settings").mkdir(parents=True, exist_ok=True)
+    job.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(state))
+    monkeypatch.setattr(hook_decision, "_PRIVATE_PATH", re.compile(r"CLIENTS-TIER", re.I))
+    (state / "settings" / "workspaces.json").write_text(json.dumps({"roots": [
+        {"root_id": "job", "path": str(job), "label": "Job",
+         "settings": {hook_decision.RUN_MODE_ROW: "Run without asking"}}]}), encoding="utf-8")
+    (state / "settings" / "settings.json").write_text(json.dumps({hook_decision.RUN_MODE_KEY: "Ask me"}), encoding="utf-8")
+    env = dict(os.environ)
+    for scope in (hook_decision.approval_scope(None, env, path=job / "model.rvt"),
+                  hook_decision.approval_scope({"id": "s", "properties": {"project": "job"}}, env)):
+        assert (scope["mode"], scope["level"]) == ("Ask me", "Everywhere"), scope

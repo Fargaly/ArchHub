@@ -3202,14 +3202,16 @@ def r_social_connection(s, req):
     body = req.body or {}
     provider, action = body.get('provider'), body.get('action')
     if action == 'start':
-        return {'ok': True, 'connection': social_connections.start(provider)}
+        return {'ok': True, 'connection': social_connections.start(provider, add=body.get('add') is True)}
     if action == 'cancel':
         return {'ok': True, 'connection': social_connections.cancel(provider)}
+    if action == 'disconnect':
+        return {'ok': True, 'connection': social_connections.disconnect(provider, body.get('account_id'))}
     if action == 'finish':
         # The account the provider itself confirmed goes into the protected store; nothing is typed.
         return {'ok': True, 'connection': social_connections.finish(
             None, {k: v for k, v in body.items() if k != 'action'}, require_admission=lambda: None)}
-    raise Refused('Choose start, finish or cancel provider sign-in.')
+    raise Refused('Choose start, finish, cancel or disconnect.')
 
 
 def r_social_finish(provider):

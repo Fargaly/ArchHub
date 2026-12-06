@@ -59,6 +59,12 @@
   const DESKTOP_SIGNIN_ACTIONS={'appShell.DesktopSignIn':'SignIn','appShell.DesktopRetry':'Retry'};
   const DESKTOP_QUIT_ACTIONS={'appShell.DesktopQuit':'Quit'};
   function QuitDesktop(){const {runAction,actionState,retryAction}=window.UI.useRegisteredActions(DESKTOP_QUIT_ACTIONS,{Quit:()=>api.windowAction('quit')});return <><Btn ghost onClick={event=>runAction('appShell.DesktopQuit',event)}>Quit ArchHub</Btn><window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/></>;}
+  // A device-link code (WhatsApp); api.js re-reads the connections owner while one waits (it rotates).
+  function LinkCode({connection}) {
+    if(connection?.state==='connecting'&&!connection.qr)return <span role="status">Starting the link…</span>;
+    if(!connection?.qr)return null;  // nothing waiting to be scanned
+    return <img className="connection-qr" src={connection.qr} alt={'Code to link '+connection.name} width={240} height={240}/>;
+  }
   function SignInControls() {
     const s=useData(),access=s.desktopAccess||{};
     const start=async()=>{
@@ -1702,7 +1708,7 @@
         }, event)}>Message in Workshop</Btn></>;
     } else if (k === 'Connection' || k === 'Connect') {
       const c = s.connections.find(c => c.id === m.id);
-      body = <><h2>{c?.name || m.name}</h2><p className="muted">{c?.connected ? 'Connected to your account' : m.id === 'whatsapp' ? 'Sign in with Meta in your browser and choose your WhatsApp Business number. Nothing to copy or paste.' : 'Sign in with your browser. Nothing to copy or paste.'}</p><div className="flex"><Btn p onClick={event => executeAction("appShell.Control.83", {
+      body = <><h2>{c?.name || m.name}</h2><p className="muted">{c?.qr ? 'On your phone: WhatsApp › Settings › Linked devices › Link a device, then scan this code.' : c?.connected ? 'Connected to your account' : c?.kind === 'linked' ? 'Link it with your phone: ArchHub shows a code here for WhatsApp › Linked devices. Nothing to copy or paste.' : 'Sign in with your browser. Nothing to copy or paste.'}</p><LinkCode connection={c} />{(c?.accounts || []).length > 1 && <ul className="connection-accounts" aria-label={'Accounts on ' + c.name}>{c.accounts.map(account => <li key={account.account_id}><span>{account.display_name}</span><small>{account.state === 'connected' ? 'Connected' : account.blocker || 'Linking'}</small><Btn sm onClick={event => executeAction('projects.controls.activate', {handler: () => u.confirm('Disconnect ' + account.display_name + '?', () => api.setConnection(m.id, {connected: false, account_id: account.account_id}))}, event)}>Disconnect</Btn></li>)}</ul>}<div className="flex"><Btn p onClick={event => executeAction("appShell.Control.83", {
             api,
             m,
             saved
@@ -1715,7 +1721,7 @@
             c,
             m,
             u
-          }, event)}>Disconnect</Btn>}</div>{c?.checked && <Chip c={A.ok}>Checked</Chip>}<window.UI.ConnectorTools connection={c} /></>;
+          }, event)}>Disconnect</Btn>}{c?.connected && <Btn onClick={event => executeAction('projects.controls.activate', {handler: () => saved(() => api.setConnection(m.id, {add: true}))}, event)}>Add another account</Btn>}</div>{c?.checked && <Chip c={A.ok}>Checked</Chip>}<window.UI.ConnectorTools connection={c} /></>;
     } else if (k === 'Sign in') body = <SignInControls/>;else if (k === 'Talk') {
       const talk = () => {
         const generation = voiceGeneration.current;

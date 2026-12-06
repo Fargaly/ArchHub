@@ -1359,17 +1359,27 @@ async function refreshSocialConnections(){
  if(!Array.isArray(data.items))throw Error('The connection owner did not return accounts. Open Connections and retry.');
  if(identity!==state.profile.id||epoch!==scopeEpoch)return state.connections;
  const connections=data.items.map(row=>({...row,id:row.provider,connected:row.state==='connected'}));
- publish({connections});return connections;
+ publish({connections});
+ // A device-link code rotates: read again at the owner's cadence (refresh_s, whatsapp.link qr_refresh) while one waits.
+ const waiting=connections.find(row=>row.qr&&row.refresh_s);
+ if(waiting&&!linkCodeTimer)linkCodeTimer=setTimeout(()=>{linkCodeTimer=null;refreshSocialConnections().catch(error=>publish({connectionsError:error.message||String(error)}));},waiting.refresh_s*1000);
+ return connections;
 }
+let linkCodeTimer=null;
 api.refreshSocialConnections=refreshSocialConnections;
 const setConnectionBeforeSocial=api.setConnection;
 api.setConnection=async(id,values)=>{
  if(id==='youtube')return api.signIn(true);
  let result;
  const current=state.connections.find(row=>row.id===id);
- if(values.connected===false&&current?.connected){
-  if(!current.vault_entry||!current.account_id||!current.custody_provider)throw Error('Refresh Connections before disconnecting this account.');
-  result=await request('/api/universal/social-credential-remove',{provider:current.custody_provider,account_id:current.account_id,vault_entry:current.vault_entry});
+ // D-075: another account beside those held, and a linked device (WhatsApp) left per account on this PC.
+ if(values.add===true)result=await request('/api/universal/social-connection',{provider:id,action:'start',add:true});
+ else if(values.connected===false&&current?.kind==='linked'&&(values.account_id||current.account_id)){
+  result=await request('/api/universal/social-connection',{provider:id,action:'disconnect',account_id:values.account_id||current.account_id});
+ }else if(values.connected===false&&current?.connected){
+  const account=(current.accounts||[]).find(row=>row.account_id===values.account_id)||current;
+  if(!account.vault_entry||!account.account_id||!account.custody_provider)throw Error('Refresh Connections before disconnecting this account.');
+  result=await request('/api/universal/social-credential-remove',{provider:account.custody_provider,account_id:account.account_id,vault_entry:account.vault_entry});
  }else if(values.connected===true){
   const observed=await request('/api/universal/social-connection?provider='+encodeURIComponent(id));
   const row=observed.connection;

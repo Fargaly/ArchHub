@@ -909,3 +909,30 @@ Replaces: the "[image]" and "[video]" placeholders, for new media that he sends 
 Limits: images 16 MB, videos 64 MB and the first 10 minutes, at most 10 waiting, one 10-minute budget per item. Other people's media and old history are not fetched. Anything that cannot be seen is stored as before.
 
 Budgets, measured on this PC: the runtimes were fetched and verified in 5.6 s (ffmpeg 106 MB unpacked, yt-dlp 23 MB). A 5 s clip with speech went from download to text in 5.4 s, with the speech transcribed exactly and 6 frames kept.
+
+Amended (2026-12-06): an image sent as part of an album (associatedChildMessage), a view-once v2 message, an edited message or a captioned document read as empty and was skipped without a trace. Every reader now unwraps with Baileys' own normalizeMessageContent. Messages that arrived while the bridge was down ('append' upserts) are heard and seen like new ones.
+
+
+## D-075 — Connections: every network, several accounts each, from inside ArchHub, bound to the ArchHub account
+
+Request: F426 and the founder (2026-12-06), verbatim:
+- "يعني ايه الواتساب يحل محل الميتاكلاود" (of course WhatsApp replaces Meta Cloud);
+- "كل السوشيال ميديا" (all social media);
+- "المفروض يعني يبقى الطريقة الجديدة هي اللي تشتغل ويبقى متاح ربط اكتر من حساب" (the new way should be the one that works, and more than one account can be connected);
+- "تليجرام وواتساب وتيكتوك ولينكد ان" (Telegram, WhatsApp, TikTok, LinkedIn), "وجيميل برضه" (Gmail too), "حتى جيتهب و جوجل كلاود" (even GitHub and Google Cloud);
+- "المفروض اكون قادر اكونكت اشتراكاتي كلها" (I should be able to connect all my subscriptions), "وكذا اكونت" (and several accounts), "وكله من جوة اركهب" (all of it from inside ArchHub).
+
+Prior art: Beeper on-device connections -> one local connector per chat network, each with its own login, WhatsApp paired by a QR in the phone app (adopted for WhatsApp and Telegram, without a Matrix server; its cookie connectors are refused under F14 and AGPL); Zapier, Make and n8n -> one OAuth grant per account held and refreshed on the server and reused by every workflow (already ArchHub's model, D-051, kept for LinkedIn, Facebook, Instagram, X, TikTok, Google and GitHub); Unipile -> member-session inbox access whose own pages put the ban risk on the member (refused).
+
+Replaces: the Meta Cloud API ("WhatsApp Business", Embedded Signup) path everywhere: the desktop connector operation, the cloud broker provider and routes, its rows, tests and Settings text. Also replaced: the one-account-per-network rule in social_connections.connection(), which kept only the first verified account.
+
+Principle: each connection is one entry in the social_connections registry, with a kind:
+- oauth: the cloud broker and custody, account-bound under connections/ (D-051);
+- linked: a device link on the PC (a QR scanned in the phone's own app) whose sealed session follows the account (D-058, D-063);
+- vendor_cli: the vendor's own CLI sign-in. Its tokens never leave the PC (Anthropic and OpenAI terms); only the list of subscriptions is account-bound.
+
+Each network holds several accounts. Every row lists them, and "Add another account" connects one more. Every agent reaches every account through the one ArchHub MCP. A send to other people waits for his Approve or his own instruction (D-064, D-066, D-072).
+
+Verdicts: WhatsApp adopt (the linked device; both his numbers list as two accounts). Telegram adopt through TDLib with a QR sign-in, and its content never goes to the Brain, memory or embeddings (Telegram API terms 1.5). LinkedIn posting, Facebook Pages, Instagram professional accounts and TikTok drafts go through the official routes; accounts with a role on the ArchHub Meta app need no app review. Gmail, Google Cloud and GitHub device flow: adopt. X writes are held as paid item PAID-X-API. Personal inboxes and profiles with no lawful route say so in their row and offer "Open in browser". Scrapers and cookie bridges are refused (F14).
+
+Budgets: on this PC both linked WhatsApp numbers read into one row ("2 accounts") from their local status files. Settings > Connections keeps its 3 s budget for every row whatever the account count, because linked rows make no cloud call. Telegram: one TDLib process at 150 MB or less while linked (target, measured before done).

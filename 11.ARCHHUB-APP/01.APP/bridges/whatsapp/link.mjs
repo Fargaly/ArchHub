@@ -11,7 +11,7 @@ import QRCode from 'qrcode';
 import { authorize, bare, nextRow, textContent } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
-import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, initAuthCreds, proto } from '@whiskeysockets/baileys';
+import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, initAuthCreds, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
 
 // Credentials at rest: Baileys' multi-file layout, each file sealed with AES-256-GCM under the key the app
 // hands over in ARCHHUB_WA_KEY (kept DPAPI-protected by nodelang/whatsapp_link). A plain file left by an
@@ -114,9 +114,12 @@ const insert = db.prepare('INSERT OR IGNORE INTO messages (id, chat, sender, nam
 db.exec(`CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, chat TEXT, target TEXT, ts INTEGER,
   state TEXT DEFAULT 'open')`);
 const askFor = db.prepare('INSERT OR IGNORE INTO asks (id, chat, target, ts) VALUES (?, ?, ?, ?)');
+// The message inside every wrapper WhatsApp uses (disappearing, view once v1/v2, album child, edited, document
+// with caption): Baileys' own unwrapping, so no kind of message is skipped as empty.
+const content = (m) => normalizeMessageContent(m?.message) || {};
+
 function quotedId(m) {
-  const c = m?.message || {};
-  const inner = c.ephemeralMessage?.message || c;
+  const inner = content(m);
   for (const part of Object.values(inner)) if (part?.contextInfo?.stanzaId) return part.contextInfo.stanzaId;
   return null;
 }
@@ -132,8 +135,7 @@ const status = (state, extra = {}) =>
   writeFileSync(join(dir, 'status.json'), JSON.stringify({ state, pid: process.pid, at: Date.now(), ...extra }));
 
 function textOf(m) {
-  const c = m?.message || {};
-  const inner = c.ephemeralMessage?.message || c.viewOnceMessage?.message || c;
+  const inner = content(m);
   return inner.conversation || inner.extendedTextMessage?.text || inner.imageMessage?.caption
     || inner.videoMessage?.caption || inner.documentMessage?.caption
     || (inner.documentMessage ? '[document] ' + (inner.documentMessage.fileName || '') : '')
@@ -193,8 +195,7 @@ async function drainVoice() {
     const m = voiceQueue.shift();
     let text = '[voice note]';
     try {
-      const c = m?.message || {};
-      const audio = (c.ephemeralMessage?.message || c.viewOnceMessage?.message || c).audioMessage;
+      const audio = content(m).audioMessage;
       // voice.mjs fetches (no redirects), decrypts and hears it itself, inside one budget.
       const said = await hear(audio, { bin: WHISPER.bin, model: WHISPER.model });
       if (said) text = '[voice] ' + said;
@@ -213,8 +214,7 @@ let mediaBusy = false;
 const byFounder = (m) => Boolean(m?.key?.fromMe) || founderIds.has(bare(m?.key?.participant || m?.key?.remoteJid || ''));
 
 function mediaOf(m) {
-  const c = m?.message || {};
-  const inner = c.ephemeralMessage?.message || c.viewOnceMessage?.message || c;
+  const inner = content(m);
   if (inner.imageMessage) return { kind: 'image', item: inner.imageMessage };
   if (!TOOLS.ffmpeg) return null;
   if (inner.videoMessage) return { kind: 'video', item: inner.videoMessage };
@@ -254,7 +254,8 @@ async function connect() {
   const sock = makeWASocket({ auth: state, browser: Browsers.windows('Desktop'), markOnlineOnConnect: false,
     syncFullHistory: true, logger: (await import('pino')).default({ level: 'silent' }) });
   sock.ev.on('creds.update', saveCreds);
-  sock.ev.on('messages.upsert', ({ messages, type }) => keep(messages, type === 'notify'));
+  // 'append' carries messages that arrived while this bridge was down: they are heard and seen like new ones.
+  sock.ev.on('messages.upsert', ({ messages, type }) => keep(messages, type === 'notify' || type === 'append'));
   sock.ev.on('messaging-history.set', ({ messages, chats, contacts }) => {
     keep(messages); keepNames(chats, 'name'); keepNames(contacts, 'name');
   });

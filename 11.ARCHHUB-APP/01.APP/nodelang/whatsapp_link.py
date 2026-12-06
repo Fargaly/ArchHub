@@ -22,7 +22,7 @@ _SOURCE = Path(__file__).resolve().parent.parent / "bridges" / "whatsapp"
 WHATSAPP_LINK_NODE = {"id": "whatsapp.link", "params": {
     "probe_timeout": 10, "download_timeout": 120, "install_timeout": 600, "resume_delay": 20,
     "store_timeout": 10, "read_timeout": 5, "send_poll": 1, "trigger_window": 1800, "card_window": 60,
-    "voice_model": "small-q5_1"}}  # Egyptian Arabic needs small; base mishears it
+    "voice_model": "small-q5_1", "qr_refresh": 5}}  # Egyptian Arabic needs small; base mishears it
 _P = WHATSAPP_LINK_NODE["params"]
 
 
@@ -208,6 +208,12 @@ def _links(root: Optional[Path] = None) -> dict:
     if extra.is_dir():
         found.update({f"whatsapp-link/{d.name}.json": d for d in sorted(extra.iterdir()) if d.is_dir() and d.name.isidentifier()})
     return found
+
+
+def numbers(root: Optional[Path] = None) -> list:
+    """(name, state root) of every number slot on this PC: "main" first, then each whatsapp-accounts/<name>."""
+    return [("main" if path == _ACCOUNT_ITEM else path[len("whatsapp-link/"):-len(".json")], link_root)
+            for path, link_root in _links(root).items()]
 
 
 def _link_for(path: str, root: Optional[Path] = None) -> Optional[Path]:

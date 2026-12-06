@@ -486,7 +486,7 @@ console.log(JSON.stringify([w.toString('ascii', 0, 4), w.readUInt32LE(24), w.rea
     assert run.returncode == 0, run.stderr[-500:]
     assert json.loads(run.stdout.strip().splitlines()[-1]) == ["RIFF", 16000, 1, 32000, 32044]
     bridge = (here / "link.mjs").read_text(encoding="utf-8")
-    assert "keep(messages, type === 'notify')" in bridge and "voiceLater(m); continue;" in bridge
+    assert "keep(messages, type === 'notify' || type === 'append')" in bridge and "voiceLater(m); continue;" in bridge
     assert "voice.mjs" in Path(whatsapp_link.__file__).read_text(encoding="utf-8")  # shipped to the bridge folder
 
 
@@ -803,5 +803,56 @@ server.close();
 def test_bridge_sees_only_his_own_new_media_and_ships_the_module():
     bridge = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "link.mjs").read_text(encoding="utf-8")
     assert "if (live && byFounder(m) && mediaOf(m)) { mediaLater(m, text); continue; }" in bridge
+    # An album image (associatedChildMessage) or a view-once v2 image was read as empty and silently dropped:
+    # every reader now unwraps with Baileys' normalizeMessageContent, and messages missed during a restart
+    # ('append') are heard and seen too.
+    assert bridge.count("content(m)") >= 4 and "ephemeralMessage?.message" not in bridge
+    assert "type === 'notify' || type === 'append'" in bridge
     source = Path(whatsapp_link.__file__).read_text(encoding="utf-8")
     assert '"media.mjs"' in source and "_video_tools()" in source
+
+
+def _number(home: Path, state: str, me: str = "") -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "auth").mkdir(exist_ok=True)
+    (home / "auth" / "creds.json").write_text("{}", encoding="utf-8")
+    (home / "status.json").write_text(json.dumps({"state": state, "pid": 4242, "me": me}), encoding="utf-8")
+
+
+def test_whatsapp_connection_is_the_linked_device_with_every_number(tmp_path, monkeypatch):
+    """D-075: the WhatsApp row is the linked device, one account per number on this PC; a code waiting to be
+    scanned travels as an image so the phone links from inside ArchHub; another account gets a new slot."""
+    from nodelang import social_connections
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(whatsapp_link, "_alive", lambda pid: pid == 4242)
+    started = []
+    monkeypatch.setattr(whatsapp_link, "link", lambda root=None: started.append(root) or {"state": "starting"})
+    assert social_connections.connection("whatsapp")["state"] == "not_connected"
+    social_connections.start("whatsapp")
+    assert started == [None]  # the first number links into the main slot
+    _number(tmp_path / "whatsapp", "linked", "Office phone")
+    _number(tmp_path / "whatsapp-accounts" / "second" / "whatsapp", "scan")
+    (tmp_path / "whatsapp-accounts" / "second" / "whatsapp" / "qr.png").write_bytes(b"\x89PNG fake")
+    row = social_connections.connection("whatsapp")
+    assert (row["name"], row["kind"], row["state"], row["display_name"]) == ("WhatsApp", "linked", "connected", "Office phone")
+    assert [(a["account_id"], a["state"]) for a in row["accounts"]] == [("main", "connected"), ("second", "connecting")]
+    assert row["qr"].startswith("data:image/png;base64,") and row["status"] == "Scan the code with your phone"
+    social_connections.start("whatsapp")  # main is linked and no add: nothing new starts
+    social_connections.start("whatsapp", add=True)
+    assert started[1:] == [tmp_path / "whatsapp-accounts" / "number2"]
+    _number(tmp_path / "whatsapp-accounts" / "second" / "whatsapp", "linked", "Site phone")
+    assert social_connections.connection("whatsapp")["status"] == "2 accounts"
+    import pytest
+    with pytest.raises(ValueError):
+        social_connections.disconnect("whatsapp", "unknown")
+    assert "WhatsApp Business" not in social_connections.NETWORKS.values()
+
+
+def test_every_verified_oauth_account_is_listed():
+    """D-075: several accounts per network; the row keeps the first account's fields and lists them all."""
+    from nodelang import social_connections
+    accounts = [{"provider": "linkedin", "account_id": "linkedin:%d" % n, "vault_entry": "social-linkedin-%d" % n,
+                 "display_name": "Account %d" % n, "account_binding": "provider-verified"} for n in (1, 2)]
+    row = social_connections.connection("linkedin", accounts=accounts, attempt={}, config={"state": "configured"})
+    assert row["state"] == "connected" and row["account_id"] == "linkedin:1" and row["status"] == "2 accounts"
+    assert [a["vault_entry"] for a in row["accounts"]] == ["social-linkedin-1", "social-linkedin-2"]

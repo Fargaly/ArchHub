@@ -241,7 +241,7 @@
       ["acct.Facebook", "Facebook", "Posts and messages wait for your Approve", "conn", ""],
       ["acct.X", "X", "Posts and messages wait for your Approve", "conn", ""],
       ["acct.TikTok", "TikTok", "Posts and messages wait for your Approve", "conn", ""],
-      ["acct.WhatsApp Business", "WhatsApp Business", "Official Cloud API. Drafts wait for your Approve", "conn", ""],
+      ["acct.WhatsApp", "WhatsApp", "Linked to your phone, one or more numbers. Replies wait for your Approve", "conn", ""],
       ["acct.Telegram", "Telegram", "Talk to BABOOM from Telegram, same threads", "conn", ""],
       ["acct.Google", "Google", "Posts and messages wait for your Approve", "conn", ""],
       ["acct.Notion", "Notion", "Posts and messages wait for your Approve", "conn", ""],
@@ -607,7 +607,7 @@
     live.revitPaths=found('Revit');live.acadPaths=found('AutoCAD');
     const openrouter=s.router?.providers?.openrouter;
     live.openrouter=openrouter?<D.Toggle variant="settings" label="OpenRouter free models" checked={openrouter.enabled} onCheckedChange={value=>u.act(()=>api.setRouterSettings({providers:{openrouter:{...openrouter,enabled:value}}}))}/>:open('Read the model router',()=>u.act(()=>api.refreshRouter()));
-    const socialProviders={LinkedIn:'linkedin',Instagram:'instagram',Facebook:'facebook','WhatsApp Business':'whatsapp',X:'x',TikTok:'tiktok',YouTube:'youtube'};
+    const socialProviders={LinkedIn:'linkedin',Instagram:'instagram',Facebook:'facebook',WhatsApp:'whatsapp',X:'x',TikTok:'tiktok',YouTube:'youtube'};
     function tiles(cardId,records,program) {
       const specs=areaCardSpecs.find(card=>card.id===cardId).rows;
       const byName=new Map(records.filter(row=>row.name).map(row=>[row.name,row]));
@@ -615,7 +615,7 @@
       return <div className="sheet-connection-tiles">{names.map(name=>{
         // A social account the cloud can connect stays clickable before the accounts read lands.
         const provider=program?'':socialProviders[name],record=byName.get(name)||(provider&&{id:provider,name,connected:false}),connected=program?['connected','listening'].includes(record?.state):Boolean(record?.connected);
-        const status=record?(program?(record.state||'Status unavailable'):connected?(record.display_name||'Connected'):(record.status||record.blocker||'Not connected')):program?'Not found on this PC':'Not connected';
+        const status=record?(program?(record.state||'Status unavailable'):connected?(record.status||record.display_name||'Connected'):(record.status||record.blocker||'Not connected')):program?'Not found on this PC':'Not connected';
         // No record: a program the host probe did not find, or an account with no connection yet (Connect lists what can connect).
         const activate=()=>{if(provider&&!byName.has(name))api.refreshSocialConnections().catch(()=>{});return program?setChosen(chosen===record.id?'':record.id):!record?u.show('Connect'):record.credential?u.show('My secrets'):u.show(connected?'Connection':'Connect',{id:record.id,name:record.name});};
         return <button type="button" key={name} className="sheet-connection-tile" disabled={program&&!record} data-connected={connected} aria-label={name+' · '+status} title={specs.find(spec=>spec[1]===name)?.[2]} onClick={event=>executeAction('projects.controls.activate',{handler:activate},event)}>
@@ -1151,7 +1151,7 @@
     const connections = [...(s.hosts||[]).map(c=>({...c,id:'host:'+c.id,host:true,connected:['connected','listening'].includes(c.state)})), ...s.connections,
       ...s.secrets.filter(c=>!s.connections.some(row=>row.vault_entry===c.vault_entry&&c.vault_entry)).map(c=>({...c,id:'credential:'+c.id,credential:true}))];
     const status=load.status==='loaded'&&!connections.length?'empty':load.status;
-    const group = c => c.host || ['Revit', 'AutoCAD', 'Rhino', '3ds Max', 'Office'].includes(c.name) ? 'Programs' : ['Instagram', 'Facebook', 'WhatsApp Business', 'LinkedIn', 'X', 'TikTok', 'YouTube'].includes(c.name) ? 'Social' : 'Work apps';
+    const group = c => c.host || ['Revit', 'AutoCAD', 'Rhino', '3ds Max', 'Office'].includes(c.name) ? 'Programs' : ['Instagram', 'Facebook', 'WhatsApp', 'LinkedIn', 'X', 'TikTok', 'YouTube'].includes(c.name) ? 'Social' : 'Work apps';
     const {runAction, actionState, retryAction} = window.UI.useRegisteredActions(WIRE_DS_SETTINGS3_JSX_ACTIONS, {ConnectionsAction0: (g, event) => (() => setFilter(g))(event),
 ConnectionsAction1: (c, event) => (() => c.host ? u.go(c.connected?'watcher':'settings/Dependencies') : c.credential ? u.show('My secrets') : c.connected ? u.show('Connection', {
               id: c.id

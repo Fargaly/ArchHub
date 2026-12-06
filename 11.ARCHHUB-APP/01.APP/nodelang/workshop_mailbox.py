@@ -199,6 +199,16 @@ def record_activity(history, actor, action, target=None, **detail):
         history._db.execute("DELETE FROM workshop_activity WHERE sequence<=?", (cursor.lastrowid - ACTIVITY_ROWS,))
 
 
+def _cursor_moves(history, session, since):
+    """True when this reader's stored cursor is behind since (or no cursor table or row exists yet); a read only."""
+    try:
+        row = history._db.execute("SELECT json_extract(record,'$.since') FROM workshop_delivery_cursors WHERE session=?",
+                                  (session,)).fetchone()
+    except sqlite3.OperationalError:
+        return True   # no cursor table yet: the write creates it
+    return row is None or row[0] is None or since > row[0]
+
+
 def _delivery_cursor(history, row):
     """Mutable progress stays beside immutable room messages in the same database."""
     payload = {"recipient":row["session"], "label":row["agent"], "event":"delivery-cursor",
@@ -2215,7 +2225,9 @@ def call(method, body, context, *, database=None, peer=None, history=None, accou
             with application_history(database=database, busy_timeout_seconds=wait) as selected:
                 if method == "read":
                     result = _read(selected, body, identity, runtime)
-                    if result["read_cursor"]:
+                    # D-011: a poll whose cursor did not move takes no write lock. Every agent's connector polls after
+                    # every commit; each took the writer lock to change nothing and starved the delivery tick.
+                    if result["read_cursor"] and _cursor_moves(selected, identity["sender_key"], result["read_cursor"]):
                         with selected._transaction(write=True):
                             selected._db.execute(WORKSHOP_CURSOR_SCHEMA.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1))
                             _delivery_cursor(selected, {"session":identity["sender_key"], "agent":identity["sender_label"],

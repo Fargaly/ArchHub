@@ -101,6 +101,20 @@ _OBSOLETE_ROOT_ENTRIES = frozenset({
     'authority-bridge-headless.json.gz.universal.sqlite3', 'node-native-wip.json.gz.universal.sqlite3',
     '_syncrung_backup', '_deploy_backup', '.retired-v1-docs', 'preflight', 'packages', 'cache',
 })
+# D-024 (founder: "why keep it taking space if it is unused?"): name families of generated root entries found in
+# the installed folder 2026-12-06, matched whole. Copies, candidates and pre-migration backups of the retired graph
+# journal go; the journal itself (node-native-wip.json.gz) and every SQLite store stay (spec 3.1 rule 6, D-025).
+_OBSOLETE_ROOT_FAMILIES = re.compile(r"""(?x)
+    node-native-wip[.-].+\.json\.gz | node-native-wip\.json\.gz\..+\.bak
+  | node-native-(?:candidate\.\d+|canvas-qa)\.json\.gz | candidate-[\d.]+\.json\.gz
+  | launcher\.log(?:\.\d+)? | spans\.jsonl\.\d+ | (?:stable|candidate)-\d+-logs
+  | _[a-z0-9_]+\.(?:err|log\.out) | authority-bridge\.out
+  | (?:settings|version)\.json\.bak[-_][A-Za-z0-9_]+ | use_software_render\.bak | __pycache__""")
+
+
+def _obsolete_root(name):
+    return name in _OBSOLETE_ROOT_ENTRIES or (_OBSOLETE_ROOT_FAMILIES.fullmatch(name) is not None
+                                             and not _protected_file(Path(name)))
 
 
 def _protected_file(path):
@@ -155,7 +169,7 @@ def _unlocked(path):
 
 def _cleanup_paths(state):
     for path in state.iterdir():
-        if path.name in _OBSOLETE_ROOT_ENTRIES:
+        if _obsolete_root(path.name):
             yield path
     # Only these exact founder-identified test titles are removable user-format files.
     from .session_files import read_document, verification_document
@@ -275,7 +289,7 @@ def finish_app_folder(state_dir, *, healthy):
                 raise ValueError('Invalid cleanup journal path')
             target = state / _CLEANUP_STAGE / relative
             try:
-                if relative.parts[0] not in _OBSOLETE_ROOT_ENTRIES and not (relative.parts[0] == 'sessions-files' and target.suffix.lower() == '.archhub'):
+                if not _obsolete_root(relative.parts[0]) and not (relative.parts[0] == 'sessions-files' and target.suffix.lower() == '.archhub'):
                     raise OSError('unidentified entry retained')
                 # Re-check locks/links: a process may have opened it since staging.
                 if target.exists():

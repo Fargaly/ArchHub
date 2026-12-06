@@ -594,3 +594,37 @@ def test_background_metadata_reader_does_not_break_current_file_replace(profile,
         assert reader.result(timeout=2)[0]['path'] == saved['path']
         writer.result(timeout=2)
     assert json.loads(current.read_text(encoding='utf-8'))['id'] == 'updated'
+
+
+def test_generated_root_families_go_and_the_journal_stores_and_unknowns_stay(profile):
+    """D-024 audit 2026-12-06: the installed folder kept 237 root entries; these name families were among them."""
+    gone = ['node-native-wip.pre-45.20260714-071556.json.gz', 'node-native-wip.next-30.json.gz',
+            'node-native-wip-candidate-31.json.gz', 'node-native-wip-migrated-32-proof.json.gz',
+            'node-native-wip.schema38-preflight.json.gz', 'node-native-wip.audit-copy.json.gz',
+            'node-native-wip.json.gz.schema-2026.07.13.46.bak', 'node-native-wip.json.gz.pre-migration-2026.07.13.35.bak',
+            'node-native-candidate.17.json.gz', 'node-native-canvas-qa.json.gz', 'candidate-25.json.gz',
+            'candidate-2026.07.13.20.json.gz', 'launcher.log', 'launcher.log.3', 'spans.jsonl.2',
+            '_appserver_main.err', '_boot.log.out', 'authority-bridge.out', 'settings.json.bak-20261104',
+            'settings.json.bak_churnstop', 'version.json.bak_reenable', 'use_software_render.bak']
+    gone_dirs = ['stable-32-logs', 'candidate-31-logs', '__pycache__']
+    kept = {name: b'kept bytes' for name in (
+        'node-native-wip.json.gz', 'node-native-wip.json.gz.universal.sqlite3',
+        'node-native-wip.json.gz.universal.sqlite3.accelerators', 'authority-bridge.json', 'settings.json',
+        'version.json', 'spans.jsonl', 'use_software_render', 'workflows/seed.archhub-workflow.json',
+        'skills/claude/one/SKILL.md', 'mystery-folder/notes.txt', 'stable-33-logs/report.json')}
+    for name in gone:
+        (profile / name).write_bytes(b'generated')
+    for name in gone_dirs:
+        (profile / name).mkdir()
+        (profile / name / 'old.log').write_bytes(b'generated')
+    for name, raw in kept.items():
+        (profile / name).parent.mkdir(parents=True, exist_ok=True)
+        (profile / name).write_bytes(raw)
+    staged = quiet_update.stage_app_folder(profile)
+    assert {row['path'] for row in staged['staged']} == set(gone) | set(gone_dirs)
+    removed = quiet_update.finish_app_folder(profile, healthy=True)
+    assert not removed['pending']
+    for name in gone + gone_dirs:
+        assert not (profile / name).exists(), name
+    for name, raw in kept.items():
+        assert (profile / name).read_bytes() == raw, name

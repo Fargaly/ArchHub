@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -13,6 +14,23 @@ import time
 
 from .acp_client import AcpTransport
 from .goose_adapter import GooseAdapter, GooseRefused
+
+# A stored Authorization header holding a literal bearer (never the ${ARCHHUB_HOSTS_TOKEN} reference), as either
+# {"Authorization": "Bearer x"} or {"name": "Authorization", "value": "Bearer x"}; matched on raw bytes, live or freed.
+_LITERAL_BEARER = re.compile(rb'(?i)"authorization"\s*(?::|,\s*"value"\s*:)\s*"bearer\s+(?!\$\{)')
+
+
+def _header_residue(db_path, live):
+    """True when the file and its WAL hold more literal bearer headers than the live rows kept on purpose
+    (an unrelated user MCP keeps its own header): the extra ones are freed bytes from earlier writes."""
+    found = 0
+    for path in (Path(db_path), Path(str(db_path) + "-wal")):
+        try:
+            found += len(_LITERAL_BEARER.findall(path.read_bytes()))
+        except FileNotFoundError:
+            continue
+    return found > live
+
 
 def _scrub_goose_sessions(work_dir):
     import contextlib
@@ -33,6 +51,8 @@ def _scrub_goose_sessions(work_dir):
             continue
         try:
             with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                # D-021b: an UPDATE alone left each old header's bytes in SQLite free space (8 found at rest).
+                conn.execute("PRAGMA secure_delete=ON")
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'"
@@ -86,6 +106,12 @@ def _scrub_goose_sessions(work_dir):
                         )
                         scrubbed += 1
                 conn.commit()
+                live = sum(len(_LITERAL_BEARER.findall(str(text).encode("utf-8"))) for (text,) in
+                           cursor.execute("SELECT extension_data FROM sessions WHERE extension_data IS NOT NULL"))
+                if _header_residue(db_path, live):
+                    # Rebuild the file so no freed page or WAL frame still holds a header from an earlier write.
+                    conn.execute("VACUUM")
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except sqlite3.Error as e:
             raise GooseRefused("Failed to scrub Goose sessions: " + str(e)) from e
     return scrubbed

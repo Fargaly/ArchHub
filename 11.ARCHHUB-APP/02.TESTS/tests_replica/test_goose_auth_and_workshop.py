@@ -377,3 +377,32 @@ def test_scrubber_cleans_both_extension_layouts_in_one_session_and_a_second_pass
     assert legacy_host["headers"] == [{"name": "X-Keep-Me", "value": "kept"}]
     assert cleaned["enabled_extensions.v0"]["extensions"][1] == other and cleaned["extensions"][1] == other
     assert cleaned["unrelated"] == {"keep": [1, 2, 3]}
+
+
+def test_scrubbed_header_bytes_leave_the_file_at_rest_and_the_user_header_stays(tmp_path):
+    """D-021b audit 2026-12-06: the row was clean but 8 old host bearers still sat in SQLite free space in the
+    installed sessions.db (an UPDATE frees the old cell without zeroing it). Disposable data only."""
+    db_path = tmp_path / "goose" / "data" / "sessions" / "sessions.db"
+    db_path.parent.mkdir(parents=True)
+    other = {"type": "streamable_http", "name": "other-mcp", "headers": {"Authorization": "Bearer user-own-token"}}
+    host = {"type": "streamable_http", "name": "archhub-hosts", "uri": "http://127.0.0.1:1234/mcp",
+            "headers": {"Authorization": "Bearer host-secret-0123456789"}}
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, extension_data TEXT)")
+        conn.executemany("INSERT INTO sessions VALUES (?, ?)", [
+            ("s%d" % i, json.dumps({"enabled_extensions.v0": {"extensions": [dict(host), other]}})) for i in range(8)])
+        conn.commit()
+        # The earlier scrub: rows rewritten in place, freed bytes left behind.
+        conn.execute("UPDATE sessions SET extension_data=?", (json.dumps({"enabled_extensions.v0": {"extensions": [other]}}),))
+        conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    assert b"host-secret-0123456789" in db_path.read_bytes()      # the residue the audit found
+    assert _scrub_goose_sessions(tmp_path / "goose") == 0           # no live row to clean
+    at_rest = db_path.read_bytes() + (db_path.with_name("sessions.db-wal").read_bytes()
+                                      if db_path.with_name("sessions.db-wal").exists() else b"")
+    assert b"host-secret-0123456789" not in at_rest
+    with sqlite3.connect(db_path) as conn:
+        kept = [json.loads(v) for (v,) in conn.execute("SELECT extension_data FROM sessions")]
+    assert len(kept) == 8 and all(k["enabled_extensions.v0"]["extensions"] == [other] for k in kept)

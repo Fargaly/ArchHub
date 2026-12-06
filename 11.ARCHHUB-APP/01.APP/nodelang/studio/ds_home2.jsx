@@ -1025,7 +1025,6 @@
     const writes = React.useRef(Promise.resolve());
     const [commItem, setCommItem] = React.useState(null);
     // Home is the blocks only, full width (founder 2026-12-05 "No panels on Home"); the docks live on the Canvas.
-    const [riverMode, setRiverMode] = React.useState('Off'), [floorOpen, setFloorOpen] = React.useState(false);
     // Home reads its layout, the session files and the Community catalogue from their owners; each read shows its own state.
     const layoutRead = window.UI.useAction(), listRead = window.UI.useAction(), commRead = window.UI.useAction();
     const readHome = () => {
@@ -1071,7 +1070,6 @@
     // A project is a registered one: "No project" and an unregistered folder are not counted as projects.
     const registeredProjects = projects.filter(p => p !== 'No project' && p !== 'Unregistered folder');
     const agents = [...new Set(all.map(agentOf).filter(Boolean))];
-    const pending = (s.approvals || []).filter(c => c.status === 'pending');
     React.useEffect(() => { if (!s.approvedProjects && api.readApprovals) api.readApprovals().catch(() => {}); }, []);  // which projects are approved up front
     const proposals = (s.suggestions || []).filter(x => x && (x.text || x.title));
     const P = {
@@ -1138,8 +1136,7 @@
       const item = r => <React.Fragment key={r.id}>{Row({r, b})}{kids(r).length ? <div className="hbkids" role="group">{kids(r).sort(cmp).map(k => Row({r: k, b, kid: true}))}</div> : null}</React.Fragment>;
       const groups = grp === 'None' ? [[null, '', null, null, top]] : grp === 'Project' ? projects.map(p => [p, p, null, 'folder', top.filter(r => projOf(r) === p)]) : grp === 'Agent' ? agents.map(a => [a, a, null, 'user', top.filter(r => agentOf(r) === a)])
         : HB_ST.map(([k, l, c, ic]) => [k, l, c, ic, top.filter(r => ['need', 'run', 'plan', 'done'][roll(r)] === k)]);
-      const okAll = pending.length ? <div className="hbr4 hbokall"><span className="hbr2"><b>{pending.length}</b> waiting for your approval</span><span className="fill" /><Btn p sm plain data-hbokall="" onClick={ev => executeAction('ui.select', () => u.act(() => api.approveAll()), ev)}><Icon name="check" size={13} /> Approve all</Btn></div> : null;
-      return <div role="tree" aria-label={pv(b, 'title')}>{okAll}{groups.map(([k, l, c, ic, rs]) => k === null ? rs.map(item) : rs.length || (k === 'need' && !stF) ? <section className="hbgrp" key={k} data-hbgrp={k}><h3 className="hbgh" style={c ? {'--k': 'var(--color-' + c + ')'} : undefined}><Icon name={ic} size={13} /><span>{l}</span><em>{k === 'need' ? rs.reduce((n, r) => n + (stateOf(r) === 'need') + kidsOf(r).filter(x => match(x) && stateOf(x) === 'need').length, 0) : rs.length}</em></h3>{rs.length ? rs.map(item) : <p className="hbnone"><Icon name="check" size={13} /> Nothing waits for you.</p>}</section> : null)}</div>; };
+      return <div role="tree" aria-label={pv(b, 'title')}>{groups.map(([k, l, c, ic, rs]) => k === null ? rs.map(item) : rs.length || (k === 'need' && !stF) ? <section className="hbgrp" key={k} data-hbgrp={k}><h3 className="hbgh" style={c ? {'--k': 'var(--color-' + c + ')'} : undefined}><Icon name={ic} size={13} /><span>{l}</span><em>{k === 'need' ? rs.reduce((n, r) => n + (stateOf(r) === 'need') + kidsOf(r).filter(x => match(x) && stateOf(x) === 'need').length, 0) : rs.length}</em></h3>{rs.length ? rs.map(item) : <p className="hbnone"><Icon name="check" size={13} /> Nothing waits for you.</p>}</section> : null)}</div>; };
     const Zero = () => <div className="hbzero"><span className="hbzi"><Icon name="canvas" size={26} /></span><h2>What do you need?</h2><p>Say it in the box below. ArchHub starts a session with its own canvas and thread, and lists it here.</p></div>;
     // --- the side blocks ---
     const Projects = ({b}) => { if (!projects.length) return <div className="hbempty sm"><Icon name="folder" size={20} /><b>No projects yet</b><p>A project appears when its first session starts.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => u.go('settings/Projects'), ev)}>Add a project folder</Btn></div>;
@@ -1210,32 +1207,9 @@
     const selTask = sel && !String(sel).startsWith('approval:') ? (s.tasks || []).find(t => t.id === sel) : null;
     React.useEffect(() => { const esc = ev => { if (ev.key !== 'Escape' || menu || document.querySelector('[role="dialog"]')) return; if (cfg) setCfg(''); else if (sel) setSel(''); else if (cust) setCust(false); };
       window.addEventListener('keydown', esc); return () => window.removeEventListener('keydown', esc); }, [cfg, sel, cust, menu]);
-    const sessionsBlock = board.blocks.find(b => b.type === 'sessions'), stateFilter = sessionsBlock ? pv(sessionsBlock, 'state') : 'All';
-    const queuedCount = (s.tasks || []).reduce((sum, t) => sum + ((t.queuedMessages || []).length || (t.queued ? 1 : 0)), 0);
-    const strip = <div className="v22g-strip"><div className="v22g-toolbar v48-toolbar home-map-bar" role="toolbar" aria-label="Home">
-      {[['Running', run, 'running', 'run'], ['Needs you', rows.needsYou, 'need you', 'wait']].map(([value, n, word, dot]) => <button type="button" className="dx-quiet" key={value} data-home-filter={value} aria-pressed={stateFilter === value} title={stateFilter === value ? 'Show every session' : 'Show only these sessions'}
-        onClick={ev => executeAction('ui.select', () => sessionsBlock && setP(sessionsBlock, 'state', stateFilter === value ? undefined : value), ev)}><i className={'hm-dot ' + dot} aria-hidden="true" /><b>{n}</b> {word}</button>)}
-      <span className="home-bar-stat" data-home-queued=""><b>{queuedCount}</b> queued</span>
-      <button type="button" className="dx-quiet" data-home-river-toggle="" aria-pressed={riverMode !== 'Off'} onClick={ev => executeAction('ui.select', () => setRiverMode(m => m === 'Off' ? 'Recent' : m === 'Recent' ? 'Live' : 'Off'), ev)}>River: {riverMode}</button>
-      <button type="button" className="dx-quiet" data-home-floor-toggle="" aria-pressed={floorOpen} onClick={ev => executeAction('ui.select', () => setFloorOpen(v => !v), ev)}>This PC</button>
-      <button type="button" className="dx-quiet" data-home-customise-btn="" aria-pressed={cust} onClick={ev => executeAction('ui.select', () => setCust(!cust), ev)}>Customise Home</button>
-      <span className="fill" />
-      <button type="button" className="dx-quiet" data-home-history="" aria-pressed={stateFilter === 'Done'} onClick={ev => executeAction('ui.select', () => sessionsBlock && setP(sessionsBlock, 'state', stateFilter === 'Done' ? undefined : 'Done'), ev)}>Session history</button>
-      <div className="home-map-kind" role="group" aria-label="Saved document filter">
-        <button type="button" className="dx-quiet" data-home-kind="all" aria-pressed={stateFilter === 'All'} onClick={ev => executeAction('ui.select', () => sessionsBlock && edit(n => { const x = n.blocks.find(y => y.id === sessionsBlock.id); ['project', 'state', 'agent'].forEach(k => delete x.p[k]); }), ev)}>All</button>
-        <button type="button" className="dx-quiet" data-home-kind="workflow" onClick={ev => executeAction('ui.select', () => { u.setLibraryOpen(true); u.go('canvas'); }, ev)}>Workflows</button></div>
-    </div></div>;
     return <div className="dx-home-root" data-screen="home" data-home-page="" data-home-board="">
       <div className="dx-home"><div className="dx-workspace home-docked" data-dx="workspace">
-      {strip}
-      {riverMode !== 'Off' && <div className="home-river" data-home-river={riverMode} role="region" aria-label="Time river"><span className="eyebrow">Last 24 hours</span>
-        <div className="home-river-track"><span>{riverMode === 'Live' ? 'Live activity' : 'Recent runs'} · {all.length} sessions</span><span className="home-river-now">Now · {run} running</span>{rows.needsYou > 0 && <span>{rows.needsYou} waiting</span>}</div>
-        <div className="home-map-kind" role="group" aria-label="River mode">{['Recent', 'Live', 'Off'].map(m => <button key={m} type="button" className="dx-quiet" aria-pressed={riverMode === m} onClick={ev => executeAction('ui.select', () => setRiverMode(m), ev)}>{m}</button>)}</div></div>}
-      {floorOpen && <div className="home-floor" data-home-floor="" role="region" aria-label="This PC"><span className="eyebrow">Agents on this PC</span>
-        {((s.agents || []).length ? s.agents : (s.providers || []).slice(0, 4)).map(ag => <span className="home-floor-chip" key={ag.id || ag.name}><i aria-hidden="true" />{ag.name || ag.id}</span>)}
-        <span className="eyebrow">Programs on this PC</span>
-        {(s.hosts || []).length ? s.hosts.map(h => <span className="home-floor-chip" key={h.id || h.name}><i aria-hidden="true" />{h.name || h.id}</span>) : <span className="muted">No host programs connected</span>}
-        <span className="fill" /><button type="button" className="dx-link" onClick={ev => executeAction('ui.select', () => u.go('settings/Agents'), ev)}>Install what it needs</button></div>}
+      {/* Design (archhub-directions): no bar under the header on Home; the header carries the counts, and its count filters Sessions. */}
       {/* Founder 2026-12-05 "No panels on Home": Home is the blocks only, full width; the docks live on the Canvas. */}
       <div className="hb-stage">
       <div className={'hb' + (cust ? ' cust' : '')} onContextMenu={ev => { if (!ev.defaultPrevented && !ev.target.closest('[data-hbb]')) ctx(ev, [['New session', () => { setSel(''); document.querySelector('.hb-composer textarea')?.focus(); }], ...addMenu(), ['-'], [cust ? 'Finish customising' : 'Customise Home', () => setCust(!cust)], ['Reset Home', () => save(HB_DEF())]]); }}>
@@ -1252,7 +1226,7 @@
         <div className="hbgrid" ref={gridRef} style={{gridAutoRows: rowH + 'px'}}>{board.blocks.length ? board.blocks.map(b => Block({b})) : <div className="hbempty"><Icon name="arrange" size={22} /><b>Home has no blocks</b><p>Add the blocks you want to see here.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}>Add block</Btn></div>}</div>
       </div>
       {/* The composer floats over the board; the selected session is its recipient, none selected starts a new session. */}
-      <div className="global-composer hb-composer"><window.UI.Composer compact homeSession={selTask || undefined} key={selTask?.id || ''} /></div>
+      <div className="global-composer hb-composer"><window.UI.Composer compact homeSession={selTask || undefined} key={selTask?.id || ''} {...(selTask ? {} : {placeholder: 'Start a new session: say what you need'})} /></div>
       </div></div></div>
       {commItem && window.UI.CommunityPreview ? <window.UI.CommunityPreview item={commItem} onClose={() => setCommItem(null)} /> : null}
       {menu ? <div className="hbmenu-scrim" onClick={ev => executeAction('ui.select', () => setMenu(null), ev)} onContextMenu={ev => { ev.preventDefault(); setMenu(null); }}><div className="hbmenu" role="menu" aria-label="Block options" style={{left: Math.min(menu.x, window.innerWidth - 230), top: Math.min(menu.y, window.innerHeight - 40 - menu.items.length * 30)}} onClick={ev => executeAction('ui.select', () => ev.stopPropagation(), ev)}>

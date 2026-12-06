@@ -284,8 +284,10 @@ async function mountAppShell(page) {
     const blank = () => null;
     window.UI.homeRows = s => ({
       running: (s.liveAgents || []).filter(a => a.status === 'working').length,
-      needsYou: (s.approvals || []).filter(a => a.status === 'pending').length
+      needsYou: (s.approvals || []).filter(a => a.status === 'pending').length,
+      heldRuns: (s.approvals || []).filter(a => a.status === 'pending')
     });
+    window.UI.updateWord = up => ({ready: 'Update ready', failed: 'Update failed', checking: 'Checking for updates', restarting: 'Restarting to update', idle: 'Up to date'})[up?.state] || 'Update status unavailable';
     window.UI.homeDestination = r => r === 'library' ? {face: 'canvas', library: true} : r === 'canvas' ? {face: 'canvas'} : null;
     window.UI.isHomeRegistration = () => false;
     window.UI.homeShown = () => 'task-alpha';
@@ -477,7 +479,11 @@ test('P2-A5: Header mark/workspace/bell popovers, Add node filters+keys+value, C
     const page = await browser.newPage({viewport: {width: 1280, height: 800}});
     const errors = await mountAppShell(page);
 
-    assert.match(await page.locator('[data-design="status.on-this-pc"]').textContent(), /On this PC · 2 ready.*1 live agent/);
+    // Design header status: On this PC · each program ready · N running · N need you (programs leave below 1280px).
+    assert.equal(await page.locator('[data-design="status.on-this-pc"]').textContent(), 'On this PC');
+    assert.equal(await page.locator('[data-design="header.programs"]').textContent(), 'Revit 2026 ready · Rhino 8 ready');
+    assert.match(await page.locator('[data-design="header.agents"]').textContent(), /^1 running · 1 need you$/);
+    assert.equal(await page.locator('[data-design="header.status"]').getByText(/live agent|Agents on this PC|Receipts|Ctrl K/).count(), 0);
     assert.equal(await page.locator('.app-window > footer').count(), 0, 'no app-window footer band');
 
     await page.locator('[data-design="header.mark"]').click();
@@ -502,7 +508,8 @@ test('P2-A5: Header mark/workspace/bell popovers, Add node filters+keys+value, C
     const bellPop = page.locator('[data-design="notifications.popover"]');
     await bellPop.waitFor();
     await bellPop.getByRole('button', {name: 'Mark all read', exact: true}).click();
-    assert.equal(await page.locator('.header-count').count(), 0);
+    // The bell's badge is Home's needs-you count (design needCount): reading the notices does not clear a held run.
+    assert.equal(await page.locator('.header-count').textContent(), '1');
     await bellPop.getByRole('button', {name: /Write curtain wall mullions/}).first().click();
     const approvalDlg = page.getByRole('dialog', {name: 'Approve'});
     await approvalDlg.waitFor();

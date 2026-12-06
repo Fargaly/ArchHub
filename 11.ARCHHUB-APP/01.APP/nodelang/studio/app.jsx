@@ -780,15 +780,11 @@
           {agentLoad.status === 'error' && <span role="alert">{agentLoad.message}<Btn aria-label="Retry Workshop connection" onClick={event => executeAction("appShell.RetryWorkshop", {reloadWorkshop}, event)}>Retry</Btn></span>}
           {agentLoad.status === 'empty' && <span role="status">Select a workflow for Workshop settings.</span>}
           {agentLoad.status === 'loaded' && <span className="sr-only" aria-label="Workshop settings ready" title="Workshop settings ready">✓</span>}
-          <button data-design="header.pc" className="button-reset muted header-pc" title="This PC and its programs: Settings › Connections" onClick={event => executeAction("appShell.Control.13", {
-            go
-            }, event)}><span data-design="status.on-this-pc">On this PC · {(() => { const ready = (s.hosts||[]).filter(h=>h.state==='connected'||h.state==='listening'); const liveCount = window.UI.homeRows(s, s.homeLayout).running; return (ready.length ? ready.length + ' ready (' + ready.map(h=>h.name).join(', ') + ')' : (s.hostsProbing?'checking programs…':'no program connected')) + ' · ' + liveCount + ' live ' + (liveCount === 1 ? 'agent' : 'agents'); })()}</span></button>{(rows => [['Running', rows.running, 'running', 'Nothing running', 'Sessions an agent works on now'], ['Needs you', rows.needsYou, 'need you', 'Nothing needs you', 'Sessions that wait for you']].map(([filter, count, word, none, title]) => <button key={filter} data-design={'header.' + word.replace(' ', '-')} className="button-reset muted" title={title + ' · show them on Home'} onClick={event => executeAction("appShell.RunningWaitForYou.14", {act, api, go, filter}, event)}>{count ? count + ' ' + word : none}</button>))(window.UI.homeRows(s, s.homeLayout))}<button data-design="header.agents" className="button-reset muted" title={(s.agentSummary || 'Checking running agents…') + ' · open Agents on this PC'} onClick={event => executeAction('ui.select', () => go('agents'), event)}>Agents on this PC</button><span className="fill" /><button hidden={route==='task-file'} className="button-reset muted" onClick={event => executeAction("appShell.CtrlK.15", {
-            show
-          }, event)}>Ctrl K</button><button data-design="header.receipts" className="button-reset muted" onClick={event => executeAction("appShell.Receipts.16", {
-            show
-          }, event)}>Receipts</button></>}</div><button data-design="header.search" className="button-reset header-search" onClick={event => executeAction("appShell.SearchCtrlK.5", {
-            show
-          }, event)} aria-label="Search · Ctrl K"><window.AHIcon name="search" size={15} /><span className="fill">Search all…</span><kbd>Ctrl K</kbd></button>{/* One update state at a time: while the status read is being retried the header says so; "Update failed" is the updater's own answer. */}{(s.update.available || s.update.state==='failed' && s.connectionNotice !== 'Checking for updates…') && <button className="button-reset header-update" title={s.update.state==='failed' ? (s.update.detail || 'Update failed') : `${s.update.installed} → ${s.update.next}. Unsent text is lost; your saved graphs and settings stay with you.`} aria-label={s.update.state==='failed' ? (s.update.detail || 'Update failed') : 'Update available'} onClick={event => executeAction("appShell.Control.3", {
+          {/* Design status (archhub-directions index.html footer.status moved into the header): On this PC · programs ready · N running · N need you. */}
+          {(() => { const ready = (s.hosts||[]).filter(h=>h.state==='connected'||h.state==='listening'), rows = window.UI.homeRows(s, s.homeLayout);
+            return <><button data-design="header.pc" className="button-reset muted header-pc" title="This PC and its programs: Settings › Connections" onClick={event => executeAction("appShell.Control.13", {go}, event)}><span data-design="status.on-this-pc">On this PC</span></button>
+              {ready.length > 0 && <button data-design="header.programs" className="button-reset muted" title="Programs ArchHub works in: Settings › Connections" onClick={event => executeAction("appShell.Control.13", {go}, event)}>{ready.map(h => h.name + ' ready').join(' · ')}</button>}
+              <span data-design="header.agents" className="header-agents">{[['Running', rows.running, 'running', 'Nothing running', 'Sessions an agent works on now'], ['Needs you', rows.needsYou, 'need you', 'Nothing needs you', 'Sessions that wait for you']].map(([filter, count, word, none, title], i) => <React.Fragment key={filter}>{i ? <span className="muted" aria-hidden="true"> · </span> : null}<button data-design={'header.' + word.replace(' ', '-')} className="button-reset muted" title={title + ' · show them on Home'} onClick={event => executeAction("appShell.RunningWaitForYou.14", {act, api, go, filter}, event)}>{count ? count + ' ' + word : none}</button></React.Fragment>)}</span></>; })()}</>}</div>{/* Design: no search box in the header; the composer, "/" and the search key open Search. */}{/* One update state at a time: while the status read is being retried the header says so; "Update failed" is the updater's own answer. */}{(s.update.available || s.update.state==='failed' && s.connectionNotice !== 'Checking for updates…') && <button className="button-reset header-update" title={s.update.state==='failed' ? (s.update.detail || 'Update failed') : `${s.update.installed} → ${s.update.next}. Unsent text is lost; your saved graphs and settings stay with you.`} aria-label={s.update.state==='failed' ? (s.update.detail || 'Update failed') : 'Update available'} onClick={event => executeAction("appShell.Control.3", {
             act,
             api,
             go,
@@ -1276,8 +1272,8 @@
     }
     if (k === 'Notifications') {
       const unreadIds = (s.notifications || []).filter(n => !n.read).map(n => n.id);
-      // The bell counts what Home counts (homeRows.needsYou); its list is those held runs, then the notices.
-      const homeNeeds = window.UI.homeRows(s, s.homeLayout), pendingApprovals = homeNeeds.heldRuns;
+      // Design (archhub-directions #bell): the badge counts what Home counts (needCount); the popover is the notices, and a notice
+      // of a held run opens its Approve.
       const markAllRead = () => u.act(async () => {
         if (!unreadIds.length || api.supportsAction?.('readNotification') === false) return {ok: true};
         try {
@@ -1302,9 +1298,7 @@
           </header>
           <div className="grid" style={{gap: 4}}>
             {(s.notifications || []).map(n => (api.supportsAction?.('readNotification') !== false && <button type="button" className="listbutton" key={n.id} onClick={event => executeAction("appShell.Control.49", {api, n, u}, event)}>{n.read ? '✓' : '●'} {n.text}</button>))}
-            {homeNeeds.needsYou > 0 && <Btn data-bell-needs="" onClick={event => executeAction("appShell.RunningWaitForYou.14", {act: u.act, api, go: u.go}, event)}>{homeNeeds.needsYou + (homeNeeds.needsYou === 1 ? ' needs you' : ' need you')} · show on Home</Btn>}
-            {pendingApprovals.map(c => <Btn key={c.id} onClick={event => executeAction("appShell.Review.50", {c, u}, event)}>Review · {c.title}</Btn>)}
-            {!(s.notifications || []).length && !homeNeeds.needsYou && <Empty>You are all caught up.</Empty>}
+            {!(s.notifications || []).length && <Empty>You are all caught up.</Empty>}
           </div>
         </section>;
     }

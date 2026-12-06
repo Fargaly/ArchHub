@@ -27,15 +27,23 @@ const {chromium} = require('playwright');
       const board = page.locator('[data-home-board]');
       await board.waitFor();
       const status = board.locator('[data-home-status]');
-      // No panels on Home (founder 2026-12-05): the strip on top and the block board at full width; the docks live on the Canvas.
+      // As the design draws Home (archhub-directions): no panels and no bar under the header; the block board at full width.
       const region = async selector => { const box = await page.locator(selector).first().boundingBox(); return box && box.width > 40 && box.height > 30 ? box : null; };
       await board.locator('.hbgrid').waitFor();
       assert.equal(await board.locator('.dock, .dockws').count(), 0, 'no dock panels on Home' + at);
-      const marks = {strip: await region('[data-home-board] .v22g-strip'), board: await region('[data-home-board] .hb-stage')};
+      assert.equal(await board.locator('.v22g-strip, .home-map-bar').count(), 0, 'no bar under the header on Home' + at);
+      assert.equal(await board.getByText('waiting for your approval').count(), 0, 'Sessions has in-row Approve only, no Approve all strip' + at);
+      // The header right is the design's status: On this PC · programs ready · N running · N need you; no search box, no extras.
+      const headerText = await page.locator('[data-design="header.status"]').innerText();
+      assert.doesNotMatch(headerText, /live agent|Agents on this PC|Ctrl K|Receipts|no program connected/, 'header status as designed' + at + ' ' + headerText);
+      // The design's breakpoints: programs leave at 1280, "On this PC" at 1060; the counts always stay.
+      assert.match(headerText, width > 1060 ? /On this PC[\s\S]*(running|Nothing running)[\s\S]*(need you|Nothing needs you)/ : /(running|Nothing running)[\s\S]*(need you|Nothing needs you)/, 'header status order' + at + ' ' + headerText);
+      assert.equal(await page.locator('[data-design="header.search"]').count(), 0, 'no header search box' + at);
+      assert.equal(await board.locator('[data-design="composer.msg"]').getAttribute('placeholder'), width >= 1100 ? 'Start a new session: say what you need' : await board.locator('[data-design="composer.msg"]').getAttribute('placeholder'), 'Home composer starts a new session' + at);
+      const marks = {board: await region('[data-home-board] .hb-stage')};
       for (const [name, box] of Object.entries(marks)) assert.ok(box, 'Home shows its ' + name + at);
       assert.ok(marks.board.width >= width - 120, 'the board fills the width beside the icon rail' + at);
       console.log('LANDMARKS ' + input.mode + ' ' + width + ' ' + JSON.stringify(marks));
-      if (width === 1920) assert.ok(marks.strip.y < 100 && marks.strip.width > 1000, 'strip across the top' + at + ' ' + JSON.stringify(marks.strip));
       // The one "needs you" count (coherence audit B1): header button, status line, Sessions block, its Needs you group and the bell.
       const counts = () => page.evaluate(() => {
         const num = t => Number(String(t || '').match(/\d+/)?.[0] || 0);

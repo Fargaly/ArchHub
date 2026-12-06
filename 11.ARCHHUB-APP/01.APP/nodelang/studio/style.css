@@ -1098,8 +1098,8 @@ body{min-width:900px;overflow-x:auto}.app-window{min-width:900px}.app-window>div
 @container (max-width:900px){.v22g-toolbar .v22g-foldable{display:none}}
 @container (max-width:420px){.dx-msg{gap:8px}.dx-msg-line{min-width:0;flex-wrap:wrap}.dx-msg-line>div{flex:1 1 100%}.dx-msg-line p{overflow-wrap:anywhere}.dx-msg-actions{position:static!important;transform:none!important}}
 @container (max-width:330px){.parameter-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 42px}.dx-fact b{overflow-wrap:anywhere;white-space:normal}}
-@media(max-width:1280px){.header-status>button:first-of-type{display:none}.header-search{width:32px!important;min-width:32px!important}.header-search>span,.header-search>kbd{display:none}}
-@media(max-width:1060px){.header-status>span{display:none}.app-header .header-workspace{max-width:150px}.header-status>button{max-width:200px}}
+@media(max-width:1280px){.header-status>[data-design="header.programs"]{display:none}.header-search{width:32px!important;min-width:32px!important}.header-search>span,.header-search>kbd{display:none}}
+@media(max-width:1060px){.header-status>span:not(.header-agents),.header-status>.header-pc{display:none}.app-header .header-workspace{max-width:150px}.header-status>button{max-width:200px}}
 
 /* Home direction 1: one session list and the resumed task, not a second Canvas. */
 .resume-home.dx-home-landing{padding:0;gap:0;display:flex;background:var(--color-bg)}
@@ -1195,8 +1195,7 @@ body{min-width:900px;overflow-x:auto}.app-window{min-width:900px}.app-window>div
 .header-status .header-pc::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:6px;background:var(--color-ok)}
 .resume-step>p:empty{display:none}.resume-summary p{color:var(--color-ink-soft);font-size:13px}
 .header-status>button{max-width:none;overflow:visible;text-overflow:clip;flex:none}
-@media(max-width:1450px){.header-status>button:first-of-type{display:none}}
-@media(max-width:1100px){.header-status>span{display:none}}
+@media(max-width:1100px){.header-status>span:not(.header-agents){display:none}}
 
 .home-session-section{flex:none;min-width:0}.home-section-heading{display:flex;align-items:center;justify-content:space-between;width:100%;padding:12px 6px 5px;border:0;background:none;color:var(--color-ink-soft);font-size:11px;text-align:left}.home-section-heading b{font-size:11px;font-weight:500}
 /* DESIGNMATCH v48 Home: Send holds icon and label; rows show initials with a state dot; names wrap to two lines; step cards show what the step made. */
@@ -1744,7 +1743,7 @@ path[data-wire-list-gap]{stroke-width:calc(var(--wire-width,2px) * .85)}
   .app-header .header-page{max-width:116px;padding:0 4px}
   .app-header .header-here{max-width:136px;min-width:0}
   .app-header .header-status{gap:8px;overflow:hidden}
-  .app-header .header-status>[data-design="header.agents"],.app-header .header-status>[data-design="header.pc"]{display:none}
+  /* design: the counts stay at every width; "On this PC" leaves at 1060 (rule above) */
   .app-header.settings-header .header-search{width:148px!important;min-width:0!important}
   .app-header .header-icon{width:30px}
   .v48-toolbar{gap:5px;flex-wrap:nowrap}

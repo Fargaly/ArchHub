@@ -46,6 +46,20 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "AUDITFIX1": {
+      "source": "Founder 2026-12-06 (\"القرارات كلها تتنفذ فورا\", all decisions implemented immediately); decision audit 001 rows D-011, D-021b/D-023b and D-024. Workshop delivery ticks without lock deferrals while agent processes write; no host bearer left at rest in the packaged Goose session file, including freed SQLite bytes (spec 9.3); the first-run owner removes the generated root families of the app folder and keeps the graph journal, every store and unknown data (D-024, D-025).",
+      "scope": [
+        "01.APP/nodelang/goose_runtime.py",
+        "01.APP/nodelang/quiet_update.py",
+        "01.APP/nodelang/workshop_mailbox.py",
+        "01.APP/nodelang/conversation_history.py",
+        "01.APP/nodelang/workshop_tasks.py",
+        "02.TESTS/tests_replica/test_goose_auth_and_workshop.py",
+        "02.TESTS/tests_replica/test_app_folder_tidy.py",
+        "02.TESTS/tests_replica/test_workshop_tick_concurrent_writers.py",
+        "05.EVIDENCE/app-folder-allowlist.md"
+      ]
+    },
     "COHERENCE-B2": {
       "source": "Founder 2026-12-06 (\"اعمل بروباجيشن لكل حاجة بتتعدل وبتتعمل\", propagate everything that is edited or made; \"ده مثال لعدم وجود كوهيرنس في الابليكيشن\", this is an example of the app having no coherence; \"التزم بالديزاين\", stick to the design). Coherence audit 001 brief B2: one owner each for the active workspace, workspace policies, plan names, model routes and Settings row definitions; every surface reads the owner live and every duplicate copy is deleted, saved values migrated losing nothing.",
       "scope": [

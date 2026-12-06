@@ -19,7 +19,7 @@ from .http_server import create_http_server
 
 WAIT_SECONDS = 600.0
 _CURRENT: dict[str, "CloudSocialAttempt"] = {}
-PROVIDERS = frozenset({"linkedin", "meta", "instagram", "facebook", "whatsapp", "x", "tiktok"})
+PROVIDERS = frozenset({"linkedin", "meta", "instagram", "facebook", "x", "tiktok"})
 
 
 def _request(method: str, url: str, *, bearer: str, body: Optional[dict] = None,
@@ -255,14 +255,6 @@ class CloudSocialAttempt:
             detail = payload.get("detail") if isinstance(payload.get("detail"), dict) else payload
             self._fail(str(detail.get("blocker") or detail.get("error") or "Cloud social OAuth broker unavailable"))
             return
-        if self.provider == "whatsapp" and payload.get("browser_url"):
-            launch = urllib.parse.urlsplit(str(payload["browser_url"]))
-            origin = urllib.parse.urlsplit(self._base)
-            if (launch.scheme != "https" or (launch.scheme, launch.netloc) != (origin.scheme, origin.netloc)
-                    or launch.path != "/oauth/whatsapp/embedded" or launch.fragment or launch.username):
-                self._fail("WhatsApp Embedded Signup launch did not match the ArchHub cloud")
-                return
-            url = str(payload["browser_url"])
         opener = self._opener
         if opener is None:
             import webbrowser
@@ -355,19 +347,19 @@ def status(provider: str, *, path: Optional[Path] = None,
                if payload.get("publish_blocker") else {})}
 
 
-def whatsapp_messages(contact: str = "", since: int = 0, limit: int = 50, network: str = "all", *,
-                      path: Optional[Path] = None, http: Callable[..., tuple[int, dict]] = _request) -> dict:
-    """Read the signed-in account's WhatsApp Business, Page Messenger and Instagram DM
-    messages the cloud webhooks received.
+def meta_messages(contact: str = "", since: int = 0, limit: int = 50, network: str = "all", *,
+                  path: Optional[Path] = None, http: Callable[..., tuple[int, dict]] = _request) -> dict:
+    """Read the signed-in account's Page Messenger and Instagram DM messages the cloud
+    webhooks received.
 
-    `contact` matches the other party's phone digits, Meta sender id or WhatsApp name;
-    `network` is whatsapp, messenger, instagram or all; `since` is the `next` cursor of
-    an earlier read. Read-only: nothing is sent.
+    `contact` matches the other party's Meta sender id or name; `network` is
+    messenger, instagram or all; `since` is the `next` cursor of an earlier read.
+    Read-only: nothing is sent.
     """
     token, base = _session(path)
     if not token:
         return {"ok": False, "state": "signin_required", "messages": [], "next": since}
-    code, payload = http("POST", base + "/oauth/whatsapp/messages", bearer=token,
+    code, payload = http("POST", base + "/oauth/meta/messages", bearer=token,
                          body={"contact": str(contact or "")[:120], "since": int(since or 0),
                                "limit": max(1, min(int(limit or 50), 200)), "network": str(network or "all")})
     if code != 200 or not isinstance(payload.get("messages"), list):

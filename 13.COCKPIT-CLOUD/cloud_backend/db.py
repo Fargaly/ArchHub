@@ -250,11 +250,12 @@ CREATE TABLE IF NOT EXISTS social_oauth_grants (
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
--- Meta inbox (WhatsApp Business coexistence, Page Messenger, Instagram DMs):
--- which ArchHub account connected a Meta account id (a WhatsApp phone number id,
--- a Page id or an Instagram account id; Meta graph ids never collide), written
--- when its grant is consumed, and the bounded message copy Meta's webhooks
--- deliver for it. phone_number_id holds that receiving account id.
+-- Meta inbox (Page Messenger, Instagram DMs): which ArchHub account connected a
+-- Meta account id (a Page id or an Instagram account id; Meta graph ids never
+-- collide), written when its grant is consumed, and the bounded message copy
+-- Meta's webhooks deliver for it. phone_number_id holds that receiving account id.
+-- The table names and 'whatsapp' column default predate D-075 (WhatsApp Business
+-- removed); they are kept so no stored row is dropped.
 CREATE TABLE IF NOT EXISTS whatsapp_numbers (
     phone_number_id TEXT PRIMARY KEY,
     user_id         TEXT NOT NULL,
@@ -1701,11 +1702,11 @@ WHATSAPP_RETENTION_SECONDS = 30 * 86400
 WHATSAPP_MAX_PER_NUMBER = 5000
 
 
-META_NETWORKS = ("whatsapp", "messenger", "instagram")
+META_NETWORKS = ("messenger", "instagram")
 
 
-def link_whatsapp_number(*, phone_number_id: str, user_id: str, network: str = "whatsapp") -> None:
-    """The account that connected this Meta account id (number, Page, Instagram) owns its inbox."""
+def link_whatsapp_number(*, phone_number_id: str, user_id: str, network: str) -> None:
+    """The account that connected this Meta account id (Page, Instagram) owns its inbox."""
     if network not in META_NETWORKS:
         raise ValueError("unknown network")
     with connect() as con:
@@ -1736,7 +1737,7 @@ def store_whatsapp_messages(rows: Iterable[dict]) -> int:
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (row["user_id"], row["phone_number_id"], row["wamid"], row["direction"],
                  row["contact"], row["contact_name"], row["kind"], row["text"],
-                 int(row["sent_at"]), now, row.get("network", "whatsapp")),
+                 int(row["sent_at"]), now, row["network"]),
             )
             stored += changed.rowcount
             numbers.add(row["phone_number_id"])
@@ -1754,11 +1755,14 @@ def store_whatsapp_messages(rows: Iterable[dict]) -> int:
 
 def list_whatsapp_messages(*, user_id: str, contact: str = "", since: int = 0,
                            limit: int = 50, network: str = "") -> list[dict]:
-    """One account's messages after `since`, optionally for one contact (phone digits,
-    Meta sender id or name) and one network ('' = every network)."""
+    """One account's messages after `since`, optionally for one contact (Meta sender
+    id or name) and one network ('' = Messenger and Instagram)."""
     sql = ("SELECT id, phone_number_id, wamid, direction, contact, contact_name, kind, text,"
            " sent_at, network FROM whatsapp_messages WHERE user_id = ? AND id > ?")
     args: list = [user_id, int(since)]
+    # Rows left from the removed WhatsApp Business route (D-075) are never read back.
+    sql += " AND network IN (" + ", ".join("?" * len(META_NETWORKS)) + ")"
+    args += list(META_NETWORKS)
     if network:
         sql += " AND network = ?"
         args.append(network)

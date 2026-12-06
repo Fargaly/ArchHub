@@ -22,12 +22,12 @@ try {
     window.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});
     window.ARCHHUB_CLOUD_SESSION=async()=>({state:'signed_in',signed_in:true,email:'founder@example.com'});
     const providers=['instagram','facebook','linkedin','whatsapp','x','tiktok'];
-    const names=['Instagram','Facebook','LinkedIn','WhatsApp Business','X','TikTok'];
+    const names=['Instagram','Facebook','LinkedIn','WhatsApp','X','TikTok'];
     window.ARCHHUB_EXISTING_WORKSHOP={
       getSnapshot:()=>({applicationUpdate:{state:'idle',current_build:'SOCIAL3 fake transport'},theme:{configuration:{theme:seed,binding_mode:'personal-wip',state:'WIP',history:[],personal_wip_heads:[]}},pending:false,error:''}),
       subscribe:()=>()=>{},readProviders:async()=>[],watchApplicationUpdate:()=>()=>{},
       listSocialConnections:async()=>providers.map((provider,i)=>({provider,name:names[i],state:'blocked',can_connect:false,
-        blocker:({instagram:'Meta publisher app not configured',facebook:'Meta publisher app not configured',linkedin:'LinkedIn publisher app not configured',whatsapp:'WhatsApp Business Embedded Signup not configured',x:'X developer app not created',tiktok:'TikTok developer app not created'})[provider]})),
+        blocker:({instagram:'Meta publisher app not configured',facebook:'Meta publisher app not configured',linkedin:'LinkedIn publisher app not configured',whatsapp:'WhatsApp not linked on this PC',x:'X developer app not created',tiktok:'TikTok developer app not created'})[provider]})),
       listSocialApprovals:async()=>[],installMcpClient:async()=>({ok:true}),
     };
     window.ARCHHUB_LIVE={sessions:[],hosts:[],connectors:[],graph:{nodes:[{id:'connections',application:true,title:'Connections',group:'Connections',params:[]}],wires:[]},memory:[],skills:[]};

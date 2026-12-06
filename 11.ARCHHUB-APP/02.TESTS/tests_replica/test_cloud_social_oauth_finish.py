@@ -294,12 +294,12 @@ def test_only_the_explicit_410_removed_answer_revokes_and_drops_the_cache(monkey
 
 
 def test_publish_review_never_blocks_connecting_or_reading(monkeypatch):
-    # Founder 2026-11-26: WhatsApp showed "blocked · Meta app review" although connecting his own number needs no review.
+    # Founder 2026-11-26: a connection showed "blocked · Meta app review" although connecting his own account needs no review.
     from nodelang import social_connections
     monkeypatch.setattr(cloud_social_oauth, "status", lambda provider: {
-        "state": "configured", "review_state": "unverified",
-        "publish_blocker": "Meta app review: whatsapp_business_management, whatsapp_business_messaging approval not verified"})
-    row = social_connections.connection("whatsapp", accounts=[], attempt={"phase": "idle"})
+        "state": "configured", "review_state": "pending",
+        "publish_blocker": "Meta app review: pages_manage_posts pending"})
+    row = social_connections.connection("facebook", accounts=[], attempt={"phase": "idle"})
     assert row["state"] == "not_connected" and row["blocker"] == "" and row["can_connect"] is True
     assert row["publish_blocker"].startswith("Meta app review")
 
@@ -308,8 +308,8 @@ def test_rows_speak_plainly_and_hide_cloud_key_names(monkeypatch):
     # Founder 2026-11-26 screenshot: "not_connected", "connecting", "LinkedIn cloud publisher app secret missing".
     from nodelang import social_connections
     monkeypatch.setattr(cloud_social_oauth, "status", lambda provider: {"state": "configured"})
-    assert social_connections.connection("whatsapp", accounts=[], attempt={"phase": "idle"})["status"] == "Not connected"
-    assert social_connections.connection("whatsapp", accounts=[], attempt={"phase": "waiting"})["status"] == "Finish signing in in your browser"
+    assert social_connections.connection("facebook", accounts=[], attempt={"phase": "idle"})["status"] == "Not connected"
+    assert social_connections.connection("facebook", accounts=[], attempt={"phase": "waiting"})["status"] == "Finish signing in in your browser"
     monkeypatch.setattr(cloud_social_oauth, "status", lambda provider: {
         "state": "blocked", "blocker": "LinkedIn cloud publisher app secret missing"})
     row = social_connections.connection("linkedin", accounts=[], attempt={"phase": "idle"})
@@ -352,7 +352,7 @@ def test_connections_answer_within_budget_from_the_last_known_status(monkeypatch
     from nodelang import account_sync, social_connections
 
     hang = threading.Event()
-    answers = {"whatsapp": {"state": "saved"}}
+    answers = {"facebook": {"state": "saved"}}
 
     def status(provider):
         if provider in answers:
@@ -368,6 +368,6 @@ def test_connections_answer_within_budget_from_the_last_known_status(monkeypatch
     rows = {row["provider"]: row for row in social_connections.rows(budget=0.5)}
     hang.set()
     assert time.monotonic() - started < 2
-    assert rows["whatsapp"]["state"] == "not_connected" and rows["whatsapp"]["can_connect"]
+    assert rows["facebook"]["state"] == "not_connected" and rows["facebook"]["can_connect"]
     assert rows["linkedin"]["state"] == "not_connected"  # last known status answers for a slow cloud
     assert rows["x"]["blocker"] == "Couldn't reach ArchHub's servers"

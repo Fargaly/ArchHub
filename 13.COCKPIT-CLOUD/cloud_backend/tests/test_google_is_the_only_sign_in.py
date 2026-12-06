@@ -102,13 +102,12 @@ AUTH_ROUTES = {
     "/v1/devices/heartbeat": DEVICE,                                  # needs a Google-made session
     "/founder/api/devices": DEVICE,                                   # founder session only
     "/founder/api/devices/{user_key}/{device_id}/disconnect": DEVICE,  # ends a device session
-    # Social publishing (social_oauth): a signed-in user links LinkedIn/Meta/WhatsApp for posting.
+    # Social publishing (social_oauth): a signed-in user links LinkedIn/Meta/X/TikTok for posting.
     "/oauth/{provider}/status": SOCIAL,     # needs the user's bearer session
     "/oauth/{provider}/start": SOCIAL,      # needs the user's bearer session
-    "/oauth/whatsapp/embedded": SOCIAL,     # renders only for signed state minted by /start
     "/oauth/{provider}/callback": SOCIAL,   # spends that signed state once
     "/oauth/{provider}/consume": SOCIAL,    # needs the user's bearer session and a signed grant
-    "/oauth/whatsapp/messages": SOCIAL,     # reads the bearer's own WhatsApp messages; signs no one in
+    "/oauth/meta/messages": SOCIAL,         # reads the bearer's own Messenger and Instagram DMs; signs no one in
 }
 _AUTH_SHAPED = ("auth", "login", "logout", "signin", "sign-in", "sign_in",
                 "register", "magic", "claim", "browser-code", "password",

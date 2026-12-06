@@ -2,6 +2,7 @@
 
 ## Next build
 
+- WhatsApp connects only as a linked device; the Meta Cloud API (WhatsApp Business) route is removed (D-075).
 - WhatsApp: link your own WhatsApp to ArchHub as a linked device on your PC (scan a QR in WhatsApp > Linked devices), more than one number, chat and group names, chat search and older history without a new scan. Agents act on WhatsApp only on your own request; a 🤖 reaction on a message asks ArchHub to answer it. Link credentials are encrypted at rest and the link key is held by your ArchHub account, not the PC. Agent output can never renew its own permission to send.
 - Your work follows your account: registered workspaces, Workshop tasks, your Look and Connections settings and wrapped connection keys reach any PC where you sign in with the same email. Sync .archhub files defaults to ArchHub account; Off, Office server, OneDrive and Google Drive remain. A workspace folder a PC does not have shows as unavailable.
 - ArchHub on your phone: open api.archhub.io/studio on any phone or browser and sign in with the same account. It is the same ArchHub, carried from a PC where ArchHub is open (no port opened on the PC): Home lists your sessions, a session opens on its thread, the same Approve cards, and Notify this phone (Settings > Connections > Phone and cloud) for "Needs you" and "Task finished". The separate api.archhub.io/m page is gone and opens the Studio.

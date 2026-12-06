@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "../12.WEBSITE"))
 import release_surfaces as rs  # noqa: E402
 
-BODY = ("- WhatsApp Business supports inbox reads for linked numbers.\n"
+BODY = ("- Settings opens on the last page you used.\n"
         "- The desktop keeps a verified sign-in through a brief connection failure.\n\n"
         "## Build\nBUILD_ID: 20261125-1227-0d3464c\nBUILT_AT: 2026-11-25T09:01:38Z\n"
         "SHA256 ArchHub-Setup-0.exe: " + "b" * 64 + "\nSOURCE_REVISION: 0d3464c786933c5156f04b4a3bdedf26e00ad27e\n")
@@ -27,12 +27,12 @@ def test_released_reads_the_newest_build_block_and_unheaded_notes():
     rel = rs.released(RELEASES)
     assert rel["build_id"] == "20261125-1227-0d3464c"
     assert rel["source"].startswith("0d3464c7")
-    assert rel["notes"][0].startswith("WhatsApp Business")
+    assert rel["notes"][0].startswith("Settings opens")
 
 
 def test_changelog_entry_keeps_notes_written_above_the_build_block():
     entry = rs.sync_changelog.entry_from_release(RELEASES[1])
-    assert "- WhatsApp Business supports inbox reads for linked numbers." in entry
+    assert "- Settings opens on the last page you used." in entry
     assert "Published build" not in entry
 
 
@@ -45,7 +45,7 @@ def test_sync_keeps_next_build_notes_and_hand_written_entries(tmp_path, monkeypa
     text = rs.sync_changelog.sync()
     assert text.index("- Phone approvals.") < text.index("## 20261125-1227-0d3464c")
     assert "- Approve all on Home." in text  # a bare Build-block release keeps the hand-written notes
-    assert "- WhatsApp Business supports inbox reads for linked numbers." in text
+    assert "- Settings opens on the last page you used." in text
 
 
 def test_foreign_builds_flags_other_builds_only():

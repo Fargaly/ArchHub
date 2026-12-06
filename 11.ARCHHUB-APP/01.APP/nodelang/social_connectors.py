@@ -22,13 +22,12 @@ LINKEDIN_API = "https://api.linkedin.com"
 LINKEDIN_VERSION = "202608"
 GRAPH_API = "https://graph.facebook.com/v25.0"
 PROVIDER_ORIGINS = {"linkedin": "api.linkedin.com", "meta": "graph.facebook.com",
-                    "whatsapp": "graph.facebook.com", "x": "api.x.com",
-                    "tiktok": "open.tiktokapis.com"}
+                    "x": "api.x.com", "tiktok": "open.tiktokapis.com"}
 MAX_INPUT_BYTES = 256 * 1024  # the bound cell_connector_execution enforces
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_COUNT = 25
 TEXT_LIMITS = {"linkedin": 3000, "facebook": 5000, "instagram": 2200,
-               "whatsapp": 4096, "x": 280, "tiktok": 2200}
+               "x": 280, "tiktok": 2200}
 UNCERTAIN = object()  # executor answer: dispatch may have happened, no response
 
 # operation -> (provider, effect, method, proposed data class). Identity and
@@ -50,7 +49,6 @@ OPERATIONS = {
     "instagram.container_create": ("meta", "write", "POST", "public-text"),
     "instagram.container_status": ("meta", "read", "GET", "internal-metadata"),
     "instagram.media_publish": ("meta", "write", "POST", "public-text"),
-    "whatsapp.message": ("whatsapp", "write", "POST", "internal-text"),
     "x.post": ("x", "write", "POST", "public-text"),
     "x.reply": ("x", "write", "POST", "public-text"),
     "tiktok.video_post": ("tiktok", "write", "POST", "public-text"),
@@ -573,33 +571,7 @@ def prepare_instagram_media_publish(binding: AccountBinding, ig_user_id: str,
                     form={"creation_id": container_id})
 
 
-# ------------------------------------------------------ WhatsApp / X / TikTok --
-
-def prepare_whatsapp_message(binding: AccountBinding, to: str, text: str,
-                             reply_to: str = "") -> PreparedRequest:
-    """Official Cloud API text/reply, never an unofficial WhatsApp client."""
-    phone_id = _graph_id(binding.account_id, "phone_number_id")
-    if type(to) is not str or not re.fullmatch(r"[1-9][0-9]{5,14}", to):
-        raise Refusal("invalid_input", "WhatsApp recipient must be an international phone number")
-    body = {"messaging_product": "whatsapp", "recipient_type": "individual", "to": to,
-            "type": "text", "text": {"preview_url": False, "body": _text(text, "whatsapp")}}
-    if reply_to:
-        if type(reply_to) is not str or not re.fullmatch(r"[A-Za-z0-9._=+/:-]{1,256}", reply_to):
-            raise Refusal("invalid_input", "WhatsApp reply message id is invalid")
-        body["context"] = {"message_id": reply_to}
-    return _prepare(binding, "whatsapp.message", GRAPH_API + "/%s/messages" % phone_id,
-                    json_body=body)
-
-
-def normalize_whatsapp_message(prepared: PreparedRequest, status, headers, body) -> dict:
-    data, _ = _decode(prepared, status, headers, body)
-    messages = data.get("messages")
-    message_id = messages[0].get("id") if (type(messages) is list and messages
-                                            and type(messages[0]) is dict) else None
-    if type(message_id) is not str or not 1 <= len(message_id) <= 256:
-        raise Refusal("uncertain", "WhatsApp returned no message id; reconcile before retrying")
-    return _ok(message_id=message_id, delivery_state="accepted")
-
+# ---------------------------------------------------------------- X / TikTok --
 
 def prepare_x_post(binding: AccountBinding, text: str) -> PreparedRequest:
     return _prepare(binding, "x.post", "https://api.x.com/2/tweets",
@@ -675,7 +647,6 @@ WORK_OPERATIONS = {
     "instagram.container_create": (prepare_instagram_container, ("ig_user_id", "image_url"), ("caption",), normalize_graph_created),
     "instagram.container_status": (prepare_instagram_container_status, ("container_id",), (), normalize_instagram_container_status),
     "instagram.media_publish": (prepare_instagram_media_publish, ("ig_user_id", "container_id"), (), normalize_graph_created),
-    "whatsapp.message": (prepare_whatsapp_message, ("to", "text"), ("reply_to",), normalize_whatsapp_message),
     "x.post": (prepare_x_post, ("text",), (), normalize_x_created),
     "x.reply": (prepare_x_reply, ("post_id", "text"), (), normalize_x_created),
     "tiktok.video_post": (prepare_tiktok_video_post, ("video_url", "title", "privacy_level"),

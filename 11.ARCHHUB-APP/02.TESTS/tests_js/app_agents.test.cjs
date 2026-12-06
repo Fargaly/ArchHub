@@ -85,8 +85,8 @@ test('Connect dialog tools render with session catalogue rows, which carry no no
  // Catalogue rows are {id,title,path,kind} (session_files catalogue); the open canvas holds the nodes.
  const graphs=[{id:'a.archhub',title:'A',path:'a.archhub',kind:'agent-session'}];
  const label=nodes=>{const c=context({graphs,graph:{nodes:[...nodes,{id:'other',params:{}},{id:'bare'}]}});load(c,'agent-states.jsx');
-  return text(c.UI.ConnectorTools({connection:{id:'whatsapp',name:'WhatsApp Business',connected:false}}));};
- const uses=n=>Array.from({length:n},(_,i)=>({id:'n'+i,params:i%2?{source:'WhatsApp Business'}:{host:'WhatsApp Business'}}));
+  return text(c.UI.ConnectorTools({connection:{id:'whatsapp',name:'WhatsApp',connected:false}}));};
+ const uses=n=>Array.from({length:n},(_,i)=>({id:'n'+i,params:i%2?{source:'WhatsApp'}:{host:'WhatsApp'}}));
  assert.match(label(uses(0)),/Not used on this canvas/);
  assert.match(label(uses(1)),/Used by 1 node on this canvas/);
  assert.match(label(uses(3)),/Used by 3 nodes on this canvas/);

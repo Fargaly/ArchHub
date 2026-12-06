@@ -16,8 +16,7 @@ def _social3_config(monkeypatch):
         monkeypatch.setattr(config, name, "fake-publisher-app", raising=False)
     for name in ("LINKEDIN_OAUTH_CLIENT_SECRET", "META_OAUTH_APP_SECRET", "X_OAUTH_CLIENT_SECRET", "TIKTOK_OAUTH_CLIENT_SECRET"):
         monkeypatch.setattr(config, name, "fake-cloud-secret", raising=False)
-    monkeypatch.setattr(config, "WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID", "fake-coexistence-config", raising=False)
-    for provider in ("linkedin", "instagram", "facebook", "whatsapp", "x", "tiktok"):
+    for provider in ("linkedin", "instagram", "facebook", "x", "tiktok"):
         redirect = "https://api.archhub.io/oauth/" + provider + "/callback"
         monkeypatch.setattr(config, provider.upper() + "_OAUTH_REDIRECT", redirect, raising=False)
         monkeypatch.setattr(config, provider.upper() + "_OAUTH_REDIRECT_ALLOWLIST", frozenset({redirect}) if provider == "linkedin" else redirect, raising=False)
@@ -34,7 +33,6 @@ def _social3_start(client, provider, token):
     ("instagram", "www.facebook.com", "instagram_content_publish"),
     ("facebook", "www.facebook.com", "pages_manage_posts"),
     ("linkedin", "www.linkedin.com", "w_member_social"),
-    ("whatsapp", "www.facebook.com", "whatsapp_business_messaging"),
     ("x", "x.com", "tweet.write"),
     ("tiktok", "www.tiktok.com", "video.publish"),
 ])
@@ -62,9 +60,6 @@ def test_social3_authorize_urls_and_one_time_fake_callback(client, monkeypatch, 
     if provider == "tiktok":
         assert "code_challenge" not in query  # TikTok's confidential Web flow.
         assert "," in query["scope"][0]
-    if provider == "whatsapp":
-        assert query["config_id"] == ["fake-coexistence-config"]
-        assert json.loads(query["extras"][0])["featureType"] == "whatsapp_business_app_onboarding"
     monkeypatch.setattr(social_oauth, "_exchange", lambda *args: {"access_token": "fake-provider-token"})
     monkeypatch.setattr(social_oauth, "_profile", lambda *args: {"id": "12345", "sub": "person", "open_id": "tiktok-open-id", "username": "founder", "name": "Founder"})
     monkeypatch.setattr(social_oauth, "_pages", lambda token: {"data": [{"id": "6789", "name": "Page", "access_token": "fake-page-token"}]})
@@ -82,18 +77,17 @@ def test_social3_authorize_urls_and_one_time_fake_callback(client, monkeypatch, 
     assert client.get("/oauth/" + provider + "/callback", params={"code": "fake-code", "state": state}, follow_redirects=False).status_code == 400
 
 
-@pytest.mark.parametrize("provider,label", [("instagram", "Meta"), ("facebook", "Meta"), ("linkedin", "LinkedIn"), ("whatsapp", "Meta"), ("x", "X"), ("tiktok", "TikTok")])
+@pytest.mark.parametrize("provider,label", [("instagram", "Meta"), ("facebook", "Meta"), ("linkedin", "LinkedIn"), ("x", "X"), ("tiktok", "TikTok")])
 def test_social3_named_missing_app_and_review_blockers(client, monkeypatch, provider, label):
     import config
     _social3_config(monkeypatch)
     token = _token_for(provider + "-blocked@social3.test")
-    identifier = "META_OAUTH_APP_ID" if provider in ("instagram", "facebook", "whatsapp") else "TIKTOK_OAUTH_CLIENT_KEY" if provider == "tiktok" else provider.upper() + "_OAUTH_CLIENT_ID"
+    identifier = "META_OAUTH_APP_ID" if provider in ("instagram", "facebook") else "TIKTOK_OAUTH_CLIENT_KEY" if provider == "tiktok" else provider.upper() + "_OAUTH_CLIENT_ID"
     monkeypatch.setattr(config, identifier, "")
     missing = client.get("/oauth/" + provider + "/status", headers={"Authorization": "Bearer " + token}).json()
     assert missing["state"] == "missing"
     assert missing["blocker"] == label + " developer app not created (cloud client id missing)"
     monkeypatch.setattr(config, identifier, "fake-publisher-app")
-    monkeypatch.setattr(config, provider.upper() + "_OAUTH_REVIEW_APPROVED", "1", raising=False)
     monkeypatch.setattr(config, provider.upper() + "_OAUTH_REVIEW_PENDING", "exact_publish_permission", raising=False)
     blocked = client.get("/oauth/" + provider + "/status", headers={"Authorization": "Bearer " + token}).json()
     assert blocked["state"] == "blocked"
@@ -103,51 +97,16 @@ def test_social3_named_missing_app_and_review_blockers(client, monkeypatch, prov
     assert _social3_start(client, provider, token).status_code == 503
 
 
-def test_whatsapp_phone_identity_comes_from_granted_waba_not_pasted_id(monkeypatch):
-    import social_oauth
-    _social3_config(monkeypatch)
-    def fake_graph(url, token):
-        if "/debug_token?" in url:
-            return {"data": {"granular_scopes": [{"scope": "whatsapp_business_management", "target_ids": ["123"]}]}}
-        assert "/123/phone_numbers?" in url and token == "fake-business-token"
-        return {"data": [{"id": "456", "display_phone_number": "+123456"}]}
-    monkeypatch.setattr(social_oauth, "_get_json", fake_graph)
-    subscribed = []
-    monkeypatch.setattr(social_oauth, "_post_bearer", lambda url, token: subscribed.append(url) or {"success": True})
-    assert social_oauth._whatsapp_profile("fake-business-token") == {"id": "456", "name": "+123456"}
-    assert subscribed == ["https://graph.facebook.com/v25.0/123/subscribed_apps"]
-
-
-def test_whatsapp_popup_session_number_reaches_the_dialog_callback(client, monkeypatch):
-    import social_oauth
-    _social3_config(monkeypatch)
-    token = _token_for("session@social3.test")
-    state = urllib.parse.parse_qs(urllib.parse.urlsplit(_social3_start(client, "whatsapp", token).json()["browser_url"]).query)["state"][0]
-    assert client.post("/oauth/whatsapp/session", json={"state": "tampered", "waba_id": "123"}).status_code == 400
-    assert client.post("/oauth/whatsapp/session", json={"state": state, "waba_id": "not-an-id"}).status_code == 400
-    assert client.post("/oauth/whatsapp/session", json={"state": state, "waba_id": "123", "phone_number_id": "456"}).json() == {"ok": True}
-    def fake_graph(url, token):
-        if "/debug_token?" in url:
-            return {"data": {"granular_scopes": []}}  # the dialog grant without target ids
-        assert "/123/phone_numbers?" in url
-        return {"data": [{"id": "456", "display_phone_number": "+123456"}]}
-    monkeypatch.setattr(social_oauth, "_get_json", fake_graph)
-    monkeypatch.setattr(social_oauth, "_post_bearer", lambda url, token: {"success": True})
-    nonce = social_oauth._unsign(state)["n"]
-    hint = social_oauth._WA_SESSIONS.pop(nonce)[1]
-    assert social_oauth._whatsapp_profile("fake-business-token", hint) == {"id": "456", "name": "+123456"}
-
-
-def test_whatsapp_never_guesses_between_multiple_granted_business_phones(monkeypatch):
-    import social_oauth
-    _social3_config(monkeypatch)
-    def fake_graph(url, token):
-        if "/debug_token?" in url:
-            return {"data": {"granular_scopes": [{"scope": "whatsapp_business_management", "target_ids": ["123", "789"]}]}}
-        return {"data": [{"id": "456" if "/123/" in url else "987"}]}
-    monkeypatch.setattr(social_oauth, "_get_json", fake_graph)
-    with pytest.raises(social_oauth.SocialOAuthError, match="whatsapp_multiple_phone_numbers"):
-        social_oauth._whatsapp_profile("fake-business-token")
+def test_whatsapp_is_not_a_cloud_oauth_provider(client):
+    # D-075: WhatsApp connects only as a linked device; the Meta Cloud API (WhatsApp Business) routes are gone.
+    token = _token_for("no-whatsapp@social3.test")
+    headers = {"Authorization": "Bearer " + token}
+    for path in ("/oauth/whatsapp/status", "/oauth/whatsapp/start"):
+        assert client.get(path, headers=headers).status_code == 404
+    assert client.get("/oauth/whatsapp/embedded", params={"state": "x"}).status_code == 404
+    assert client.post("/oauth/whatsapp/session", json={}).status_code in (404, 405)
+    assert client.post("/oauth/whatsapp/messages", json={}, headers=headers).status_code in (404, 405)
+    assert client.get("/webhooks/whatsapp").status_code == 404
 
 
 def test_x_real_exchange_uses_basic_auth_and_pkce_verifier(monkeypatch):
@@ -221,80 +180,13 @@ def test_provider_permission_failure_returns_nonce_bound_local_error_without_sec
     assert "grant" not in query
 
 
-def test_configured_app_does_not_claim_unverified_publishing_review(client, monkeypatch):
-    import config
+def test_configured_app_shows_no_review_blocker_to_role_holders(client, monkeypatch):
+    # Accounts with a role on the ArchHub Meta app connect and publish under Standard Access.
     _social3_config(monkeypatch)
     token = _token_for("review-unknown@social3.test")
-    headers = {"Authorization": "Bearer " + token}
-    monkeypatch.setattr(config, "INSTAGRAM_OAUTH_REVIEW_APPROVED", "", raising=False)
-    answer = client.get("/oauth/instagram/status", headers=headers).json()
-    assert answer["state"] == "configured" and answer["review_state"] == "unverified"
-    assert answer["publish_blocker"] == "Meta app review: instagram_content_publish, instagram_manage_comments approval not verified"
-    monkeypatch.setattr(config, "INSTAGRAM_OAUTH_REVIEW_APPROVED", "1", raising=False)
-    assert "publish_blocker" not in client.get("/oauth/instagram/status", headers=headers).json()
-
-
-def test_whatsapp_launch_serves_signed_sdk_coexistence_page_without_credentials(client, monkeypatch):
-    _social3_config(monkeypatch)
-    token = _token_for("embedded@social3.test")
-    started = _social3_start(client, "whatsapp", token).json()
-    # Installed desktops open only this cloud path. The SDK popup attaches the number (coexistence); the grant then
-    # comes from Meta's redirect dialog (SDK-popup codes fail the exchange with 100/36008).
-    launch = urllib.parse.urlsplit(started["browser_url"])
-    assert launch.path == "/oauth/whatsapp/embedded"
-    page = client.get(launch.path + "?" + launch.query, follow_redirects=False)
-    assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
-    settings = json.loads(page.text.split("const settings = ", 1)[1].split(";\n", 1)[0])
-    assert settings["configId"] == "fake-coexistence-config"
-    assert settings["extras"]["featureType"] == "whatsapp_business_app_onboarding"
-    assert "FB.login(grant" in page.text and "fake-cloud-secret" not in page.text
-    dialog = urllib.parse.urlsplit(settings["dialog"])
-    query = urllib.parse.parse_qs(dialog.query)
-    assert dialog.netloc == "www.facebook.com" and dialog.path.endswith("/dialog/oauth")
-    assert query["client_id"] == ["fake-publisher-app"] and query["config_id"] == ["fake-coexistence-config"]
-    assert query["response_type"] == ["code"] and query["redirect_uri"] == ["https://api.archhub.io/oauth/whatsapp/callback"]
-    assert query["state"] == urllib.parse.parse_qs(launch.query)["state"]
-    assert "whatsapp_business_app_onboarding" in query["extras"][0]
-    assert client.get(launch.path, params={"state": "tampered-state"}).status_code == 400
-    linkedin = _social3_start(client, "linkedin", token).json()
-    wrong_state = urllib.parse.parse_qs(urllib.parse.urlsplit(linkedin["auth_url"]).query)["state"][0]
-    assert client.get(launch.path, params={"state": wrong_state}).status_code == 400
-
-
-def test_whatsapp_real_sdk_code_exchange_and_phone_discovery_use_fake_graph(monkeypatch):
-    import contextlib
-    import io
-    import social_oauth
-    _social3_config(monkeypatch)
-    monkeypatch.setattr(social_oauth, "_exchange", None)
-    monkeypatch.setattr(social_oauth, "_profile", None)
-    monkeypatch.setattr(social_oauth, "_whatsapp", None)
-    urls = []
-    def fake_urlopen(request, timeout):
-        urls.append(request.full_url)
-        if request.full_url.endswith("/oauth/access_token"):
-            form = urllib.parse.parse_qs(request.data.decode())
-            assert form["client_id"] == ["fake-publisher-app"]
-            assert form["client_secret"] == ["fake-cloud-secret"]
-            assert form["code"] == ["sdk-business-code"]
-            assert form["redirect_uri"] == ["https://api.archhub.io/oauth/whatsapp/callback"]  # same as the dialog's
-            payload = {"access_token": "fake-business-token"}
-        elif "/debug_token?" in request.full_url:
-            assert request.get_header("Authorization") == "Bearer fake-publisher-app|fake-cloud-secret"
-            payload = {"data": {"granular_scopes": [{"scope": "whatsapp_business_management", "target_ids": ["123"]}]}}
-        elif request.full_url.endswith("/123/subscribed_apps"):
-            assert request.get_method() == "POST"
-            assert request.get_header("Authorization") == "Bearer fake-business-token"
-            payload = {"success": True}
-        else:
-            assert "/123/phone_numbers?" in request.full_url
-            assert request.get_header("Authorization") == "Bearer fake-business-token"
-            payload = {"data": [{"id": "456", "display_phone_number": "+123456"}]}
-        return contextlib.closing(io.BytesIO(json.dumps(payload).encode()))
-    monkeypatch.setattr(social_oauth.urllib.request, "urlopen", fake_urlopen)
-    grant = social_oauth.exchange_and_profile("whatsapp", "sdk-business-code")
-    assert grant == {"provider": "whatsapp", "account_id": "456", "name": "+123456", "access_token": "fake-business-token"}
-    assert len(urls) == 4
+    answer = client.get("/oauth/instagram/status", headers={"Authorization": "Bearer " + token}).json()
+    assert answer["state"] == "configured"
+    assert "publish_blocker" not in answer and "review_state" not in answer
 
 
 @pytest.fixture
@@ -305,9 +197,6 @@ def client(monkeypatch):
     with social_oauth._LOCK:
         social_oauth._STATES.clear()
         social_oauth._GRANTS.clear()
-    # No test reaches Meta: the app webhook counts as registered and history-sync posts are recorded.
-    monkeypatch.setattr(social_oauth, "_WEBHOOK_STATE", {"ok": True, "error": ""})
-    monkeypatch.setattr(social_oauth, "_post_bearer", lambda url, token, body=None: {"success": True})
     social_oauth._exchange = None
     social_oauth._profile = None
     social_oauth._pages = None
@@ -693,186 +582,6 @@ def test_desktop_start_creates_local_grant_consumer_and_holds_token_until_finish
     assert social_linkedin_signin.take_verified() == ("urn:li:person:desktopUser", "AQX-dev-tok")
 
 
-# ------------------------------------------------ WhatsApp inbound webhook --
-
-def _wa_post(client, body: dict, secret: str = "fake-cloud-secret"):
-    import hashlib
-    import hmac
-    raw = json.dumps(body).encode()
-    signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
-    return client.post("/webhooks/whatsapp", content=raw,
-                       headers={"Content-Type": "application/json", "X-Hub-Signature-256": signature})
-
-
-def _wa_body(number_id: str, sender: str, name: str, wamid: str, text: str, field: str = "messages") -> dict:
-    value = {"messaging_product": "whatsapp",
-             "metadata": {"display_phone_number": "+20 100 000 0000", "phone_number_id": number_id}}
-    message = {"from": sender, "id": wamid, "timestamp": "1764000000", "type": "text", "text": {"body": text}}
-    if field == "smb_message_echoes":
-        value["message_echoes"] = [{**message, "from": "201000000000", "to": sender}]
-    else:
-        value["contacts"] = [{"profile": {"name": name}, "wa_id": sender}]
-        value["messages"] = [message]
-    return {"object": "whatsapp_business_account", "entry": [{"id": "waba", "changes": [{"field": field, "value": value}]}]}
-
-
-def test_whatsapp_webhook_verification_handshake_uses_derived_token(client, monkeypatch):
-    import config
-    import social_oauth
-    _social3_config(monkeypatch)
-    token = social_oauth.whatsapp_verify_token()
-    assert token and "fake-cloud-secret" not in token
-    ok = client.get("/webhooks/whatsapp", params={"hub.mode": "subscribe", "hub.verify_token": token, "hub.challenge": "1158201444"})
-    assert ok.status_code == 200 and ok.text == "1158201444"
-    assert client.get("/webhooks/whatsapp", params={"hub.mode": "subscribe", "hub.verify_token": "guess", "hub.challenge": "1"}).status_code == 403
-    monkeypatch.setattr(config, "META_OAUTH_APP_SECRET", "")
-    assert client.get("/webhooks/whatsapp", params={"hub.mode": "subscribe", "hub.verify_token": token, "hub.challenge": "1"}).status_code == 503
-
-
-def test_whatsapp_webhook_refuses_bad_or_missing_signature_and_stores_nothing(client, monkeypatch):
-    import config
-    import db
-    _social3_config(monkeypatch)
-    user = db.get_or_create_user("wa-sig@social3.test")
-    db.link_whatsapp_number(phone_number_id="456", user_id=user["id"])
-    body = _wa_body("456", "201111111111", "Contact", "wamid.sig", "hello")
-    assert _wa_post(client, body, secret="wrong-secret").status_code == 403
-    assert client.post("/webhooks/whatsapp", json=body).status_code == 403
-    monkeypatch.setattr(config, "META_OAUTH_APP_SECRET", "")
-    assert _wa_post(client, body).status_code == 503
-    assert db.list_whatsapp_messages(user_id=user["id"]) == []
-
-
-def test_whatsapp_ingest_then_read_filtered_by_sender_with_cursor(client, monkeypatch):
-    import db
-    _social3_config(monkeypatch)
-    token = _token_for("wa-read@social3.test")
-    user = db.user_for_token(token)
-    db.link_whatsapp_number(phone_number_id="456", user_id=user["id"])
-    for body in (_wa_body("456", "201111111111", "Sample Contact", "wamid.1", "first"),
-                 _wa_body("456", "202222222222", "Someone Else", "wamid.2", "other"),
-                 _wa_body("456", "201111111111", "Sample Contact", "wamid.3", "second"),
-                 _wa_body("456", "201111111111", "", "wamid.4", "my reply", field="smb_message_echoes")):
-        answer = _wa_post(client, body)
-        assert answer.status_code == 200 and answer.json() == {"ok": True, "stored": 1}
-    assert _wa_post(client, _wa_body("456", "201111111111", "x", "wamid.1", "first")).json()["stored"] == 0  # redelivery
-    headers = {"Authorization": "Bearer " + token}
-    by_name = client.post("/oauth/whatsapp/messages", json={"contact": "sample"}, headers=headers).json()
-    assert [(m["text"], m["direction"]) for m in by_name["messages"]] == [("first", "in"), ("second", "in")]
-    by_phone = client.post("/oauth/whatsapp/messages", json={"contact": "+20 111 111 1111"}, headers=headers).json()
-    assert [m["text"] for m in by_phone["messages"]] == ["first", "second", "my reply"]
-    after = client.post("/oauth/whatsapp/messages", json={"contact": "201111111111", "since": by_phone["messages"][0]["id"]}, headers=headers).json()
-    assert [m["text"] for m in after["messages"]] == ["second", "my reply"]
-    assert len(client.post("/oauth/whatsapp/messages", json={}, headers=headers).json()["messages"]) == 4
-    assert client.post("/oauth/whatsapp/messages", json={}).status_code == 401
-    assert client.post("/oauth/whatsapp/messages", json={"since": "0"}, headers=headers).status_code == 400
-
-
-def test_whatsapp_messages_are_isolated_per_account_and_unlinked_numbers_dropped(client, monkeypatch):
-    import db
-    _social3_config(monkeypatch)
-    owner, other = _token_for("wa-owner@social3.test"), _token_for("wa-other@social3.test")
-    db.link_whatsapp_number(phone_number_id="456", user_id=db.user_for_token(owner)["id"])
-    db.link_whatsapp_number(phone_number_id="789", user_id=db.user_for_token(other)["id"])
-    assert _wa_post(client, _wa_body("456", "201111111111", "A", "wamid.a", "for owner")).json()["stored"] == 1
-    assert _wa_post(client, _wa_body("789", "201111111111", "A", "wamid.b", "for other")).json()["stored"] == 1
-    assert _wa_post(client, _wa_body("999", "201111111111", "A", "wamid.c", "nobody")).json()["stored"] == 0
-    read = lambda token: [m["text"] for m in client.post("/oauth/whatsapp/messages", json={}, headers={"Authorization": "Bearer " + token}).json()["messages"]]
-    assert read(owner) == ["for owner"]
-    assert read(other) == ["for other"]
-
-
-def test_whatsapp_consume_links_the_phone_number_to_the_signed_in_account(client, monkeypatch):
-    import db
-    import social_oauth
-    _social3_config(monkeypatch)
-    token = _token_for("wa-link@social3.test")
-    state = urllib.parse.parse_qs(urllib.parse.urlsplit(_social3_start(client, "whatsapp", token).json()["auth_url"]).query)["state"][0]
-    monkeypatch.setattr(social_oauth, "_exchange", lambda *args: {"access_token": "fake-business-token"})
-    monkeypatch.setattr(social_oauth, "_profile", lambda *args: {"id": "456", "name": "+123456"})
-    location = client.get("/oauth/whatsapp/callback", params={"code": "c", "state": state}, follow_redirects=False).headers["location"]
-    grant = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)["grant"][0]
-    assert db.whatsapp_number_owner("456") is None  # not before the desktop takes the grant
-    consumed = client.post("/oauth/whatsapp/consume", json={"grant": grant},
-                           headers={"Authorization": "Bearer " + token, "X-ArchHub-Device-Session": "social3-device"})
-    assert consumed.status_code == 200
-    assert db.whatsapp_number_owner("456") == db.user_for_token(token)["id"]
-
-
-def test_whatsapp_status_registers_the_app_webhook_once_without_founder_steps(client, monkeypatch):
-    import social_oauth
-    _social3_config(monkeypatch)
-    monkeypatch.setattr(social_oauth, "_WEBHOOK_STATE", {"ok": False, "error": ""})
-    calls = []
-    monkeypatch.setattr(social_oauth, "_post_form", lambda url, form: calls.append((url, form)) or {"success": True})
-    headers = {"Authorization": "Bearer " + _token_for("wa-hook@social3.test")}
-    first = client.get("/oauth/whatsapp/status", headers=headers).json()
-    assert first["webhook_url"].startswith("https://") and first["webhook_url"].endswith("/webhooks/whatsapp")
-    assert "receive_blocker" not in first
-    url, form = calls[0]
-    assert url == "https://graph.facebook.com/v25.0/fake-publisher-app/subscriptions"
-    assert "fake-cloud-secret" not in url  # the app token rides in the body only
-    assert form["object"] == "whatsapp_business_account"
-    assert form["callback_url"] == first["webhook_url"]
-    assert form["verify_token"] == social_oauth.whatsapp_verify_token()
-    assert set(form["fields"].split(",")) == {"messages", "smb_message_echoes", "history"}
-    assert form["access_token"] == "fake-publisher-app|fake-cloud-secret"
-    client.get("/oauth/whatsapp/status", headers=headers)
-    assert len(calls) == 1  # idempotent: registered once per process
-
-
-def test_whatsapp_webhook_registration_failure_is_a_status_line_without_secrets(client, monkeypatch, caplog):
-    import io
-    import urllib.error
-    import social_oauth
-    _social3_config(monkeypatch)
-    monkeypatch.setattr(social_oauth, "_WEBHOOK_STATE", {"ok": False, "error": ""})
-    calls = []
-
-    def refused(url, form):
-        calls.append(url)
-        body = json.dumps({"error": {"code": 100, "message": "bad token fake-cloud-secret"}}).encode()
-        raise urllib.error.HTTPError(url + "?access_token=fake-cloud-secret", 400, "Bad Request", {}, io.BytesIO(body))
-    monkeypatch.setattr(social_oauth, "_post_form", refused)
-    headers = {"Authorization": "Bearer " + _token_for("wa-hook-fail@social3.test")}
-    with caplog.at_level("WARNING"):
-        answer = client.get("/oauth/whatsapp/status", headers=headers).json()
-    assert answer["receive_blocker"] == "WhatsApp webhook not registered: Meta answered HTTP 400"
-    assert "fake-cloud-secret" not in json.dumps(answer) and "fake-cloud-secret" not in caplog.text
-    assert "Meta answered HTTP 400" in caplog.text
-    client.get("/oauth/whatsapp/status", headers=headers)
-    assert len(calls) == 2  # a failure is retried on the next status read
-    monkeypatch.setattr(social_oauth, "_post_form", lambda url, form: {"success": True})
-    assert "receive_blocker" not in client.get("/oauth/whatsapp/status", headers=headers).json()
-
-
-def test_whatsapp_consume_requests_coexistence_history_and_survives_refusal(client, monkeypatch):
-    import urllib.error
-    import social_oauth
-    _social3_config(monkeypatch)
-    sent = []
-    monkeypatch.setattr(social_oauth, "_post_bearer", lambda url, token, body=None: sent.append((url, token, body)) or {"success": True})
-    token = _token_for("wa-history@social3.test")
-    headers = {"Authorization": "Bearer " + token, "X-ArchHub-Device-Session": "social3-device"}
-    monkeypatch.setattr(social_oauth, "_exchange", lambda *args: {"access_token": "fake-business-token"})
-    monkeypatch.setattr(social_oauth, "_profile", lambda *args: {"id": "456", "name": "+123456"})
-
-    def connect():
-        state = urllib.parse.parse_qs(urllib.parse.urlsplit(_social3_start(client, "whatsapp", token).json()["auth_url"]).query)["state"][0]
-        location = client.get("/oauth/whatsapp/callback", params={"code": "c", "state": state}, follow_redirects=False).headers["location"]
-        grant = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)["grant"][0]
-        return client.post("/oauth/whatsapp/consume", json={"grant": grant}, headers=headers)
-
-    assert connect().status_code == 200
-    assert sent == [("https://graph.facebook.com/v25.0/456/smb_app_data", "fake-business-token",
-                     {"messaging_product": "whatsapp", "sync_type": kind}) for kind in ("smb_app_state_sync", "history")]
-
-    def refused(url, token, body=None):
-        raise urllib.error.URLError("offline")
-    monkeypatch.setattr(social_oauth, "_post_bearer", refused)
-    assert connect().status_code == 200  # the connection stands when Meta refuses history sync
-
-
 # ------------------------------------- Messenger + Instagram inbound webhook --
 
 def _dm_body(obj: str, account: str, sender: str, mid: str, text: str, echo: bool = False) -> dict:
@@ -893,43 +602,53 @@ def _meta_post(client, body: dict, secret: str = "fake-cloud-secret"):
 
 
 def test_meta_webhook_verifies_and_refuses_bad_signature_for_messenger(client, monkeypatch):
+    import config
     import db
     import social_oauth
     _social3_config(monkeypatch)
-    token = social_oauth.whatsapp_verify_token()
+    token = social_oauth.meta_verify_token()
+    assert token and "fake-cloud-secret" not in token
     ok = client.get("/webhooks/meta", params={"hub.mode": "subscribe", "hub.verify_token": token, "hub.challenge": "42"})
     assert ok.status_code == 200 and ok.text == "42"
+    assert client.get("/webhooks/meta", params={"hub.mode": "subscribe", "hub.verify_token": "guess", "hub.challenge": "1"}).status_code == 403
     user = db.get_or_create_user("dm-sig@social3.test")
     db.link_whatsapp_number(phone_number_id="5550001", user_id=user["id"], network="messenger")
     body = _dm_body("page", "5550001", "7770001", "m_sig", "hello")
     assert _meta_post(client, body, secret="wrong-secret").status_code == 403
     assert client.post("/webhooks/meta", json=body).status_code == 403
+    monkeypatch.setattr(config, "META_OAUTH_APP_SECRET", "")
+    assert _meta_post(client, body).status_code == 503
     assert db.list_whatsapp_messages(user_id=user["id"]) == []
 
 
-def test_messenger_and_instagram_ingest_and_network_filter_keep_whatsapp_default(client, monkeypatch):
+def test_messenger_and_instagram_ingest_and_network_filter(client, monkeypatch):
     import db
     _social3_config(monkeypatch)
     token = _token_for("dm-read@social3.test")
     user = db.user_for_token(token)
-    db.link_whatsapp_number(phone_number_id="456", user_id=user["id"])
     db.link_whatsapp_number(phone_number_id="5550001", user_id=user["id"], network="messenger")
     db.link_whatsapp_number(phone_number_id="17840001", user_id=user["id"], network="instagram")
-    assert _wa_post(client, _wa_body("456", "201111111111", "Sample Contact", "wamid.1", "on whatsapp")).json()["stored"] == 1
+    # A row left from the removed WhatsApp Business route (D-075) is kept but never read back.
+    db.store_whatsapp_messages([{"user_id": user["id"], "phone_number_id": "456", "wamid": "wamid.1", "direction": "in",
+                                 "contact": "201111111111", "contact_name": "", "kind": "text", "text": "old business row",
+                                 "sent_at": 1, "network": "whatsapp"}])
     assert _meta_post(client, _dm_body("page", "5550001", "7770001", "m_1", "on messenger")).json() == {"ok": True, "stored": 1}
     assert _meta_post(client, _dm_body("page", "5550001", "7770001", "m_2", "page reply", echo=True)).json()["stored"] == 1
     assert _meta_post(client, _dm_body("instagram", "17840001", "8880001", "ig_1", "on instagram")).json()["stored"] == 1
     assert _meta_post(client, _dm_body("instagram", "17840001", "8880001", "ig_1", "on instagram")).json()["stored"] == 0  # redelivery
     headers = {"Authorization": "Bearer " + token}
-    read = lambda **f: client.post("/oauth/whatsapp/messages", json=f, headers=headers).json()["messages"]
-    # No network = the WhatsApp-only answer it gave before.
-    assert [(m["text"], m["network"]) for m in read()] == [("on whatsapp", "whatsapp")]
+    read = lambda **f: client.post("/oauth/meta/messages", json=f, headers=headers).json()["messages"]
+    assert [m["network"] for m in read()] == ["messenger", "messenger", "instagram"]
     assert [(m["text"], m["direction"], m["contact"], m["sent_at"]) for m in read(network="messenger")] == [
         ("on messenger", "in", "7770001", 1764000000), ("page reply", "out", "7770001", 1764000000)]
     assert [m["text"] for m in read(network="instagram")] == ["on instagram"]
-    assert [m["network"] for m in read(network="all")] == ["whatsapp", "messenger", "messenger", "instagram"]
+    assert [m["network"] for m in read(network="all")] == ["messenger", "messenger", "instagram"]
     assert [m["text"] for m in read(network="all", contact="8880001")] == ["on instagram"]
-    assert client.post("/oauth/whatsapp/messages", json={"network": "telegram"}, headers=headers).status_code == 400
+    first = read(network="all")[0]["id"]
+    assert [m["text"] for m in read(since=first)] == ["page reply", "on instagram"]  # cursor
+    for refused in ({"network": "telegram"}, {"network": "whatsapp"}, {"since": "0"}):
+        assert client.post("/oauth/meta/messages", json=refused, headers=headers).status_code == 400
+    assert client.post("/oauth/meta/messages", json={}).status_code == 401
 
 
 def test_messenger_and_instagram_messages_are_isolated_per_account(client, monkeypatch):
@@ -941,7 +660,7 @@ def test_messenger_and_instagram_messages_are_isolated_per_account(client, monke
     assert _meta_post(client, _dm_body("page", "5550002", "7770002", "m_a", "for owner")).json()["stored"] == 1
     assert _meta_post(client, _dm_body("instagram", "17840002", "8880002", "ig_b", "for other")).json()["stored"] == 1
     assert _meta_post(client, _dm_body("page", "5559999", "7770002", "m_c", "nobody")).json()["stored"] == 0
-    read = lambda token: [m["text"] for m in client.post("/oauth/whatsapp/messages", json={"network": "all"},
+    read = lambda token: [m["text"] for m in client.post("/oauth/meta/messages", json={"network": "all"},
                                                          headers={"Authorization": "Bearer " + token}).json()["messages"]]
     assert read(owner) == ["for owner"]
     assert read(other) == ["for other"]
@@ -1084,25 +803,3 @@ def test_consume_keeps_the_grant_on_the_account_and_refreshes_it_server_side(cli
     assert opened.json()["record"]["token"] == "x-access-2" and "refresh" not in opened.text
     assert account_sync._held_refresh(user_id, "social-x-101")["refresh_token"] == "x-refresh-2"
     assert json.loads(account_sync.read_item(user_id, "connections/social-x-101.json")[1])["token"] == "x-access-2"
-
-
-def test_whatsapp_number_found_through_businesses_when_meta_skips_the_number_step(monkeypatch):
-    # Founder 2026-11-27: Meta answered "has been connected to ArchHub" with no target ids; no number linked.
-    import social_oauth
-    _social3_config(monkeypatch)
-    def fake_graph(url, token):
-        if "/debug_token?" in url:
-            return {"data": {"granular_scopes": [{"scope": "whatsapp_business_management"}]}}
-        if "/me/businesses?" in url:
-            return {"data": [{"id": "111"}]}
-        if "/111/owned_whatsapp_business_accounts?" in url:
-            return {"data": [{"id": "123"}]}
-        if "/111/client_whatsapp_business_accounts?" in url:
-            return {"data": []}
-        assert "/123/phone_numbers?" in url
-        return {"data": [{"id": "456", "display_phone_number": "+123456"}]}
-    monkeypatch.setattr(social_oauth, "_get_json", fake_graph)
-    subscribed = []
-    monkeypatch.setattr(social_oauth, "_post_bearer", lambda url, token: subscribed.append(url) or {"success": True})
-    assert social_oauth._whatsapp_profile("fake-business-token") == {"id": "456", "name": "+123456"}
-    assert subscribed == ["https://graph.facebook.com/v25.0/123/subscribed_apps"]

@@ -1,4 +1,4 @@
-"""Six provider desktop callbacks use only fake broker HTTP and loopback."""
+"""Provider desktop callbacks use only fake broker HTTP and loopback."""
 from __future__ import annotations
 
 import time
@@ -12,7 +12,7 @@ from nodelang import cloud_social_oauth as oauth
 
 @pytest.mark.parametrize("provider,account", [
     ("instagram", "9876"), ("facebook", "6789"),
-    ("linkedin", "urn:li:person:12345"), ("whatsapp", "12345"),
+    ("linkedin", "urn:li:person:12345"),
     ("x", "12345"), ("tiktok", "tiktok-open-id"),
 ])
 def test_six_fake_cloud_callbacks_hold_target_token_for_single_custody_consume(monkeypatch, provider, account):
@@ -75,7 +75,7 @@ def test_multiple_discovered_accounts_require_an_explicit_provider_choice(provid
     assert not attempt._page_secrets
 
 
-@pytest.mark.parametrize("provider", ["instagram", "facebook", "linkedin", "whatsapp", "x", "tiktok"])
+@pytest.mark.parametrize("provider", ["instagram", "facebook", "linkedin", "x", "tiktok"])
 def test_cloud_configuration_blocker_is_visible_and_does_not_open_browser(monkeypatch, provider):
     monkeypatch.setattr(oauth, "_session", lambda path: ("fake-session", "https://fake-broker.test"))
     result = oauth.status(provider, http=lambda *args, **kwargs: (200, {
@@ -136,45 +136,37 @@ def test_transport_exception_fails_visibly_and_releases_local_listener():
         listener.bind(("127.0.0.1", attempt._port))
 
 
-@pytest.mark.parametrize("launch,accepted", [
-    ("https://fake-broker.test/oauth/whatsapp/embedded?state=signed-state", True),
-    ("https://untrusted.test/oauth/whatsapp/embedded?state=signed-state", False),
-    ("https://fake-broker.test/other-path?state=signed-state", False),
-])
-def test_whatsapp_opens_only_cloud_origin_sdk_kickoff(launch, accepted):
-    opened = []
-    attempt = None
-    def browser(url):
-        opened.append(url)
-        attempt._cancel = True
-    attempt = oauth.CloudSocialAttempt("whatsapp", "fake-session", "https://fake-broker.test", opener=browser,
-        http=lambda *args, **kwargs: (200, {"auth_url": "https://www.facebook.com/v25.0/dialog/oauth?state=signed-state", "browser_url": launch}), wait_seconds=1)
-    attempt._run()
-    assert opened == ([launch] if accepted else [])
-    if not accepted:
-        assert attempt.status()["error"] == "WhatsApp Embedded Signup launch did not match the ArchHub cloud"
+def test_whatsapp_is_not_a_cloud_oauth_provider(monkeypatch):
+    # D-075: WhatsApp connects only as a linked device; the cloud never starts a WhatsApp sign-in.
+    monkeypatch.setattr(oauth, "_session", lambda path: ("fake-session", "https://fake-broker.test"))
+    called = []
+    http = lambda *args, **kwargs: called.append(args) or (200, {"state": "configured"})
+    assert oauth.status("whatsapp", http=http)["state"] == "missing"
+    assert oauth.start("whatsapp", http=http, opener=called.append)["phase"] == "failed"
+    assert called == []
 
 
-def test_whatsapp_messages_reads_the_cloud_inbox_with_contact_filter_in_the_body(monkeypatch):
+def test_meta_messages_reads_the_cloud_inbox_with_contact_filter_in_the_body(monkeypatch):
     monkeypatch.setattr(oauth, "_session", lambda path: ("fake-cloud-session", "https://fake-broker.test"))
     seen = []
 
     def fake_http(method, url, *, bearer, body=None, headers=None, timeout=10):
         seen.append((method, url, body))
         assert bearer == "fake-cloud-session"
-        return 200, {"ok": True, "messages": [{"id": 7, "wamid": "wamid.7", "direction": "in", "contact": "201111111111",
-                                              "contact_name": "Sample Contact", "kind": "text", "text": "hello", "sent_at": 1}],
+        return 200, {"ok": True, "messages": [{"id": 7, "wamid": "m_7", "direction": "in", "contact": "7770001",
+                                              "contact_name": "", "kind": "text", "text": "hello", "sent_at": 1,
+                                              "network": "messenger"}],
                      "next": 7}
 
-    answer = oauth.whatsapp_messages("Sample", 3, http=fake_http)
+    answer = oauth.meta_messages("7770001", 3, http=fake_http)
     assert answer["ok"] is True and answer["next"] == 7 and answer["messages"][0]["text"] == "hello"
     # The contact never rides in the URL (the cloud access log records URLs).
-    assert seen == [("POST", "https://fake-broker.test/oauth/whatsapp/messages", {"contact": "Sample", "since": 3, "limit": 50, "network": "all"})]
+    assert seen == [("POST", "https://fake-broker.test/oauth/meta/messages", {"contact": "7770001", "since": 3, "limit": 50, "network": "all"})]
     monkeypatch.setattr(oauth, "_session", lambda path: ("", "https://fake-broker.test"))
-    assert oauth.whatsapp_messages(http=fake_http)["state"] == "signin_required"
+    assert oauth.meta_messages(http=fake_http)["state"] == "signin_required"
 
 
-def test_social_node_reads_new_whatsapp_messages_into_its_inbox(monkeypatch):
+def test_social_node_reads_new_meta_messages_into_its_inbox(monkeypatch):
     from nodelang.social_surface import SocialSurface
 
     class Store:
@@ -187,24 +179,24 @@ def test_social_node_reads_new_whatsapp_messages_into_its_inbox(monkeypatch):
             self.held = {**self.held, **patch}
 
     pages = {0: {"ok": True, "messages": [
-                {"id": 1, "wamid": "wamid.1", "direction": "in", "contact": "201111111111", "contact_name": "Sample Contact", "text": "first", "sent_at": 1},
-                {"id": 2, "wamid": "wamid.2", "direction": "out", "contact": "201111111111", "contact_name": "", "text": "my reply", "sent_at": 2},
+                # A row left from the removed WhatsApp Business route (D-075) never reaches the inbox.
+                {"id": 1, "wamid": "wamid.1", "network": "whatsapp", "direction": "in", "contact": "201111111111", "contact_name": "Sample Contact", "text": "first", "sent_at": 1},
+                {"id": 2, "wamid": "m_2", "network": "messenger", "direction": "out", "contact": "7770001", "contact_name": "", "text": "my reply", "sent_at": 2},
                 {"id": 3, "wamid": "m_3", "network": "messenger", "direction": "in", "contact": "7770001", "contact_name": "", "text": "page dm", "sent_at": 3},
                 {"id": 4, "wamid": "ig_4", "network": "instagram", "direction": "in", "contact": "8880001", "contact_name": "", "text": "ig dm", "sent_at": 4}],
                  "next": 4},
              4: {"ok": True, "messages": [], "next": 4}}
     networks = []
-    monkeypatch.setattr(oauth, "whatsapp_messages", lambda since=0, limit=50, network="", **_: networks.append(network) or pages[since])
+    monkeypatch.setattr(oauth, "meta_messages", lambda since=0, limit=50, network="", **_: networks.append(network) or pages[since])
     owner = SocialSurface(Store())
     out = owner.dispatch("read_whatsapp_inbox", [])
-    assert out["result"] == {"added": 3, "cursor": 4} and set(networks) == {"all"}
+    assert out["result"] == {"added": 2, "cursor": 4} and set(networks) == {"all"}
     inbox = out["state"]["social"]["inbox"]
     assert [(m["id"], m["from"], m["platform"], m["text"], m["unread"]) for m in inbox] == [
-        ("wa:wamid.1", "Sample Contact", "WhatsApp Business", "first", True),
         ("fb:m_3", "Facebook 7770001", "Facebook", "page dm", True),
         ("ig:ig_4", "Instagram 8880001", "Instagram", "ig dm", True)]
     assert owner.dispatch("read_whatsapp_inbox", [])["result"] == {"added": 0, "cursor": 4}  # cursor: no duplicates
-    monkeypatch.setattr(oauth, "whatsapp_messages", lambda **_: {"ok": False, "state": "signin_required", "messages": []})
+    monkeypatch.setattr(oauth, "meta_messages", lambda **_: {"ok": False, "state": "signin_required", "messages": []})
     with pytest.raises(ValueError, match="Sign in"):
         owner.dispatch("read_whatsapp_inbox", [])
 
@@ -214,20 +206,20 @@ def test_pressing_connect_again_restarts_a_waiting_attempt(monkeypatch):
     monkeypatch.setattr(oauth, "_session", lambda path: ("fake-session", "https://fake-broker.test"))
     monkeypatch.setattr(oauth, "_CURRENT", {})
     opened = []
-    launch = "https://fake-broker.test/oauth/whatsapp/embedded?state=signed-state"
-    http = lambda *args, **kwargs: (200, {"auth_url": "https://www.facebook.com/v25.0/dialog/oauth?state=signed-state", "browser_url": launch})
-    oauth.start("whatsapp", http=http, opener=opened.append)
+    launch = "https://www.facebook.com/v25.0/dialog/oauth?state=signed-state"
+    http = lambda *args, **kwargs: (200, {"auth_url": launch})
+    oauth.start("facebook", http=http, opener=opened.append)
     deadline = time.monotonic() + 4
     while not opened and time.monotonic() < deadline:
         time.sleep(0.01)
-    first = oauth._CURRENT["whatsapp"]
+    first = oauth._CURRENT["facebook"]
     assert first.active
-    oauth.start("whatsapp", http=http, opener=opened.append)
+    oauth.start("facebook", http=http, opener=opened.append)
     while len(opened) < 2 and time.monotonic() < deadline:
         time.sleep(0.01)
     assert opened == [launch, launch]
-    assert first.status()["phase"] == "failed" and oauth._CURRENT["whatsapp"] is not first
-    oauth._CURRENT["whatsapp"].cancel()
+    assert first.status()["phase"] == "failed" and oauth._CURRENT["facebook"] is not first
+    oauth._CURRENT["facebook"].cancel()
 
 
 def test_status_of_an_unreachable_cloud_is_a_blocker_not_an_error(monkeypatch):
@@ -238,6 +230,6 @@ def test_status_of_an_unreachable_cloud_is_a_blocker_not_an_error(monkeypatch):
         raise TimeoutError("The read operation timed out")
 
     monkeypatch.setattr(cloud_social_oauth, "_session", lambda _p: ("token", "https://api.archhub.io"))
-    row = cloud_social_oauth.status("whatsapp", http=timed_out)
+    row = cloud_social_oauth.status("facebook", http=timed_out)
     assert row == {"state": "unreachable", "blocker": "Couldn't reach ArchHub's servers"}
 

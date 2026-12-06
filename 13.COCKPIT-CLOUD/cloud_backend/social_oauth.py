@@ -24,7 +24,7 @@ from typing import Callable
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Header, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 
 import account_sync
 import config
@@ -54,16 +54,15 @@ _PROFILE = {
     "meta": "https://graph.facebook.com/v25.0/me?fields=id,name",
 }
 _META_NETWORKS = frozenset({"meta", "instagram", "facebook"})
-_PROVIDERS = frozenset({"linkedin", "meta", "instagram", "facebook", "whatsapp", "x", "tiktok"})
+_PROVIDERS = frozenset({"linkedin", "meta", "instagram", "facebook", "x", "tiktok"})
 _SCOPES.update({
     "instagram": "pages_show_list pages_read_engagement instagram_basic instagram_content_publish instagram_manage_comments"
                  " pages_manage_metadata instagram_manage_messages",
     "facebook": "pages_show_list pages_read_engagement pages_manage_posts pages_manage_engagement pages_manage_metadata pages_messaging",
-    "whatsapp": "business_management whatsapp_business_management whatsapp_business_messaging",
     "x": "tweet.read tweet.write users.read offline.access",
     "tiktok": "user.info.basic,video.publish",
 })
-for _network in ("instagram", "facebook", "whatsapp"):
+for _network in ("instagram", "facebook"):
     _AUTHORIZE[_network] = _AUTHORIZE["meta"]
     _TOKEN[_network] = _TOKEN["meta"]
     _PROFILE[_network] = _PROFILE["meta"]
@@ -74,7 +73,6 @@ _PUBLISH_PERMISSIONS = {
     "instagram": ("instagram_content_publish", "instagram_manage_comments"),
     "facebook": ("pages_manage_posts", "pages_manage_engagement"),
     "linkedin": ("w_member_social",),
-    "whatsapp": ("whatsapp_business_management", "whatsapp_business_messaging"),
     "x": ("tweet.write",), "tiktok": ("video.publish",),
     "meta": ("pages_manage_posts", "instagram_content_publish"),
 }
@@ -187,7 +185,7 @@ def _setting(name: str, default: str = "") -> str:
 
 
 def _client_values(provider: str) -> tuple[str, str, str]:
-    if provider in _META_NETWORKS or provider == "whatsapp":
+    if provider in _META_NETWORKS:
         prefix, identifier = "META", "APP_ID"
     else:
         prefix, identifier = provider.upper(), "CLIENT_KEY" if provider == "tiktok" else "CLIENT_ID"
@@ -198,22 +196,13 @@ def _client_values(provider: str) -> tuple[str, str, str]:
 
 def _blocker(provider: str) -> str:
     client_id, secret, _redirect = _client_values(provider)
-    label = {"x": "X", "tiktok": "TikTok", "whatsapp": "Meta", "instagram": "Meta", "facebook": "Meta", "meta": "Meta", "linkedin": "LinkedIn"}[provider]
+    label = {"x": "X", "tiktok": "TikTok", "instagram": "Meta", "facebook": "Meta", "meta": "Meta", "linkedin": "LinkedIn"}[provider]
     if not client_id:
         return label + " developer app not created (cloud client id missing)"
     if not secret:
         return label + " cloud publisher app secret missing"
-    if provider == "whatsapp" and not _setting("WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID"):
-        return "Meta WhatsApp Embedded Signup configuration with coexistence not created"
     pending = _setting(provider.upper() + "_OAUTH_REVIEW_PENDING")
     return label + " app review: " + pending + " pending" if pending else ""
-
-
-def _review_blocker(provider: str) -> str:
-    if _setting(provider.upper() + "_OAUTH_REVIEW_APPROVED").lower() in ("1", "true", "yes"):
-        return ""
-    label = {"x": "X", "tiktok": "TikTok", "whatsapp": "Meta", "instagram": "Meta", "facebook": "Meta", "meta": "Meta", "linkedin": "LinkedIn"}[provider]
-    return label + (" developer app access: " if provider == "x" else " app review: ") + ", ".join(_PUBLISH_PERMISSIONS[provider]) + " approval not verified"
 
 
 def _permission_failure(provider: str, text: str = "") -> str:
@@ -262,56 +251,10 @@ def _get_json(url: str, token: str, *, timeout: float = 20.0) -> dict:
         return json.loads(response.read(65536).decode("utf-8"))
 
 
-def _post_bearer(url: str, token: str, body: dict | None = None, *, timeout: float = 20.0) -> dict:
-    request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8") if body else b"", method="POST",
-                                     headers={"Accept": "application/json", "Content-Type": "application/json",
-                                              "Authorization": "Bearer " + token})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read(65536).decode("utf-8") or "{}")
-
-
 _exchange: Callable[[str, str, str, str], dict] | None = None
 _profile: Callable[[str, str], dict] | None = None
 _pages: Callable[[str], dict] | None = None
 _instagram: Callable[[str, str], dict] | None = None
-_whatsapp: Callable[[str], dict] | None = None
-
-
-def _whatsapp_profile(token: str, waba_hint: str = "") -> dict:
-    client_id, secret, _redirect = _client("whatsapp")
-    debug = _get_json("https://graph.facebook.com/v25.0/debug_token?" + urllib.parse.urlencode({"input_token": token}), client_id + "|" + secret)
-    discovered, waba = {}, {}
-    accounts = [str(target) for scope in debug.get("data", {}).get("granular_scopes", [])
-                if scope.get("scope") == "whatsapp_business_management" for target in scope.get("target_ids", [])]
-    if waba_hint:
-        # The account Meta's popup reported; read with this token, so only an account it can reach counts.
-        accounts.append(waba_hint)
-    if not accounts:
-        # A returning Meta sign-in ("has been connected to ArchHub") can skip the number step and grant
-        # without target ids: the WhatsApp Business accounts are then read through the user's businesses.
-        for business in _get_json("https://graph.facebook.com/v25.0/me/businesses?fields=id", token).get("data", []):
-            if isinstance(business, dict) and _GRAPH_ID.fullmatch(str(business.get("id", ""))):
-                for edge in ("owned_whatsapp_business_accounts", "client_whatsapp_business_accounts"):
-                    accounts += [str(row.get("id")) for row in _get_json(
-                        "https://graph.facebook.com/v25.0/" + str(business["id"]) + "/" + edge + "?fields=id", token).get("data", [])
-                        if isinstance(row, dict)]
-    for business_id in dict.fromkeys(accounts):
-        if not _GRAPH_ID.fullmatch(str(business_id)):
-            continue
-        phones = _get_json("https://graph.facebook.com/v25.0/" + str(business_id) + "/phone_numbers?fields=id,display_phone_number,verified_name", token).get("data", [])
-        for phone in phones:
-            if isinstance(phone, dict) and _GRAPH_ID.fullmatch(str(phone.get("id", ""))):
-                discovered[str(phone["id"])] = phone
-                waba[str(phone["id"])] = str(business_id)
-    if len(discovered) == 1:
-        phone_id, phone = next(iter(discovered.items()))
-        # Webhooks (messages, coexistence echoes/history) reach the cloud only
-        # once the app is subscribed to the customer's WhatsApp Business Account.
-        _post_bearer("https://graph.facebook.com/v25.0/" + waba[phone_id] + "/subscribed_apps", token)
-        return {"id": phone_id, "name": phone.get("display_phone_number") or phone.get("verified_name", "")}
-    if discovered:
-        raise SocialOAuthError("whatsapp_multiple_phone_numbers_select_in_embedded_signup")
-    raise SocialOAuthError("whatsapp_business_messaging_phone_number_missing")
 
 
 def _meta_pages(token: str) -> tuple[list[dict], dict[str, dict]]:
@@ -354,7 +297,7 @@ def _meta_pages(token: str) -> tuple[list[dict], dict[str, dict]]:
     return public_pages, secrets_by_page
 
 
-def exchange_and_profile(provider: str, code: str, *, verifier: str = "", waba_hint: str = "") -> dict:
+def exchange_and_profile(provider: str, code: str, *, verifier: str = "") -> dict:
     client_id, client_secret, redirect = _client(provider)
     def real_exchange(p, c, cid, secret):
         form = {"grant_type": "authorization_code", "code": c, "redirect_uri": redirect,
@@ -382,7 +325,7 @@ def exchange_and_profile(provider: str, code: str, *, verifier: str = "", waba_h
         missing = set(_PUBLISH_PERMISSIONS[provider]) - granted
         if missing:
             raise SocialOAuthError(provider + " permission not granted: " + ", ".join(sorted(missing)))
-    read_profile = _profile or (lambda p, t: (_whatsapp_profile(t, waba_hint) if _whatsapp is None else _whatsapp(t)) if p == "whatsapp" else _get_json(_PROFILE[p], t))
+    read_profile = _profile or (lambda p, t: _get_json(_PROFILE[p], t))
     who = read_profile(provider, token)
     if provider == "x":
         who = who.get("data", who)
@@ -409,12 +352,10 @@ def status(provider: str, authorization: str | None = Header(None)) -> dict:
     _bearer(authorization)
     blocker = _blocker(provider)
     pending = bool(_setting(provider.upper() + "_OAUTH_REVIEW_PENDING")) and configured(provider)
-    review = blocker if pending else _review_blocker(provider) if configured(provider) else ""
     return {"ok": True, "provider": provider,
             "state": "blocked" if configured(provider) and blocker else "configured" if configured(provider) else "missing",
             **({"blocker": blocker} if blocker else {}),
-            **({"publish_blocker": review, "review_state": "pending" if pending else "unverified"} if review else {}),
-            **(_whatsapp_receive_status() if provider == "whatsapp" else {})}
+            **({"publish_blocker": blocker, "review_state": "pending"} if pending and blocker else {})}
 
 
 @router.get("/oauth/{provider}/start")
@@ -451,100 +392,8 @@ def start(provider: str, authorization: str | None = Header(None),
               "redirect_uri": redirect, "state": state, "scope": _SCOPES[provider]}
     if provider == "x":
         params.update(code_challenge=_b64(hashlib.sha256(_pkce(state_payload).encode()).digest()), code_challenge_method="S256")
-    if provider == "whatsapp":
-        params.update(config_id=_setting("WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID"),
-                      extras=json.dumps({"setup": {}, "featureType": "whatsapp_business_app_onboarding", "sessionInfoVersion": "3"}, separators=(",", ":")))
     url = _AUTHORIZE[provider] + "?" + urllib.parse.urlencode(params)
-    answer = {"ok": True, "provider": provider, "auth_url": url}
-    if provider == "whatsapp":
-        answer["browser_url"] = config.PUBLIC_URL.rstrip("/") + "/oauth/whatsapp/embedded?" + urllib.parse.urlencode({"state": state})
-    return answer
-
-
-@router.get("/oauth/whatsapp/embedded", response_class=HTMLResponse)
-def whatsapp_embedded(state: str = "") -> HTMLResponse:
-    """Cloud-owned kickoff: Meta's SDK popup attaches the WhatsApp Business app number, then Meta's dialog grants."""
-    try:
-        payload = _unsign(state)
-        if payload.get("p") != "whatsapp":
-            raise SocialOAuthError("state_mismatch")
-        if _blocker("whatsapp"):
-            raise SocialOAuthError("whatsapp_embedded_signup_not_configured")
-        app_id, _secret_value, redirect = _client("whatsapp")
-    except SocialOAuthError as exc:
-        raise HTTPException(status_code=400, detail={"error": str(exc)})
-    config_id = _setting("WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID")
-    extras = {"setup": {}, "featureType": "whatsapp_business_app_onboarding", "sessionInfoVersion": "3"}
-    # Only the SDK popup shows the "connect your WhatsApp Business app" (coexistence) screens, but its code fails the
-    # exchange with 100/36008 (Meta forum, unresolved). So the popup only attaches the number; the token comes from
-    # Meta's redirect dialog, exchanged with the same redirect_uri. Installed desktops only open this cloud path.
-    dialog = _AUTHORIZE["whatsapp"] + "?" + urllib.parse.urlencode({
-        "response_type": "code", "client_id": app_id, "redirect_uri": redirect, "state": state,
-        "scope": _SCOPES["whatsapp"], "config_id": config_id, "extras": json.dumps(extras, separators=(",", ":"))})
-    settings = json.dumps({"appId": app_id, "configId": config_id, "extras": extras, "dialog": dialog, "state": state,
-                           "session": config.PUBLIC_URL.rstrip("/") + "/oauth/whatsapp/session"},
-                          separators=(",", ":")).replace("<", "\\u003c")
-    document = """<!doctype html><meta charset="utf-8"><title>Connect WhatsApp Business · ArchHub</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>body{font:16px system-ui;background:#102021;color:#fff;display:grid;place-content:center;min-height:90vh;padding:24px}button{font:inherit;background:#25d366;color:#102021;border:0;border-radius:12px;padding:14px 22px;cursor:pointer}p{max-width:42ch;line-height:1.5}</style>
-<h1>Connect WhatsApp Business</h1><p id="status">In Meta's window, choose to connect your existing WhatsApp Business app and scan the code with your phone.</p>
-<button id="continue" type="button" disabled>Continue with Meta</button>
-<script>
-const settings = SETTINGS;
-const button = document.getElementById('continue');
-let session = null;
-// Meta posts the attached number (WA_EMBEDDED_SIGNUP, sessionInfoVersion 3); the dialog's grant alone can omit it.
-window.addEventListener('message', function(event) {
-  if (!(event.origin === 'https://facebook.com' || (event.origin.startsWith('https://') && event.origin.endsWith('.facebook.com')))) return;
-  try {
-    const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-    if (data && data.type === 'WA_EMBEDDED_SIGNUP' && data.data && data.data.waba_id) session = data.data;
-  } catch (e) {}
-});
-async function grant(response) {
-  if (!session && !(response && response.authResponse)) {
-    document.getElementById('status').textContent = "Meta's window closed before the number was connected. Press Continue to try again.";
-    return;
-  }
-  if (session) {
-    await fetch(settings.session, {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({state: settings.state, waba_id: String(session.waba_id), phone_number_id: String(session.phone_number_id || '')})}).catch(function() {});
-  }
-  window.location.assign(settings.dialog);
-}
-function connect() {
-  if (!window.FB) return;
-  FB.login(grant, {config_id: settings.configId, response_type: 'code', override_default_response_type: true, extras: settings.extras});
-}
-button.addEventListener('click', connect);
-window.fbAsyncInit = function() {
-  FB.init({appId: settings.appId, autoLogAppEvents: false, xfbml: false, version: 'v25.0'});
-  button.disabled = false;
-  connect();
-};
-</script><script async defer crossorigin="anonymous" src="https://connect.facebook.net/en_US/sdk.js"></script>""".replace("SETTINGS", settings)
-    return HTMLResponse(document, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
-
-
-# shortcut: in-process, one Fly machine; move to db when the cloud runs more than one machine.
-_WA_SESSIONS: dict[str, tuple[float, str, str]] = {}
-
-
-@router.post("/oauth/whatsapp/session")
-def whatsapp_session(body: dict) -> dict:
-    """Keeps the number Meta's popup reported, keyed by the signed state, until the dialog's callback lands."""
-    try:
-        payload = _unsign(str(body.get("state") or ""))
-    except SocialOAuthError as exc:
-        raise HTTPException(status_code=400, detail={"error": str(exc)})
-    waba, phone = str(body.get("waba_id") or ""), str(body.get("phone_number_id") or "")
-    if payload.get("p") != "whatsapp" or not _GRAPH_ID.fullmatch(waba) or (phone and not _GRAPH_ID.fullmatch(phone)):
-        raise HTTPException(status_code=400, detail={"error": "whatsapp_session_invalid"})
-    now = time.time()
-    for key in [k for k, v in _WA_SESSIONS.items() if v[0] < now]:
-        _WA_SESSIONS.pop(key, None)
-    _WA_SESSIONS[str(payload.get("n"))] = (now + _TTL, waba, phone)
-    return {"ok": True}
+    return {"ok": True, "provider": provider, "auth_url": url}
 
 
 @router.get("/oauth/{provider}/callback")
@@ -565,8 +414,7 @@ def callback(provider: str, code: str = "", state: str = "", error: str = "", er
             raise SocialOAuthError("state_invalid")
         if error:
             raise SocialOAuthError(_permission_failure(provider, error_description))
-        hint = _WA_SESSIONS.pop(nonce, (0, "", ""))[1] if provider == "whatsapp" else ""
-        grant = exchange_and_profile(provider, code, verifier=_pkce(payload) if provider == "x" else "", waba_hint=hint)
+        grant = exchange_and_profile(provider, code, verifier=_pkce(payload) if provider == "x" else "")
         access_token = grant.pop("access_token")
         encrypted_payload = _fernet().encrypt(
             json.dumps({**grant, "access_token": access_token},
@@ -630,9 +478,6 @@ def consume(provider: str, body: dict, authorization: str | None = Header(None),
             raise SocialOAuthError("grant_invalid") from exc
     except SocialOAuthError as exc:
         raise HTTPException(status_code=400, detail={"error": str(exc)})
-    if provider == "whatsapp":
-        db.link_whatsapp_number(phone_number_id=record["account_id"], user_id=record["user_id"])
-        _request_history_sync(record["account_id"], grant_payload["access_token"])
     account_sync.keep_connection(record["user_id"], provider, record["account_id"], record.get("name", ""), grant_payload)
     answer = {"ok": True, "provider": provider, "account_id": record["account_id"],
               "name": record.get("name", ""), "access_token": grant_payload["access_token"]}
@@ -673,23 +518,22 @@ def _link_meta_inbox(provider: str, user_id: str, page_secrets: object) -> str:
     return ensure_messaging_webhook() or (errors[0] if errors else "")
 
 
-# ------------------------------------------------ WhatsApp inbound (webhook) --
+# ------------------------------- Messenger and Instagram inbound (webhook) --
 
-_WEBHOOK_FIELDS = frozenset({"messages", "smb_message_echoes", "history"})
 _WEBHOOK_MAX_BYTES = 4 * 1024 * 1024
 
 
 def _app_secret() -> str:
-    return _client_values("whatsapp")[1]
+    return _client_values("meta")[1]
 
 
-def whatsapp_verify_token() -> str:
+def meta_verify_token() -> str:
     """Meta's webhook verify token, derived from the app secret: no extra secret to hold."""
+    # The derivation label predates D-075; changing it would break the registered subscription.
     return hmac.new(_app_secret().encode("utf-8"), b"archhub-whatsapp-webhook-verify",
                     "sha256").hexdigest()
 
 
-_WEBHOOK_STATE = {"ok": False, "error": ""}
 _LOG = logging.getLogger(__name__)
 
 
@@ -715,7 +559,6 @@ def _graph_error(exc: Exception) -> str:
 
 # Meta object -> (callback path, fields). Page Messenger and Instagram DMs share /webhooks/meta.
 _WEBHOOK_OBJECTS = {
-    "whatsapp_business_account": ("/webhooks/whatsapp", ",".join(sorted(_WEBHOOK_FIELDS))),
     "page": ("/webhooks/meta", "message_echoes,messages"),
     "instagram": ("/webhooks/meta", "messages"),
 }
@@ -728,7 +571,7 @@ def _ensure_webhook(state: dict, objects: tuple, label: str) -> str:
     Idempotent (Meta overwrites the same object subscription); a success is
     remembered for the process, a failure is retried on the next call.
     """
-    app_id, secret, _redirect = _client_values("whatsapp")
+    app_id, secret, _redirect = _client_values("meta")
     if not app_id or not secret:
         return "Meta app id or app secret missing on the cloud"
     with _LOCK:
@@ -742,7 +585,7 @@ def _ensure_webhook(state: dict, objects: tuple, label: str) -> str:
             answer = _post_form("https://graph.facebook.com/v25.0/" + urllib.parse.quote(app_id, safe="") + "/subscriptions", {
                 "object": name,
                 "callback_url": config.PUBLIC_URL.rstrip("/") + path,
-                "verify_token": whatsapp_verify_token(),
+                "verify_token": meta_verify_token(),
                 "fields": fields,
                 "include_values": "true",
                 "access_token": app_id + "|" + secret})
@@ -758,81 +601,8 @@ def _ensure_webhook(state: dict, objects: tuple, label: str) -> str:
     return state["error"]
 
 
-def ensure_whatsapp_webhook() -> str:
-    return _ensure_webhook(_WEBHOOK_STATE, ("whatsapp_business_account",), "WhatsApp")
-
-
 def ensure_messaging_webhook() -> str:
     return _ensure_webhook(_MESSAGING_STATE, ("page", "instagram"), "Messenger and Instagram")
-
-
-def _whatsapp_receive_status() -> dict:
-    url = config.PUBLIC_URL.rstrip("/") + "/webhooks/whatsapp"
-    blocker = ensure_whatsapp_webhook()
-    return {"webhook_url": url, **({"receive_blocker": blocker} if blocker else {})}
-
-
-def _request_history_sync(phone_number_id: str, token: str) -> None:
-    """Coexistence onboarding: ask Meta to send the WhatsApp Business app's contacts
-    and chat history (the user approves sharing on the phone). Best effort: the
-    connection stands even when Meta refuses or the 24-hour window has passed."""
-    url = "https://graph.facebook.com/v25.0/" + phone_number_id + "/smb_app_data"
-    for sync_type in ("smb_app_state_sync", "history"):
-        try:
-            _post_bearer(url, token, {"messaging_product": "whatsapp", "sync_type": sync_type})
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            _LOG.warning("whatsapp %s request failed: %s", sync_type, _graph_error(exc))
-
-
-def _digits(value: object) -> str:
-    return "".join(ch for ch in str(value or "") if ch.isdigit())[:32]
-
-
-def _message_text(message: dict) -> tuple[str, str]:
-    kind = str(message.get("type") or "unknown")[:32]
-    body = message.get(kind) if isinstance(message.get(kind), dict) else {}
-    text = body.get("body") or body.get("caption") or body.get("text") or body.get("title") or ""
-    return kind, (str(text) if text else "[" + kind + "]")[:4096]
-
-
-def whatsapp_rows(payload: object) -> list[dict]:
-    """Flatten one Meta webhook body into message rows (owner not yet resolved)."""
-    rows: list[dict] = []
-    if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
-        return rows
-    for entry in payload.get("entry") or []:
-        for change in (entry.get("changes") or []) if isinstance(entry, dict) else []:
-            if not isinstance(change, dict) or change.get("field") not in _WEBHOOK_FIELDS:
-                continue
-            value = change.get("value") if isinstance(change.get("value"), dict) else {}
-            meta = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
-            number_id, own = str(meta.get("phone_number_id") or ""), _digits(meta.get("display_phone_number"))
-            if not _GRAPH_ID.fullmatch(number_id):
-                continue
-            names = {_digits(c.get("wa_id")): str((c.get("profile") or {}).get("name") or "")[:120]
-                     for c in value.get("contacts") or [] if isinstance(c, dict)}
-            batch = [(m, None) for m in value.get("messages") or []]
-            batch += [(m, "out") for m in value.get("message_echoes") or []]
-            for item in value.get("history") or []:
-                for thread in (item.get("threads") or []) if isinstance(item, dict) else []:
-                    if isinstance(thread, dict):
-                        batch += [(m, None) for m in thread.get("messages") or []]
-            for message, direction in batch:
-                if not isinstance(message, dict) or not message.get("id"):
-                    continue
-                sender = _digits(message.get("from"))
-                direction = direction or ("out" if own and sender == own else "in")
-                contact = _digits(message.get("to")) if direction == "out" else sender
-                kind, text = _message_text(message)
-                try:
-                    sent_at = int(message.get("timestamp") or 0)
-                except (TypeError, ValueError):
-                    sent_at = 0
-                rows.append({"phone_number_id": number_id, "wamid": str(message["id"])[:256],
-                             "direction": direction, "contact": contact,
-                             "contact_name": names.get(contact, ""), "kind": kind,
-                             "text": text, "sent_at": sent_at})
-    return rows
 
 
 def messaging_rows(payload: object) -> list[dict]:
@@ -872,36 +642,34 @@ def messaging_rows(payload: object) -> list[dict]:
 
 
 @router.get("/webhooks/meta", response_class=PlainTextResponse)
-@router.get("/webhooks/whatsapp", response_class=PlainTextResponse)
-def whatsapp_webhook_verify(mode: str = Query("", alias="hub.mode"),
-                            token: str = Query("", alias="hub.verify_token"),
-                            challenge: str = Query("", alias="hub.challenge")) -> PlainTextResponse:
+def meta_webhook_verify(mode: str = Query("", alias="hub.mode"),
+                        token: str = Query("", alias="hub.verify_token"),
+                        challenge: str = Query("", alias="hub.challenge")) -> PlainTextResponse:
     if not _app_secret():
-        raise HTTPException(status_code=503, detail="whatsapp_webhook_unconfigured")
-    if mode != "subscribe" or not hmac.compare_digest(token, whatsapp_verify_token()):
-        raise HTTPException(status_code=403, detail="whatsapp_webhook_verify_refused")
+        raise HTTPException(status_code=503, detail="meta_webhook_unconfigured")
+    if mode != "subscribe" or not hmac.compare_digest(token, meta_verify_token()):
+        raise HTTPException(status_code=403, detail="meta_webhook_verify_refused")
     return PlainTextResponse(challenge[:256])
 
 
 @router.post("/webhooks/meta")
-@router.post("/webhooks/whatsapp")
-async def whatsapp_webhook(request: Request) -> dict:
+async def meta_webhook(request: Request) -> dict:
     secret = _app_secret()
     if not secret:
-        raise HTTPException(status_code=503, detail="whatsapp_webhook_unconfigured")
+        raise HTTPException(status_code=503, detail="meta_webhook_unconfigured")
     raw = await request.body()
     if len(raw) > _WEBHOOK_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="whatsapp_webhook_too_large")
+        raise HTTPException(status_code=413, detail="meta_webhook_too_large")
     expected = "sha256=" + hmac.new(secret.encode("utf-8"), raw, "sha256").hexdigest()
     if not hmac.compare_digest(request.headers.get("x-hub-signature-256", ""), expected):
-        raise HTTPException(status_code=403, detail="whatsapp_webhook_signature_invalid")
+        raise HTTPException(status_code=403, detail="meta_webhook_signature_invalid")
     try:
         payload = json.loads(raw.decode("utf-8"))
     except ValueError:
-        raise HTTPException(status_code=400, detail="whatsapp_webhook_invalid_json")
+        raise HTTPException(status_code=400, detail="meta_webhook_invalid_json")
     owners: dict[str, str | None] = {}
     rows = []
-    for row in whatsapp_rows(payload) + messaging_rows(payload):
+    for row in messaging_rows(payload):
         number = row["phone_number_id"]
         if number not in owners:
             owners[number] = db.whatsapp_number_owner(number)
@@ -911,17 +679,16 @@ async def whatsapp_webhook(request: Request) -> dict:
     return {"ok": True, "stored": db.store_whatsapp_messages(rows) if rows else 0}
 
 
-@router.post("/oauth/whatsapp/messages")
-def whatsapp_messages(body: dict, authorization: str | None = Header(None)) -> dict:
-    """The signed-in account's messages. The filter rides in the body: the access log records URLs."""
+@router.post("/oauth/meta/messages")
+def meta_messages(body: dict, authorization: str | None = Header(None)) -> dict:
+    """The signed-in account's Page Messenger and Instagram DMs. The filter rides in the body: the access log records URLs."""
     user = _bearer(authorization)
     contact, since, limit = body.get("contact", ""), body.get("since", 0), body.get("limit", 50)
-    # No network keeps the WhatsApp-only answer older desktops expect; "all" reads every network.
-    network = body.get("network", "whatsapp")
+    network = body.get("network", "all")
     if (not isinstance(contact, str) or len(contact) > 120 or type(since) is not int or since < 0
             or type(limit) is not int or not 1 <= limit <= 200
             or network not in db.META_NETWORKS + ("all",)):
-        raise HTTPException(status_code=400, detail="whatsapp_messages_invalid_filter")
+        raise HTTPException(status_code=400, detail="meta_messages_invalid_filter")
     rows = db.list_whatsapp_messages(user_id=user["id"], contact=contact, since=since, limit=limit,
                                      network="" if network == "all" else network)
     return {"ok": True, "messages": rows, "next": rows[-1]["id"] if rows else since}

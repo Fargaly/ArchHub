@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const root = path.resolve(__dirname, '..', '..');
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
 const providers = ['instagram','facebook','linkedin','whatsapp','x','tiktok'];
-const names = ['Instagram','Facebook','LinkedIn','WhatsApp Business','X','TikTok'];
+const names = ['Instagram','Facebook','LinkedIn','WhatsApp','X','TikTok'];
 const Babel = {};
 vm.runInNewContext(read('01.APP/nodelang/studio/vendor/babel.js'), {exports:Babel, module:{exports:Babel}});
 const compile = source => Babel.transform(source, {presets:['react'], sourceMaps:false}).code;

@@ -37,8 +37,7 @@ SOCIAL_NODE = {"id": "social.media", "params": {"state_limit_bytes": 65536, "clo
                                                 "whatsapp_page_size": 200, "whatsapp_pages": 10,
                                                 "whatsapp_inbox_rows": 40}}
 # Cloud inbox network -> (inbox row id prefix, inbox platform).
-RECEIVED_NETWORKS = {"whatsapp": ("wa:", "WhatsApp Business"), "messenger": ("fb:", "Facebook"),
-                     "instagram": ("ig:", "Instagram")}
+RECEIVED_NETWORKS = {"messenger": ("fb:", "Facebook"), "instagram": ("ig:", "Instagram")}
 # Draft account -> (social_connections network, Work operation, text argument).
 POST_ROUTES = {"LinkedIn": ("linkedin", "linkedin.post", "text"),
                "Facebook": ("facebook", "facebook.page_post", "message"),
@@ -163,7 +162,7 @@ class SocialSurface:
         rows = state["social"]["drafts"]
         if not values.get("text", "").strip():
             raise ValueError("Write the post before saving it.")
-        if values.get("platform") not in ("LinkedIn", "Instagram", "Facebook", "WhatsApp Business", "X", "TikTok", "YouTube"):
+        if values.get("platform") not in ("LinkedIn", "Instagram", "Facebook", "WhatsApp", "X", "TikTok", "YouTube"):
             raise ValueError("Choose a supported account.")
         if values.get("schedule"):
             from datetime import datetime
@@ -199,9 +198,9 @@ class SocialSurface:
         return self._save(state, {"conversations": len(rows), "order": "Unread first"})
 
     def read_whatsapp_inbox(self):
-        """Pull new WhatsApp Business, Page Messenger and Instagram DMs the cloud webhooks received into the inbox."""
+        """Pull new Page Messenger and Instagram DMs the cloud webhooks received into the inbox."""
         from . import cloud_social_oauth
-        reader = cloud_social_oauth.whatsapp_messages
+        reader = cloud_social_oauth.meta_messages
         state = self.get_state()
         social = state["social"]
         params = SOCIAL_NODE["params"]
@@ -212,11 +211,11 @@ class SocialSurface:
                 raise ValueError("Sign in to ArchHub to read messages." if answer.get("state") == "signin_required"
                                  else answer.get("reason") or "Messages could not be read; retry.")
             for m in answer["messages"]:
-                prefix, platform = RECEIVED_NETWORKS.get(m.get("network") or "whatsapp", RECEIVED_NETWORKS["whatsapp"])
-                if m.get("direction") == "in":
+                prefix, platform = RECEIVED_NETWORKS.get(m.get("network"), ("", ""))
+                if prefix and m.get("direction") == "in":
                     contact = str(m.get("contact", ""))
                     social["inbox"].append({"id": prefix + str(m["wamid"]), "platform": platform,
-                                            "from": m.get("contact_name") or ("+" + contact if prefix == "wa:" else platform + " " + contact),
+                                            "from": m.get("contact_name") or (platform + " " + contact),
                                             "contact": contact, "priority": "",
                                             "text": str(m.get("text", ""))[:1000], "sentAt": m.get("sent_at", 0),
                                             "unread": True})

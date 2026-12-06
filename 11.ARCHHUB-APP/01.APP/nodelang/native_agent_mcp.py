@@ -598,9 +598,12 @@ def _register_work_tools(server):
 
     @server.tool(name="social.whatsapp_messages", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
     def social_whatsapp_messages(contact: str = "", since: int = 0, network: str = "all", linked_since: int = 0) -> dict[str, object]:
-        """Read the user's WhatsApp Business, Facebook Page Messenger and Instagram DM messages received by ArchHub. contact = phone, sender id or name to filter; network = whatsapp, messenger, instagram or all; since = the `next` of an earlier read. `linked` holds messages from the user's linked WhatsApp device (cursor: linked_since = its `next`). Sends nothing."""
-        from .cloud_social_oauth import whatsapp_messages
-        answer = whatsapp_messages(contact, since, network=network)
+        """Read the user's messages: WhatsApp from the user's linked WhatsApp device, plus Facebook Page Messenger and Instagram DMs received by ArchHub. contact = phone, sender id or name to filter; network = whatsapp, messenger, instagram or all. `linked` holds the linked WhatsApp device's messages (cursor: linked_since = its `next`); `messages` holds Messenger and Instagram DMs (cursor: since = its `next`). Sends nothing."""
+        if network == "whatsapp":
+            answer = {"ok": True, "state": "ok", "messages": [], "next": since}
+        else:
+            from .cloud_social_oauth import meta_messages
+            answer = meta_messages(contact, since, network=network)
         if network in ("whatsapp", "all"):
             from .whatsapp_link import messages as linked_messages
             answer["linked"] = linked_messages(contact, linked_since)

@@ -1,6 +1,21 @@
 {
   "schema_version": 1,
   "intents": {
+    "ACCOUNT-AVATAR": {
+      "source": "Founder 2026-12-06 (\"ليه الأكونت بانل في الهوم بيج مش بتظهر صورة الاكونت وبتظهر الانيشالز ... وليه كل حاجة مش متربطة مع بعضها وبروباجيتيد في الابليكيشن كله؟\", why does the Home account panel show initials instead of the account photo, why an egg-like blob with no photo, why is not everything connected and propagated across the app): one account identity (name and photo, the Google picture from sign-in) read live by every surface, the designed circle avatar with initials when there is no photo.",
+      "scope": [
+        "01.APP/nodelang/studio/ui.jsx",
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/nograph_server.py",
+        "02.TESTS/tests/test_account_picture_owner.py",
+        "02.TESTS/tests_js/account_identity_avatar.test.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "DESIGNGAPS": {
       "source": "Founder 2026-12-03: \"exactly as designed, everything parametric and customizable\", \"I can read it, understand it and act on it\", \"without breaking the design\". Closes the build-list gaps of the design-parametric audit (gaps.json) inside the existing design controls: Home remove-block Undo, rail right-click on every item, right panel 560 px, Inspector This task, Session tab rows, session node header and sockets, wire inspector, Settings Put on Canvas and dead clicks, Home composer pill, Thread dock panel removed.",
       "scope": [

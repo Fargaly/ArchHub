@@ -854,7 +854,9 @@ class NoGraphServer:
                 'dock_layout': (None if self.desktop_access is not None
                                 else dock_layout(settings=self.files['settings'])['dockLayout']),
                 'workshop': {'root': 'app:workshop', 'scope': 'app:workshop'}, 'nograph': True}).encode('utf-8'))
-            headers += [('Content-Security-Policy', "default-src 'none'; connect-src 'self'; img-src 'self' data:; "
+            # img-src admits Google's image host for the account picture only (settings_owner._PICTURE).
+            headers += [('Content-Security-Policy', "default-src 'none'; connect-src 'self'; img-src 'self' data: "
+                         "https://*.googleusercontent.com; "
                          "style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'unsafe-inline' "
                          "'unsafe-eval'; frame-ancestors 'none'"), ('X-Frame-Options', 'DENY')]
         kind = ('text/html; charset=utf-8' if target.suffix == '.html' else 'text/javascript; charset=utf-8'

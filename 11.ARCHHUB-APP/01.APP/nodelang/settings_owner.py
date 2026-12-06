@@ -114,6 +114,14 @@ def _checked_router_settings(values):
     return values
 
 
+# Only an https picture on Google's image host passes: the Studio's img-src admits exactly that host.
+_PICTURE = re.compile(r'https://[a-z0-9-]+\.googleusercontent\.com/[A-Za-z0-9._~/%=+,:@!$&*()-]{1,2000}')
+
+
+def _account_picture(value):
+    return isinstance(value, str) and _PICTURE.fullmatch(value) is not None
+
+
 class AccountFiles:
     """NOGRAPH: the account's local preferences in one plain owner file instead of graph cells."""
 
@@ -453,6 +461,9 @@ class SettingsOwner:
                 getLogger(__name__).warning('office policy not read (%s); this PC keeps its values', missing)
         profile = {key: me[field] for key, field in (('name', 'full_name'), ('firm', 'firm_name'))
                    if isinstance(me.get(field), str) and me[field].strip()}
+        # The account picture (Google sign-in) is read live from the account, never copied into a file here.
+        if _account_picture(me.get('picture')):
+            profile['picture'] = me['picture']
         billing = self._billing(me, prefs)
         errors = {}
         try:

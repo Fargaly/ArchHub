@@ -1445,7 +1445,7 @@ async function settingsAction(functionName, args=[], destination=state.settingsD
  }
  if(result.workspacePolicies)values.workspaces=state.workspaces.map(row=>({...row,...result.workspacePolicies[row.id]}));
  if(result.workspaceIds)values.graph={...state.graph,workspaceIds:result.workspaceIds};
- if(result.profile){settingsProfile={...settingsProfile,...Object.fromEntries(Object.entries(result.profile).filter(([key])=>['name','firm','plan','role','photo','presence'].includes(key)))};values.profile={...(values.profile||state.profile),...settingsProfile};}
+ if(result.profile){settingsProfile={...settingsProfile,...Object.fromEntries(Object.entries(result.profile).filter(([key])=>['name','firm','plan','role','photo','picture','presence'].includes(key)))};values.profile={...(values.profile||state.profile),...settingsProfile};}
  const shownSettings=state.settings;
  publish(values);
  if(sessionWrite)await pollFile();
@@ -1549,7 +1549,7 @@ refreshAccount=async()=>{
  const profile=await settingsAccountRefresh();
  if(profile.id!==settingsAccountIdentity){
   settingsAccountIdentity=profile.id;settingsProfile={};
-  publish({watching:undefined,profile:{...state.profile,firm:'',plan:''},firms:[],activeFirm:'',people:[],officeInvitations:[],controlErrors:{},settingsScope:'User',activeWorkspace:'',activeDevice:'',devices:[],backups:[],workspaces:[],graph:{...state.graph,workspaceIds:[]},billing:{status:'',requestedPlan:'',cycle:'',checkout:null,invoices:[],plans:[]}});
+  publish({watching:undefined,profile:{...state.profile,firm:'',plan:'',photo:'',picture:''},firms:[],activeFirm:'',people:[],officeInvitations:[],controlErrors:{},settingsScope:'User',activeWorkspace:'',activeDevice:'',devices:[],backups:[],workspaces:[],graph:{...state.graph,workspaceIds:[]},billing:{status:'',requestedPlan:'',cycle:'',checkout:null,invoices:[],plans:[]}});
  }else if(profile.signedIn){publish({profile:{...state.profile,...settingsProfile}});}
  if(profile.signedIn)await api.refreshSettingsAccount().catch(error=>publish({connectionNotice:error.message}));
  // Shared-with-you count for Home: once per admitted account, in the background; an account switch reads again.

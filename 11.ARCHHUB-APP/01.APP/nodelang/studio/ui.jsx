@@ -184,6 +184,8 @@
   }) => {
     const s = (window.UI?.useData && window.UI.useData !== useData ? window.UI.useData : useData)() || {};
     const [open, setOpen] = React.useState(false);
+    // You are drawn by the one account avatar, never as an agent tile (design .av.me).
+    if (id === 'You' || (s.profile?.name && id === s.profile.name)) return <UserAvatar size={size} tone="me" />;
     const p = (s.agents||[]).find(p => p.id === id) || (s.providers||[]).find(p => p.id === id) || (s.people||[]).find(p => p.id === id || p.name === id) || {
       name: id,
       ini: String(id || '').trim().split(/[\s._-]+/).filter(Boolean).map(w => w[0].toUpperCase()).join('').slice(0, 2),  // initials of the display name
@@ -598,7 +600,7 @@
   const settingOverridden = row => typeof row.scopeOwned === 'boolean' ? row.scopeOwned : row.default !== undefined && JSON.stringify(row.value) !== JSON.stringify(row.default);
   // Account › Photo: the picture itself with Change (the account popover's crop dialog) and Reset, never its data text.
   function PhotoControl({value}) {
-    const u = useApp(), profile = useData().profile || {}, input = React.useRef(null);
+    const u = useApp(), input = React.useRef(null);
     const pick = file => {
       if (!file || !String(file.type || '').startsWith('image/')) return;
       const reader = new window.FileReader();
@@ -606,7 +608,7 @@
       reader.readAsDataURL(file);
     };
     return <span className="photo-control" data-design="settings.photo">
-      {value ? <img src={value} alt="Your photo" width={40} height={40} /> : <span className="photo-empty" aria-label="No photo">{profileInitials(profile)}</span>}
+      <UserAvatar size={40} />
       <input ref={input} type="file" accept="image/*" hidden aria-label="Choose a photo" onChange={event => { pick(event.target.files?.[0]); event.target.value = ''; }} />
       <Btn sm onClick={event => executeAction('projects.controls.activate', {handler: () => input.current?.click()}, event)}>Change</Btn>
       {value && <Btn sm ghost aria-label="Reset Photo" onClick={event => executeAction('projects.controls.activate', {handler: () => u.saveProfileFields({photo: ''})}, event)}>Reset</Btn>}
@@ -749,6 +751,29 @@
   }
   // The avatar letters come from the real name, else the account email; never from a placeholder.
   const profileInitials = profile => (profile.name ? profile.name.split(' ').filter(Boolean).map(n => n[0]).join('').slice(0, 2) : (profile.email || '').slice(0, 1)).toUpperCase();
+  // ONE account identity. Every surface that shows you (rail, profile card, Home, Settings › Account, threads,
+  // People) reads it here, live from the account owner (settings_owner.read -> api.js state.profile); no copies.
+  // photo: the picture you set in ArchHub, else your account picture from sign-in; with neither, your initials.
+  // Signed out, the Account rows of Settings stand in (the same values saveProfileFields writes there).
+  const accountIdentity = (s = {}) => {
+    const row = id => (s.settings || []).find(item => item.id === id)?.value || '', p = s.profile || {};
+    const name = p.name || row('Account.Display name');
+    return {name: name || 'You', email: p.email || '', photo: (p.photo ?? row('Account.Photo')) || p.picture || '',
+      initials: profileInitials({name, email: p.email}) || 'Y'};
+  };
+  // The one avatar for you (design index.html .avatar and .av.me): a circle with your photo, else your initials.
+  // tone "account" = the rail/profile mark on the user-avatar colour; tone "me" = you inside threads and strips.
+  function UserAvatar({size = 28, tone = 'account', style}) {
+    const me = accountIdentity(useData() || {});
+    const [broken, setBroken] = React.useState('');
+    const photo = me.photo !== broken ? me.photo : '';
+    return <span data-design="user.avatar" data-avatar={photo ? 'photo' : 'initials'} aria-hidden="true" title={me.name} style={{
+      width: size, height: size, borderRadius: '50%', flex: 'none', overflow: 'hidden', display: 'inline-grid', placeItems: 'center',
+      background: tone === 'me' ? 'var(--color-bg-soft)' : 'var(--color-user-av)', color: tone === 'me' ? 'var(--color-ink)' : 'var(--color-on-user-av)',
+      boxShadow: tone === 'me' ? '0 0 0 1px var(--color-line)' : 'none', fontWeight: 600, fontSize: Math.max(9, Math.round(size * .4)), lineHeight: 1,
+      letterSpacing: '-.02em', ...style}}>
+      {photo ? <img src={photo} alt="" referrerPolicy="no-referrer" onError={() => setBroken(photo)} style={{width: '100%', height: '100%', objectFit: 'cover', display: 'block'}} /> : me.initials}</span>;
+  }
   // A part the design shows that no engine or owner runs yet: drawn as designed, inert, with one "Coming soon" chip.
   // It never hides the part and never lets it act; one look everywhere (style.css .soon).
   // label is required: it names the held part for a screen reader, because the inert part itself is not read out.
@@ -783,6 +808,8 @@
     Soon,
     useAskBaboom,
     profileInitials,
+    accountIdentity,
+    UserAvatar,
     deliveryAttention,
     taskRowReason,
     api,

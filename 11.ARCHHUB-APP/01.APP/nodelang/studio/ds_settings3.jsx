@@ -1304,13 +1304,12 @@ NewProject:()=>{
   function Account() {
     const s = useData(),
       u = useApp();
-    const initials = window.UI.profileInitials(s.profile);
     const {runAction, actionState, retryAction} = window.UI.useRegisteredActions(WIRE_DS_SETTINGS3_JSX_ACTIONS, {AccountAction0: (event) => (() => u.act(api.syncAccount))(event),
 AccountAction1: (event) => (() => s.profile.signedIn ? u.act(() => api.signIn(false)) : u.show('Sign in'))(event),
 AccountAction2: (label, event) => (() => u.show(label))(event)});
     return <><window.UI.RegisteredActionStatus state={actionState} retry={retryAction} /><div className="account-overview">
       <section className="account-identity" aria-label="Your identity">
-        <div className="account-avatar">{initials}</div>
+        <window.UI.UserAvatar size={64} />
         <div className="fill"><div className="flex"><h2>{s.profile.name}</h2><Chip c={s.profile.signedIn ? A.ok : A.inkSoft}>{s.profile.signedIn ? 'Signed in' : 'Signed out'}</Chip></div><p className="muted">{s.profile.email}</p><div className="account-sync"><span className="status-dot" /><span>{s.sync}</span><Btn sm ghost onClick={event => runAction('settings.ds_settings3.AccountAction0', event)}>Sync</Btn></div></div>
         <Btn sm ghost onClick={event => runAction('settings.ds_settings3.AccountAction1', event)}>{s.profile.signedIn ? 'Sign out' : 'Sign in with your browser'}</Btn>
       </section>

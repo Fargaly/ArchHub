@@ -23,7 +23,8 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def use_google(monkeypatch, email: str, *, name: str | None = None) -> None:
+def use_google(monkeypatch, email: str, *, name: str | None = None,
+               picture: str | None = None) -> None:
     """Turn Google sign-in on with test credentials; Google vouches for `email`."""
     import config
     import google_auth
@@ -43,6 +44,8 @@ def use_google(monkeypatch, email: str, *, name: str | None = None) -> None:
         }
         if name is not None:
             claims["name"] = name
+        if picture is not None:
+            claims["picture"] = picture
         return google_auth._assert_claims(claims)
 
     monkeypatch.setattr(google_auth, "_exchange_code_for_tokens", exchange)
@@ -50,9 +53,9 @@ def use_google(monkeypatch, email: str, *, name: str | None = None) -> None:
 
 
 def google_code(client, monkeypatch, email: str, *, challenge: str = "",
-                name: str | None = None) -> str:
+                name: str | None = None, picture: str | None = None) -> str:
     """Run Google sign-in for `email`; return the one-time code it mints."""
-    use_google(monkeypatch, email, name=name)
+    use_google(monkeypatch, email, name=name, picture=picture)
     started = client.get("/v1/auth/google/start",
                          params={"code_challenge": challenge})
     assert started.status_code == 200, started.text
@@ -67,10 +70,10 @@ def google_code(client, monkeypatch, email: str, *, challenge: str = "",
 
 
 def google_sign_in(client, monkeypatch, email: str, *,
-                   name: str | None = None) -> str:
+                   name: str | None = None, picture: str | None = None) -> str:
     """Google sign-in with a desktop PKCE pair; return the bearer token."""
     verifier, challenge = pkce_pair()
-    code = google_code(client, monkeypatch, email, challenge=challenge, name=name)
+    code = google_code(client, monkeypatch, email, challenge=challenge, name=name, picture=picture)
     r = client.post("/v1/auth/exchange",
                     json={"code": code, "code_verifier": verifier})
     assert r.status_code == 200, r.text

@@ -845,15 +845,11 @@
               width: 32,
               height: 32,
               borderRadius: '50%',
-              background: userPhoto ? 'transparent' : 'linear-gradient(135deg,#e8c39e,#b98a62)',
-              color: '#2a1d10',
-              fontWeight: 700,
-              fontSize: 'calc(12px * var(--text-scale,1))',
               flex: 'none',
               display: 'grid',
               placeItems: 'center',
               overflow: 'visible'
-            }}>{userPhoto ? <img src={userPhoto} alt="" style={{width: 32, height: 32, borderRadius: '50%', objectFit: 'cover', display: 'block'}} /> : window.UI.profileInitials({...s.profile, name: userDisplayName || s.profile?.name})}<span data-presence={userPresence} aria-hidden="true" style={{
+            }}><window.UI.UserAvatar size={32} /><span data-presence={userPresence} aria-hidden="true" style={{
               position: 'absolute', right: -1, bottom: -1, width: 9, height: 9, borderRadius: '50%',
               border: '2px solid ' + A.bgDeep,
               background: userPresence === 'Busy' ? 'var(--color-err, #e6705f)' : userPresence === 'Away' ? 'var(--color-warn, #e5b25a)' : 'var(--color-ok, #7ec18e)'
@@ -1093,11 +1089,9 @@
             openFile(e.dataTransfer?.files?.[0]);
           }} onClick={event => executeAction('projects.controls.activate', {handler: () => photoInput.current?.click()}, event)} style={{
             position: 'relative', width: 52, height: 52, borderRadius: '50%', flex: 'none',
-            background: u.userPhoto ? 'transparent' : 'linear-gradient(135deg,#e8c39e,#b98a62)',
-            color: '#2a1d10', fontWeight: 700, fontSize: 16, display: 'grid', placeItems: 'center', cursor: 'pointer',
-            border: '1px solid var(--color-line, #26262e)'
+            display: 'grid', placeItems: 'center', cursor: 'pointer'
           }}>
-            {u.userPhoto ? <img src={u.userPhoto} alt="" style={{width: 52, height: 52, borderRadius: '50%', objectFit: 'cover'}} /> : window.UI.profileInitials({...s.profile, name: nameVal || s.profile?.name})}
+            <window.UI.UserAvatar size={52} />
             <span data-presence={u.userPresence} aria-hidden="true" style={{position: 'absolute', right: 0, bottom: 0, width: 12, height: 12, borderRadius: '50%', background: presenceColor, border: '2px solid var(--color-bg-panel, #15151a)'}} />
             <span style={{position: 'absolute', bottom: -16, left: '50%', transform: 'translateX(-50%)', whiteSpace: 'nowrap', fontSize: 10, color: 'var(--color-ink-soft, #9b938a)'}}>{u.userPhoto ? 'Change' : 'Add photo'}</span>
           </button>

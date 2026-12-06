@@ -864,6 +864,8 @@ def init_schema() -> None:
             "ALTER TABLE users ADD COLUMN current_company_id TEXT",
             # Customer-profile fields captured at signup / dashboard edit.
             "ALTER TABLE users ADD COLUMN full_name TEXT",
+            # The account picture from Google sign-in (the OIDC `picture` claim); the desktop shows it as the avatar.
+            "ALTER TABLE users ADD COLUMN picture_url TEXT",
             "ALTER TABLE users ADD COLUMN firm_name TEXT",
             "ALTER TABLE users ADD COLUMN aec_role TEXT",
             "ALTER TABLE users ADD COLUMN aec_discipline TEXT",
@@ -1088,6 +1090,7 @@ def init_schema() -> None:
 # raw SQL through unknown keys.
 PROFILE_FIELDS = frozenset({
     "full_name",
+    "picture_url",
     "firm_name",
     "aec_role",
     "aec_discipline",

@@ -32,7 +32,7 @@ _SHELL_PATH = re.compile(r"/(studio(/[A-Za-z0-9._/-]{0,200})?|assets/[A-Za-z0-9.
 _KEPT_TYPES = ("text/javascript", "application/javascript", "text/css", "font/", "image/", "application/json",
                "text/html", "application/manifest+json")
 _BOOT = "window.ARCHHUB_BOOT = "
-SHELL_CSP = ("default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+SHELL_CSP = ("default-src 'none'; connect-src 'self'; img-src 'self' data: https://*.googleusercontent.com; style-src 'self' 'unsafe-inline'; "
              "font-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'none'")
 
 

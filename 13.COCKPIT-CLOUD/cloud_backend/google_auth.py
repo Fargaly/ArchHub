@@ -97,6 +97,8 @@ _VALID_ISSUERS = frozenset({
 
 # OpenID Connect scopes: openid (id_token) + email + profile.
 _SCOPE = "openid email profile"
+# The `picture` claim kept as the account avatar: https on Google's image host only (same rule as the desktop owner).
+_PICTURE = re.compile(r"https://[a-z0-9-]+\.googleusercontent\.com/[A-Za-z0-9._~/%=+,:@!$&*()-]{1,2000}")
 
 # State lifetime — the user has this long to complete consent. Short by
 # design (CSRF token), generous enough for a human to click through.
@@ -690,6 +692,11 @@ def exchange_callback(*, code: str, state: str, mcp_consent: str = "") -> str:
     name = name.strip()[:200] if isinstance(name, str) else ""
     if name and not str(user.get("full_name") or "").strip():
         db.update_user_profile(user["id"], full_name=name)
+    # The account picture follows Google on every sign-in (it is Google's, not a value the user set here);
+    # only an https URL on Google's image host is kept, the one host the Studio's img-src admits.
+    picture = claims.get("picture")
+    if isinstance(picture, str) and _PICTURE.fullmatch(picture) and picture != user.get("picture_url"):
+        db.update_user_profile(user["id"], picture_url=picture)
     one_time_code = db.issue_code(user["id"], code_challenge)
     # 5. Build the return URL. If the desktop supplied a loopback
     #    redirect, forward through /auth/return so its existing

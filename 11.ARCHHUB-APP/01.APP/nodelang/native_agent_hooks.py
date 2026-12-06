@@ -286,9 +286,9 @@ def plain_hook_command(*parts):
 
 def cursor_hook_command():
     from . import native_stop_hook
-    from .workshop_config import windowless_python
+    from .workshop_config import console_python
     script = Path(native_stop_hook.__file__).resolve()
-    return plain_hook_command(windowless_python(sys.executable), script, "--vendor", "cursor")
+    return plain_hook_command(console_python(sys.executable), script, "--vendor", "cursor")
 
 
 def install_cursor_hook_entries(home, command=None):

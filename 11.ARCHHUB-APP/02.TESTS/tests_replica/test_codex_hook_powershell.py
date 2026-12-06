@@ -84,10 +84,10 @@ def test_a_quoted_codex_stop_entry_is_repaired_and_the_hand_fix_is_kept(installe
                                                   managed, vendor="codex", install_root=installed)
     assert binding == "ours"
     assert [h["command"] for h in settings["hooks"]["Stop"][0]["hooks"]] == [desired]
-    python = config.windowless_python(installed / ".venv" / "Scripts" / "python.exe").as_posix()
+    python = (installed / ".venv" / "Scripts" / "python.exe").as_posix()
     if " " not in python:
         # Ping's live hand fix: bare interpreter path, quoted script. It runs; keep it.
-        # (Spelled with the windowless interpreter; a console python.exe entry moves to pythonw.)
+        # (PowerShell starts Codex hooks: the console interpreter, never pythonw.)
         hand = {"type": "command", "timeout": 30,
                 "command": python + ' "' + (installed / "nodelang" / "native_stop_hook.py").as_posix()
                            + '" --vendor codex'}

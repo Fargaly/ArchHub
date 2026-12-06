@@ -195,7 +195,8 @@ def render_governance_loader(spec, *, install_root=None, state_dir=None) -> str:
         ("gateCommand", gate_command),
         ("gateArgs", gate_args),
     ] + ([("laneFolders", lanes)] if lanes is not None else []) + ([("trustedDirectories", trusted)] if trusted else [])
-    decision = (windowless_python(root / ".venv" / "Scripts" / "python.exe"), root / "nodelang" / "hook_decision.py")
+    # A hook (run on every OpenCode tool call): the console interpreter, like every other agent's hook (rule 38).
+    decision = (root / ".venv" / "Scripts" / "python.exe", root / "nodelang" / "hook_decision.py")
     if all(p.is_file() for p in decision):  # the one hook decision, same as every other agent
         fields.append(("decisionCommand", [slash(p) for p in decision]))
     return ("import {tool} from '@opencode-ai/plugin/tool';\n"
@@ -321,12 +322,18 @@ _SHELL_META = ["\r", "\n", "&", "|", "<", ">", "^", "%", "$", "`", ";", "\"", "(
 
 
 def windowless_python(python):
-    """pythonw.exe beside a Windows python.exe: an agent runs a hook on every tool call, and a
-    console interpreter under a windowless parent flashes a console each time. pythonw keeps
-    piped stdin/stdout/stderr and the exit code, so a hook blocks exactly as before."""
+    """pythonw.exe beside a Windows python.exe, ONLY for a supervised connector entry Bun (OpenCode) starts
+    (the tools server): Bun ignores windowsHide. Never for a hook: PowerShell (Codex, Gemini) neither waits
+    for nor reads a GUI exe, and pythonw's console children flash (2026-12-06, rule 38). Hooks run python.exe."""
     python = Path(python)
     quiet = python.with_name("pythonw.exe")
     return quiet if os.name == "nt" and python.name.casefold() == "python.exe" and quiet.is_file() else python
+
+
+def console_python(python):
+    """python.exe for a pythonw.exe path; a shell-started hook must run the console interpreter."""
+    python = Path(python)
+    return python.with_name("python.exe") if python.name.casefold() == "pythonw.exe" else python
 
 
 def installed_stop_hook(install_root):
@@ -335,7 +342,7 @@ def installed_stop_hook(install_root):
     root = Path(install_root)
     if not (root / "BUILD_METADATA.json").is_file():
         raise WorkshopConfigRefused("assistant hooks are installed only from the installed ArchHub")
-    python = windowless_python(root / ".venv" / "Scripts" / "python.exe")
+    python = root / ".venv" / "Scripts" / "python.exe"  # shell-started hook: console interpreter (see windowless_python)
     script = root / "nodelang" / "native_stop_hook.py"
     for path in (python, script):
         if any(character in str(path) for character in _SHELL_META):
@@ -909,7 +916,7 @@ def plan_client_hook_install(vendor, *, home, install_root, python_executable=No
     interpreter = Path(python_executable) if python_executable is not None else None
     if gate is not None:
         # An existing workspace gate only (never installed here): repair its spelling in place.
-        managed = render_client_hooks(vendor, python_executable=windowless_python(interpreter),
+        managed = render_client_hooks(vendor, python_executable=console_python(interpreter),
                                       gate_script=gate_script, install_root=install_root)
         # Only the exact configured adapter and its sibling legacy validator.
         # A different interpreter/binding is not silently removed.
@@ -929,9 +936,10 @@ def plan_client_hook_install(vendor, *, home, install_root, python_executable=No
         managed = {**managed, **stop}
         decision = render_decision_hook(vendor, install_root=stop_root)
         if decision:
-            # The same decision under the console interpreter is ours: it moves to pythonw, never doubles.
-            owned = [(os.path.normcase(os.path.normpath(str(Path(i[0]).with_name("python.exe")))),) + i[1:]
-                     for i in (_hook_command_identity(g["hooks"][0]) for gs in decision.values() for g in gs) if i]
+            # The same decision under either interpreter is ours: a pythonw spelling moves back to python.exe, never doubles.
+            owned = [(os.path.normcase(os.path.normpath(str(Path(i[0]).with_name(name)))),) + i[1:]
+                     for i in (_hook_command_identity(g["hooks"][0]) for gs in decision.values() for g in gs) if i
+                     for name in ("python.exe", "pythonw.exe")]
             merged = merge_client_hooks(merged, decision, vendor=vendor, known_owned_commands=owned)
             for event, groups in decision.items():
                 managed[event] = managed.get(event, []) + groups

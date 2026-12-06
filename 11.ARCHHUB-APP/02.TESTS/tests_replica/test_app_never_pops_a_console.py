@@ -70,9 +70,10 @@ def test_process_presence_probe_does_not_spawn(monkeypatch):
     assert not hosts._running(("Rhino",))
 
 
-# Every agent runs ArchHub's hooks on every tool call. A console interpreter there flashed a
-# window per call across every open session (measured 2026-12-03: ~24 shells per 18 s).
-CONSOLE = {"python.exe", "python", "python3", "python3.exe", "powershell.exe", "pwsh.exe", "cmd.exe"}
+# Every agent runs ArchHub's hooks on every tool call, started by a shell (Claude: Git Bash; Codex and
+# Gemini: PowerShell `& exe`). PowerShell neither waits for nor reads a GUI exe, so a pythonw hook answered
+# nothing and every Codex/Gemini hook was dead (2026-12-06); pythonw's own console children (keyring ->
+# platform's `cmd /c ver`) flashed a window per call. Shell-started hooks run python.exe (rule 38).
 
 
 def _installed(tmp_path):
@@ -96,44 +97,46 @@ def _commands(settings):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="console windows are a Windows behaviour")
-def test_every_registered_hook_runs_windowless(tmp_path, monkeypatch):
+def test_every_shell_started_hook_runs_the_console_interpreter(tmp_path, monkeypatch):
     from nodelang import native_agent_hooks, workshop_config as config
     root = _installed(tmp_path)
     commands = []
     for vendor in config._STOP_HOOKS:
         commands += _commands({"hooks": config.render_stop_hook(vendor, install_root=root)})
         commands += _commands({"hooks": config.render_decision_hook(vendor, install_root=root)})
-    monkeypatch.setattr(native_agent_hooks.sys, "executable", str(root / ".venv/Scripts/python.exe"))
+    monkeypatch.setattr(native_agent_hooks.sys, "executable", str(root / ".venv/Scripts/pythonw.exe"))
     commands.append(native_agent_hooks.cursor_hook_command())
     assert len(commands) == 7
     found = {command: _interpreter(command) for command in commands}
-    assert all(name == "pythonw.exe" for name in found.values()), found
-    assert not any(name in CONSOLE for name in found.values()), found
+    assert all(name == "python.exe" for name in found.values()), found
 
 
 @pytest.mark.skipif(os.name != "nt", reason="console windows are a Windows behaviour")
-def test_existing_console_hook_entries_move_to_pythonw(tmp_path):
+@pytest.mark.parametrize("vendor, folder, file, stop_flag, decision_flag, before", [
+    ("claude-code", ".claude", "settings.json", "claude-code", "claude", "PreToolUse"),
+    ("codex", ".codex", "hooks.json", "codex", "codex", "PreToolUse")])
+def test_existing_pythonw_hook_entries_move_back_to_python(tmp_path, vendor, folder, file, stop_flag, decision_flag, before):
     from nodelang import workshop_config as config
     root = _installed(tmp_path)
     home = tmp_path / "home"
-    (home / ".claude").mkdir(parents=True)
-    console = (root / ".venv/Scripts/python.exe").as_posix()
+    (home / folder).mkdir(parents=True)
+    quiet = (root / ".venv/Scripts/pythonw.exe").as_posix()
     hook = lambda script, flag: {"type": "command", "timeout": 30,
-                                 "command": '"%s" "%s" --vendor %s' % (console, (root / "nodelang" / script).as_posix(), flag)}
+                                 "command": '"%s" "%s" --vendor %s' % (quiet, (root / "nodelang" / script).as_posix(), flag)}
     theirs = {"type": "command", "command": "someone-elses-hook --keep"}
-    (home / ".claude/settings.json").write_text(json.dumps({"hooks": {
-        "Stop": [{"hooks": [hook("native_stop_hook.py", "claude-code")]}],
-        "PreToolUse": [{"matcher": "*", "hooks": [hook("hook_decision.py", "claude"), theirs]}]}}), encoding="utf-8")
-    plan = config.plan_client_hook_install("claude-code", home=home, install_root=root, stop_root=root)
+    (home / folder / file).write_text(json.dumps({"hooks": {
+        "Stop": [{"hooks": [hook("native_stop_hook.py", stop_flag)]}],
+        before: [{"matcher": "*", "hooks": [hook("hook_decision.py", decision_flag), theirs]}]}}), encoding="utf-8")
+    plan = config.plan_client_hook_install(vendor, home=home, install_root=root, stop_root=root)
     merged = json.loads(plan["text"])
     commands = _commands(merged)
     assert plan["changed"] and plan["stop_binding"] == "ours"
-    assert [c for c in commands if "python.exe" in c] == []
+    assert [c for c in commands if "pythonw.exe" in c] == []
     assert sum("hook_decision.py" in c for c in commands) == 1  # migrated, never doubled
     assert sum("native_stop_hook.py" in c for c in commands) == 1
-    assert merged["hooks"]["PreToolUse"][0]["matcher"] == "*" and theirs in merged["hooks"]["PreToolUse"][0]["hooks"]
-    (home / ".claude/settings.json").write_text(plan["text"], encoding="utf-8")
-    again = config.plan_client_hook_install("claude-code", home=home, install_root=root, stop_root=root)
+    assert theirs in [h for g in merged["hooks"][before] for h in g["hooks"]]
+    (home / folder / file).write_text(plan["text"], encoding="utf-8")
+    again = config.plan_client_hook_install(vendor, home=home, install_root=root, stop_root=root)
     assert not again["changed"]  # idempotent
 
 
@@ -249,3 +252,29 @@ def test_antigravity_discovery_runs_no_powershell(tmp_path):
                 "console.log(Array.isArray(rows)&&rows.every(r=>Number.isInteger(r.pid)&&Array.isArray(r.ports)));"
                 % json.dumps((WORKSHOP / "extra-apps.mjs").as_uri()), env)
     assert ran.stdout.strip() == "true", ran.stderr[-400:]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="console windows are a Windows behaviour")
+def test_opencode_decision_hook_runs_the_console_interpreter(tmp_path):
+    """The OpenCode decisionCommand is a hook (every tool call), so python.exe like every other agent's hook;
+    only the supervised tools-server connector keeps pythonw."""
+    import hashlib
+    from nodelang import workshop_config as config
+    root = _installed(tmp_path)
+    (root / "runtime").mkdir()
+    (root / "runtime" / "node.exe").write_bytes(b"node")
+    module = root / "nodelang" / "workshop" / "opencode-governance.mjs"
+    module.parent.mkdir(parents=True)
+    module.write_bytes(b"export const x=1;\n")
+    loader = ("import {tool} from '@opencode-ai/plugin/tool';\n"
+              "import {createOpenCodeGovernance} from '%s?revision=%s';\n"
+              "export const ArchHubGovernance = createOpenCodeGovernance({\n"
+              " workToolFactory:tool,\n"
+              " workshop:{node:'%s',stateDirectory:'C:/old/handoff',connections:{'ses_A1':['aaaaaaaaaaaaaaaa']}},\n"
+              " expectedSessions:{'ses_A1':'app:agent-session:runtime:%s'},\n"
+              " selectedWorks:{'ses_A1':'assembly-instance:%s'},\n"
+              " gateCommand:'C:/py/python.exe',\n gateArgs:['C:/gov/hooks/opencode_native_gate.py'],\n});\n") % (
+        module.as_uri(), hashlib.sha256(module.read_bytes()).hexdigest(), str(root / "runtime" / "node.exe").replace("\\", "/"),
+        "a" * 32, "a" * 32)
+    text = config.render_governance_loader(config.spec_from_loader(loader), install_root=root, state_dir=tmp_path / "state")
+    assert (root / ".venv/Scripts/python.exe").as_posix() in text and "pythonw" not in text

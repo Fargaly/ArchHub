@@ -122,26 +122,12 @@ class SocialSurface:
         for key in state:
             if key in held:
                 state[key] = {**state[key], **held[key]} if type(state[key]) is dict else held[key]
-        # Research rows have one owner, the Research Library (research_links); rows an older social.json still
-        # holds move there on first read.
-        from . import research_links
-        for row in state["social"].get("research") or []:
-            research_links.save_row(row)
-        if state["social"].get("research"):
-            self.store.update({"state": {**held, "social": {**held.get("social", {}), "research": []}}})
-        state["social"]["research"] = research_links.rows()
         return state
 
     def get_social_snapshot(self):
         return self.get_state()["social"]
 
     def _save(self, state, result):
-        from . import research_links
-        held = {row["id"]: row for row in research_links.rows()}
-        for row in state["social"].get("research") or []:
-            if row != held.get(row["id"]):
-                research_links.save_row(row)
-        state = {**state, "social": {**state["social"], "research": []}}
         encoded = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
         if len(encoded.encode()) > SOCIAL_NODE["params"]["state_limit_bytes"]:
             raise ValueError("Your social content exceeds 64 KiB. Archive content before saving.")

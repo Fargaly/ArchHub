@@ -777,7 +777,7 @@ def _clock(seconds):
 
 
 WHISPER_AUDIO = ('.wav', '.mp3', '.flac', '.ogg')
-RECORDINGS = WHISPER_AUDIO + ('.m4a', '.aac', '.wma', '.mp4', '.webm', '.mov', '.mkv', '.m4v', '.avi')
+RECORDINGS = WHISPER_AUDIO + ('.m4a', '.mp4', '.webm', '.mov', '.mkv', '.m4v', '.avi')  # agent_parity_tools.VIDEO_DEMUXERS
 # Teams, Zoom and Google Meet all export their official transcript as WebVTT; SRT and plain text also come in.
 TRANSCRIPTS = ('.vtt', '.srt', '.txt')
 HOUSE_STYLE = ('Plain, short English. One line per decision. Every action has exactly one owner, a person or role '
@@ -819,8 +819,9 @@ def _hear(recording: Path, params, budget) -> list:
         audio = recording
         if recording.suffix.lower() not in WHISPER_AUDIO:
             audio = Path(scratch) / 'audio.wav'
-            tools._quiet([tools._tool('ffmpeg', 'ffmpeg.exe'), '-hide_banner', '-loglevel', 'error', '-i', str(recording),
-                          '-vn', '-ac', '1', '-ar', '16000', '-y', str(audio)], budget)
+            # The same confined ffmpeg as Watch video: only this one file, whitelisted demuxers, nothing else opened.
+            tools._ffmpeg(tools._tool('ffmpeg', 'ffmpeg.exe'), recording, [],
+                          ['-vn', '-ac', '1', '-ar', '16000', '-y', str(audio)], budget)
             if not audio.is_file():
                 raise ValueError('No sound could be read from %s' % recording.name)
         answer = run_worker('whisper', {'binary': str(binary), 'model': str(model), 'audio': str(audio),

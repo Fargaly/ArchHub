@@ -13428,6 +13428,14 @@
         "02.TESTS/tests_js/social3_render.mjs",
         "02.TESTS/tests_js/social3_surface_helpers.cjs",
         "03.TOOLS/tools/real_app_check/scenarios/connection_tile.mjs",
+        "01.APP/nodelang/telegram_link.py",
+        "01.APP/nodelang/cloud_signin.py",
+        "01.APP/bridges/telegram/link.mjs",
+        "01.APP/bridges/telegram/authorize.mjs",
+        "01.APP/bridges/telegram/package.json",
+        "01.APP/bridges/telegram/package-lock.json.txt",
+        "01.APP/bridges/README.md",
+        "02.TESTS/tests_replica/test_telegram_link.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },

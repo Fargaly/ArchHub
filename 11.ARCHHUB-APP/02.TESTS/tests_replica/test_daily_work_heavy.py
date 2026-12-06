@@ -130,10 +130,13 @@ def test_arabic_ocr_reads_a_public_arabic_sign(daily):
     assert all(0.5 <= line['score'] <= 1 for line in out['lines'])
 
 
-def test_meeting_minutes_transcribe_a_public_domain_speech(daily):
+def test_meeting_minutes_transcribe_a_public_domain_speech(daily, monkeypatch):
+    # whisper.cpp runs for real; the drafting model call is stood in (test_meeting_minutes covers it).
+    monkeypatch.setattr(daily, '_draft', lambda record, title, params: {
+        'summary': '', 'attendees': [], 'decisions': [], 'actions': [], 'open_questions': [], 'route': 'stand-in'})
     out, shown = daily.meeting_minutes({'model': 'base-q5_1', 'language': 'en', 'title': 'JFK'},
                                        {'audio': str(Path(SAMPLES) / 'jfk.wav')})
-    assert shown.endswith('of audio') and shown.startswith('%d segment(s)' % len(out['segments']))
+    assert shown == '0 decision(s), 0 action(s) from %d segment(s)' % len(out['segments'])
     words = out['transcript'].lower()
     assert 'ask not what your country can do for you' in words, words
     assert out['minutes'].startswith('# Minutes: JFK') and '- [00:00:00]' in out['minutes']

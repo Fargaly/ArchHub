@@ -2,6 +2,12 @@
 // A row acts only for the founder's own request:
 //   - "card:<id>:<sha256 of the exact text>": his Approve on that card, for this very text, used once,
 //     queued within cardWindowS;
+//   - "approval:<card id>:<input digest>:<sha256 of the exact text>": the app telling him in his own channel chat
+//     that an Approve card waits (or how it was decided); his channel only, this very text, used once, queued
+//     within cardWindowS (nodelang/whatsapp_approvals writes these; send() never accepts them);
+//   - "notice:<sha256 of the exact text>": FOUNDER-NOW, a short informational text to his own channel chat only, with
+//     no quote, at most noticePerHour sent in the last hour, the same text once per noticeDedupeS
+//     (nodelang/whatsapp_link.tell_founder writes these; send() never accepts them);
 //   - an ask id: his own 🤖 reaction on that chat, within triggerWindowS;
 //   - a message id: his own message in his channel chat, within triggerWindowS;
 //   - when he allowed followups (his standing order, D-070, "anyone: talk only"): a message that replies to
@@ -22,12 +28,30 @@ export const textContent = (text) => ({ text: String(text ?? ''), linkPreview: n
 export const nextRow = (db) => db.prepare(
   "SELECT seq, chat, text, kind, ref, ref_from_me, trigger, created FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1").get();
 
-export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS, followups = false }) {
+export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS, followups = false,
+  noticePerHour = 6, noticeDedupeS = 3600 }) {
   if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
   const trigger = row.trigger || '';
   if (!trigger) return false;
   const sentBy = (store) => store.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND state = 'sent'").get(trigger);
   if (sentBy(db) || (channelDb !== db && sentBy(channelDb))) return false;
+  if (trigger.startsWith('notice:')) {
+    const text = createHash('sha256').update(String(row.text), 'utf8').digest('hex');
+    const repeat = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent') AND created > ?")
+      .get(trigger, row.seq, now - noticeDedupeS);
+    const hour = db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE trigger LIKE 'notice:%' AND seq != ? AND state IN ('sending', 'sent') AND created > ?")
+      .get(row.seq, now - 3600).n;
+    return Boolean(channel) && row.chat === channel && row.kind === 'text' && !row.ref && trigger === 'notice:' + text
+      && !repeat && hour < noticePerHour && now - Number(row.created) <= cardWindowS;
+  }
+  if (trigger.startsWith('approval:')) {
+    const digest = trigger.split(':').pop();
+    const text = createHash('sha256').update(String(row.text), 'utf8').digest('hex');
+    const reused = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent')")
+      .get(trigger, row.seq);
+    return Boolean(channel) && row.chat === channel && row.kind === 'text' && digest === text && !reused
+      && now - Number(row.created) <= cardWindowS;
+  }
   if (trigger.startsWith('card:')) {
     const digest = trigger.split(':').pop();
     const text = createHash('sha256').update(String(row.text), 'utf8').digest('hex');
@@ -50,3 +74,11 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
     .get(trigger, row.seq);
   return Boolean(ours && !used);
 }
+
+// An edit of an earlier message (WhatsApp's protocol edit, or its edited-message wrapper). Never stored: an edit can
+// never turn an old message into a new instruction or an Approve decision.
+export const isEdit = (m) => Boolean(m?.message?.editedMessage || m?.message?.protocolMessage?.editedMessage
+  || m?.message?.protocolMessage?.type === 14);
+
+// The decision reactions kept from his channel (✅ approve, ❌ deny; nodelang/whatsapp_approvals decides).
+export const DECISION_EMOJI = new Set(['✅', '❌']);

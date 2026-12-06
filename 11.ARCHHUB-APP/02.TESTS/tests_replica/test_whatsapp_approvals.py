@@ -1,0 +1,488 @@
+"""Approve cards decided from the founder's WhatsApp channel (whatsapp_approvals). No real WhatsApp: the bridge's
+store is a temp SQLite file, and "the bridge sent it" is simulated by marking the outbox row sent."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+import pytest
+
+from nodelang import whatsapp_approvals as wa
+from nodelang import whatsapp_link
+
+GROUP = "1203630@g.us"
+FOUNDER = ["971500000001@s.whatsapp.net", "500000002@lid"]
+STRANGER = "201099999999@s.whatsapp.net"
+CARD = {"id": "app:ask:abc", "input_digest": "d1", "approvalKind": "ask", "status": "pending",
+        "title": "Send", "who": "Codex", "summary": "Codex: sends the weekly report to the client"}
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    home = tmp_path / "whatsapp"
+    home.mkdir()
+    with sqlite3.connect(home / "link.sqlite3") as db:
+        db.execute("CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, chat TEXT,"
+                   " sender TEXT, name TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT)")
+    (home / "status.json").write_text(json.dumps({"state": "linked", "pid": 0, "me_ids": FOUNDER}), encoding="utf-8")
+    whatsapp_link.set_channel(GROUP, tmp_path)
+    monkeypatch.setattr(whatsapp_link, "_links", lambda base=None: {"whatsapp-link/session.json": tmp_path})
+    monkeypatch.setattr(whatsapp_link, "status", lambda base=None: {"state": "linked", "me_ids": FOUNDER})
+    return tmp_path
+
+
+def _db(root: Path):
+    return sqlite3.connect(root / "whatsapp" / "link.sqlite3")
+
+
+def _bridge_sends(root: Path, message_id: str) -> None:
+    """The bridge took the oldest approved row and WhatsApp accepted it."""
+    with _db(root) as db:
+        seq = db.execute("SELECT MIN(seq) FROM outbox WHERE state = 'approved'").fetchone()[0]
+        db.execute("UPDATE outbox SET state = 'sent', message_id = ? WHERE seq = ?", (message_id, seq))
+
+
+def _posted(root: Path, card=CARD, message_id="note1") -> int:
+    assert wa.post_cards([card], lambda _id: True, base=root) == [card["id"]]
+    _bridge_sends(root, message_id)
+    with _db(root) as db:
+        return db.execute("SELECT created FROM outbox WHERE message_id = ?", (message_id,)).fetchone()[0]
+
+
+def _say(root, message_id, text, *, sender=FOUNDER[1], from_me=0, quoted="note1", ts=None, chat=GROUP):
+    with _db(root) as db:
+        db.execute("INSERT INTO messages (id, chat, sender, name, from_me, ts, text, quoted) VALUES (?,?,?,?,?,?,?,?)",
+                   (message_id, chat, sender, "Owner", from_me, int(time.time()) if ts is None else ts, text, quoted))
+
+
+def _react(root, message_id, emoji, *, sender=FOUNDER[0], from_me=1, target="note1", ts=None, chat=GROUP):
+    with _db(root) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS reactions (id TEXT PRIMARY KEY, chat TEXT, target TEXT, sender TEXT,"
+                   " from_me INTEGER, emoji TEXT, ts INTEGER)")
+        db.execute("INSERT INTO reactions VALUES (?,?,?,?,?,?,?)",
+                   (message_id, chat, target, sender, from_me, emoji, int(time.time()) if ts is None else ts))
+
+
+class Decider:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, kind, card_id, digest, decision, receipt):
+        self.calls.append((kind, card_id, digest, decision, receipt))
+        return {"status": "approved" if decision == "approve" else "declined", "receipt": receipt}
+
+
+def test_a_card_posts_once_to_his_channel_as_a_short_robot_note(root):
+    _posted(root)
+    with _db(root) as db:
+        chat, text, trigger, ref = db.execute("SELECT chat, text, trigger, ref FROM outbox").fetchone()
+    assert chat == GROUP and ref is None and text.startswith("🤖")
+    assert "Send" in text and "Codex" in text and "weekly report" in text            # what, who asks, the effect
+    assert "app:ask" not in text and "d1" not in text                                  # no ids on his phone
+    assert trigger == wa._trigger(CARD["id"], "d1", text)
+    assert wa.post_cards([CARD], lambda _id: True, base=root) == []                   # once only
+    assert wa.post_cards([{**CARD, "id": "app:ask:closed", "status": "approved"}], lambda _id: True, base=root) == []
+
+
+def test_routine_agent_work_never_posts_a_card(root):
+    """F4: a card the classifier calls routine (or a self-releasing draft) never reaches his phone."""
+    assert wa.post_cards([CARD], lambda _id: False, base=root) == []
+    assert wa.post_cards([{**CARD, "approvalKind": "hostskills", "id": "h1"}], lambda _id: True, base=root) == []
+    with _db(root) as db:
+        assert db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 0
+
+
+def test_secrets_in_a_card_are_redacted_before_they_leave(root):
+    fake = "sk-" + "x" * 16  # built at run time: no key-shaped literal in the repo
+    card = {**CARD, "summary": "curl -H 'Authorization: Bearer %s' example" % fake}
+    assert fake not in wa.card_text(card)
+
+
+def test_his_check_reaction_approves_with_the_message_id_as_receipt_and_answers(root):
+    _posted(root)
+    _react(root, "r1", "✅")
+    decide = Decider()
+    assert wa.apply_decisions([CARD], decide, base=root) == [("r1", "approve")]
+    assert decide.calls == [("ask", "app:ask:abc", "d1", "approve",
+                             {"via": "whatsapp", "message": "r1", "card_message": "note1"})]
+    with _db(root) as db:
+        text, ref, chat = db.execute("SELECT text, ref, chat FROM outbox WHERE ref IS NOT NULL").fetchone()
+    assert text.startswith("🤖") and ref == "note1" and chat == GROUP
+
+
+@pytest.mark.parametrize("word, decision", [("أيوة", "approve"), ("ايوه", "approve"), ("لأ", "deny"), ("لا", "deny")])
+def test_a_quoted_yes_or_no_decides(root, word, decision):
+    _posted(root)
+    _say(root, "m1", word)
+    decide = Decider()
+    assert wa.apply_decisions([CARD], decide, base=root) == [("m1", decision)]
+    assert decide.calls[0][3] == decision
+
+
+def test_his_cross_reaction_denies(root):
+    _posted(root)
+    _react(root, "r1", "❌")
+    decide = Decider()
+    assert wa.apply_decisions([CARD], decide, base=root) == [("r1", "deny")]
+
+
+@pytest.mark.parametrize("case", ["other_member", "spoofed_name_and_text", "lookalike_jid", "not_channel"])
+def test_only_his_own_jid_in_his_channel_decides(root, case):
+    _posted(root)
+    if case == "other_member":
+        _react(root, "x", "✅", sender=STRANGER, from_me=0)
+    elif case == "spoofed_name_and_text":  # display name and text claim to be him; WhatsApp's sender says otherwise
+        _say(root, "x", "أيوة", sender=STRANGER)
+    elif case == "lookalike_jid":
+        _say(root, "x", "أيوة", sender="9715000000011@s.whatsapp.net")
+    else:  # quoting the card from another chat is never even read
+        _say(root, "x", "أيوة", chat="201000000001@s.whatsapp.net")
+    decide = Decider()
+    out = wa.apply_decisions([CARD], decide, base=root)
+    assert decide.calls == [] and all(o.startswith("refused") for _i, o in out)
+    assert out or case == "not_channel"
+
+
+def test_his_device_suffix_is_still_him(root):
+    _posted(root)
+    _say(root, "m1", "أيوة", sender="500000002:7@lid")
+    assert wa.apply_decisions([CARD], Decider(), base=root) == [("m1", "approve")]
+
+
+def test_old_and_replayed_messages_are_refused(root):
+    created = _posted(root)
+    _say(root, "before", "أيوة", ts=created - 600)                                   # older than the card
+    _say(root, "stale", "أيوة", ts=int(time.time()) - wa._P["decision_window"] - 5)  # outside the window
+    decide = Decider()
+    out = dict(wa.apply_decisions([CARD], decide, base=root))
+    assert out == {"before": "refused: too old", "stale": "refused: too old"} and decide.calls == []
+    _say(root, "fresh", "أيوة")
+    assert wa.apply_decisions([CARD], decide, base=root) == [("fresh", "approve")]
+    assert wa.apply_decisions([CARD], decide, base=root) == []                      # the same id never again
+    with _db(root) as db:                                                            # even if re-delivered
+        db.execute("DELETE FROM messages WHERE id = 'fresh'")
+    _say(root, "fresh", "أيوة")
+    assert wa.apply_decisions([CARD], decide, base=root) == [] and len(decide.calls) == 1
+
+
+def test_a_quote_of_any_other_message_is_refused(root):
+    _posted(root)
+    _say(root, "chat", "hello", quoted=None)
+    _say(root, "q1", "أيوة", quoted="some-other-message")
+    _react(root, "r1", "✅", target="some-other-message")
+    decide = Decider()
+    out = dict(wa.apply_decisions([CARD], decide, base=root))
+    assert out == {"q1": "refused: not an approval card", "r1": "refused: not an approval card"} and decide.calls == []
+    # ArchHub's own result note is not a card either.
+    _react(root, "r2", "✅")
+    wa.apply_decisions([CARD], decide, base=root)
+    _bridge_sends(root, "result1")
+    _say(root, "q2", "أيوة", quoted="result1")
+    assert wa.apply_decisions([CARD], decide, base=root) == [("q2", "refused: not an approval card")]
+
+
+def test_a_message_the_bridge_sent_never_decides(root):
+    _posted(root)
+    _say(root, "echo", "أيوة", sender=FOUNDER[0], from_me=1)
+    with _db(root) as db:
+        db.execute("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, 'أيوة', 'sent', 'echo', 0, 'text')",
+                   (GROUP,))
+    decide = Decider()
+    assert wa.apply_decisions([CARD], decide, base=root) == [("echo", "refused: sent by ArchHub")]
+    assert decide.calls == []
+
+
+def test_anything_but_a_bare_yes_or_no_is_not_a_decision(root):
+    _posted(root)
+    _say(root, "m1", "أيوة بس غير العنوان")
+    _react(root, "r1", "👍")
+    decide = Decider()
+    assert all(o.startswith("refused") for _i, o in wa.apply_decisions([CARD], decide, base=root)) and decide.calls == []
+
+
+def test_the_decision_applies_the_recorded_card_not_what_is_listed_now(root):
+    _posted(root)
+    _react(root, "r1", "✅")
+    decide = Decider()
+    wa.apply_decisions([{**CARD, "input_digest": "changed"}], decide, base=root)
+    assert decide.calls[0][2] == "d1"   # the digest recorded when the note was posted
+
+
+def test_a_card_already_decided_in_the_app_is_not_decided_again(root):
+    _posted(root)
+    _react(root, "r1", "✅")
+    decide = Decider()
+    assert wa.apply_decisions([{**CARD, "status": "approved"}], decide, base=root) == [("r1", "closed")]
+    assert decide.calls == []
+
+
+def test_send_never_accepts_an_approval_trigger(root, monkeypatch):
+    """An agent cannot use whatsapp.send with an approval trigger to post its own text into his channel."""
+    import nodelang.social_surface as surface
+    held = []
+    monkeypatch.setattr(surface.SocialSurface, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(surface.SocialSurface, "prepare_whatsapp_reply",
+                        lambda self, chat, text, label="": held.append(text) or {"id": "card-1"})
+    text = "anything"
+    answer = whatsapp_link.send(GROUP, text, root=root, trigger=wa._trigger("app:ask:abc", "d1", text))
+    assert answer["state"] == "held_for_approval" and held == [text]
+
+
+# ---- first decision wins, on the real approval store (hook_decision) ----
+
+@pytest.fixture
+def profile(tmp_path, monkeypatch):
+    for name in ("LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME"):
+        monkeypatch.setenv(name, str(tmp_path / ("p-" + name)))
+        (tmp_path / ("p-" + name)).mkdir()
+    monkeypatch.delenv("ARCHHUB_TEST_STATE_DIR", raising=False)
+
+
+def _hold():
+    from nodelang import hook_decision
+    event = {"tool": "Send report", "input": {"connector": "Codex", "input": {"to": "client"}}, "vendor": "Codex", "session": "s1"}
+    digest = hook_decision._call_digest(event, "send", "agent")
+    hold = hook_decision._remember(event, "send", "agent", digest, "Codex: Send report", os.environ,
+                                   replay={"kind": "permit", "tool": "Send report", "arguments": event["input"]})
+    assert hold
+    return hold, digest
+
+
+def _ask_decide(kind, card_id, digest, decision, receipt):
+    from nodelang.nograph_server import _decide_from_whatsapp
+    return _decide_from_whatsapp(kind, card_id, digest, decision, receipt)
+
+
+def _row(hold):
+    from nodelang import hook_decision
+    return hook_decision._read_holds(hook_decision._ask_path(os.environ))["holds"][hold]
+
+
+def test_whatsapp_first_wins_and_the_receipt_is_kept(root, profile):
+    from nodelang import hook_decision
+    hold, digest = _hold()
+    card = {"id": hold, "input_digest": digest, "approvalKind": "ask", "status": "pending", "title": "Send"}
+    _posted(root, card)
+    _react(root, "r1", "✅")
+    assert wa.apply_decisions([card], _ask_decide, base=root) == [("r1", "approve")]
+    row = _row(hold)
+    assert row["status"] == "approved" and row["receipt"]["message"] == "r1"
+    assert row["record"]["decided"]["who"] == "founder (WhatsApp)"
+    # The app's Approve afterwards changes nothing and opens no second permit.
+    row_before = dict(row)
+    hook_decision.ask_apply(hold, digest, "approve", os.environ)
+    assert _row(hold)["receipt"] == row_before["receipt"]
+    with pytest.raises(ValueError):
+        hook_decision.ask_apply(hold, digest, "deny", os.environ)
+
+
+def test_app_first_wins_and_whatsapp_runs_nothing_again(root, profile):
+    from nodelang import hook_decision
+    hold, digest = _hold()
+    card = {"id": hold, "input_digest": digest, "approvalKind": "ask", "status": "pending", "title": "Send"}
+    _posted(root, card)
+    hook_decision.ask_apply(hold, digest, "deny", os.environ)          # he decided in the app first
+    _react(root, "r1", "✅")
+    assert wa.apply_decisions([card], _ask_decide, base=root) == [("r1", "closed")]  # listed as pending a moment ago
+    row = _row(hold)
+    assert row["status"] == "declined" and "receipt" not in row and not row.get("permit_open")
+
+
+def test_whatsapp_approve_of_an_app_approved_card_is_closed(root, profile):
+    from nodelang import hook_decision
+    hold, digest = _hold()
+    card = {"id": hold, "input_digest": digest, "approvalKind": "ask", "status": "pending", "title": "Send"}
+    _posted(root, card)
+    hook_decision.ask_apply(hold, digest, "approve", os.environ)
+    assert hook_decision._take_permit(digest, os.environ)                # the agent used its one permit
+    _react(root, "r1", "✅")
+    assert wa.apply_decisions([card], _ask_decide, base=root) == [("r1", "closed")]
+    assert not hook_decision._take_permit(digest, os.environ)            # no second effect
+
+
+def _permit(tool, arguments, cwd):
+    from nodelang import hook_decision
+    event = {"tool": tool, "input": arguments, "vendor": "claude-code", "session": "s1", "cwd": cwd}
+    digest = hook_decision._call_digest(event, "write", "agent")
+    return hook_decision._remember(event, "write", "agent", digest, tool, os.environ,
+                                   replay={"kind": "permit", "tool": tool, "arguments": arguments, "cwd": cwd})
+
+
+def test_only_cards_that_are_truly_his_decision_reach_his_phone(profile, tmp_path):
+    """F4 on the real classifier: a card today's rules would not ask for (routine work) is never posted;
+    a publish to the public is."""
+    from nodelang import hook_decision
+    work = tmp_path / "work"
+    work.mkdir()
+    routine = _permit("Write", {"file_path": str(work / "note.txt"), "content": "x"}, str(work))
+    public = _permit("Bash", {"command": "npm publish"}, str(work))
+    assert not hook_decision.needs_founder(routine)
+    assert hook_decision.needs_founder(public)
+    hook_decision.withdraw_approval(os.environ, public, "test")
+    assert not hook_decision.needs_founder(public)            # closed cards are never posted
+
+
+def test_receipt_must_be_short_named_values(profile):
+    from nodelang import hook_decision
+    hold, digest = _hold()
+    with pytest.raises(ValueError):
+        hook_decision.ask_apply(hold, digest, "approve", os.environ, receipt={"message": ["x"]})
+    assert _row(hold)["status"] == "pending"
+
+
+# ---- the bridge's own checks, run for real in Node ----
+
+def _bridge_node(module_js: str) -> list:
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js not on PATH")
+    here = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp").as_uri()
+    run = subprocess.run([node, "--input-type=module", "-e", here.join(module_js.split("BRIDGE"))],
+                         capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert run.returncode == 0, run.stderr[-800:]
+    return [json.loads(line) for line in run.stdout.strip().splitlines()]
+
+
+def test_bridge_sends_an_approval_note_only_to_his_channel_once_for_its_text():
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { authorize, nextRow } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+                              error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
+const now = 1000000, G = 'g@g.us';
+const sha = (t) => createHash('sha256').update(t).digest('hex');
+const trig = (t) => 'approval:app:ask:abc:d1:' + sha(t);
+const check = (row, at = now, channel = G) => authorize({ db, channelDb: db, row, founderIds: new Set(), channel, now: at,
+                                  triggerWindowS: 1800, cardWindowS: 60 });
+const row = (chat, text, trigger, kind = 'text') => ({ seq: 99, chat, text, kind, trigger, created: now });
+const out = [
+  check(row(G, 'note', trig('note'))),                 // his channel, this text
+  check(row('x@s.whatsapp.net', 'note', trig('note'))), // anyone else's chat
+  check(row(G, 'other text', trig('note'))),           // a different text
+  check(row(G, 'note', trig('note'), 'react')),        // not a text
+  check(row(G, 'note', trig('note')), now + 61),        // too late
+  check(row(G, 'note', trig('note')), now, ''),         // no channel set
+];
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'note', 'sent', ?, 'text', ?)").run(G, now, trig('note'));
+out.push(check(row(G, 'note', trig('note'))));           // used once
+console.log(JSON.stringify(out));
+""")
+    assert out[0] == [True, False, False, False, False, False, False]
+
+
+def test_bridge_never_stores_an_edit():
+    out = _bridge_node("""
+import { isEdit, DECISION_EMOJI } from 'BRIDGE/authorize.mjs';
+console.log(JSON.stringify([
+  isEdit({ message: { conversation: 'أيوة' } }),
+  isEdit({ message: { protocolMessage: { type: 14, editedMessage: { conversation: 'أيوة' } } } }),
+  isEdit({ message: { editedMessage: { message: { conversation: 'أيوة' } } } }),
+  [...DECISION_EMOJI]]));
+""")
+    assert out[0] == [False, True, True, ["✅", "❌"]]
+
+
+
+# ---- FOUNDER-NOW: informational notes to his own channel only ----
+
+def _outbox(root):
+    with _db(root) as db:
+        return db.execute("SELECT chat, text, kind, ref, trigger FROM outbox ORDER BY seq").fetchall()
+
+
+def test_tell_founder_reaches_only_his_channel_as_plain_text(root):
+    assert whatsapp_link.tell_founder("The release build failed at the installer step", root)["state"] == "queued"
+    ((chat, text, kind, ref, trigger),) = _outbox(root)
+    assert chat == GROUP and kind == "text" and ref is None and text.startswith("🤖") and trigger.startswith("notice:")
+
+
+def test_tell_founder_with_no_channel_sends_nothing(tmp_path, monkeypatch):
+    (tmp_path / "whatsapp").mkdir()
+    monkeypatch.setattr(whatsapp_link, "status", lambda base=None: {"state": "linked", "me_ids": FOUNDER})
+    assert whatsapp_link.tell_founder("hello", tmp_path)["state"] == "refused"
+    assert not (tmp_path / "whatsapp" / "link.sqlite3").exists()
+
+
+def test_tell_founder_is_rate_limited_and_deduplicated(root):
+    assert whatsapp_link.tell_founder("same warning", root)["state"] == "queued"
+    assert whatsapp_link.tell_founder("same warning", root)["state"] == "already_told"
+    for n in range(whatsapp_link._P["notice_per_hour"] - 1):
+        assert whatsapp_link.tell_founder("warning %d" % n, root)["state"] == "queued"
+    assert whatsapp_link.tell_founder("one too many", root)["state"] == "refused"
+    assert len(_outbox(root)) == whatsapp_link._P["notice_per_hour"]
+
+
+def test_tell_founder_redacts_secrets(root):
+    fake = "sk-" + "y" * 16
+    whatsapp_link.tell_founder("token=%s leaked in a log" % fake, root)
+    assert fake not in _outbox(root)[0][1]
+
+
+def test_send_never_accepts_a_notice_trigger_for_any_chat(root, monkeypatch):
+    import hashlib
+    import nodelang.social_surface as surface
+    monkeypatch.setattr(surface.SocialSurface, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(surface.SocialSurface, "prepare_whatsapp_reply", lambda self, chat, text, label="": {"id": "c"})
+    text = "🤖 hi"
+    notice = "notice:" + hashlib.sha256(text.encode()).hexdigest()
+    for chat in ("201000000001@s.whatsapp.net", GROUP):
+        assert whatsapp_link.send(chat, text, root=root, trigger=notice)["state"] == "held_for_approval"
+    assert _outbox(root) == []
+
+
+def test_bridge_sends_a_notice_only_to_his_channel_within_its_rate():
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { authorize } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+                              error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
+const now = 1000000, G = 'g@g.us';
+const n = (t) => 'notice:' + createHash('sha256').update(t).digest('hex');
+const check = (row, channel = G) => authorize({ db, channelDb: db, row: { seq: 999, created: now, kind: 'text', ...row },
+  founderIds: new Set(), channel, now, triggerWindowS: 1800, cardWindowS: 60, noticePerHour: 2, noticeDedupeS: 3600 });
+const out = [
+  check({ chat: G, text: 'a', trigger: n('a') }),                        // his channel
+  check({ chat: 'x@s.whatsapp.net', text: 'a', trigger: n('a') }),       // any other destination
+  check({ chat: 'other@g.us', text: 'a', trigger: n('a') }),             // another group
+  check({ chat: G, text: 'a', trigger: n('a') }, ''),                    // no channel chosen
+  check({ chat: G, text: 'b', trigger: n('a') }),                        // text changed
+  check({ chat: G, text: 'a', trigger: n('a'), ref: 'm1' }),             // a reply to someone
+  check({ chat: G, text: '👍', trigger: n('👍'), kind: 'react' }),        // not a text
+];
+const sent = db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, ?, 'sent', ?, 'text', ?)");
+sent.run(G, 'a', now - 10, n('a'));
+out.push(check({ chat: G, text: 'a', trigger: n('a') }));              // the same text again within the hour
+out.push(check({ chat: G, text: 'b', trigger: n('b') }));              // a new text: 1 of 2 this hour
+sent.run(G, 'b', now - 5, n('b'));
+out.push(check({ chat: G, text: 'c', trigger: n('c') }));              // over the rate
+console.log(JSON.stringify(out));
+""")
+    assert out[0] == [True, False, False, False, False, False, False, False, True, False]
+
+
+def test_an_agent_telling_the_founder_never_becomes_an_approve_card(tmp_path, monkeypatch):
+    """Today such a send became a card on his Home and the warning never reached him."""
+    from nodelang import hook_decision
+    state, work = tmp_path / "state", tmp_path / "Project"
+    (state / "settings").mkdir(parents=True)
+    work.mkdir()
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(state))
+    (state / "settings" / "workspaces.json").write_text(json.dumps({"roots": [
+        {"root_id": "p1", "path": str(work), "label": "Project", "settings": {}}]}), encoding="utf-8")
+    call = {"tool_name": "mcp__archhub_agent_coordination__whatsapp_tell_founder", "tool_input": {"text": "build failed"},
+            "cwd": str(work), "session_id": "founder-now", "hook_event_name": "PreToolUse"}
+    decision = hook_decision.decide(call, "claude", environment=dict(os.environ))
+    assert decision["verdict"] == "allow" and not decision.get("hold"), decision

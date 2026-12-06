@@ -939,3 +939,21 @@ Each network holds several accounts. Every row lists them, and "Add another acco
 Verdicts: WhatsApp adopt (the linked device; both his numbers list as two accounts). Telegram adopt through TDLib with a QR sign-in, and its content never goes to the Brain, memory or embeddings (Telegram API terms 1.5). LinkedIn posting, Facebook Pages, Instagram professional accounts and TikTok drafts go through the official routes; accounts with a role on the ArchHub Meta app need no app review. Gmail, Google Cloud and GitHub device flow: adopt. X writes are held as paid item PAID-X-API. Personal inboxes and profiles with no lawful route say so in their row and offer "Open in browser". Scrapers and cookie bridges are refused (F14).
 
 Budgets: on this PC both linked WhatsApp numbers read into one row ("2 accounts") from their local status files. Settings > Connections keeps its 3 s budget for every row whatever the account count, because linked rows make no cloud call. Telegram: one TDLib process at 150 MB or less while linked (target, measured before done).
+
+## D-078 — Approve cards are decided from his WhatsApp channel; FOUNDER-NOW notes reach that channel at once
+
+Request: F426 and the founder (2026-12-06), verbatim: "أنا لازم اقدر اعمل ابروفال من الواتساب" (I must be able to approve from WhatsApp); "اي حاجة محتاج أعرفها فورا" (anything I need to know, immediately).
+
+Prior art: n8n "Send and wait for response" approval operation (Slack, Telegram, Gmail) -> a workflow posts an approval message and resumes on the reply; PagerDuty and Opsgenie acknowledge-by-reply -> an alert is decided by replying to the message that carried it, bound to that alert. Adopted: decide by replying to (or reacting on) the exact message that carried the card, bound to it. Refused: a hosted approval service or a second store; ArchHub keeps its own cards and its one decision.
+
+Replaces: nothing removed. The cards stay with their owners (hook_decision's ask file, social, watcher) and the one decision (hook_decision.decide); the linked-device bridge (D-058..D-073) carries them. Before this, an agent's warning to him became an Approve card on his Home and never reached his phone; FOUNDER-NOW replaces that path for informational notes to his own channel. No new store: the bridge's existing link.sqlite3 gains a reactions table (his channel's check/cross reactions) and a decisions table (each decision message evaluated once), beside its outbox.
+
+Principle: one integration on the D-076 layer. A pending card that is truly his decision (never routine agent work, F4) is posted once to his channel as a short robot note (what, who asks, the effect). His check/cross reaction or a yes/no reply quoting that note decides it through the same decide() as the app's Approve; first decision wins; the WhatsApp message id is the receipt. Accepted only from his own JIDs in his channel, newer than the note, within 30 minutes, once; never from a message the bridge sent or a quote of another message; edits never count. FOUNDER-NOW: informational text only, to his channel only (no destination argument), 6 per hour, the same text once per hour.
+
+Budgets (targets, measured on the installed app before done): one SQLite read of the bridge's store every 3 s while WhatsApp is linked with a channel, no process and no shell; a decision applied within 6 s of the message reaching the PC; 0 cost when WhatsApp is not linked.
+
+Builder: the WhatsApp-approve lane (wt-waapprove), landing with this record.
+
+ETA: on main with this record (2026-12-06). The installed-app proof (one card posted to his channel and decided by him) follows the next release, on the coordinator's word.
+
+Implemented: pending that installed-app proof.

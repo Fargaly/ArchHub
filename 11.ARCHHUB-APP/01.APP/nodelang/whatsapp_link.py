@@ -22,7 +22,8 @@ _SOURCE = Path(__file__).resolve().parent.parent / "bridges" / "whatsapp"
 WHATSAPP_LINK_NODE = {"id": "whatsapp.link", "params": {
     "probe_timeout": 10, "download_timeout": 120, "install_timeout": 600, "resume_delay": 20,
     "store_timeout": 10, "read_timeout": 5, "send_poll": 1, "trigger_window": 1800, "card_window": 60,
-    "voice_model": "small-q5_1", "qr_refresh": 5}}  # Egyptian Arabic needs small; base mishears it
+    "voice_model": "small-q5_1", "qr_refresh": 5,
+    "notice_per_hour": 6, "notice_dedupe": 3600, "notice_chars": 500}}  # Egyptian Arabic needs small; base mishears it
 _P = WHATSAPP_LINK_NODE["params"]
 
 
@@ -474,6 +475,58 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
     return False
 
 
+def queue(store: Path, chat_id: str, text: str, *, kind: str = "text", ref: str = "", ref_from_me: bool = False,
+          trigger: str = "") -> int:
+    """One approved outbox row for the bridge (which checks its trigger again); returns its seq. Callers decide
+    authorization first: send() below, and whatsapp_approvals for its own channel notes."""
+    import time
+    with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
+        db.execute(_OUTBOX)
+        for column in ("kind TEXT", "ref TEXT", "ref_from_me INTEGER", "trigger TEXT"):
+            if column.split()[0] not in {row[1] for row in db.execute("PRAGMA table_info(outbox)")}:
+                db.execute("ALTER TABLE outbox ADD COLUMN " + column)
+        return db.execute("INSERT INTO outbox (chat, text, state, created, kind, ref, ref_from_me, trigger)"
+                          " VALUES (?, ?, 'approved', ?, ?, ?, ?, ?)",
+                          (chat_id, str(text or "")[:4000], int(time.time()), kind, ref or None, int(ref_from_me),
+                           trigger or None)).lastrowid
+
+
+def tell_founder(text: str, root: Optional[Path] = None) -> dict:
+    """FOUNDER-NOW (founder: "anything I need to know, immediately"): one short informational note to HIS OWN
+    channel chat, with no trigger message from him. There is no destination argument: it can only reach his channel.
+    Text only (no reply, no media, no tool, no link preview), redacted, at most notice_per_hour per hour, and the
+    same text once per notice_dedupe. The bridge checks the channel, the text, the rate and the repeat again."""
+    import hashlib
+    import time
+    from .agent_work import redact
+    chat = channel(root)
+    words = str(redact(str(text or ""))).strip()
+    if not chat:
+        return {"ok": False, "state": "refused", "reason": "No channel chat is chosen for ArchHub in WhatsApp."}
+    if not words:
+        return {"ok": False, "state": "refused", "reason": "Nothing to tell."}
+    words = (words if words.startswith("🤖") else "🤖 " + words)[:_P["notice_chars"]]
+    if status(root).get("state") != "linked":
+        return {"ok": False, "state": "not_linked", "reason": "Link WhatsApp first; nothing was sent."}
+    trigger = "notice:" + hashlib.sha256(words.encode("utf-8")).hexdigest()
+    store = link_directory(root) / "link.sqlite3"
+    now = int(time.time())
+    with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
+        db.execute(_OUTBOX)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(outbox)")}
+        recent = db.execute("SELECT trigger FROM outbox WHERE trigger LIKE 'notice:%' AND created > ?"
+                            " AND state IN ('approved', 'sending', 'sent')", (now - 3600,)).fetchall() if "trigger" in columns else []
+        repeat = "trigger" in columns and db.execute(
+            "SELECT 1 FROM outbox WHERE trigger = ? AND created > ? AND state IN ('approved', 'sending', 'sent')",
+            (trigger, now - _P["notice_dedupe"])).fetchone()
+    if repeat:
+        return {"ok": True, "state": "already_told"}
+    if len(recent) >= _P["notice_per_hour"]:
+        return {"ok": False, "state": "refused", "reason": "He was told %d things this hour; wait." % len(recent)}
+    queue(store, chat, words, trigger=trigger)
+    return {"ok": True, "state": "queued"}
+
+
 def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = None, *,
          kind: str = "text", ref: str = "", ref_from_me: bool = False, trigger: str = "", _talk: bool = False) -> dict:
     """Act from the user's linked WhatsApp: kind text (ref = message to quote), react (text = emoji), read.
@@ -497,15 +550,7 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
         return {"ok": False, "state": "held_for_approval", "card": card["id"],
                 "reason": "Waiting for the user's Approve in ArchHub; nothing was sent."}
     store = link_directory(root) / "link.sqlite3"
-    with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
-        db.execute(_OUTBOX)
-        for column in ("kind TEXT", "ref TEXT", "ref_from_me INTEGER", "trigger TEXT"):
-            if column.split()[0] not in {row[1] for row in db.execute("PRAGMA table_info(outbox)")}:
-                db.execute("ALTER TABLE outbox ADD COLUMN " + column)
-        seq = db.execute("INSERT INTO outbox (chat, text, state, created, kind, ref, ref_from_me, trigger)"
-                         " VALUES (?, ?, 'approved', ?, ?, ?, ?, ?)",
-                         (chat_id, str(text or "")[:4000], int(time.time()), kind, ref or None, int(ref_from_me),
-                          trigger or None)).lastrowid
+    seq = queue(store, chat_id, text, kind=kind, ref=ref, ref_from_me=ref_from_me, trigger=trigger)
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:

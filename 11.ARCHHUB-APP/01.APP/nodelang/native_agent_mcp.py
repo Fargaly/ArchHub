@@ -645,6 +645,12 @@ def _register_work_tools(server):
         from .whatsapp_link import send
         return send(chat_id, text, ref=quote_message_id, trigger=trigger)
 
+    @server.tool(name="whatsapp.tell_founder", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
+    def whatsapp_tell_founder(text: str) -> dict[str, object]:
+        """Tell the user something he needs to know now (a warning, a finished release, a blocker) in his own WhatsApp channel chat: short words only, no other chat, no media. Rate-limited; the same text is sent once."""
+        from .whatsapp_link import tell_founder
+        return tell_founder(text)
+
     @server.tool(name="whatsapp.react", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
     def whatsapp_react(chat_id: str, message_id: str, emoji: str, trigger: str, message_from_me: bool = False) -> dict[str, object]:
         """React to one WhatsApp message ("" removes it). trigger = the user's own request id, as for whatsapp.send; refused without it."""

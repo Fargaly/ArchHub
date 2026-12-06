@@ -399,6 +399,9 @@ class NoGraphServer:
             account_sync.restore_in_background()
             brain_files.sync_in_background(force=True)
             whatsapp_link.resume_in_background()  # a WhatsApp the user linked keeps receiving after a restart
+            from . import whatsapp_approvals
+            from .hook_decision import needs_founder
+            whatsapp_approvals.watch_in_background(_list_approvals, _decide_from_whatsapp, needs_founder)
         except Exception as refused:  # noqa: BLE001 - Home stays up; the next sign-in or change retries
             print('  account    : restore skipped -- %s' % refused, flush=True)
         try:
@@ -2240,6 +2243,17 @@ def _workshop_item_exists(identity):
 def _social():
     from .social_surface import SocialSurface
     return SocialSurface(_SERVER.files['social'], task_exists=_workshop_item_exists)
+
+
+def _decide_from_whatsapp(kind, root, digest, decision, receipt):
+    """His ✅/❌ or أيوة/لأ in his WhatsApp channel (whatsapp_approvals): the same one decision as the app's Approve."""
+    from .hook_decision import decide
+    if kind in ('ask', 'canvas'):
+        return decide({'approval': 'ask', 'id': root, 'digest': digest, 'decision': decision, 'receipt': receipt})
+    owners = {'social': _social, 'watcher': _watcher}
+    if kind not in owners:
+        raise ValueError('This approval is decided in the app.')
+    return decide({'approval': kind, 'owner': owners[kind](), 'id': root, 'digest': digest, 'decision': decision})
 
 
 def _list_approvals():

@@ -8,7 +8,7 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { authorize, bare, nextRow, textContent } from './authorize.mjs';
+import { authorize, bare, DECISION_EMOJI, isEdit, nextRow, textContent } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, initAuthCreds, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
@@ -68,7 +68,7 @@ async function useSealedAuthState(folder) {
 }
 
 // The link node's typed parameters (milliseconds).
-const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖' } };  // voice limits: VOICE in voice.mjs
+const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖', noticePerHour: 6, noticeDedupeS: 3600 } };  // voice limits: VOICE in voice.mjs
 const PARAMS = NODE.params;
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
@@ -114,6 +114,10 @@ const insert = db.prepare('INSERT OR IGNORE INTO messages (id, chat, sender, nam
 db.exec(`CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, chat TEXT, target TEXT, ts INTEGER,
   state TEXT DEFAULT 'open')`);
 const askFor = db.prepare('INSERT OR IGNORE INTO asks (id, chat, target, ts) VALUES (?, ?, ?, ?)');
+// ✅/❌ reactions in his channel chat, as WhatsApp reports them (sender = the reacting member); the app decides.
+db.exec(`CREATE TABLE IF NOT EXISTS reactions (id TEXT PRIMARY KEY, chat TEXT, target TEXT, sender TEXT,
+  from_me INTEGER, emoji TEXT, ts INTEGER)`);
+const reacted = db.prepare('INSERT OR IGNORE INTO reactions (id, chat, target, sender, from_me, emoji, ts) VALUES (?, ?, ?, ?, ?, ?, ?)');
 // The message inside every wrapper WhatsApp uses (disappearing, view once v1/v2, album child, edited, document
 // with caption): Baileys' own unwrapping, so no kind of message is skipped as empty.
 const content = (m) => normalizeMessageContent(m?.message) || {};
@@ -152,8 +156,13 @@ function allowed() {
 function keep(list, live = false) {
   const only = allowed();
   for (const m of list || []) {
+    if (isEdit(m)) continue;
     const reaction = m?.message?.reactionMessage;
     if (reaction) {
+      if (CHANNEL && m.key?.remoteJid === CHANNEL && reaction.key?.id && DECISION_EMOJI.has(reaction.text)) {
+        reacted.run(m.key.id, CHANNEL, reaction.key.id, m.key.participant || m.key.remoteJid || '',
+          m.key.fromMe ? 1 : 0, reaction.text, Number(m.messageTimestamp || 0));
+      }
       // The user's own 🤖 reaction on any message asks ArchHub to answer that message in its chat.
       if (m.key?.fromMe && reaction.text === NODE.params.askEmoji && reaction.key?.id) {
         askFor.run(m.key.id, reaction.key.remoteJid || m.key.remoteJid, reaction.key.id, Number(m.messageTimestamp || 0));
@@ -306,7 +315,8 @@ const channelDb = process.env.ARCHHUB_WA_MAIN_DB && process.env.ARCHHUB_WA_MAIN_
 const channelFile = join(process.env.ARCHHUB_WA_MAIN_DB ? join(process.env.ARCHHUB_WA_MAIN_DB, '..') : dir, 'channel.json');
 const followups = () => { try { return Boolean(JSON.parse(readFileSync(channelFile, 'utf8')).followups); } catch { return false; } };
 const authorized = (row) => authorize({ db, channelDb, row, founderIds, channel: CHANNEL, now: Date.now() / 1000,
-  triggerWindowS: NODE.params.triggerWindowS, cardWindowS: NODE.params.cardWindowS, followups: followups() });
+  triggerWindowS: NODE.params.triggerWindowS, cardWindowS: NODE.params.cardWindowS, followups: followups(),
+  noticePerHour: NODE.params.noticePerHour, noticeDedupeS: NODE.params.noticeDedupeS });
 
 // One outbox action at a time, at human pace, and only for an authorized row.
 let live = null;

@@ -537,6 +537,8 @@ def _own_workspace(tool: str, data) -> bool:
     name = tool.casefold()
     if "categorize" in name or name == "senduserfile":  # SendUserFile hands a file to him, the user
         return True
+    if re.fullmatch(r"(?:mcp__(?:archhub|archhub_agent_coordination)__)?whatsapp[._]tell_founder", name):
+        return True  # FOUNDER-NOW: its only destination is his own channel chat, fixed in code (no recipient argument)
     connector = str(data.get("connector") or "").casefold() if isinstance(data, dict) else ""
     # His own agents and sessions talking to each other (Workshop, Session Link, the desktop app's session messages,
     # SendMessage) stay in his account: only a person outside it or the public is a real edge.
@@ -3722,7 +3724,7 @@ def _ask_card(row: dict) -> dict:
         action = next((key for key, title in _ASK_TITLES.items() if title == row.get('title')), 'write')
         payload = ask_payload({'tool': str(replay.get('tool') or replay.get('action') or '')}, action, replay.get('arguments'),
                               git=False)
-    card.update({key: row[key] for key in ('taskTitle', 'project') if row.get(key)})
+    card.update({key: row[key] for key in ('taskTitle', 'project', 'receipt') if row.get(key)})
     if isinstance(payload, dict):
         card['payload'] ={key: value for key, value in payload.items() if not (key == 'missing' and card['text'])}
     canvas = row.get('canvas') or {}
@@ -3784,20 +3786,58 @@ def _release_draft_cards(environment):
     except OSError:
         return
     for row in rows:
-        replay = row.get("replay") or {}
-        if str(replay.get("connector") or "").startswith("mcp:"):
-            continue  # his own MCP server's tool waits for his Approve whatever its name says (save_draft, draft_sql)
-        names = {str(replay.get("action") or "").lower(), str(replay.get("connector") or "").lower()}
-        names |= {name.split("__")[-1] for name in names}
-        held_by_setting = any(mode != "Allowed" and any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)
-                              for pattern, mode in permissions["tools"].items())
-        if (row.get("status") != "pending" or replay.get("kind") != "connector" or held_by_setting
-                or not _draft_call(str(replay.get("action") or ""), {"arguments": replay.get("arguments")})):
+        if row.get("status") != "pending" or not _draft_card(row, permissions):
             continue
         try:
             ask_apply(row["id"], row.get("input_digest") or "", "approve", environment, decided_by="drafts never ask")
         except ValueError as refused:
             logging.getLogger(__name__).warning("Draft card %s was not released: %s", row["id"], refused)
+
+
+def _draft_card(row, permissions) -> bool:
+    """A held connector call that only makes a draft (released as allowed, it sends nothing)."""
+    replay = row.get("replay") or {}
+    if str(replay.get("connector") or "").startswith("mcp:"):
+        return False  # his own MCP server's tool waits for his Approve whatever its name says (save_draft, draft_sql)
+    names = {str(replay.get("action") or "").lower(), str(replay.get("connector") or "").lower()}
+    names |= {name.split("__")[-1] for name in names}
+    held_by_setting = any(mode != "Allowed" and any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)
+                          for pattern, mode in permissions["tools"].items())
+    return (replay.get("kind") == "connector" and not held_by_setting
+            and _draft_call(str(replay.get("action") or ""), {"arguments": replay.get("arguments")}))
+
+
+def _routine_card(row, environment, permissions) -> bool:
+    """An agent permit card that today's classification and run mode would not ask for (F1/A14)."""
+    replay = row.get("replay") or {}
+    if replay.get("kind") != "permit" or not replay.get("tool"):
+        return False
+    arguments = replay.get("arguments") if isinstance(replay.get("arguments"), dict) else {}
+    # A card made before the folder was recorded is judged in a folder that does not exist: a push with no cd
+    # of its own names no repository, so it keeps asking rather than being judged against some other repository.
+    cwd = str(replay.get("cwd") or Path(tempfile.gettempdir()) / _NO_FOLDER)
+    event = {"vendor": "", "session": "", "tool": str(replay["tool"]), "input": arguments, "cwd": cwd,
+             "_session_document": (None, "")}
+    try:
+        action, facts = classify(event, environment)
+        return not (action != "read" and (facts["others"] or facts["private"]
+                                          or mode_verdict(event, action, permissions, environment, None)))
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return False
+
+
+def needs_founder(hold_id, environment=None) -> bool:
+    """True when this pending Ask card is truly his decision: not routine agent work and not a draft that is
+    released on its own (F4, "agent work never lands as approval"). Only such cards reach his phone channel."""
+    environment = os.environ if environment is None else environment
+    try:
+        row = _read_holds(_ask_path(environment))["holds"].get(hold_id)
+        permissions = read_permissions(environment)
+    except OSError:
+        return False
+    if not row or row.get("status") != "pending" or permissions["runMode"] == "Plan only":
+        return False
+    return not _draft_card(row, permissions) and not _routine_card(row, environment, permissions)
 
 
 _ROUTINE_RELEASE = "routine work never asks"
@@ -3824,20 +3864,7 @@ def _release_routine_cards(environment):
         return
     allowed, kept = [], []
     for row in rows:
-        replay = row["replay"]
-        arguments = replay.get("arguments") if isinstance(replay.get("arguments"), dict) else {}
-        # A card made before the folder was recorded is judged in a folder that does not exist: a push with no cd
-        # of its own names no repository, so it keeps asking rather than being judged against some other repository.
-        cwd = str(replay.get("cwd") or Path(tempfile.gettempdir()) / _NO_FOLDER)
-        event = {"vendor": "", "session": "", "tool": str(replay["tool"]), "input": arguments, "cwd": cwd,
-                 "_session_document": (None, "")}
-        try:
-            action, facts = classify(event, environment)
-            still = action != "read" and (facts["others"] or facts["private"]
-                                          or mode_verdict(event, action, permissions, environment, None))
-        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-            still = True
-        (kept if still else allowed).append(row)
+        (allowed if _routine_card(row, environment, permissions) else kept).append(row)
     for row in allowed:
         try:
             ask_apply(row["id"], row.get("input_digest") or "", "approve", environment, decided_by=_ROUTINE_RELEASE)
@@ -4076,13 +4103,17 @@ def _release_ask(replay: dict):
     return None
 
 
-def ask_apply(root, digest, decision, environment=None, decided_by="founder"):
-    """Approve releases the held action once. Deny refuses it. A second Approve does not run it again."""
+def ask_apply(root, digest, decision, environment=None, decided_by="founder", receipt=None):
+    """Approve releases the held action once. Deny refuses it. A second Approve does not run it again.
+    receipt: where the decision came from (e.g. the WhatsApp message id), saved with the decision in the same write."""
     environment = os.environ if environment is None else environment
     if decision not in ("approve", "deny") or type(root) is not str or type(digest) is not str:
         raise ValueError("Decide Approve or Deny on the exact approval shown.")
     if type(decided_by) is not str or not decided_by.strip():
         raise ValueError("Name who decided this approval.")
+    if receipt is not None and (type(receipt) is not dict or len(receipt) > 8 or not all(
+            type(k) is str and type(v) is str and len(v) <= 200 for k, v in receipt.items())):
+        raise ValueError("An approval receipt is a few short named values.")
     claimed = {"card": None, "row": None}
 
     def claim(path):
@@ -4095,6 +4126,8 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder"):
             return None
         if row.get("status") != "pending":
             raise ValueError("This approval is closed.")
+        if receipt:
+            row["receipt"] = dict(receipt)
         if decision == "deny":
             _stamp_decision(row, decided_by, "denied")
             row["status"] = "declined"
@@ -4232,7 +4265,10 @@ def verify_canvas_ifc_grant(request):
     return {'ok': True}
 
 def _ask(request, decision):
-    return ask_apply(request.get("id"), request.get("digest"), decision)
+    receipt = request.get("receipt")
+    if receipt is None:
+        return ask_apply(request.get("id"), request.get("digest"), decision)
+    return ask_apply(request.get("id"), request.get("digest"), decision, decided_by="founder (WhatsApp)", receipt=receipt)
 
 
 APPROVALS["ask"] = _ask

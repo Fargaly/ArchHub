@@ -800,6 +800,25 @@ server.close();
     assert out[1] == ["https://www.tiktok.com/@a/video/1?x=1", "https://youtu.be/x", None, None, None, None]
 
 
+def test_ffmpeg_is_confined_to_the_one_video_and_ytdlp_loads_no_plugin(short_temp):
+    """Security review of 0b4b5771: a 'video' that is really an HLS playlist naming another local file (a real
+    clip) is refused and leaves nothing; no playlist or concat demuxer is on ffmpeg's whitelist; yt-dlp always
+    runs with no config, no plugin directories and YTDLP_NO_PLUGINS=1."""
+    out = _bridge_node(_MEDIA_SERVER.replace("FFMPEG_PATH", _ffmpeg()) + """
+import { ytdlpCall, DEMUXERS } from 'BRIDGE/media.mjs';
+const key = randomBytes(32);
+const other = clip.replace(/\\\\/g, '/');
+files['/v'] = seal(Buffer.from('#EXTM3U\\n#EXT-X-TARGETDURATION:4\\n#EXTINF:4,\\nfile:' + other + '\\n#EXT-X-ENDLIST\\n'), 'WhatsApp Video Keys', key);
+const escaped = await why(see({ url: 'https://mmg.whatsapp.net/v/x', directPath: '/v/x', fileLength: 200, seconds: 4, mediaKey: key },
+  { kind: 'video', id: 'E1', root: join(work, 'media'), ffmpeg: FFMPEG, fetchImpl: served('/v') }));
+const call = ytdlpCall('https://youtu.be/x', 'v.mp4', 'ffmpeg.exe');
+console.log(JSON.stringify([escaped === 'ran', existsSync(join(work, 'media', 'E1')), DEMUXERS.includes('hls') || DEMUXERS.includes('concat'),
+  call.args.slice(0, 2), call.env.YTDLP_NO_PLUGINS, call.args.at(-2)]));
+server.close();
+""")
+    assert out[0] == [False, False, False, ["--ignore-config", "--no-plugin-dirs"], "1", "--"]
+
+
 def test_bridge_sees_only_his_own_new_media_and_ships_the_module():
     bridge = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "link.mjs").read_text(encoding="utf-8")
     assert "if (live && byFounder(m) && mediaOf(m)) { mediaLater(m, text); continue; }" in bridge

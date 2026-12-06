@@ -7,7 +7,7 @@
 import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { decryptMedia, fetchMedia, mediaUrl, transcribe } from './voice.mjs';
 
 // The media node's typed parameters: bytes, seconds, frames, frame width (px), items waiting, one budget (ms).
@@ -33,17 +33,27 @@ export function videoLink(text) {
 }
 
 // A tool run that the item's budget kills; resolves with { stdout, stderr } even on a non-zero exit when allowed.
-function run(bin, args, signal, { tolerate = false } = {}) {
-  return new Promise((resolve, reject) => execFile(bin, args, { signal, windowsHide: true, maxBuffer: 1 << 22, encoding: 'utf8' },
+function run(bin, args, signal, { tolerate = false, cwd, env } = {}) {
+  return new Promise((resolve, reject) => execFile(bin, args, { signal, cwd, env, windowsHide: true, maxBuffer: 1 << 22, encoding: 'utf8' },
     (error, stdout, stderr) => (error && !(tolerate && !signal.aborted && typeof error.code === 'number')
       ? reject(error) : resolve({ stdout, stderr }))));
 }
 
-// ffmpeg reads local files only: a file that is really a playlist cannot make it fetch anything.
-const INPUT = (file, limits) => ['-hide_banner', '-v', 'error', '-protocol_whitelist', 'file', '-t', String(limits.maxSeconds), '-i', file];
+// ffmpeg is confined to the one video file (security review of 0b4b5771): only the file protocol, only video
+// container demuxers (no playlist, concat or image-sequence demuxer can name another path), and no external
+// track references (mov drefs). It runs in the item's private folder.
+export const DEMUXERS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm';
+const CONFINED = ['-hide_banner', '-protocol_whitelist', 'file', '-format_whitelist', DEMUXERS, '-enable_drefs', '0'];
+const INPUT = (file, limits) => [...CONFINED, '-v', 'error', '-t', String(limits.maxSeconds), '-i', file];
+// yt-dlp loads no plugin and no config file, so only the pinned executable's own code runs.
+export function ytdlpCall(link, video, ffmpeg, limits = MEDIA) {
+  return { args: ['--ignore-config', '--no-plugin-dirs', '--no-playlist', '--quiet', '--no-warnings',
+    '--max-filesize', String(limits.maxVideoBytes), '-f', 'b[ext=mp4]/b', '--ffmpeg-location', ffmpeg, '-o', video, '--', link],
+  env: { ...process.env, YTDLP_NO_PLUGINS: '1' } };
+}
 
 async function seconds(ffmpeg, file, signal) {
-  const { stderr } = await run(ffmpeg, ['-hide_banner', '-protocol_whitelist', 'file', '-i', file], signal, { tolerate: true });
+  const { stderr } = await run(ffmpeg, [...CONFINED, '-i', file], signal, { tolerate: true, cwd: dirname(file) });
   const found = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
   return found ? Number(found[1]) * 3600 + Number(found[2]) * 60 + Number(found[3]) : 0;
 }
@@ -53,13 +63,13 @@ async function look(video, folder, scratch, { ffmpeg, bin, model, length, limits
   const span = Math.min(length || limits.maxSeconds, limits.maxSeconds);
   const every = Math.max(0.5, span / limits.maxFrames);
   await run(ffmpeg, [...INPUT(video, limits), '-vf', `fps=1/${every},scale=${limits.frameWidth}:-2`,
-    '-frames:v', String(limits.maxFrames), '-q:v', '4', join(folder, 'frame-%02d.jpg')], signal);
+    '-frames:v', String(limits.maxFrames), '-q:v', '4', join(folder, 'frame-%02d.jpg')], signal, { cwd: scratch });
   const frames = readdirSync(folder).filter((name) => name.endsWith('.jpg')).sort();
   if (!frames.length) throw new Error('video has no picture');
   let said = '';
   if (bin && model) {
     const wav = join(scratch, 'sound.wav');
-    const sound = await run(ffmpeg, [...INPUT(video, limits), '-vn', '-ac', '1', '-ar', '16000', '-f', 'wav', wav], signal, { tolerate: true });
+    const sound = await run(ffmpeg, [...INPUT(video, limits), '-vn', '-ac', '1', '-ar', '16000', '-f', 'wav', wav], signal, { tolerate: true, cwd: scratch });
     if (!sound.stderr.trim()) said = await transcribe(readFileSync(wav), { bin, model, signal });
   }
   return { frames: frames.map((name) => join(folder, name)), said };
@@ -97,8 +107,8 @@ export async function see(item, { kind, id, caption = '', link = '', root, ffmpe
       length = count(item.seconds);
     } else {
       if (!ytdlp || videoLink(link) !== link) throw new Error('video link is not on a listed video site');
-      await run(ytdlp, ['--ignore-config', '--no-playlist', '--quiet', '--no-warnings', '--max-filesize', String(limits.maxVideoBytes),
-        '-f', 'b[ext=mp4]/b', '--ffmpeg-location', ffmpeg, '-o', video, '--', link], signal);
+      const call = ytdlpCall(link, video, ffmpeg, limits);
+      await run(ytdlp, call.args, signal, { cwd: scratch, env: call.env });
     }
     length = length || await seconds(ffmpeg, video, signal);
     const seen = await look(video, folder, scratch, { ffmpeg, bin, model, length, limits, signal });

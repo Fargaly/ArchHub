@@ -1,0 +1,25 @@
+{
+ "name": "Working architect",
+ "role": "A signed-in architect who moves between Home, Docs and Settings during a work day",
+ "backstory": "Uses ArchHub daily beside Revit. Expects every place to open from where it is promised, quickly, and to get back Home.",
+ "account": true,
+ "freezeMs": 10000,
+ "waitFor": 20,
+ "jobs": [
+  {"id": "home", "job": "Open ArchHub and land on Home",
+   "done": "() => !!document.querySelector('[data-screen=\"home\"]')?.getClientRects().length",
+   "expect": "Home", "wait": 90},
+  {"id": "docs", "job": "Open Docs from the ArchHub menu", "needs": ["home"],
+   "do": [{"click": "ArchHub menu"}, {"click": "Docs", "within": "[role=menu] button"}],
+   "done": "() => !!document.querySelector('[data-screen=\"docs\"]')?.getClientRects().length",
+   "expect": "the Docs screen"},
+  {"id": "settings", "job": "Open Settings from the ArchHub menu", "needs": ["home"],
+   "do": [{"click": "ArchHub menu"}, {"click": "Settings", "within": "[role=menu] button"}],
+   "done": "() => !!document.querySelector('[data-screen^=\"settings\"]')?.getClientRects().length",
+   "expect": "a Settings screen"},
+  {"id": "back-home", "job": "Go back Home from the rail", "needs": ["home"],
+   "do": [{"click": "Home"}],
+   "done": "() => !!document.querySelector('[data-screen=\"home\"]')?.getClientRects().length",
+   "expect": "Home again"}
+ ]
+}

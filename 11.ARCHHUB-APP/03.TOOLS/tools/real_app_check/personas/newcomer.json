@@ -1,0 +1,23 @@
+{
+ "name": "Newcomer",
+ "role": "An architect who just installed ArchHub and has not signed in yet",
+ "backstory": "Heard about ArchHub from a colleague. Wants to know what to do first and expects the window to stay responsive while deciding.",
+ "account": false,
+ "freezeMs": 10000,
+ "waitFor": 20,
+ "jobs": [
+  {"id": "open", "job": "Open ArchHub and see how to start",
+   "why": "the first screen must say what to do next in plain words",
+   "done": "() => /Sign in with your browser/.test(document.body.innerText) || !!document.querySelector('[data-screen=\"home\"]')",
+   "expect": "the sign-in screen with its browser button, or Home", "wait": 90},
+  {"id": "retry", "job": "Press Retry and keep the same clear screen", "needs": ["open"],
+   "why": "a newcomer who presses a button must not lose the screen or freeze the window",
+   "do": [{"click": "Retry"}, {"pause": 1500}],
+   "done": "() => /Sign in with your browser/.test(document.body.innerText) && !/Traceback|FAILED|undefined/.test(document.body.innerText)",
+   "expect": "the same sign-in screen, no raw error text", "wait": 20},
+  {"id": "quit-visible", "job": "Find how to leave without signing in", "needs": ["open"],
+   "why": "a newcomer must be able to quit from the first screen",
+   "done": "() => [...document.querySelectorAll('button')].some(b => /^Quit/.test((b.innerText || b.title || '').trim()))",
+   "expect": "a Quit button on the sign-in screen"}
+ ]
+}

@@ -997,7 +997,7 @@ def appearance_settings(function='readControls', args=(), settings=None):
     settings = settings or JsonFile(profile_directory() / 'settings/settings.json', {})
     import re
     tokens = json.loads((Path(__file__).with_name('studio') / 'design-tokens.json').read_text(encoding='utf-8'))
-    design = tokens['archhub-design-parameters']
+    design, source = tokens['studio-scales'], tokens['archhub-directions']  # D-021: the design source's set
     dimensions = {
         'appearanceInspectorWidth': {'min': 240, 'max': 560, 'tokenId': 'layout.inspectorWidth'},
         'appearanceRowSpacing': {'min': 0, 'max': 16, 'tokenId': 'layout.nodeRowGap'},
@@ -1016,8 +1016,8 @@ def appearance_settings(function='readControls', args=(), settings=None):
         'Appearance.Default zoom': ('appearanceDefaultZoom', 'Default zoom', 100, ()),
         'Appearance.Inspector width': ('appearanceInspectorWidth', 'Inspector width', int(design['layout']['inspectorWidth']['$value'].removesuffix('px')), ()),
         'Appearance.Row spacing': ('appearanceRowSpacing', 'Row spacing', int(design['layout']['nodeRowGap']['$value'].removesuffix('px')), ()),
-        'Appearance.Node radius': ('appearanceNodeRadius', 'Node radius', int(design['node']['radius']['$value'].removesuffix('px')), ()),
-        'Appearance.Node header colour': ('appearanceNodeHeader', 'Node header colour', tokens['archhub-original']['color']['bgPanel']['$value'], ()),
+        'Appearance.Node radius': ('appearanceNodeRadius', 'Node radius', int(source['node']['radius']['$value'].removesuffix('px')), ()),
+        'Appearance.Node header colour': ('appearanceNodeHeader', 'Node header colour', source['color']['bgPanel']['$value'], ()),
         # Settings › This PC look rows (archhub-directions ROWS); app.jsx applies them, the canvas reads snap/wires.
         'Appearance.Theme set': ('appearanceThemeSet', 'Theme set', 'Forge', ('Forge', 'Blueprint', 'Vellum')),
         'Appearance.Panel colour': ('appearancePanelColour', 'Panel colour', THEME['bg_panel'], ()),

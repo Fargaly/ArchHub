@@ -159,7 +159,8 @@ def stage_app(installed: Path, overlay: Path | None, run_dir: Path, *, repo: Pat
         laid.append(relative.as_posix())
     if any(name.startswith("nodelang/studio/") and name.endswith(".jsx") for name in laid):
         (app / "packaging").mkdir(exist_ok=True)
-        shutil.copy2((repo / "03.TOOLS/packaging" if (repo / "03.TOOLS").is_dir() else repo / "packaging") / "compile_studio.cjs", app / "packaging" / "compile_studio.cjs")
+        for name in ("compile_studio.cjs", "design_source.cjs"):  # the compiler requires its design-source reader
+            shutil.copy2((repo / "03.TOOLS/packaging" if (repo / "03.TOOLS").is_dir() else repo / "packaging") / name, app / "packaging" / name)
         for name in ("package.json", "package-lock.json"):
             shutil.copy2(repo / name, app / name)
         compiled = subprocess.run(["node", "packaging/compile_studio.cjs"], cwd=app, capture_output=True,

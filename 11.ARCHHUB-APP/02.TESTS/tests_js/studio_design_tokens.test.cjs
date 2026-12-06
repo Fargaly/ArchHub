@@ -1,6 +1,6 @@
 'use strict';
-// D-017 building block: ONE design source. design-tokens.json is the Penpot file's token library
-// (W3C DTCG); compile_studio.cjs generates the studio CSS variables and the window.AH palette from it.
+// D-017 building block: ONE design source (D-021). design-tokens.json carries the archhub-directions design
+// folder's :root tokens (W3C DTCG); compile_studio.cjs generates the studio CSS variables and window.AH from it.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,6 +9,7 @@ const root = path.resolve(__dirname, '..', '..');
 const studio = path.join(root, '01.APP/nodelang/studio');
 const read = name => fs.readFileSync(path.join(studio, name), 'utf8');
 const {designTokens, tokenCss, withTokenCss, cssName, CSS_BEGIN, CSS_END} = require(path.join(root, '03.TOOLS/packaging/compile_studio.cjs'));
+const designSource = require(path.join(root, '03.TOOLS/packaging/design_source.cjs'));
 
 const css = read('style.css');
 const block = css.slice(0, css.indexOf(CSS_END) + CSS_END.length);
@@ -53,14 +54,13 @@ test('the rendered studio paints with the token values', async () => {
   } finally { await browser.close(); }
 });
 
-test('each DESIGNSYS-050 4.9 building block maps to one Penpot design and exists once in code', () => {
+test('each DESIGNSYS-050 4.9 building block exists once in code', () => {
   const blocks = JSON.parse(read('design-tokens.json')).$extensions['archhub.blocks'];
   assert.deepEqual(Object.keys(blocks), ['AppHeader', 'WorkshopShell', 'AgentPicker', 'DeliveryReceipt', 'PeoplePanel',
     'NodeCard', 'Wire', 'Inspector', 'CanvasComposer', 'RunModeChip', 'HostExecNode', 'ConnectorActionNode']);
   const files = fs.readdirSync(studio).filter(f => f.endsWith('.jsx')).concat(fs.readdirSync(path.join(studio, 'ds')).map(f => 'ds/' + f));
   const sources = files.map(f => [f, read(f)]);
-  for (const [name, {code, penpot}] of Object.entries(blocks)) {
-    if (penpot) for (const id of Object.values(penpot)) assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, name);
+  for (const [name, {code}] of Object.entries(blocks)) {
     if (!code) continue;
     const where = sources.filter(([, text]) => text.includes(code.symbol)).map(([f]) => f);
     assert.deepEqual(where, [code.file], name + ' is defined once, in ' + code.file);
@@ -79,4 +79,26 @@ test('generated token prefix replaces CRLF or LF once and stays byte-identical',
     assert.equal(first.split(CSS_BEGIN.trimEnd()).length - 1, 1);
     assert.throws(() => withTokenCss(CSS_BEGIN.trimEnd() + newline + ':root{}', tokens), /unterminated/);
   }
+});
+
+// D-021: the token file follows the archhub-directions design source, never a Penpot copy.
+test('the design source :root names every design token the studio paints with', () => {
+  const lib = JSON.parse(read('design-tokens.json'));
+  assert.deepEqual(lib.$metadata.tokenSetOrder, ['studio-scales', 'archhub-directions'], 'the design set wins over the studio scales');
+  assert.ok(!/penpot/i.test(read('design-tokens.json')), 'no Penpot set, id or file remains');
+  const sizes = {'f-ui':'"Inter",system-ui', 'f-mono':'"JetBrains Mono",monospace', 'node-r':'6px', 'wire-w':'2', 'row-h':'22px'};
+  const html = ':root{color-scheme:light}x{}:root{color-scheme:dark;\n --bg:#0e0e11; /* c */ --ink2:#9B938A; ' +
+    Object.keys(designSource.MAP).filter(n => !['bg', 'ink2'].includes(n)).map(n => '--' + n + ':' + (sizes[n] || '#123456')).join(';') + ';--t-fast:120ms}';
+  const {set, source} = designSource.designSet(html);
+  assert.equal(set.color.bg.$value, '#0E0E11');
+  assert.equal(set.color.inkSoft.$value, '#9B938A', '--ink2 is the studio inkSoft');
+  assert.equal(set.type.family.ui.$value, 'Inter');
+  assert.equal(set.wire.strokeWidth.$value, '2px');
+  assert.deepEqual(source.notConsumed, ['t-fast']);
+  assert.throws(() => designSource.designSet(html.replace('--ink2:#9B938A;', '')), /no longer names --ink2/);
+  const design = designSource.findDesign(root);
+  if (!design) return; // CI has no design folder; the committed set is then the last refresh
+  const live = designSource.designSet(fs.readFileSync(design, 'utf8'));
+  assert.deepEqual(lib['archhub-directions'], live.set, 'design-tokens.json is current with the design source');
+  assert.equal(lib.$extensions['archhub.design'].rootSha256, live.source.rootSha256);
 });

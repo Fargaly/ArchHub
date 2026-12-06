@@ -18,6 +18,19 @@ bands differ from the last good build past the limit is a FAIL. The gate verdict
 triage sheet or `crawl_compare --removed` cannot turn it into PASS (81342e1 shipped Home without both docks that way).
 A removal the founder asked for lands as a new last good build only after he sees it.
 
+Persona runs (USERSIM, D-012) are a building block of the same gate, never a review stage. Each persona in
+`personas/` works through its jobs on the candidate, isolated like every run here, then its jobs are compared with
+the last good build's run of the same persona:
+
+```
+python -B 03.TOOLS/tools/real_app_check/usersim.py run --persona personas/<id>.json --out <new dir> [--overlay <dir>] [--reuse-qa-profile <prior run>]
+python -B 03.TOOLS/tools/real_app_check/usersim.py verdict --candidate <dir> --baseline <last good dir> --out usersim-verdict.json
+```
+
+It refuses only on a freeze, the app exiting or hanging, or a lost job (DONE on the last good build, not DONE now).
+Every other BROKEN or UNREACHED job is listed in `reported` and never holds the release. A persona with
+`"account": true` needs `--reuse-qa-profile` of an admitted synthetic QA run in the same proof folder.
+
 Then the cross-surface stage, so the app, archhub.io, its docs, Notion and the Cockpit move together:
 
 ```

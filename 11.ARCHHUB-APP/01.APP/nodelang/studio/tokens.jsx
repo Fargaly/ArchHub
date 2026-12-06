@@ -9,7 +9,7 @@
 // Both map from the SAME canonical values below.
 
 window.AH = {
-  // design-tokens:begin colours, sp and rad are generated from design-tokens.json (Penpot set archhub-original) by compile_studio.cjs
+  // design-tokens:begin colours, sp and rad are generated from design-tokens.json (the archhub-directions design source, D-021) by compile_studio.cjs
   // ── surfaces (dark canonical) ──
   bgDeep:  '#0a0a0d',
   bg:      '#0e0e11',

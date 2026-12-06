@@ -13754,6 +13754,14 @@
         "02.TESTS/tests_replica/test_agent_capabilities.py"
       ]
     },
+    "HOOKENTRY": {
+      "source": "Founder 2026-12-06 (rule 33, propagation): hook scripts moved without updating every caller and a running Codex chat's gates failed. Every workspace hook config now calls one fixed launcher (hook_entry.py <script> args); the app's hook reader must read through it so an existing scope-gate binding is still the same adapter.",
+      "scope": [
+        "01.APP/nodelang/workshop_config.py",
+        "02.TESTS/tests_replica/test_hook_entry_launcher_binding.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "HOOKWINDOWLESS": {
       "source": "Coordinator 2026-12-03: shell windows keep flashing on the founder's screen while ArchHub runs; every agent tool call ran ArchHub's hook under the console python.exe (~24 shells per 18 s across 7 sessions). Register every agent hook with the windowless pythonw, migrate existing entries on update, and gate the release so a console window cannot ship again.",
       "scope": [

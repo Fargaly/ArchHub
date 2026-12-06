@@ -389,10 +389,6 @@ def _register_local_attempt(provider: str, attempt: CloudSocialAttempt) -> None:
         from . import social_linkedin_signin
         with social_linkedin_signin._current_lock:
             social_linkedin_signin._current = attempt
-    elif provider == "meta":
-        from . import social_meta_signin
-        with social_meta_signin._current_lock:
-            social_meta_signin._current = attempt
 
 
 def current_status(provider: str) -> dict:

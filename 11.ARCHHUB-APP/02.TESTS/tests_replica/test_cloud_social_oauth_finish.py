@@ -9,7 +9,6 @@ from nodelang import cloud_social_oauth
 from nodelang import model_router
 from nodelang import social_custody
 from nodelang import social_linkedin_signin
-from nodelang import social_meta_signin
 
 
 def _session(tmp_path):
@@ -90,7 +89,7 @@ def test_fake_cloud_meta_grant_finishes_page_into_executable_dpapi_custody(tmp_p
         time.sleep(0.02)
     urllib.request.urlopen(seen["return_url"] + "?provider=meta&grant=meta-grant", timeout=5).read()
     assert _wait_ready("meta")["pages"] == [{"id": "112233445566778", "name": "ArchHub Page"}]
-    selected = social_meta_signin.take_verified_page("112233445566778")
+    selected = cloud_social_oauth.take_verified_page("112233445566778")
     model_router.save_social_credential({
         "vault_entry": "social-meta-page-112233445566778",
         "provider": "meta",

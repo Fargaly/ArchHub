@@ -635,7 +635,6 @@ _CREDENTIAL_ERRORS = {
     "removal_unconfirmed": "The credential removal could not be confirmed. Check its status before retrying.",
     "secure_store_busy": "Another ArchHub process is changing the credential store. Nothing was changed; retry shortly.",
     "linkedin_app_missing": "Save the LinkedIn app Client ID and Client Secret before signing in.",
-    "meta_app_missing": "Save the Meta app ID and app secret before signing in.",
 }
 
 
@@ -3324,8 +3323,6 @@ def protected_credential_entry(name: str) -> str:
 
 _LINKEDIN_APP_ENTRY = "linkedin-app"
 _LINKEDIN_APP_FORMAT = "archhub-linkedin-app-1"
-_META_APP_ENTRY = "meta-app"
-_META_APP_FORMAT = "archhub-meta-app-1"
 
 
 def save_linkedin_app(body, *, before_replace=None):
@@ -3388,68 +3385,6 @@ def linkedin_app_status():
     if record is None:
         return {"state": "missing"}
     return {"state": "saved", "client_id": record["client_id"], "source": "secrets store"}
-
-
-def save_meta_app(body, *, before_replace=None):
-    """The founder's Meta developer app (app id and secret), typed in Settings."""
-    if before_replace is not None and not callable(before_replace):
-        raise TypeError("before_replace must be callable")
-    if type(body) is not dict or set(body) not in ({"client_id", "client_secret"}, {"app_id", "app_secret"}):
-        raise ProviderCredentialError("invalid_credential")
-    app_shape = "app_id" in body
-    app_id = body.get("client_id", body.get("app_id"))
-    secret = body.get("client_secret", body.get("app_secret"))
-    if (type(app_id) is not str or not 6 <= len(app_id) <= 32
-            or not (app_id.isascii() and app_id.isdigit())
-            or type(secret) is not str or not 8 <= len(secret) <= 256
-            or any(not 33 <= ord(char) <= 126 for char in secret)):
-        raise ProviderCredentialError("invalid_credential")
-    value = json.dumps({"format": _META_APP_FORMAT, "app_id": app_id, "app_secret": secret},
-                       separators=(",", ":"), sort_keys=True, ensure_ascii=True)
-
-    def put(entries):
-        held = entries.get(_META_APP_ENTRY)
-        if held is not None and _meta_app_record(held) is None:
-            raise ProviderCredentialError("social_entry_collision")
-        entries[_META_APP_ENTRY] = value
-        return True
-
-    _mutate_credential(_META_APP_ENTRY, put, before_replace=before_replace)
-    public_id = "app_id" if app_shape else "client_id"
-    return {"ok": True, "state": "saved", public_id: app_id, "source": "secrets store"}
-
-
-def _meta_app_record(value):
-    try:
-        record = json.loads(value, object_pairs_hook=_credential_pairs)
-    except Exception:
-        return None
-    if (type(record) is not dict or set(record) != {"format", "app_id", "app_secret"}
-            or record["format"] != _META_APP_FORMAT or any(type(item) is not str for item in record.values())):
-        return None
-    return record
-
-
-def meta_app():
-    """(app_id, app_secret) of the saved Meta app, or ProviderCredentialError."""
-    try:
-        record = _meta_app_record(protected_credential_entry(_META_APP_ENTRY))
-    except ProviderCredentialError:
-        record = None
-    if record is None:
-        raise ProviderCredentialError("meta_app_missing")
-    return record["app_id"], record["app_secret"]
-
-
-def meta_app_status():
-    """Non-secret saved-app status for Settings."""
-    try:
-        record = _meta_app_record(protected_credential_entry(_META_APP_ENTRY))
-    except ProviderCredentialError:
-        record = None
-    if record is None:
-        return {"state": "missing"}
-    return {"state": "saved", "source": "secrets store"}
 
 
 _SOCIAL_CREDENTIAL_FORMAT = "archhub-social-credential-1"          # operator-declared account

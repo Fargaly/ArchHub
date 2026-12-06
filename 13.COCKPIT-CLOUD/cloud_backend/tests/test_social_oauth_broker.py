@@ -451,8 +451,7 @@ def test_desktop_meta_broker_holds_page_token_until_selected_page_finish(tmp_pat
     assert status["pages"] == [{"id": "112233445566778", "name": "ArchHub Page",
                                 "instagram": {"id": "17841412345678901", "username": "archhub"}}]
     assert "EAAB-page-token" not in json.dumps(status)
-    from nodelang import social_meta_signin
-    selected = social_meta_signin.take_verified_page("112233445566778")
+    selected = cloud_social_oauth.take_verified_page("112233445566778")
     assert selected["page_token"] == "EAAB-page-token"
     assert selected["instagram_token"] == "EAAB-page-token"
 

@@ -94,7 +94,6 @@ def test_every_route_lazily_imports_no_retired_modules(tmp_path, monkeypatch):
     from nodelang import nograph_server as ng
     from nodelang.nograph_server import NoGraphServer, Refused
     from nodelang.social_linkedin_signin import LinkedInNotReady
-    from nodelang.social_meta_signin import MetaNotReady
 
     server = NoGraphServer(tmp_path / 'state')
     monkeypatch.setattr(ng, '_SERVER', server)
@@ -117,7 +116,7 @@ def test_every_route_lazily_imports_no_retired_modules(tmp_path, monkeypatch):
             try:
                 response = handler(server, request)
                 assert response is not None, path
-            except (Refused, ValueError, LinkedInNotReady, MetaNotReady) as refusal:
+            except (Refused, ValueError, LinkedInNotReady) as refusal:
                 assert str(refusal), path
             assert not [name for name in sys.modules if name.startswith('nodelang.') and retired(name)], path
             visited.append(path)

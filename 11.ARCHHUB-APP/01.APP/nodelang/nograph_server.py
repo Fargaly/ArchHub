@@ -3215,25 +3215,26 @@ def r_social_connection(s, req):
 
 
 def r_social_finish(provider):
-    """LinkedIn / Meta sign-in finish: enroll the account (or Page) the provider returned."""
+    """LinkedIn / Meta sign-in finish: enroll the account (or Page) the provider returned.
+    Meta has one route only: the ArchHub cloud broker (cloud_social_oauth)."""
     def route(s, req):
         from . import cloud_social_oauth
         from .social_custody import enroll_social_account
         body = req.body or {}
-        signin = __import__('nodelang.social_%s_signin' % provider, fromlist=['take_verified'])
-        with signin._current_lock:
-            local = signin._current
-        via_cloud = cloud_social_oauth._CURRENT.get(provider) is not None and (
-            local is None or local.__class__.__module__ == cloud_social_oauth.__name__)
         try:
             if provider == 'linkedin':
+                from . import social_linkedin_signin as signin
+                with signin._current_lock:
+                    local = signin._current
+                via_cloud = cloud_social_oauth._CURRENT.get(provider) is not None and (
+                    local is None or local.__class__.__module__ == cloud_social_oauth.__name__)
                 account_id, token = (cloud_social_oauth.take_verified if via_cloud else lambda _p: signin.take_verified())('linkedin')
                 record = {'provider': 'linkedin', 'account_id': account_id,
                           'vault_entry': 'social-linkedin-' + account_id.rsplit(':', 1)[1], 'token': token}
             else:
                 if set(body) != {'page_id'}:
                     raise Refused('Meta finish requires one selected Page.')
-                selected = (cloud_social_oauth.take_verified_page if via_cloud else signin.take_verified_page)(body['page_id'])
+                selected = cloud_social_oauth.take_verified_page(body['page_id'])
                 record = {'provider': 'meta', 'account_id': selected['page']['id'],
                           'vault_entry': 'social-meta-page-' + selected['page']['id'], 'token': selected['page_token']}
         except cloud_social_oauth.SocialGrantNotReady as waiting:
@@ -3495,7 +3496,6 @@ ROUTES = {
     '/api/universal/social-credential': ('protected store', r_social_credential),
     '/api/universal/social-credential-remove': ('Credential Manager', r_social_credential_remove),
     '/api/universal/social-linkedin-signin': ('social_linkedin_signin', r_social_signin('linkedin')),
-    '/api/universal/social-meta-signin': ('social_meta_signin', r_social_signin('meta')),
     '/api/universal/social-linkedin-finish': ('protected store', r_social_finish('linkedin')),
     '/api/universal/social-meta-finish': ('protected store', r_social_finish('meta')),
     '/api/universal/social-linkedin-app': ('ArchHub cloud', r_graph_only('LinkedIn app configuration (ArchHub cloud owns it)')),

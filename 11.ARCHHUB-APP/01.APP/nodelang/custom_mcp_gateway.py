@@ -25,6 +25,8 @@ def register_tools(server):
 
 
 def main():
+    from .hidden_children import install
+    install()  # OpenCode (Bun) starts this under pythonw: the person's MCP servers open no console
     from mcp.server.fastmcp import FastMCP
     register_tools(FastMCP("archhub-tools")).run()
 

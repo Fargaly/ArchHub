@@ -324,7 +324,8 @@ _SHELL_META = ["\r", "\n", "&", "|", "<", ">", "^", "%", "$", "`", ";", "\"", "(
 def windowless_python(python):
     """pythonw.exe beside a Windows python.exe, ONLY for a supervised connector entry Bun (OpenCode) starts
     (the tools server): Bun ignores windowsHide. Never for a hook: PowerShell (Codex, Gemini) neither waits
-    for nor reads a GUI exe, and pythonw's console children flash (2026-12-06, rule 38). Hooks run python.exe."""
+    for nor reads a GUI exe, and pythonw's console children flash (2026-12-06, rule 38). Hooks run python.exe;
+    hidden_children hides the console children of the pythonw tools server."""
     python = Path(python)
     quiet = python.with_name("pythonw.exe")
     return quiet if os.name == "nt" and python.name.casefold() == "python.exe" and quiet.is_file() else python

@@ -61,6 +61,8 @@ from pathlib import Path
 if not globals().get('__package__'):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = 'nodelang'
+from nodelang.hidden_children import install as _hide_children
+_hide_children()  # only under a console-less parent (Bun's pythonw): keyring->platform's `cmd /c ver` stays hidden
 from nodelang.user_paths import state_directory
 
 # The app runs windowless (pythonw); a console child would flash a window on the founder's screen.

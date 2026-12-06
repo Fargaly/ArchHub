@@ -2831,7 +2831,7 @@ def r_settings_action(s, req):
         if found is None:
             raise Refused('Revit is not installed on this PC.' if wanted == 'Newest installed'
                           else 'Revit %s is not installed on this PC. Choose another Revit version in Settings › Connections.' % wanted)
-        os.startfile(str(found))  # noqa: S606 - the founder pressed Open; the installed program starts
+        os.startfile(str(found))  # noqa: S606 - user-visible: the founder pressed Open; the installed program starts
         return {'ok': True, 'result': {'opened': str(found)}}
     local = {'ok': True, 'settingsScope': settings.read().get('settingsScope', 'User')}
     if function == 'readOperations':

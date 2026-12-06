@@ -204,7 +204,8 @@ def test_launcher_turns_off_the_bun_crash_upload(tmp_path):
             "    raise SystemExit(0)\n"
             "package = types.ModuleType('nodelang'); package.__path__ = []\n"
             "paths = types.ModuleType('nodelang.user_paths'); paths.state_directory = stop\n"
-            "sys.modules.update({'nodelang': package, 'nodelang.user_paths': paths})\n"
+            "hidden = types.ModuleType('nodelang.hidden_children'); hidden.install = lambda: None\n"
+            "sys.modules.update({'nodelang': package, 'nodelang.user_paths': paths, 'nodelang.hidden_children': hidden})\n"
             "runpy.run_path(%r)\n") % (str(seen), str(ROOT / "01.APP/nodelang/launcher.py"))
     env = {k: v for k, v in os.environ.items() if k != "DO_NOT_TRACK"}
     subprocess.run([sys.executable, "-c", stub], env=env, timeout=60, capture_output=True,

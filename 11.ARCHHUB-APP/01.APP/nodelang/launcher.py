@@ -19,6 +19,9 @@ os.environ.setdefault("QT_OPENGL", "software")
 os.environ.setdefault("DO_NOT_TRACK", "1")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# Windowless app: every child it starts (and Python's own `cmd /c ver`) gets no console window.
+from nodelang.hidden_children import install as _hide_children
+_hide_children()
 from nodelang.user_paths import state_directory
 
 # pythonw has no console: stdout/stderr vanish and a crash is invisible.
@@ -768,5 +771,11 @@ _require_complete_local_update(Path(__file__).resolve().parents[1])
 # NOGRAPH (founder 2026-10-28): the app is files + nodes. Only the file server starts;
 # the graph journal stays on disk untouched and its server is never imported.
 from nodelang.nograph_launcher import run as _run_nograph
+# Founder rule 33: the quiet window watchdog (no process, no window; logs + one Workshop line per new source).
+try:
+    from nodelang.window_watch import start_watchdog
+    start_watchdog()
+except Exception as _watch_refusal:  # the watchdog never holds the app
+    print("  window-watch: not started -- %s" % _watch_refusal, flush=True)
 _finish_boot_phase("prepare desktop")
 raise SystemExit(_run_nograph(state_dir, _instance_lock, _serve_launch_requests))

@@ -15,6 +15,8 @@ if not globals().get("__package__"):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     __package__ = "nodelang"
 
+from .hidden_children import install as _hide_children
+_hide_children()  # only under a console-less parent (Bun's pythonw): no child flashes a window
 from .user_paths import state_directory
 
 SERVICE = 'ArchHub.NativeStop.v1'

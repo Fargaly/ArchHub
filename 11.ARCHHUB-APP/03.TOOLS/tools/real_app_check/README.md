@@ -42,6 +42,22 @@ no status >= 400, the Cockpit sends a visitor to sign-in) and runs `12.WEBSITE/r
 website download and changelog, website docs, in-app docs, Notion, Cockpit version against the released BUILD_ID).
 Any FAIL holds the release.
 
+## Release gate: window scan (no waiver)
+
+Founder rule 33: no unrequested window, pop-up or flash. The installed build runs a normal session on the
+rig's hidden desktop (isolated profile) for five minutes while `nodelang.window_watch` listens to every
+window shown there. One visible console window (`ConsoleWindowClass` or `CASCADIA_HOSTING_WINDOW_CLASS`),
+fewer than 300 watched seconds, or a failed run is a FAIL. Run from `01.APP`, through the heavy queue:
+
+```
+python -B -m nodelang.window_watch gate --seconds 300 --out <evidence dir> -- python -B ../03.TOOLS/tools/real_app_check/real_app_check.py --scenario ../03.TOOLS/tools/real_app_check/scenarios/normal_session.mjs --out <evidence dir>/run --probe-seconds 900
+```
+
+`window-scan.txt` (one verdict line, then each window with its process chain) and `window-scan.json`
+are attached to the release evidence. The same watcher is the standing watchdog inside the running app
+(`start_watchdog()` from the launcher; one per desktop session): it logs each new console window with its
+parent chain to `%LOCALAPPDATA%\ArchHub\logs\window-watch.jsonl` and posts one Workshop line per new source.
+
 ## Run
 
 ```

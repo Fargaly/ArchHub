@@ -72,7 +72,7 @@ def invoke(operation: str, params: Mapping[str, object]) -> dict:
         if current.get("state") == "dependency-missing":
             return current
         try:
-            process = subprocess.Popen(
+            process = subprocess.Popen(  # user-visible: the device sign-in window the person asked for
                 [executable, "-NoLogo", "-NoProfile", "-File", str(SCRIPT), "-InteractiveSignIn"] + (["-CategoryAccess"] if category_access else []),
                 creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
             )

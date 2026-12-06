@@ -516,7 +516,7 @@ def coordination_invoke(operation, params, *, owner_admitted=False):
             raise ValueError('show workbook requires this account owner Canvas run')
         if not Path(params['path']).is_file():
             raise FileNotFoundError(params['path'])
-        os.startfile(str(Path(params['path']).resolve()))
+        os.startfile(str(Path(params['path']).resolve()))  # user-visible: the run asked to show the workbook
         return {'out': {'path': params['path'], 'opened': True}}
     if operation in ('pdf.extract_text', 'pdf.snip'):
         return _pdf_coordination(operation, params, owner_admitted=owner_admitted)

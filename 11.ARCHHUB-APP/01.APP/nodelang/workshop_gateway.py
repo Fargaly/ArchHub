@@ -117,7 +117,9 @@ def on_connect(runtime=None):
         if held.get('stamp') == current and held.get('state') in ('current', 'applying'):
             return held
         _write_state(runtime, stamp=current, state='applying', reason='')
-        flags = 0x00004000 | 0x00000008 | 0x00000200  # BELOW_NORMAL | DETACHED | NEW_PROCESS_GROUP
+        # BELOW_NORMAL | CREATE_NO_WINDOW | NEW_PROCESS_GROUP. Not DETACHED: a detached child has no console,
+        # so every console tool it starts (agent_onboard's rulesync) would open a visible one.
+        flags = 0x00004000 | 0x08000000 | 0x00000200
         subprocess.Popen([sys.executable, '-I', '-c',
                           'import runpy,sys;sys.path.insert(0,sys.argv.pop(1));sys.argv=[sys.argv[0]]+sys.argv[1:];'
                           'runpy.run_module("nodelang.workshop_gateway",run_name="__main__")',

@@ -201,6 +201,13 @@ def test_desktop_lists_windows_and_never_acts_while_the_person_works(monkeypatch
         desktop_control({'action': 'invoke', 'window': 'x', 'element': 'y'})
 
 
+def test_desktop_reads_one_windows_controls():
+    """Reading one window's controls (the Windows shell's own Program Manager window is always open)."""
+    out, label = desktop_control({'action': 'read', 'window': 'Program Manager', 'max_items': 3})
+    assert out['out']['ok'] is True and out['out']['window'] == 'Program Manager', out
+    assert all({'name', 'control_type', 'automation_id'} <= set(row) for row in out['items']) and 'controls' in label
+
+
 def test_desktop_acting_without_approval_is_refused():
     with pytest.raises(ValueError, match='Approve'):
         desktop_control({'action': 'set_text', 'window': 'x', 'element': 'y', 'text': 'z'})

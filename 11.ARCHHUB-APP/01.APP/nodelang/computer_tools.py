@@ -333,8 +333,8 @@ TOOL_ROWS = (
      'ports': {'target': [{'id': 'task', 'type': 'text'}],
                'source': [{'id': 'result', 'type': 'text'}, {'id': 'steps', 'type': 'list'}]}},
 )
-for _row in TOOL_ROWS:  # each socket's type follows its parameter's own default
-    _row['types'] = {key: 'integer' if type(value) is int else 'text' for key, value in _row['params'].items()}
+for _tool_row in TOOL_ROWS:  # each socket's type follows its parameter's own default
+    _tool_row['types'] = {key: 'integer' if type(value) is int else 'text' for key, value in _tool_row['params'].items()}
 BROWSE_PARAMS, DESKTOP_PARAMS, AGENT_PARAMS = (TOOL_ROWS[0]['params'], TOOL_ROWS[2]['params'], TOOL_ROWS[4]['params'])
 
 __all__ = ['ACTING', 'ENGINES', 'TOOL_ROWS', 'adopt_skill', 'browse_page', 'desktop_control', 'idle_seconds',

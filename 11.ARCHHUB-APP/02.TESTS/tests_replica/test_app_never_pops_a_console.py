@@ -238,9 +238,13 @@ def test_workshop_starts_python_windowless(tmp_path):
 @pytest.mark.skipif(os.name != "nt", reason="console windows are a Windows behaviour")
 def test_antigravity_discovery_runs_no_powershell(tmp_path):
     """With powershell unreachable the discovery still answers: it lists processes in pythonw."""
+    import shutil
     import sys
-    env = dict(os.environ, SystemRoot=str(tmp_path / "no-windows"), WORKSHOP_STATE_DIR=str(tmp_path / "state"),
-               ARCHHUB_PYTHON=sys.executable)
+    # PATH holds only node and python, so powershell cannot resolve; SystemRoot stays valid because
+    # hosted-runner node and python abort at start without it ("(nullptr, 0)"), which proves nothing.
+    reach = os.pathsep.join({str(Path(shutil.which("node") or "node").parent), str(Path(sys.executable).parent)})
+    env = dict(os.environ, PATH=reach, WORKSHOP_STATE_DIR=str(tmp_path / "state"), ARCHHUB_PYTHON=sys.executable)
+    assert shutil.which("powershell", path=reach) is None and shutil.which("pwsh", path=reach) is None
     ran = _node("import {antigravityProcesses} from %s; const rows=await antigravityProcesses();"
                 "console.log(Array.isArray(rows)&&rows.every(r=>Number.isInteger(r.pid)&&Array.isArray(r.ports)));"
                 % json.dumps((WORKSHOP / "extra-apps.mjs").as_uri()), env)

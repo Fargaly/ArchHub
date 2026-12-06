@@ -821,7 +821,7 @@ def _hear(recording: Path, params, budget) -> list:
             audio = Path(scratch) / 'audio.wav'
             # The same confined ffmpeg as Watch video: only this one file, whitelisted demuxers, nothing else opened.
             tools._ffmpeg(tools._tool('ffmpeg', 'ffmpeg.exe'), recording, [],
-                          ['-vn', '-ac', '1', '-ar', '16000', '-y', str(audio)], budget)
+                          ['-vn', '-ac', '1', '-ar', '16000', '-y', str(audio)], budget, scratch)
             if not audio.is_file():
                 raise ValueError('No sound could be read from %s' % recording.name)
         answer = run_worker('whisper', {'binary': str(binary), 'model': str(model), 'audio': str(audio),

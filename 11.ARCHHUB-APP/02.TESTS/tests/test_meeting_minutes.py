@@ -74,9 +74,10 @@ def test_a_video_recording_is_heard_on_this_pc_then_drafted(tmp_path, monkeypatc
     class Done:
         returncode, stdout, stderr = 0, b"", b""
 
-    def quiet(argv, timeout, stdin=None, **_k):
+    def quiet(argv, timeout, stdin=None, cwd=None, **_k):
         ran.append(argv)
         assert stdin is not None and argv[argv.index("-i") + 1] == "fd:" and "-protocol_whitelist" in argv
+        assert Path(cwd).name.startswith("archhub-meeting-")  # its own temp folder, never the recording's folder
         Path(argv[-1]).write_bytes(bytes(64000))
         return Done()
     monkeypatch.setattr(tools, "_tool", lambda name, file: "C:/runtimes/%s/%s" % (name, file))

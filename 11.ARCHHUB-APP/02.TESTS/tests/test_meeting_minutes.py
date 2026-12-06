@@ -102,6 +102,52 @@ def test_minutes_are_never_made_up_when_the_model_gives_no_minutes(tmp_path, mon
         daily.meeting_minutes({"route": "r"}, {"transcript": str(tmp_path / "m.vtt")})
 
 
+def test_the_drafting_budget_leaves_room_for_a_reasoning_model(tmp_path, monkeypatch):
+    """A free reasoning route spent 3000 tokens thinking and returned nothing on a 7-minute meeting."""
+    from nodelang import agent_parity_tools as tools, daily_work_nodes as daily
+    asked = {}
+    monkeypatch.setattr(tools, "look", lambda images, prompt, model="", max_tokens=0, timeout=0: (
+        asked.update(tokens=max_tokens, timeout=timeout) or (json.dumps(ANSWER), "r")))
+    (tmp_path / "m.vtt").write_text(VTT, encoding="utf-8")
+    daily.meeting_minutes({}, {"transcript": str(tmp_path / "m.vtt")})
+    assert asked["tokens"] >= 12000 and asked["timeout"] >= 300
+
+
+def test_an_official_teams_transcript_comes_through_his_microsoft_connection(tmp_path, monkeypatch):
+    """D-032: Teams' own transcript (Teams announced it to everyone) through the delegated Graph transport;
+    nothing joins or records a meeting, and without his meeting consent nothing is read."""
+    from nodelang import daily_work_nodes as daily, outlook_graph
+    calls = []
+    consent = {"value": False}
+
+    def invoke(operation, params):
+        calls.append((operation, dict(params)))
+        if operation == "status":
+            return {"ok": True, "state": "authenticated", "account": "owner@example.org", "meeting_consent": consent["value"]}
+        if operation == "meeting_transcripts":
+            return {"ok": True, "out": [{"meeting_id": "MSo1N2Y", "transcript_id": "MSMjMCMjZDA", "created": "x"}]}
+        return {"ok": True, "vtt": VTT}
+    monkeypatch.setattr(outlook_graph, "invoke", invoke)
+    _router(monkeypatch, ANSWER)
+    with pytest.raises(ValueError, match="meeting transcript access"):
+        daily.minutes_from("teams:latest", route="r")
+    consent["value"] = True
+    answer = daily.minutes_from("teams:latest", route="r")
+    assert answer["ok"] and answer["actions"][0]["owner"] == "Designer"
+    assert answer["minutes"].startswith("# Minutes: Teams meeting") and "official transcript" in answer["minutes"]
+    assert [c[0] for c in calls[-3:]] == ["status", "meeting_transcripts", "meeting_transcript"]
+    assert calls[-1][1] == {"account": "owner@example.org", "meeting_id": "MSo1N2Y", "transcript_id": "MSMjMCMjZDA"}
+
+
+def test_the_graph_transport_refuses_loose_meeting_requests(monkeypatch):
+    from nodelang import outlook_graph
+    monkeypatch.setattr(outlook_graph.subprocess, "run", lambda *a, **k: pytest.fail("nothing may run"))
+    assert outlook_graph.invoke("meeting_transcripts", {"account": "owner@example.org", "days": 400})["state"] == "invalid-days"
+    assert outlook_graph.invoke("meeting_transcript", {"account": "owner@example.org", "meeting_id": "../x",
+                                                       "transcript_id": "a"})["state"] == "invalid-meeting"
+    assert outlook_graph.invoke("meeting_transcripts", {"days": 7})["state"] == "account-required"
+
+
 def test_every_vendor_agent_gets_one_read_only_meeting_tool(tmp_path, monkeypatch):
     from nodelang import daily_work_nodes as daily
     from nodelang.agent_parity_tools import TOOLS, READ_TOOLS

@@ -13,7 +13,9 @@ import shutil
 import subprocess
 from collections.abc import Mapping
 
-OPERATIONS = frozenset({"prerequisites", "status", "connect", "inbox", "disconnect", "categories", "categorize"})
+OPERATIONS = frozenset({"prerequisites", "status", "connect", "inbox", "disconnect", "categories", "categorize",
+                        "meeting_transcripts", "meeting_transcript"})
+_GRAPH_ID = re.compile(r"[A-Za-z0-9_=+/\-]{1,1024}")
 SCRIPT = Path(__file__).with_name("outlook_graph.ps1")
 
 
@@ -25,11 +27,22 @@ def invoke(operation: str, params: Mapping[str, object]) -> dict:
     if operation not in OPERATIONS:
         return _failure("unsupported", "Unsupported Graph mailbox operation")
     request = {"operation": operation}
-    if operation in {"inbox", "categories", "categorize"}:
+    if operation in {"inbox", "categories", "categorize", "meeting_transcripts", "meeting_transcript"}:
         account = str(params.get("account") or "").strip()
         if not re.fullmatch(r"[^\s@]{1,254}@[^\s@]{1,253}", account):
             return _failure("account-required", "Select the exact connected mailbox before reading")
         request["account"] = account
+    if operation == "meeting_transcripts":
+        days = params.get("days", 14)
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 90:
+            return _failure("invalid-days", "Look back from 1 to 90 days")
+        request["days"] = days
+    if operation == "meeting_transcript":
+        for key in ("meeting_id", "transcript_id"):
+            value = params.get(key)
+            if not isinstance(value, str) or not _GRAPH_ID.fullmatch(value):
+                return _failure("invalid-meeting", "Exact Teams meeting and transcript IDs are required")
+            request[key] = value
     if operation == "inbox":
         folder = params.get("folder", "inbox")
         if folder not in ("inbox", "sentitems"):
@@ -64,16 +77,19 @@ def invoke(operation: str, params: Mapping[str, object]) -> dict:
         return _failure("dependency-missing", "PowerShell 7 is required for Microsoft Graph; install it before connecting this mailbox")
     if operation == "connect":
         category_access = params.get("category_access", False)
-        if not isinstance(category_access, bool):
-            return _failure("invalid-consent", "Category access must be an explicit boolean")
+        meeting_access = params.get("meeting_access", False)
+        if not isinstance(category_access, bool) or not isinstance(meeting_access, bool):
+            return _failure("invalid-consent", "Category and meeting access must be explicit booleans")
         current = invoke("status", {})
-        if current.get("state") == "authenticated" and (not category_access or current.get("category_consent")):
+        if current.get("state") == "authenticated" and (not category_access or current.get("category_consent")) and (
+                not meeting_access or current.get("meeting_consent")):
             return current
         if current.get("state") == "dependency-missing":
             return current
         try:
             process = subprocess.Popen(  # user-visible: the device sign-in window the person asked for
-                [executable, "-NoLogo", "-NoProfile", "-File", str(SCRIPT), "-InteractiveSignIn"] + (["-CategoryAccess"] if category_access else []),
+                [executable, "-NoLogo", "-NoProfile", "-File", str(SCRIPT), "-InteractiveSignIn"] + (["-CategoryAccess"] if category_access else [])
+                + (["-MeetingAccess"] if meeting_access else []),
                 creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
             )
         except OSError:

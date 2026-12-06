@@ -1,6 +1,6 @@
 # Physical transport only. Fixed endpoints; category writes are explicit.
 # The Microsoft SDK retains tokens in its protected CurrentUser cache, never here.
-param([switch]$InteractiveSignIn, [switch]$CategoryAccess)
+param([switch]$InteractiveSignIn, [switch]$CategoryAccess, [switch]$MeetingAccess)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $WarningPreference = 'SilentlyContinue'
@@ -9,7 +9,7 @@ function Emit($value) { $value | ConvertTo-Json -Depth 12 -Compress }
 try {
     $request = if ($InteractiveSignIn) { @{operation='connect'} } else { [Console]::In.ReadToEnd() | ConvertFrom-Json }
     $operation = [string]$request.operation
-    if ($operation -notin @('prerequisites', 'status', 'connect', 'inbox', 'disconnect', 'categories', 'categorize')) {
+    if ($operation -notin @('prerequisites', 'status', 'connect', 'inbox', 'disconnect', 'categories', 'categorize', 'meeting_transcripts', 'meeting_transcript')) {
         Emit @{ok=$false;state='unsupported';reason='Unsupported operation';out=@()}; exit
     }
     if ($PSVersionTable.PSVersion.Major -lt 7) {
@@ -32,6 +32,7 @@ try {
         # not change the user's global authentication preferences.
         $WarningPreference = 'Continue'
         $scopes = if ($CategoryAccess) { @('User.Read','Mail.ReadWrite','MailboxSettings.ReadWrite') } else { @('User.Read','Mail.ReadBasic') }
+        if ($MeetingAccess) { $scopes += 'OnlineMeetingTranscript.Read.All' }
         Connect-MgGraph -Scopes $scopes -ContextScope CurrentUser -Environment Global -UseDeviceCode -NoWelcome -ClientTimeout 120 | Out-Null
     }
     $context = Get-MgContext
@@ -46,7 +47,7 @@ try {
         Emit @{ok=$false;state='unsupported-context';reason='A delegated Global Microsoft mailbox session is required';out=@()}; exit
     }
     if ($operation -eq 'status') {
-        Emit @{ok=$true;state='authenticated';account=$context.Account;transport='microsoft-graph';category_consent=('Mail.ReadWrite' -in $context.Scopes -and 'MailboxSettings.ReadWrite' -in $context.Scopes);mailbox_read_verified=$false;out=@()}; exit
+        Emit @{ok=$true;state='authenticated';account=$context.Account;transport='microsoft-graph';category_consent=('Mail.ReadWrite' -in $context.Scopes -and 'MailboxSettings.ReadWrite' -in $context.Scopes);meeting_consent=('OnlineMeetingTranscript.Read.All' -in $context.Scopes);mailbox_read_verified=$false;out=@()}; exit
     }
     if ('User.Read' -notin $context.Scopes -or -not (@('Mail.ReadBasic','Mail.Read','Mail.ReadWrite') | Where-Object { $_ -in $context.Scopes })) {
         Emit @{ok=$false;state='consent-required';reason='Microsoft consent for User.Read and Mail.ReadBasic is required';out=@()}; exit
@@ -58,6 +59,21 @@ try {
     }
     if (-not $request.account -or ([string]$request.account -ine $account -and [string]$request.account -ine [string]$profile.userPrincipalName)) {
         Emit @{ok=$false;state='account-mismatch';reason='The signed-in mailbox does not match the requested account';out=@()}; exit
+    }
+    if ($operation -in @('meeting_transcripts','meeting_transcript')) {
+        # Only transcripts Teams itself made: someone in the meeting started transcription and Teams told everyone.
+        if ('OnlineMeetingTranscript.Read.All' -notin $context.Scopes) {
+            Emit @{ok=$false;state='consent-required';reason='Explicit Microsoft consent to read Teams meeting transcripts is required';out=@()}; exit
+        }
+        if ($operation -eq 'meeting_transcripts') {
+            $since = (Get-Date).ToUniversalTime().AddDays(-[int]$request.days).ToString('yyyy-MM-ddTHH:mm:ssZ')
+            $listUri = "https://graph.microsoft.com/v1.0/me/onlineMeetings/getAllTranscripts(meetingOrganizerUserId='" + $profile.id + "',startDateTime=" + $since + ")"
+            $found = Invoke-MgGraphRequest -Method GET -Uri $listUri -OutputType PSObject
+            Emit @{ok=$true;state='transcripts-read';account=$account;out=@($found.value | Sort-Object createdDateTime -Descending | ForEach-Object { @{meeting_id=$_.meetingId;transcript_id=$_.id;created=$_.createdDateTime} })}; exit
+        }
+        $contentUri = 'https://graph.microsoft.com/v1.0/me/onlineMeetings/' + [Uri]::EscapeDataString([string]$request.meeting_id) + '/transcripts/' + [Uri]::EscapeDataString([string]$request.transcript_id) + '/content?$format=text/vtt'
+        $answer = Invoke-MgGraphRequest -Method GET -Uri $contentUri -OutputType HttpResponseMessage
+        Emit @{ok=$true;state='transcript-read';account=$account;vtt=$answer.Content.ReadAsStringAsync().Result;out=@()}; exit
     }
     if ($operation -in @('categories','categorize')) {
         if (-not (@('MailboxSettings.Read','MailboxSettings.ReadWrite') | Where-Object { $_ -in $context.Scopes })) {

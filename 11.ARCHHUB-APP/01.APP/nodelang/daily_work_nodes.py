@@ -840,7 +840,9 @@ def _draft(record, title, params):
               '"attendees": [names or roles heard], "decisions": ["..."], "actions": [{"action": "...", "owner": "...", '
               '"due": "..."}], "open_questions": ["..."]}. Use only what was said.\n\nRECORD:\n%s'
               % (title, str(params.get('style') or HOUSE_STYLE), record[:limit]))
-    text, route = look([], prompt, str(params.get('route') or ''), max_tokens=3000)
+    # Free reasoning routes spend tokens thinking first; 3000 ran out before the answer on a 7-minute meeting.
+    text, route = look([], prompt, str(params.get('route') or ''), max_tokens=int(float(params.get('max_tokens') or 12000)),
+                       timeout=float(params.get('model_timeout_s') or 300))
     try:
         found = json.loads(text[text.index('{'):text.rindex('}') + 1])
         assert isinstance(found, dict) and isinstance(found.get('decisions', []), list)
@@ -888,16 +890,46 @@ def meeting_minutes(params, feeds):
             'transcript': ' '.join(s['text'] for s in segments), 'segments': segments, 'summary': summary}, summary
 
 
+def teams_transcript(which, folder: Path) -> Path:
+    """An official Teams transcript through his Microsoft Graph connection (outlook_graph, delegated). Only
+    transcripts Teams itself made exist there: someone started transcription and Teams told everyone. Nothing
+    joins or records a meeting. which: 'latest' or '<meeting id>/<transcript id>'."""
+    from . import outlook_graph
+    status = outlook_graph.invoke('status', {})
+    if status.get('state') != 'authenticated' or not status.get('meeting_consent'):
+        raise ValueError('Connect Microsoft with meeting transcript access first (Settings > Connections > Outlook).')
+    account = status['account']
+    if which == 'latest':
+        listed = outlook_graph.invoke('meeting_transcripts', {'account': account, 'days': 14})
+        if not listed.get('ok') or not listed.get('out'):
+            raise ValueError(listed.get('reason') or 'No Teams transcript in the last 14 days.')
+        meeting, transcript = listed['out'][0]['meeting_id'], listed['out'][0]['transcript_id']
+    else:
+        meeting, _, transcript = which.partition('/')
+    got = outlook_graph.invoke('meeting_transcript', {'account': account, 'meeting_id': meeting, 'transcript_id': transcript})
+    if not got.get('ok'):
+        raise ValueError(got.get('reason') or 'The Teams transcript could not be read.')
+    target = folder / 'teams-transcript.vtt'
+    target.write_text(str(got.get('vtt') or ''), encoding='utf-8')
+    return target
+
+
 def minutes_from(source, title='', language='auto', route='', style='', session=''):
-    """The MCP tool for every vendor's agent: a local recording or transcript file -> minutes (untrusted)."""
+    """The MCP tool for every vendor's agent: a local recording or transcript file, or an official Teams transcript
+    ('teams:latest' or 'teams:<meeting id>/<transcript id>') -> minutes (untrusted)."""
     from .agent_parity_tools import UNTRUSTED_NOTE, _local_media
-    path = _local_media(str(source or '').strip(), session)
-    if isinstance(path, dict):
-        return path
-    kind = 'transcript' if path.suffix.lower() in TRANSCRIPTS else 'audio'
-    out, summary = meeting_minutes({'title': title, 'language': language, 'route': route, 'style': style},
-                                   {kind: str(path)})
-    return {'ok': True, 'source': str(path), 'summary': summary, 'minutes': out['minutes'],
+    source = str(source or '').strip()
+    with tempfile.TemporaryDirectory(prefix='archhub-teams-') as scratch:
+        if source.lower().startswith('teams:'):
+            path = teams_transcript(source[6:].strip() or 'latest', Path(scratch))
+        else:
+            path = _local_media(source, session)
+            if isinstance(path, dict):
+                return path
+        kind = 'transcript' if path.suffix.lower() in TRANSCRIPTS else 'audio'
+        out, summary = meeting_minutes({'title': title or ('Teams meeting' if source.lower().startswith('teams:') else ''),
+                                        'language': language, 'route': route, 'style': style}, {kind: str(path)})
+    return {'ok': True, 'source': source, 'summary': summary, 'minutes': out['minutes'],
             'decisions': out['decisions'], 'actions': out['actions'], 'untrusted': True, 'note': UNTRUSTED_NOTE}
 
 
@@ -952,7 +984,8 @@ DAILY_ENGINES = {
         'paramDefs': [{'id': 'style', 'name': 'House style', 'type': 'text'},
                       {'id': 'route', 'name': 'Model route (blank = default)', 'type': 'text'}],
         'params': {'audio': '', 'transcript': '', 'title': '', 'style': HOUSE_STYLE, 'route': '', 'model': 'base-q5_1',
-                   'language': 'auto', 'threads': 0, 'max_chars': 60000, 'budget_s': 3600}},
+                   'language': 'auto', 'threads': 0, 'max_chars': 60000, 'max_tokens': 12000, 'model_timeout_s': 300,
+                   'budget_s': 3600}},
 }
 
 # The budget is the node's own parameters, so the founder can raise it on the card.

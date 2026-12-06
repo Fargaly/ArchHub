@@ -2428,7 +2428,13 @@ def _has_transcript(runtime, native_id):
 
 
 def r_agents_canvas(s, req):
-    """A read-only System view of the existing roster, task bindings and Workshop messages."""
+    """A read-only System view of the existing roster, task bindings and Workshop messages.
+    ?project=<root id>: that project's canvas (D-074); empty is "All projects", unchanged."""
+    project = ((getattr(req, 'query', None) or {}).get('project') or [''])[0]
+    if project:
+        from .session_files import read_project_canvas
+        return read_project_canvas(project, _list_approvals(),
+                                   show_archived=((req.query.get('archived') or [''])[0] == '1'))
     from .workshop_mailbox import application_history, profile_database, read_declarations, ROOM
     from .workshop_tasks import rows, _declared_id
     from .session_files import read_document

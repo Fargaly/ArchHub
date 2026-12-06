@@ -1742,7 +1742,7 @@ def approval_scope(document, environment, path=None) -> dict:
     props = (document or {}).get("properties") if isinstance((document or {}).get("properties"), dict) else {}
     own = (props.get("settings") or {}).get(RUN_MODE_ROW) if isinstance(props.get("settings"), dict) else ""
     project = str(props.get("project") or "")
-    held, name = "", ""  # a plain name only: a project no longer registered has none, never its id
+    held, name, row = "", "", None  # a plain name only: a project no longer registered has none, never its id
     if project or path is not None:
         row = _project_row(_json_object(folder / "workspaces.json").get("roots") or [], project, path)
         if row:
@@ -1750,6 +1750,8 @@ def approval_scope(document, environment, path=None) -> dict:
             name = str(row.get("label") or row.get("name") or Path(str(row.get("path") or "")).name)
             if not locked and isinstance(row.get("settings"), dict):
                 held = row["settings"].get(RUN_MODE_ROW) or ""
+    if path is not None and _PRIVATE_PATH.search(str(path)) and not (row and _PRIVATE_PATH.search(str(row.get("path") or ""))):
+        held, own = "", ""  # D-074: client or personal tier inside a project: Everywhere or stricter, never the project's
     mode, level = resolve_run_mode(everywhere, locked, held, own)
     return {"mode": mode, "level": level, "session": str((document or {}).get("id") or ""), "project": project,
             "sessionName": str((document or {}).get("title") or ""), "projectName": name}
@@ -2744,6 +2746,13 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         return "ask", "money-or-deploy"  # always asks, whatever the run mode or a remembered rule says
     if tool_mode == "Allowed":
         return None
+    if scope.get("level") in ("Project", "Session"):
+        # D-074: a project or session mode never widens past the real edges (spec 9.6): other people and host models.
+        if leaves_account:
+            return "ask", "review-before-sharing"
+        connector = str(data.get("connector") or data.get("host") or "") if isinstance(data, dict) else ""
+        if (any(_HOST_MODEL.search(name) for name in names) or _HOST_MODEL.search(connector))                 and not tool_allowed(names | {connector}, permissions):
+            return "ask", "host-effect-approval"
     remembered = remembered_rule(event, permissions, scope)
     if remembered:
         scope["allowedBy"] = remembered["id"]  # the decision log names the rule that let it run
@@ -3723,6 +3732,8 @@ def _ask_card(row: dict) -> dict:
         payload = ask_payload({'tool': str(replay.get('tool') or replay.get('action') or '')}, action, replay.get('arguments'),
                               git=False)
     card.update({key: row[key] for key in ('taskTitle', 'project') if row.get(key)})
+    if (row.get("scope") or {}).get("project"):
+        card["projectId"] = str(row["scope"]["project"])  # D-074: the card lands on its project's canvas
     if isinstance(payload, dict):
         card['payload'] ={key: value for key, value in payload.items() if not (key == 'missing' and card['text'])}
     canvas = row.get('canvas') or {}

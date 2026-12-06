@@ -604,17 +604,18 @@
         const toggle = project.querySelector('button[data-design="group.collapse"],button[aria-label^="Expand "],button[aria-label^="Collapse "]');
         const isCollapsed = project.dataset.design === 'group.node' || /^Expand\b/i.test(toggle?.getAttribute('aria-label') || toggle?.textContent?.trim() || '');
         const openProject = () => u.act(async () => {
-          const ws = (s.workspaces || []).find(w => w.id === projectName || w.name === projectName || (w.register?.number && (w.register.number + ' · ' + w.name) === projectName));
+          const ws = (s.workspaces || []).find(w => !w.builtIn && (w.id === projectName || w.name === projectName || (w.register?.number && (w.register.number + ' · ' + w.name) === projectName))) || (s.workspaces || []).find(w => w.id === projectName || w.name === projectName);
           if (ws && api && 'selectWorkspace' in api && typeof api.selectWorkspace === 'function') await api.selectWorkspace(ws.id);
-          const firstTask = (s.tasks || []).find(t => t.status !== 'ARCHIVED' && (t.project === projectName || (ws && t.workspace === ws.id)));
-          if (firstTask) return u.openTaskFile(firstTask.id, 'canvas');
-          if (ws?.canvas) return u.openSavedSession(ws.canvas);
-          return u.go('canvas');
+          return window.UI.openProjectCanvas(u, ws ? ws.id : projectName);  // D-074: the project canvas
+        });
+        const projectSettings = () => u.act(async () => {  // D-074: Settings > Projects scoped to this project
+          const ws = (s.workspaces || []).find(w => !w.builtIn && (w.id === projectName || w.name === projectName || (w.register?.number && (w.register.number + ' · ' + w.name) === projectName))) || (s.workspaces || []).find(w => w.id === projectName || w.name === projectName);
+          return window.UI.openProjectSettings(u, ws?.id);
         });
         rawGroups = [[
           choice('menu.project.open', openProject, 'Open ' + projectName),
           toggle && click('menu.project.toggle', toggle, isCollapsed ? 'Expand' : 'Collapse'),
-          choice('menu.project.settings', () => u.openSystem('Projects'), 'Settings for ' + projectName)
+          choice('menu.project.settings', projectSettings, 'Settings for ' + projectName)
         ]];
       } else {
         return false;

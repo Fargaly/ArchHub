@@ -3004,14 +3004,197 @@ def _project_of(props, roots, task_row=None):
     # Only auto-resolve a legacy label when exactly one registered root matches.
     # Ambiguous labels stay visible without granting workspace access.
     if not identity and label:
-        matches = [key for key, row in roots.items() if row.get('label') == label]
-        if len(matches) == 1:
-            identity = matches[0]
+        identity = _root_of_label(label, roots)
     row = roots.get(identity)
     if row:
         return {'id': identity, 'label': row.get('label') or identity}
     # An old project name can group files, but cannot grant access to a workspace.
     return {'id': '' if label else identity, 'label': label}
+
+
+def _root_of_label(label, roots):
+    """The one registered root whose label (or folder name, e.g. 00.ARCHUB) is this legacy label, else ''."""
+    matches = [key for key, row in roots.items() if row.get('label') == label]
+    if not matches:
+        matches = [key for key, row in roots.items() if row.get('path') and Path(str(row['path'])).name == label]
+    return matches[0] if len(matches) == 1 else ''
+
+
+def project_of_task(row, rows_by_id, roots, file_project=None):
+    """D-074: a Workshop task's registered project id; a subsession with none follows its nearest ancestor.
+    file_project: {session path: project id} from the session files (their own project or held workspace)."""
+    seen = set()
+    for _depth in range(32):
+        if not row or row.get('id') in seen:
+            return ''
+        seen.add(row.get('id'))
+        label = row.get('project') if isinstance(row.get('project'), str) else ''
+        if label.strip():
+            label = label.strip()
+            return label if label in roots else _root_of_label(label, roots)
+        held = (file_project or {}).get(str(row.get('session_path') or ''))
+        if held:
+            return held
+        row = rows_by_id.get(row.get('parent_id'))
+    return ''
+
+
+_TASK_STATE = {'open': 'Planned', 'claimed': 'Working', 'done': 'Done'}
+
+
+def project_canvas(project, *, roots, sessions, tasks, declarations, approvals, release=None, show_archived=False,
+                   project_of_path=None):
+    """D-074: the derived, read-only canvas of one registered project. No store: built from the owners' reads.
+
+    sessions: list_sessions() rows; tasks: workshop_tasks.rows(); declarations: current read_declarations() rows;
+    approvals: _list_approvals() cards; release: the project's Release workflow document (or None);
+    project_of_path(path) -> root id (hook_decision._project_row, deepest folder wins)."""
+    from .hook_decision import _PRIVATE_PATH
+    root = roots.get(project) or {}
+    private_project = bool(_PRIVATE_PATH.search(str(root.get('path') or '')))
+    hidden = lambda path: bool(path) and not private_project and bool(_PRIVATE_PATH.search(str(path)))
+    by_id = {row['id']: row for row in tasks}
+    files = {str(row.get('path') or ''): (row.get('project') or {}).get('id') for row in sessions
+             if (row.get('project') or {}).get('id')}
+    nodes, wires, by_task, by_path = [], [], {}, {}
+    pending = [card for card in approvals if card.get('status', 'pending') == 'pending']
+
+    def card_project(card):
+        own = str(card.get('projectId') or '')
+        if own:
+            return own
+        task = by_id.get(card.get('taskId') or '')
+        if task:
+            return project_of_task(task, by_id, roots, files)
+        label = str(card.get('project') or '')
+        return label if label in roots else _root_of_label(label, roots) if label else ''
+
+    mine = [card for card in pending if card_project(card) == project]
+    for row in sorted(tasks, key=lambda r: (r.get('parent_id') is not None, r.get('created_at') or '')):
+        if project_of_task(row, by_id, roots, files) != project or row['id'].startswith('declared-'):
+            continue
+        archived = bool(row.get('archived'))
+        if archived and not show_archived or hidden(row.get('session_path')):
+            continue
+        kids = [k for k in tasks if k.get('parent_id') == row['id'] and not k.get('archived')]
+        needs = [c for c in mine if c.get('taskId') == row['id']]
+        state = 'Archived' if archived else 'Needs you' if needs else _TASK_STATE.get(row.get('status'), 'Planned')
+        node = {'id': row['id'], 'kind': 'subsession' if row.get('parent_id') in by_id else 'session',
+                'title': row.get('title') or 'Session', 'state': state,
+                'steps': {'done': sum(k.get('status') == 'done' for k in kids), 'total': len(kids)},
+                'needsYou': len(needs), 'members': [m.get('label') or m.get('owner') or '' for m in row.get('members') or []
+                                                    if not m.get('left')][:4],
+                'opens': {'kind': 'session', 'ref': row['id']}}
+        nodes.append(node)
+        by_task[row['id']] = node
+        if row.get('session_path'):
+            by_path[str(row['session_path'])] = node
+    for node in list(by_task.values()):
+        parent = by_id.get(node['id'], {}).get('parent_id')
+        if parent in by_task:
+            wires.append({'id': parent + '>' + node['id'], 'from': parent, 'to': node['id'], 'kind': 'subthread'})
+    for row in sessions:
+        path = str(row.get('path') or '')
+        if path in by_path or hidden(path) or (row.get('project') or {}).get('id') != project:
+            continue
+        if row.get('task') in by_task:
+            continue
+        if row.get('state') == 'archived' and not show_archived:
+            continue
+        kind = row.get('kind')
+        node = {'id': row.get('id') or path, 'kind': kind if kind in ('workflow', 'skill') else 'session',
+                'title': row.get('title') or Path(path).stem, 'state': {'open': 'Planned', 'done': 'Done'}.get(
+                    row.get('state'), 'Archived'), 'steps': {'done': 0, 'total': len((row.get('context') or {}).get('plan') or [])},
+                'needsYou': 0, 'members': [], 'opens': {'kind': 'file', 'ref': path}}
+        nodes.append(node)
+    if release:
+        fixed = {'start', 'fixed-agent', 'fixed-you', 'fixed-workshop'}
+        steps = {n['id']: n for n in release.get('nodes') or [] if not n.get('fixed') and n['id'] not in fixed
+                 and n.get('type') != 'note'}
+        links = [(w['from']['node'], w['to']['node']) for w in release.get('wires') or []
+                 if w['from']['node'] in steps and w['to']['node'] in steps]
+        # Wire order (Kahn), left to right among the ready steps: the order a Run takes.
+        waiting = {key: sum(1 for _a, b in links if b == key) for key in steps}
+        order = []
+        while waiting:
+            ready = [key for key, count in waiting.items() if count == 0] or list(waiting)
+            key = min(ready, key=lambda k: ((steps[k].get('position') or {}).get('x', 0), (steps[k].get('position') or {}).get('y', 0)))
+            order.append(key)
+            waiting.pop(key)
+            for a, b in links:
+                if a == key and b in waiting:
+                    waiting[b] -= 1
+        for key in order:
+            step = steps[key]
+            status = str((step.get('result') or {}).get('status') or 'Idle')
+            nodes.append({'id': 'release:' + key, 'kind': 'release-step', 'title': step.get('title') or step['type'],
+                          'state': {'Done': 'Done', 'Running': 'Working', 'Failed': 'Failed'}.get(status,
+                                   'Needs you' if 'approval' in status.lower() or 'waiting' in status.lower() else 'Planned'),
+                          'steps': {'done': 0, 'total': 0}, 'needsYou': 0, 'members': [],
+                          'opens': {'kind': 'file', 'ref': str(release.get('path') or ''), 'node': key}})
+        wires += [{'id': 'release:%s>%s' % link, 'from': 'release:' + link[0], 'to': 'release:' + link[1], 'kind': 'step'}
+                  for link in dict.fromkeys(links)]
+    for row in declarations:
+        cwd = str(row.get('cwd') or '')
+        if not cwd or hidden(cwd) or (project_of_path(cwd) if project_of_path else '') != project:
+            continue
+        task = by_task.get(row.get('work')) or by_task.get(row.get('request_id'))
+        vendor = str(row.get('runtime') or row.get('app') or '')
+        node = {'id': 'agent:' + str(row.get('root') or row.get('session')), 'kind': 'agent',
+                'title': row.get('display_name') or row.get('agent') or 'Agent', 'vendor': vendor,
+                'state': 'Needs you' if row.get('status') == 'blocked' else 'Working' if row.get('status') == 'working' else 'Idle',
+                'group': '' if task else 'Not on a task', 'steps': {'done': 0, 'total': 0}, 'needsYou': 0, 'members': [],
+                'cover': 'Follows the project mode for ArchHub tools only'
+                         if vendor.casefold() in ('goose', 'baboom', 'copilot', 'github-copilot') else '',
+                'opens': {'kind': 'transcript', 'ref': str(row.get('root') or '')}}
+        nodes.append(node)
+        if task:
+            wires.append({'id': node['id'] + '>' + task['id'], 'from': node['id'], 'to': task['id'], 'kind': 'agent'})
+    for card in mine:
+        node = {'id': 'approval:' + card['id'], 'kind': 'approval', 'title': card.get('title') or 'Approval needed',
+                'state': 'Needs you', 'steps': {'done': 0, 'total': 0}, 'needsYou': 1, 'members': [],
+                'opens': {'kind': 'approval', 'ref': card['id']}}
+        nodes.append(node)
+        if card.get('taskId') in by_task:
+            wires.append({'id': node['id'] + '>' + card['taskId'], 'from': node['id'], 'to': card['taskId'], 'kind': 'approval'})
+    return {'ok': True, 'project': {'id': project, 'name': root.get('label') or Path(str(root.get('path') or project)).name},
+            'projects': [{'id': key, 'name': row.get('label') or Path(str(row.get('path') or key)).name}
+                         for key, row in roots.items()],
+            'nodes': nodes, 'wires': wires,
+            'counts': {'needsYou': len(mine), 'working': sum(n['state'] == 'Working' for n in nodes),
+                       'sessions': sum(n['kind'] in ('session', 'subsession') for n in nodes)}}
+
+
+def read_project_canvas(project, approvals, *, show_archived=False):
+    """One read per owner (session files, Workshop tasks and declarations, approvals), then project_canvas()."""
+    from .hook_decision import _project_row
+    roots = _registered_roots()
+    project = project if project in roots else _root_of_label(project, roots) or project
+    sessions = [row for group in list_sessions()['groups'] for row in group['sessions']]
+    tasks, declarations = [], []
+    try:
+        from .workshop_mailbox import application_history, profile_database, read_declarations
+        from .workshop_tasks import rows
+        if profile_database().is_file():
+            with application_history(read_only=True, existing_only=True) as history:
+                tasks = rows(history, settle=False)
+                declarations = [r for r in read_declarations(history._db) if r.get('current')]
+    except Exception as error:  # noqa: BLE001 - no Workshop database yet: files still show
+        logging.getLogger(__name__).debug('Project canvas without Workshop rows: %s', error)
+    release = next((row for row in sessions if row.get('title') == 'Release'
+                    and (row.get('project') or {}).get('id') == project), None)
+    document = None
+    if release:
+        try:
+            document = {**read_document(release['path']), 'path': release['path']}
+        except (OSError, ValueError):
+            document = None
+    rows_list = list(roots.values())
+    def of_path(path):
+        row = _project_row(rows_list, path=path)
+        return str((row or {}).get('root_id') or '')
+    return project_canvas(project, roots=roots, sessions=sessions, tasks=tasks, declarations=declarations,
+                          approvals=approvals, release=document, show_archived=show_archived, project_of_path=of_path)
 
 
 def _state_of(props, task_row=None):

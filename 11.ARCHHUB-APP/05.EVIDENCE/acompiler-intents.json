@@ -13751,6 +13751,19 @@
         "02.TESTS/tests_replica/test_nodeslib_v2.py",
         "02.TESTS/tests_replica/test_canvas_triggers.py"
       ]
+    },
+    "SPAWNWINDOWLESS": {
+      "source": "Coordinator brief 2026-12-06: the founder still sees console windows flashing. A 2-minute trace of new console processes named ArchHub's: OpenCode starting ArchHub's Python as python.exe (Bun ignores windowsHide), the OpenCode probe through cmd.exe /c opencode.CMD every 30 s, Bun's crash upload through a visible powershell, and a powershell poll for Antigravity language servers. Make every spawn ArchHub owns windowless.",
+      "scope": [
+        "01.APP/nodelang/assistant_registration.py",
+        "01.APP/nodelang/model_router.py",
+        "01.APP/nodelang/launcher.py",
+        "01.APP/nodelang/workshop/paths.mjs",
+        "01.APP/nodelang/workshop/native.mjs",
+        "01.APP/nodelang/workshop/dormant.mjs",
+        "01.APP/nodelang/workshop/extra-apps.mjs",
+        "02.TESTS/tests_replica/test_app_never_pops_a_console.py"
+      ]
     }
   }
 }

@@ -13868,6 +13868,25 @@
         "02.TESTS/tests_replica/test_founder_requests.py",
         "02.TESTS/tests_replica/test_workshop_tasks.py"
       ]
+    },
+    "RELEASESTATUS": {
+      "source": "Founder R122 (asked 35 times): he wants to see the app open on his machine, the release on GitHub, and what old installs get. Recurring requests become built-in integrations (D-076). release.status: one owner in quiet_update (GitHub latest, installed BUILD_ID, updater phase, open release train), exposed as an ArchHub MCP tool, a canvas node, the Studio update read, and the Cockpit's live host read.",
+      "scope": [
+        "01.APP/nodelang/quiet_update.py",
+        "01.APP/nodelang/application_update.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/canvas_documents.py",
+        "01.APP/nodelang/cloud_relay.py",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "02.TESTS/tests_replica/test_release_status.py",
+        "02.TESTS/tests_replica/test_release_status_court.py",
+        "02.TESTS/tests_js/release_status_court.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

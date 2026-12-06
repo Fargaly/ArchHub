@@ -525,12 +525,13 @@ def _quiet(argv, timeout, stdin=None, env=None, cwd=None):
 VIDEO_DEMUXERS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi'
 
 
-def _ffmpeg(ffmpeg, video, before, after, timeout, level='error'):
-    """ffmpeg confined to the one video: read through stdin as fd:, whitelisted demuxers only."""
+def _ffmpeg(ffmpeg, video, before, after, timeout, folder, level='error'):
+    """ffmpeg confined to the one video: read through stdin as fd:, whitelisted demuxers only, and run in the
+    call's own private temporary folder (never the video's folder, which for a local file is the user's)."""
     with open(video, 'rb') as stream:
         return _quiet([ffmpeg, '-hide_banner', '-loglevel', level, '-protocol_whitelist', 'fd',
                        '-format_whitelist', VIDEO_DEMUXERS, '-enable_drefs', '0', '-fd', '0', *before, '-i', 'fd:',
-                       *after], timeout, stdin=stream, cwd=str(Path(video).parent))  # mirrors D-073 media.mjs
+                       *after], timeout, stdin=stream, cwd=str(folder))  # mirrors D-073 media.mjs
 
 
 class _PinnedProxy:
@@ -637,7 +638,7 @@ def watch_video(source, question='', frames=0, model='', language='auto', sessio
         if isinstance(video, dict):
             return video
         ffmpeg = _tool('ffmpeg', 'ffmpeg.exe')
-        probe = _ffmpeg(ffmpeg, video, [], [], 60, level='info').stderr.decode('utf-8', 'replace')  # no output: its header
+        probe = _ffmpeg(ffmpeg, video, [], [], 60, folder, level='info').stderr.decode('utf-8', 'replace')  # no output: its header
         hit = re.search(r'Duration:\s*(\d+):(\d+):([\d.]+)', probe)
         if not hit:
             raise ValueError('Not a video ffmpeg can read: %s' % source)
@@ -647,7 +648,7 @@ def watch_video(source, question='', frames=0, model='', language='auto', sessio
             at = duration * (index + 0.5) / count
             frame = folder / ('frame%02d.jpg' % index)
             _ffmpeg(ffmpeg, video, ['-ss', '%.2f' % at], ['-frames:v', '1', '-vf', 'scale=min(768\\,iw):-2', '-q:v', '4',
-                                                            '-y', str(frame)], 60)
+                                                            '-y', str(frame)], 60, folder)
             if frame.is_file():
                 shots.append(('image/jpeg', frame.read_bytes()))
                 times.append(round(at, 1))
@@ -655,7 +656,7 @@ def watch_video(source, question='', frames=0, model='', language='auto', sessio
         audio = folder / 'audio.wav'
         for sound in [video] + sorted(p for p in folder.glob('video.*') if p != video):  # a separate sound file
             _ffmpeg(ffmpeg, sound, [], ['-vn', '-ac', '1', '-ar', '16000', '-t', str(LIMITS['audio_seconds']), '-y',
-                                        str(audio)], LIMITS['media_timeout_s'])
+                                        str(audio)], LIMITS['media_timeout_s'], folder)
             if audio.is_file() and audio.stat().st_size > 32000:
                 break
         if audio.is_file() and audio.stat().st_size > 32000:  # under ~1 s of sound: nothing to hear

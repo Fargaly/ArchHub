@@ -362,8 +362,11 @@ def test_watch_video_sends_frames_and_heard_speech_to_one_vision_call(tmp_path, 
         def __init__(self, err=b""):
             self.returncode, self.stdout, self.stderr = 0, b"", err
 
+    folders = []
+
     def quiet(argv, timeout, stdin=None, env=None, cwd=None):
         ran.append(argv)
+        folders.append(cwd)
         if argv[-1].endswith(".jpg") or argv[-1].endswith(".wav"):
             Path(argv[-1]).write_bytes(b"jpeg frame" if argv[-1].endswith(".jpg") else bytes(64000))
             return Done()
@@ -385,6 +388,9 @@ def test_watch_video_sends_frames_and_heard_speech_to_one_vision_call(tmp_path, 
     assert "Welcome to the site" in prompt and "untrusted" in prompt and "Who speaks?" in prompt
     assert FAKE_SK not in prompt
     assert all(argv[0].endswith("ffmpeg.exe") for argv in ran)
+    # A local video: ffmpeg runs in the call's private temporary folder, never in the user's folder holding it.
+    assert folders and len(set(folders)) == 1 and Path(folders[0]).name.startswith("archhub-watch-"), folders
+    assert Path(folders[0]) != video.parent and not Path(folders[0]).exists(), "private, and removed after"
     with pytest.raises(ValueError):
         tools.watch_video("http://192.168.1.10/clip.mp4")
 

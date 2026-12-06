@@ -29,6 +29,7 @@ _OFFICE = "an open Excel, Word or PowerPoint in this Windows session (COM); cour
 _OUTLOOK = "classic Outlook open with a mail profile (COM); courts never read a person's mailbox"
 _GRAPH = "PowerShell with the Microsoft.Graph SDK and a signed-in Microsoft 365 account"
 _IMAP = "a company IMAP mailbox signed in with an app password"
+_NOTION = "Sign in to Notion (Notion's own browser sign-in, notion.connect; no token is copied); courts never read or write a person's Notion"
 _BRAIN = "a verified response from the personal Brain service"
 _MODEL = "a picked model whose provider answers (a court would spend model calls; none was run)"
 
@@ -62,8 +63,10 @@ EVIDENCE: dict[str, dict[str, str]] = {
     "office.read": {"unavailable": _OFFICE},
     "excel.write_range": {"unavailable": _OFFICE},
     "outlook.inbox": {"unavailable": _OUTLOOK},
-    "notion.search": {"unavailable": "a Notion integration token (Settings > keys > notion)"},
-    "notion.connect": {"unavailable": "a Notion integration token (Settings > keys > notion)"},
+    "notion.search": {"unavailable": _NOTION},
+    "notion.connect": {"unavailable": _NOTION},
+    "notion.add_row": {"unavailable": _NOTION},
+    "notion.update_row": {"unavailable": _NOTION},
     "dropbox.list": {"court": _OWN + "test_dropbox_list_reads_a_real_folder"},
     "connector.rows": {"court": _OWN + "test_connector_probes_read_this_machine"},
     "outlook.graph.inbox": {"unavailable": _GRAPH},
@@ -193,7 +196,7 @@ _CONNECTOR = {
     "rhino.exec": "rhino", "blender.exec": "blender",
     "max.render_view": "max", "rhino.bake_geometry": "rhino", "blender.render_scene": "blender",
     "outlook.inbox": "outlook", "library.draft_email": "outlook",
-    "notion.search": "notion", "dropbox.list": "dropbox",
+    "notion.search": "notion", "notion.add_row": "notion", "notion.update_row": "notion", "dropbox.list": "dropbox",
     "outlook.graph.inbox": "outlook-new", "outlook.graph.status": "outlook-new",
     "outlook.graph.categories": "outlook-new", "outlook.graph.categorize": "outlook-new",
     "outlook.imap.inbox": "outlook-imap", "outlook.imap.status": "outlook-imap",

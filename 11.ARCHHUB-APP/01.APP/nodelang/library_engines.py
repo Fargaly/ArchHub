@@ -1083,6 +1083,36 @@ def _house_draft_error(composed: str) -> str:
     return ''
 
 
+# Classic Outlook names its default signatures here (Mail > Signatures: new messages / replies-forwards).
+_SIGNATURE_KEYS = tuple(r'Software\Microsoft\Office\%s\Common\MailSettings' % v for v in ('16.0', '15.0'))
+
+
+def default_signature(root: Path, reply: bool) -> str:
+    """His own default Outlook signature name, so every draft sits inside his house style with no parameter.
+    The profile's choice for new mail or replies first; else the only saved signature; else none."""
+    names = []
+    if os.name == 'nt':  # elsewhere there is no Outlook profile to read
+        import winreg
+        for path in _SIGNATURE_KEYS:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+                    for value in (('ReplySignature', 'NewSignature') if reply else ('NewSignature',)):
+                        try:
+                            data = winreg.QueryValueEx(key, value)[0]
+                        except OSError:
+                            continue
+                        if isinstance(data, bytes):
+                            data = data.decode('utf-16-le', 'ignore')
+                        names.append(str(data).strip('\x00 '))
+            except OSError:
+                continue
+    for name in names:
+        if name and Path(name).name == name and (root / (name + '.htm')).is_file():
+            return name
+    saved = sorted(root.glob('*.htm')) if root.is_dir() else []
+    return saved[0].stem if len(saved) == 1 else ''
+
+
 def draft_email(params: Mapping[str, object], feeds: Mapping[str, object]):
     """Save a house-format draft; sending is deliberately not an operation.
 
@@ -1112,11 +1142,11 @@ def draft_email(params: Mapping[str, object], feeds: Mapping[str, object]):
     content = _draft_url_labels(content)
     signature = ''
     signature_assets = []
-    if params['signature']:
-        name = str(params['signature'])
+    root = Path(params['signature_dir'] or Path(os.environ.get('APPDATA', '')) / 'Microsoft' / 'Signatures')
+    name = str(params['signature'] or default_signature(root, bool(params['reply_to'] or params['forward_of'])))
+    if name:
         if Path(name).name != name or '/' in name or '\\' in name:
             raise ValueError('signature must be a saved signature name')
-        root = Path(params['signature_dir'] or Path(os.environ.get('APPDATA', '')) / 'Microsoft' / 'Signatures')
         raw = (root / (name + '.htm')).read_bytes()
         charset = re.search(rb'charset\s*=\s*[\"\x27]?([a-zA-Z0-9_-]+)', raw)
         signature = _strip_vml(raw.decode(charset[1].decode('ascii') if charset else 'utf-8-sig'))

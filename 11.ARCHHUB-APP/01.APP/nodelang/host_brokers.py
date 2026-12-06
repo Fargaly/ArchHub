@@ -1272,6 +1272,35 @@ def notion_search(params: Mapping[str, object], feeds: Mapping[str, object]):
     return {"out": rows}, "%d Notion result(s)" % len(rows)
 
 
+def _notion_write(write, label: str):
+    from . import notion_mcp  # noqa: PLC0415
+    if not notion_mcp.connected():
+        return _honest("Notion is not connected yet: Sign in to Notion once (notion.connect)")
+    try:
+        rows = write(notion_mcp)
+    except ValueError as exc:
+        return _honest(str(exc))
+    except notion_mcp.NotionNotConnected as exc:
+        return _honest(str(exc))
+    except notion_mcp.NotionToolError as exc:
+        return _honest("Notion refused the %s: %s" % (label, exc))
+    except (urllib.error.URLError, OSError) as exc:
+        return _honest("Notion could not be reached: %s" % exc)
+    return {"out": rows}, "Notion %s saved" % label
+
+
+def notion_add_row(params: Mapping[str, object], feeds: Mapping[str, object]):
+    """Add one row to an existing Notion database; a loose page is refused."""
+    return _notion_write(lambda n: n.add_row(str(params.get("database") or ""), params.get("properties") or {},
+                                             str(params.get("content") or "")), "row")
+
+
+def notion_update_row(params: Mapping[str, object], feeds: Mapping[str, object]):
+    """Change properties of one existing Notion database row."""
+    return _notion_write(lambda n: n.update_row(str(params.get("page") or ""), params.get("properties") or {}),
+                         "row change")
+
+
 def dropbox_list(params: Mapping[str, object], feeds: Mapping[str, object]):
     """Files under the Dropbox folder of this profile."""
     root = _dropbox_root()
@@ -1326,7 +1355,7 @@ ENGINES = {
     "rhino.exec": rhino_exec, "rhino.bake_geometry": rhino_bake_geometry,
     "blender.exec": blender_exec, "blender.render_scene": blender_render_scene,
     "office.read": office_read, "excel.write_range": excel_write_range, "outlook.inbox": outlook_inbox, "notion.search": notion_search,
-    "notion.connect": notion_connect,
+    "notion.connect": notion_connect, "notion.add_row": notion_add_row, "notion.update_row": notion_update_row,
     "dropbox.list": dropbox_list, "connector.rows": connector_rows,
     "revit.verb": revit_verb,
     "outlook.graph.inbox": _graph_inbox, "outlook.graph.status": _graph_status,
@@ -1510,6 +1539,17 @@ def broker_actions():
         "notion.connect", "Connect Notion",
         "Start Notion's own browser sign-in. Nothing is pasted.",
         "notion.connect", "read", {}, {},
+    ))
+    add(_broker_spec(
+        "notion.add_row", "Add a Notion row",
+        "Add one row to an existing Notion database (its id, link or collection:// source). Never a loose page.",
+        "notion.add_row", "write", {"database": "", "properties": {}, "content": ""},
+        {"database": "text", "properties": "object", "content": "text"},
+    ))
+    add(_broker_spec(
+        "notion.update_row", "Change a Notion row",
+        "Change properties of one existing Notion database row (its page id or link).",
+        "notion.update_row", "write", {"page": "", "properties": {}}, {"page": "text", "properties": "object"},
     ))
     add(_broker_spec(
         "max.render_view", "Render a view",

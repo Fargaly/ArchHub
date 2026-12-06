@@ -16,6 +16,7 @@ import base64
 import hashlib
 import http.server
 import json
+import re
 import secrets
 import threading
 import time
@@ -321,3 +322,47 @@ def search(query: str, **kw) -> list[dict]:
                 rows.append({"id": item.get("id"), "title": item.get("title") or "",
                              "url": item.get("url") or "", "object": item.get("type") or "page"})
     return rows
+
+
+_NOTION_ID = re.compile(r"([0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12})", re.I)
+
+
+def _database_parent(database: str) -> dict:
+    """An existing database (a database id or link, or its collection:// data source). Never a page."""
+    text = str(database or "").strip()
+    found = _NOTION_ID.search(text.rsplit("/", 1)[-1].split("?")[0]) if text else None
+    if not found:
+        raise ValueError("a Notion database id or link is required; ArchHub adds rows, never loose pages")
+    if text.startswith("collection://"):
+        return {"type": "data_source_id", "data_source_id": found.group(1)}
+    return {"type": "database_id", "database_id": found.group(1)}
+
+
+def _answer(result: Mapping[str, object]) -> list:
+    rows = []
+    for block in result.get("content") or ():
+        if isinstance(block, Mapping) and block.get("type") == "text" and block.get("text"):
+            try:
+                rows.append(json.loads(block["text"]))
+            except ValueError:
+                rows.append({"text": block["text"]})
+    return rows
+
+
+def add_row(database: str, properties: Mapping[str, object], content: str = "", **kw) -> list:
+    """Add one row to an existing Notion database (R138: rows in his databases, never loose pages)."""
+    if not isinstance(properties, Mapping) or not properties:
+        raise ValueError("a row needs its properties (at least the title)")
+    page = {"properties": dict(properties), **({"content": str(content)} if content else {})}
+    return _answer(call_tool("notion-create-pages", {"parent": _database_parent(database), "pages": [page]}, **kw))
+
+
+def update_row(page: str, properties: Mapping[str, object], **kw) -> list:
+    """Change properties of one existing Notion database row."""
+    found = _NOTION_ID.search(str(page or "").rsplit("/", 1)[-1].split("?")[0])
+    if not found:
+        raise ValueError("the row's Notion page id or link is required")
+    if not isinstance(properties, Mapping) or not properties:
+        raise ValueError("name the properties to change")
+    return _answer(call_tool("notion-update-page", {"page_id": found.group(1), "command": "update_properties",
+                                                     "properties": dict(properties)}, **kw))

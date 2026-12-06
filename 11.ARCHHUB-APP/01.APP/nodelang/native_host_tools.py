@@ -217,7 +217,7 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
 
     @server.tool(name="notion_search")
     def notion_search(query: str = "") -> dict:
-        """Search the Notion workspace (needs the integration token)."""
+        """Search the Notion workspace (Sign in to Notion once; no token is copied)."""
         return read(lambda: _engine("notion.search", query=query))
 
     @server.tool(name="dropbox_list")

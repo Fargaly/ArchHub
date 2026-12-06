@@ -13969,6 +13969,20 @@
         "03.TOOLS/tools/real_app_check/personas/architect.json",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "WAAPPROVE": {
+      "source": "Founder 2026-12-06 (rule 33): he must be able to approve from WhatsApp. Every Approve card that is truly his decision reaches his WhatsApp channel chat as a short note and is decided there by his ✅/❌ or a quoted yes/no, through the one decision (hook_decision.decide) the app uses, first decision wins, on the existing linked-device bridge (D-058..D-072) as one integration on the D-076 layer. Plus FOUNDER-NOW (founder: anything I need to know, immediately): short informational notes to his own channel chat only, rate-limited and deduplicated, never an Approve card.",
+      "scope": [
+        "01.APP/nodelang/whatsapp_approvals.py",
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/bridges/whatsapp/authorize.mjs",
+        "02.TESTS/tests_replica/test_whatsapp_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

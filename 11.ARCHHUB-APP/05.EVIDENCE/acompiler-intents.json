@@ -14053,6 +14053,18 @@
         "02.TESTS/tests_replica/test_update_release_path.py",
         "02.TESTS/tests_replica/test_mcp_supervisor.py",
         "02.TESTS/tests_replica/test_release_status.py"
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
+    "MEETINGMINUTES": {
+      "source": "Founder recurring request 10 (R216, D-076: every recurring request is a built-in integration): a meeting recording or an official Teams/Zoom/Meet transcript becomes minutes with decisions, actions and owners, as the daily.meeting_minutes canvas node and one meeting.minutes MCP tool for every vendor's agent. Drafting goes through model_router; nothing is sent to anyone.",
+      "scope": [
+        "01.APP/nodelang/daily_work_nodes.py",
+        "01.APP/nodelang/agent_parity_tools.py",
+        "01.APP/nodelang/command_registry.py",
+        "02.TESTS/tests/test_meeting_minutes.py",
+        "02.TESTS/tests_replica/test_daily_work_heavy.py",
+        "05.EVIDENCE/acompiler-intents.json"
       ]
     }
   }

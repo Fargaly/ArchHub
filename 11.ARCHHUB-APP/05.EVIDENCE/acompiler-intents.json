@@ -13948,6 +13948,27 @@
         "02.TESTS/tests_replica/test_project_canvas.py",
         "02.TESTS/tests_replica/test_project_mode_edges.py"
       ]
+    },
+    "AUDITFIX2": {
+      "source": "Founder 2026-12-06: \"all decisions implemented immediately\" and \"stick to the design\". Decision audit rows D-021 (tokens from the archhub-directions design source, Penpot copy deleted) and D-012a (USERSIM persona runs on the built app, a release-gate building block).",
+      "scope": [
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/studio/design-tokens.json",
+        "01.APP/nodelang/studio/style.css",
+        "01.APP/nodelang/studio/tokens.jsx",
+        "02.TESTS/tests_js/studio_design_tokens.test.cjs",
+        "02.TESTS/tests_replica/test_usersim.py",
+        "03.TOOLS/packaging/compile_studio.cjs",
+        "03.TOOLS/packaging/design_source.cjs",
+        "03.TOOLS/packaging/pull_design_tokens.ps1",
+        "03.TOOLS/tools/real_app_check/real_app_check.py",
+        "03.TOOLS/tools/real_app_check/README.md",
+        "03.TOOLS/tools/real_app_check/usersim.py",
+        "03.TOOLS/tools/real_app_check/scenarios/persona.mjs",
+        "03.TOOLS/tools/real_app_check/personas/newcomer.json",
+        "03.TOOLS/tools/real_app_check/personas/architect.json",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

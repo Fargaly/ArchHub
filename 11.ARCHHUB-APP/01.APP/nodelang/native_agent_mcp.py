@@ -330,19 +330,23 @@ def build_server(*, session=None, mailbox_call=None, read_only=False, _registry_
         return result
 
     @server.tool(name="send")
-    def send(to: str, text: str, ctx: Context, reply_to: str = "", idempotency_key: str = "", task: str = "") -> dict[str, object]:
+    def send(to: str, text: str, ctx: Context, reply_to: str = "", idempotency_key: str = "", task: str = "",
+             founder: dict[str, str] | None = None) -> dict[str, object]:
         """Post into the Workshop. Name one peer to deliver it to that agent only.
 
         to='*' is a room note: every reader in your project can see it, and it is injected
         into nobody. An unknown name is returned to you with the live agents. It is never
         delivered to a default agent. Another project's note reaches you only when it names you.
         Keep idempotency_key unchanged when retrying an uncertain send.
+        founder = {"words": his exact words, "source": chat|whatsapp|voice|workshop} when relaying the founder: his
+        words are recorded as a request (REQ-...). A new message relaying him or citing a REQ id must quote his words
+        verbatim, then a "Principle:" line, with examples only under "Test cases:"; otherwise it is refused.
         """
         context = _caller_context(ctx)
         start(context)
         return call("send", {"to": to, "text": text, **({"reply_to":reply_to} if reply_to else {}),
             **({"idempotency_key": idempotency_key} if idempotency_key else {}),
-            **({"task": task} if task else {})}, context)
+            **({"task": task} if task else {}), **({"founder": founder} if founder else {})}, context)
 
     @server.tool(name="read", annotations=ToolAnnotations(destructiveHint=False))
     def read(ctx: Context, since: int = 0, declarations_after: str = "", include_archived: bool = False) -> dict[str, object]:
@@ -361,10 +365,14 @@ def build_server(*, session=None, mailbox_call=None, read_only=False, _registry_
 
     # Workshop tasks: one table in the Workshop store; a claim is one conditional UPDATE (ok false = another agent holds it).
     @server.tool(name="task.create")
-    def task_create(title: str, ctx: Context, parent: str = "", canvas_task: str = "", piece: str = "", continue_task: str = "", intent: str = "") -> dict[str, object]:
+    def task_create(title: str, ctx: Context, parent: str = "", canvas_task: str = "", piece: str = "", continue_task: str = "", intent: str = "",
+                    founder: dict[str, str] | None = None) -> dict[str, object]:
         """Join existing open work by title, intent or explicit continue_task id; new work gets one session.
-        parent: add a subtask on its parent canvas. Supply a stable piece ID to reuse it on retry. canvas_task: add a task on that existing canvas."""
-        return call("task_create", {"title": title, **({"continue_task": continue_task} if continue_task else {}), **({"intent": intent} if intent else {}), **({"piece": piece} if piece else {}), **({"parent": parent} if parent else {}), **({"canvas_task": canvas_task} if canvas_task else {})}, _caller_context(ctx))
+        parent: add a subtask on its parent canvas. Supply a stable piece ID to reuse it on retry. canvas_task: add a task on that existing canvas.
+        Founder work (founder={"words", "source"} relayed, or a REQ-... id in title/intent): the title must quote his
+        words verbatim, then a "Principle:" line, with examples only under "Test cases:"; otherwise it is refused.
+        The task's acceptance is written against that principle, each example one test case. Routine tasks pass."""
+        return call("task_create", {"title": title, **({"continue_task": continue_task} if continue_task else {}), **({"intent": intent} if intent else {}), **({"piece": piece} if piece else {}), **({"parent": parent} if parent else {}), **({"canvas_task": canvas_task} if canvas_task else {}), **({"founder": founder} if founder else {})}, _caller_context(ctx))
 
     @server.tool(name="task.list", annotations=ToolAnnotations(destructiveHint=False))
     def task_list(ctx: Context) -> dict[str, object]:
@@ -607,6 +615,13 @@ def _register_work_tools(server):
         if network in ("whatsapp", "all"):
             from .whatsapp_link import messages as linked_messages
             answer["linked"] = linked_messages(contact, linked_since)
+            try:   # his own words in his founder channel become requests; a read never fails on this
+                from .founder_requests import capture_whatsapp
+                from .whatsapp_link import channel, founder_jids
+                answer["founder_requests"] = capture_whatsapp(answer["linked"].get("messages", []), channel(),
+                                                              {jid.split("@")[0] for jid in founder_jids()})
+            except Exception as error:  # noqa: BLE001
+                answer["founder_requests_error"] = type(error).__name__
         return answer
 
     @server.tool(name="whatsapp.link", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))

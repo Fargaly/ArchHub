@@ -284,13 +284,16 @@ def acceptance_update(history, task, actor, change):
             reviewer = _text(change["reviewer"], "reviewer", 256)
             if len(criteria) != len(set(criteria)) or reviewer == actor or any(m["owner"] == reviewer for m in row["members"]):
                 raise ValueError("Use distinct criteria and an independent reviewer.")
+            if held.get("request") and held.get("principle") not in criteria:
+                raise ValueError("Keep the founder's principle as a criterion: " + held["principle"])
             if held.get("reviewer") != reviewer or held.get("criteria") != criteria:
                 prior = held.get("history", [])
                 if held.get("criteria"):
                     prior = [*prior, {key: held[key] for key in ("criteria", "reviewer", "results")}]
                 retained = {build: {k: v for k, v in results.items() if k in criteria}
                             for build, results in held.get("results", {}).items()} if held.get("reviewer") == reviewer else {}
-                held = {"criteria": criteria, "reviewer": reviewer, "results": retained, "history": prior}
+                held = {"criteria": criteria, "reviewer": reviewer, "results": retained, "history": prior,
+                        **{key: held[key] for key in ("request", "principle") if key in held}}
         elif set(change) == {"criterion", "passed", "evidence", "build"}:
             if actor != held.get("reviewer") or actor == row["owner"] or any(m["owner"] == actor for m in row["members"]):
                 raise ValueError("Only the designated independent reviewer may record evidence.")
@@ -306,6 +309,13 @@ def acceptance_update(history, task, actor, change):
         history._db.execute("UPDATE workshop_tasks SET acceptance=?,revision=revision+1,updated_at=? WHERE id=?",
                             (json.dumps(held), _now(), task))
         return verification_summary(held, _running_build())
+
+
+def request_acceptance(history, task, acceptance):
+    """A task made from a founder request starts with acceptance written against his principle (no reviewer yet)."""
+    with history._transaction(write=True):
+        history._db.execute("UPDATE workshop_tasks SET acceptance=?,revision=revision+1,updated_at=? WHERE id=? "
+                            "AND IFNULL(acceptance,'') IN ('','{}')", (json.dumps(acceptance), _now(), task))
 
 
 def reconcile_handover(history, task, actor, receipt):

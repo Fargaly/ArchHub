@@ -410,13 +410,14 @@ def test_continue_uses_current_claimant_when_a_former_member_is_still_online(tmp
     monkeypatch.setattr(workshop_live, "live_agents", lambda: peers)
     sent = []
     def record(history, message, identity, **options):
-        sent.append((message["to"], options["queued"]))
+        sent.append((message["to"], options.get("queued", ())))
         return {"message_id": "recorded"}
     monkeypatch.setattr(workshop_mailbox, "_send", record)
     monkeypatch.setattr(workshop_live, "deliver", lambda history, message, recipients, *a, **kw:
                         [{"state":"pending", "agent":r["session"]} for r in recipients])
     receipt = workshop_live.send_as_founder("Continue", [], task=task, task_peer=True)
-    assert sent == [("current", (task,))]
+    # his words also become a request, fed to the workbook writer (founder_requests) as its own Workshop message
+    assert sent == [("current", (task,)), ("research", ())]
     assert receipt["deliveries"] == [{"state":"pending", "agent":"current"}]
 
 

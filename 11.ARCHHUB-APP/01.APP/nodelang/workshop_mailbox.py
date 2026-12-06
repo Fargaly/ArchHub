@@ -2184,8 +2184,8 @@ def call(method, body, context, *, database=None, peer=None, history=None, accou
                 "declare": {"task", "paths", "status", "request_id"},  # optional kind: start, refresh (default), alias
                 "task_create": {"title"}, "task_list": set(), "task_claim": {"id"}, "task_release": {"id"},
                 "task_complete": {"id"}, "task_set_session": {"id"}, "task_open": {"id"}, "task_archive": {"id"}}
-    optional = {"send": {"reply_to", "idempotency_key", "native_control", "task"}, "read": {"declarations_after", "include_archived", "newest"}, "declare": {"display_name", "model", "role", "title", "kind", "continue_task"}, "pending":set(), "seen":set(),
-                "task_create": {"parent", "canvas_task", "piece", "continue_task", "intent"}, "task_list": set(), "task_claim": {"lease_seconds"}, "task_release": {"reason", "handover"},
+    optional = {"send": {"reply_to", "idempotency_key", "native_control", "task", "founder"}, "read": {"declarations_after", "include_archived", "newest"}, "declare": {"display_name", "model", "role", "title", "kind", "continue_task"}, "pending":set(), "seen":set(),
+                "task_create": {"parent", "canvas_task", "piece", "continue_task", "intent", "founder"}, "task_list": set(), "task_claim": {"lease_seconds"}, "task_release": {"reason", "handover"},
                 "task_complete": {"result"},
                 "task_set_session": {"begin_write", "reconcile", "acceptance", "scope", "rules", "agents", "plan", "handover", "progress", "folders", "references"},
                 "task_open": set(), "task_archive": set()}
@@ -2232,6 +2232,7 @@ def call(method, body, context, *, database=None, peer=None, history=None, accou
                     result = _declare(selected, body, context, identity, runtime, peer, identity["sender_key"])
                     target, detail = result["declaration"]["request_id"], {"status":body["status"]}
                 else:
+                    body = _founder_brief(selected, body, identity)
                     body = _agent_send_rules(selected, body, identity)
                     result = _send(selected, body, identity, resolve_live=True, sender_binding={"session":identity["sender_key"],
                         "runtime":runtime, "native_session_id":next(iter(context.values()), None)})
@@ -2358,8 +2359,26 @@ def _task(history, method, body, identity, project=""):
     from . import workshop_tasks
     me, label = identity["sender_key"], identity["sender_label"]
     if method == "task_create":
+        from . import founder_requests
+        body = dict(body)
+        relayed = body.pop("founder", None)
+        wanted = [founder_requests.capture(history, relayed, by=label)["id"]] if relayed else []
+        if founder_requests.REQUEST_ID.fullmatch(body.get("intent") or ""):
+            wanted.append(body["intent"])
+        problem = founder_requests.brief_problem(history, body["title"], relayed=bool(relayed), request_ids=wanted)
+        if problem:
+            raise ValueError(problem)
+        request = (wanted or founder_requests.REQUEST_ID.findall(body["title"]) or [""])[0]
+        if request and not body.get("intent"):
+            body["intent"] = request   # the task's purpose is the request it serves
         created = workshop_tasks.agent_task_session(history, body["title"], label, me, project=project,
             **{key: body.get(key) or "" for key in ("parent", "canvas_task", "piece", "continue_task", "intent")})
+        if request and created.get("task") and not (created["task"].get("acceptance") or {}).get("criteria"):
+            workshop_tasks.request_acceptance(history, created["task"]["id"],
+                                              founder_requests.acceptance_from(body["title"], request))
+            created["task"] = workshop_tasks.get(history, created["task"]["id"])
+        if request:
+            created["request_id"] = request
         if created.get("joined") and created.get("task"):
             _sync_declaration_work(history, me, preferred_task=created["task"]["id"])
         return created
@@ -2760,6 +2779,24 @@ def _send(history, body, identity, *, queued=(), sender_binding=None, resolve_li
 def _asks_founder(text):
     """The reply detector reads the body; it only answers for agent-addressed messages, so ask it under one."""
     return _asks_for_reply({"content": "To 717:\n" + text, "evidence": []})
+
+
+def _founder_brief(history, body, identity):
+    """A send that relays his words records them; a new thread that briefs founder work (relayed, or citing a REQ id)
+    must quote him verbatim with a Principle line first. Replies, reports to him and routine notes pass untouched."""
+    from . import founder_requests
+    body = dict(body)
+    relayed = body.pop("founder", None)
+    parts = {part.strip().lstrip("@").casefold() for part in body["to"].split(",") if part.strip()}
+    if not relayed and (body.get("reply_to") or parts <= {"ahmed", "founder", "you"}):
+        return body
+    wanted = [founder_requests.capture(history, relayed, by=identity["sender_label"])["id"]] if relayed else []
+    problem = founder_requests.brief_problem(history, body["text"], relayed=bool(relayed), request_ids=wanted)
+    if problem:
+        raise ValueError(problem)
+    if wanted and wanted[0] not in body["text"]:
+        body["text"] = "Request " + wanted[0] + "\n" + body["text"]
+    return body
 
 
 def _agent_send_rules(history, body, identity):

@@ -419,6 +419,8 @@ def send_as_founder(text, handles, *, reply_to=None, task=None, task_peer=False)
     with application_history() as history:
         sent = _send(history, {'to': target, 'text': text, **({'reply_to': reply_to} if reply_to else {})}, identity,
                      queued=(task,) if task else (), sender_binding={'session': 'founder'}, explicit=picked)
+        from .founder_requests import record
+        record(history, text, 'workshop', message_id=sent['message_id'], by=FOUNDER)   # his words, kept verbatim
         rows = deliver(history, sent['message_id'], picked, FOUNDER, text, permission_mode='bypass')
     return {'message_id': sent['message_id'], 'deliveries': rows, 'unknown': unknown}
 
@@ -434,3 +436,5 @@ def record_answer(question, answer, model, task=None, to='Router'):
                                    recipients=(), reply_principal=FOUNDER, idempotency_key='composer:' + os.urandom(8).hex())
             history.append(ROOM, author=model, content='To Ahmed:\n' + answer, category=CATEGORY, recipients=(), refs=refs,
                            reply_to=asked['id'], reply_principal=model, idempotency_key='composer:' + os.urandom(8).hex())
+        from .founder_requests import record
+        record(history, question, 'workshop', message_id=asked['id'], by=FOUNDER)   # his words, kept verbatim

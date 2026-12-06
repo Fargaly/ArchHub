@@ -1,6 +1,24 @@
 {
   "schema_version": 1,
   "intents": {
+    "COHERENCE-B2": {
+      "source": "Founder 2026-12-06 (\"اعمل بروباجيشن لكل حاجة بتتعدل وبتتعمل\", propagate everything that is edited or made; \"ده مثال لعدم وجود كوهيرنس في الابليكيشن\", this is an example of the app having no coherence; \"التزم بالديزاين\", stick to the design). Coherence audit 001 brief B2: one owner each for the active workspace, workspace policies, plan names, model routes and Settings row definitions; every surface reads the owner live and every duplicate copy is deleted, saved values migrated losing nothing.",
+      "scope": [
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/model_router.py",
+        "01.APP/nodelang/baboom_nograph.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/studio/access.jsx",
+        "01.APP/nodelang/studio/account-tools.jsx",
+        "02.TESTS/tests_replica/test_coherence_b2_owners.py",
+        "02.TESTS/tests_replica/test_scoped_preferences.py",
+        "02.TESTS/tests_replica/test_keyboard_settings.py",
+        "02.TESTS/tests_js/ops_settings.test.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "ACCOUNT-AVATAR": {
       "source": "Founder 2026-12-06 (\"ليه الأكونت بانل في الهوم بيج مش بتظهر صورة الاكونت وبتظهر الانيشالز ... وليه كل حاجة مش متربطة مع بعضها وبروباجيتيد في الابليكيشن كله؟\", why does the Home account panel show initials instead of the account photo, why an egg-like blob with no photo, why is not everything connected and propagated across the app): one account identity (name and photo, the Google picture from sign-in) read live by every surface, the designed circle avatar with initials when there is no photo.",
       "scope": [

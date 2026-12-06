@@ -31,6 +31,11 @@ build pinned by SHA-256. Credentials are sealed at rest (AES-256-GCM, key under 
 and follow the ArchHub account (account-sync `whatsapp-link/`), so a new PC needs no
 new scan (D-058..D-064).
 
+New voice notes are heard on the PC (`voice.mjs`, D-071). Images, videos and shared video links that the
+user sends himself are seen (`media.mjs`, D-073). An image is kept as a file, and a video as up to eight frames
+plus its speech, under `<state>/whatsapp/media/<message id>`, so agents can open them. ffmpeg and yt-dlp are the
+app's pinned runtimes (`daily_work_nodes`).
+
 Provenance of the .NET and Max sources: `sources/PROVENANCE.md`, licence
 `sources/NOTICE.txt`, remaining build work `sources/BUILD-PROPOSAL.md`.
 

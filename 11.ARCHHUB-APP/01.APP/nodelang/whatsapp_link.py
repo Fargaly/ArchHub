@@ -151,8 +151,8 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
     import os
     env = {**os.environ, "ARCHHUB_WA_KEY": link_key(home),  # handed to the bridge only; never on a command line
            "ARCHHUB_WA_FOUNDER_IDS": ",".join(sorted(founder_jids())), "ARCHHUB_WA_CHANNEL": channel(),
-           "ARCHHUB_WA_MAIN_DB": str(link_directory() / "link.sqlite3"), **_whisper()}
-    for name in ("link.mjs", "authorize.mjs", "voice.mjs", "voice-decode.mjs", "package.json"):
+           "ARCHHUB_WA_MAIN_DB": str(link_directory() / "link.sqlite3"), **_whisper(), **_video_tools()}
+    for name in ("link.mjs", "authorize.mjs", "voice.mjs", "voice-decode.mjs", "media.mjs", "package.json"):
         shutil.copyfile(source / name, bridge / name)
     # Shipped as .txt (the compiler would read a .json lockfile as configuration); npm needs its real name.
     shutil.copyfile(source / "package-lock.json.txt", bridge / "package-lock.json")
@@ -229,6 +229,23 @@ def _whisper() -> dict:
         logging.getLogger(__name__).warning("WhatsApp voice notes not transcribed: %s", str(failed)[:200])
         return {}
     return {"ARCHHUB_WA_WHISPER_BIN": str(binary), "ARCHHUB_WA_WHISPER_MODEL": str(model)} if binary else {}
+
+
+def _video_tools() -> dict:
+    """The app's pinned ffmpeg and yt-dlp (daily_work_nodes, fetched and verified once), so the bridge sees the
+    videos and video links he sends (D-073). Without them videos stay "[video]"; images need neither."""
+    from .daily_work_nodes import ensure_runtime
+    found = {}
+    for name, exe, key in (("ffmpeg", "ffmpeg.exe", "ARCHHUB_WA_FFMPEG_BIN"), ("ytdlp", "yt-dlp.exe", "ARCHHUB_WA_YTDLP_BIN")):
+        try:
+            binary = next(iter(sorted(ensure_runtime(name, budget_s=_P["install_timeout"]).glob("bin/**/" + exe))), None)
+        except Exception as failed:  # offline or refused: messages still flow, videos stay "[video]"
+            import logging
+            logging.getLogger(__name__).warning("WhatsApp %s unavailable: %s", name, str(failed)[:200])
+            continue
+        if binary:
+            found[key] = str(binary)
+    return found
 
 
 def _session_items(root: Optional[Path] = None) -> dict:

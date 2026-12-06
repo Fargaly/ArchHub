@@ -685,3 +685,123 @@ db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUE
 console.log(JSON.stringify([nextRow(db).text, nextRow(db).created, check(now + 5), check(now + 59), check(now + 61)]));
 """)
     assert out[0] == ["approved words", 1000000, True, True, False]  # only an approved row is dispatched
+
+
+def _ffmpeg() -> str:
+    """ffmpeg for the media tests: on PATH, or the app's pinned runtime if already fetched (read only, from the real
+    profile the test isolation hides); else the test skips."""
+    import shutil
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Volatile Environment") as key:
+        local = Path(winreg.QueryValueEx(key, "LOCALAPPDATA")[0])
+    found = shutil.which("ffmpeg") or next(iter(sorted(
+        (local / "ArchHub" / "runtimes").glob("ffmpeg-*/bin/**/ffmpeg.exe"))), None)
+    if not found:
+        import pytest
+        pytest.skip("no ffmpeg runtime on this PC")
+    return str(found).replace("\\", "/")
+
+
+# A WhatsApp-encrypted file served by a local stand-in for the media CDN (same scheme as _VOICE_SERVER).
+_MEDIA_SERVER = """
+import { createServer } from 'node:http';
+import { createCipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { see, videoLink } from 'BRIDGE/media.mjs';
+const FFMPEG = 'FFMPEG_PATH';
+const seal = (plain, info, mediaKey) => {
+  const ex = Buffer.from(hkdfSync('sha256', mediaKey, Buffer.alloc(0), info, 112));
+  const iv = ex.subarray(0, 16), cipher = createCipheriv('aes-256-cbc', ex.subarray(16, 48), iv);
+  const data = Buffer.concat([cipher.update(plain), cipher.final()]);
+  return Buffer.concat([data, createHmac('sha256', ex.subarray(48, 80)).update(iv).update(data).digest().subarray(0, 10)]);
+};
+const work = mkdtempSync(join(tmpdir(), 'ahtest-media-'));
+const clip = join(work, 'clip.mp4');
+execFileSync(FFMPEG, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=10:duration=4', '-f', 'lavfi',
+  '-i', 'sine=frequency=440:duration=4', '-shortest', '-pix_fmt', 'yuv420p', clip], { windowsHide: true });
+const files = {};
+const hits = [];
+const server = createServer((req, res) => { hits.push(req.url); res.writeHead(200); res.end(files[req.url] || Buffer.alloc(0)); });
+await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+const base = 'http://127.0.0.1:' + server.address().port;
+const served = (path) => async (url, options) => { const r = await fetch(base + path, options); return new Response(r.body, { status: r.status, headers: r.headers }); };
+const why = (p) => p.then(() => 'ran', (e) => e.message);
+"""
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def short_temp(monkeypatch):
+    """Node's tmpdir() for the media tests: a short folder in the real Temp (the isolated profile's path is too long
+    for Windows once frame names are added); removed afterwards."""
+    import shutil
+    import tempfile
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Volatile Environment") as key:
+        base = Path(winreg.QueryValueEx(key, "LOCALAPPDATA")[0]) / "Temp"
+    folder = tempfile.mkdtemp(prefix="ahm-", dir=base)
+    for name in ("TEMP", "TMP"):
+        monkeypatch.setenv(name, folder)
+    yield folder
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_his_video_is_kept_as_frames_and_his_image_as_a_file(short_temp):
+    """D-073: a video he sends becomes up to maxFrames still frames an agent can open (the video itself is not kept);
+    an image is decrypted to a file. Same custody as voice: WhatsApp media hosts only, size caps, one budget."""
+    out = _bridge_node(_MEDIA_SERVER.replace("FFMPEG_PATH", _ffmpeg()) + """
+const videoKey = randomBytes(32), imageKey = randomBytes(32);
+files['/v'] = seal(readFileSync(clip), 'WhatsApp Video Keys', videoKey);
+files['/i'] = seal(Buffer.from('jpeg bytes'), 'WhatsApp Image Keys', imageKey);
+const root = join(work, 'media');
+const video = await see({ url: 'https://mmg.whatsapp.net/v/x', directPath: '/v/x', fileLength: 1000, seconds: 4, mediaKey: videoKey },
+  { kind: 'video', id: 'M1', caption: 'look', root, ffmpeg: FFMPEG, fetchImpl: served('/v') });
+const frames = video.split(' | frames: ')[1].split(' ');
+const image = await see({ url: 'https://mmg.whatsapp.net/i/x', directPath: '/i/x', fileLength: 10, mediaKey: imageKey },
+  { kind: 'image', id: 'M2', root, fetchImpl: served('/i') });
+console.log(JSON.stringify([video.split(' | ')[0], frames.length >= 4 && frames.length <= 8,
+  frames.every((f) => existsSync(f) && readFileSync(f).subarray(0, 2).toString('hex') === 'ffd8'),
+  image.startsWith('[image] | file: ') && image.endsWith('image.jpg'), readFileSync(join(root, 'M2', 'image.jpg'), 'utf8'),
+  readdirSync(tmpdir()).filter((n) => n.startsWith('archhub-media-')).length]));
+console.log(JSON.stringify([
+  await why(see({ url: 'https://evil.example/x', fileLength: 1, mediaKey: imageKey }, { kind: 'image', id: 'M3', root, fetchImpl: served('/i') })),
+  await why(see({ url: 'https://mmg.whatsapp.net/v/x', directPath: '/v/x', fileLength: (64 << 20) + 1, mediaKey: videoKey },
+    { kind: 'video', id: 'M4', root, ffmpeg: FFMPEG, fetchImpl: served('/v') })),
+  await why(see({}, { kind: 'link', link: 'https://evil.example/reel/1', id: 'M5', root, ffmpeg: FFMPEG, ytdlp: 'x' })),
+  existsSync(join(root, 'M3')), existsSync(join(root, 'M4')), hits.length,
+]));
+server.close();
+""")
+    assert out[0] == ["[video] look", True, True, True, "jpeg bytes", 0]
+    assert out[1] == ["image is not on a WhatsApp media host", "video is over the size limit",
+                      "video link is not on a listed video site", False, False, 2]
+
+
+def test_a_video_that_is_really_a_playlist_fetches_nothing_and_links_are_listed_sites_only(short_temp):
+    """D-073: ffmpeg reads local files only, so a sent 'video' that is a playlist cannot reach this PC's network;
+    a shared link is fetched only from the listed video sites over https."""
+    out = _bridge_node(_MEDIA_SERVER.replace("FFMPEG_PATH", _ffmpeg()) + """
+const key = randomBytes(32);
+files['/v'] = seal(Buffer.from('#EXTM3U\\n#EXT-X-TARGETDURATION:1\\n#EXTINF:1,\\n' + base + '/secret.ts\\n#EXT-X-ENDLIST\\n'), 'WhatsApp Video Keys', key);
+const refused = await why(see({ url: 'https://mmg.whatsapp.net/v/x', directPath: '/v/x', fileLength: 100, seconds: 1, mediaKey: key },
+  { kind: 'video', id: 'P1', root: join(work, 'media'), ffmpeg: FFMPEG, fetchImpl: served('/v') }));
+console.log(JSON.stringify([refused !== 'ran', hits.filter((h) => h !== '/v')]));
+console.log(JSON.stringify([videoLink('see https://www.tiktok.com/@a/video/1?x=1 now'), videoLink('https://youtu.be/x'),
+  videoLink('http://tiktok.com/@a/video/1'), videoLink('https://tiktok.com.evil.example/v/1'),
+  videoLink('https://user@tiktok.com/v/1'), videoLink('no link here')]));
+server.close();
+""")
+    assert out[0] == [True, []]
+    assert out[1] == ["https://www.tiktok.com/@a/video/1?x=1", "https://youtu.be/x", None, None, None, None]
+
+
+def test_bridge_sees_only_his_own_new_media_and_ships_the_module():
+    bridge = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "link.mjs").read_text(encoding="utf-8")
+    assert "if (live && byFounder(m) && mediaOf(m)) { mediaLater(m, text); continue; }" in bridge
+    source = Path(whatsapp_link.__file__).read_text(encoding="utf-8")
+    assert '"media.mjs"' in source and "_video_tools()" in source

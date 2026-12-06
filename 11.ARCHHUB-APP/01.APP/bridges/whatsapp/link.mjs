@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
 import { authorize, bare, nextRow, textContent } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
+import { MEDIA, see, videoLink } from './media.mjs';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, initAuthCreds, proto } from '@whiskeysockets/baileys';
 
 // Credentials at rest: Baileys' multi-file layout, each file sealed with AES-256-GCM under the key the app
@@ -161,6 +162,7 @@ function keep(list, live = false) {
     if (!m?.key?.id || !text || m.key.remoteJid === 'status@broadcast') continue;
     if (only.size && !only.has(m.key.remoteJid)) continue;
     if (live && text === '[voice note]' && WHISPER.bin && WHISPER.model) { voiceLater(m); continue; }
+    if (live && byFounder(m) && mediaOf(m)) { mediaLater(m, text); continue; }
     store(m, text);
   }
 }
@@ -200,6 +202,50 @@ async function drainVoice() {
     store(m, text);
   }
   voiceBusy = false;
+}
+
+// A new image, video or shared video link that he sent himself is seen (media.mjs, D-073): stored once seen as
+// "[image] … | file: <path>" or "[video] … | said: … | frames: <paths>", files under <state>/media/<message id>.
+// Anything that cannot be seen is stored as before. One at a time; history and other senders' media are not fetched.
+const TOOLS = { ffmpeg: process.env.ARCHHUB_WA_FFMPEG_BIN || '', ytdlp: process.env.ARCHHUB_WA_YTDLP_BIN || '' };
+const mediaQueue = [];
+let mediaBusy = false;
+const byFounder = (m) => Boolean(m?.key?.fromMe) || founderIds.has(bare(m?.key?.participant || m?.key?.remoteJid || ''));
+
+function mediaOf(m) {
+  const c = m?.message || {};
+  const inner = c.ephemeralMessage?.message || c.viewOnceMessage?.message || c;
+  if (inner.imageMessage) return { kind: 'image', item: inner.imageMessage };
+  if (!TOOLS.ffmpeg) return null;
+  if (inner.videoMessage) return { kind: 'video', item: inner.videoMessage };
+  const link = TOOLS.ytdlp && videoLink(inner.conversation || inner.extendedTextMessage?.text);
+  return link ? { kind: 'link', link } : null;
+}
+
+function mediaLater(m, text) {
+  if (mediaQueue.length >= MEDIA.maxQueue) {  // a flood: the oldest waiting item stays unseen, kept as text
+    warn('media queue full: oldest item stored unseen');
+    const [oldest, oldText] = mediaQueue.shift();
+    store(oldest, oldText);
+  }
+  mediaQueue.push([m, text]);
+  if (!mediaBusy) drainMedia();
+}
+
+async function drainMedia() {
+  mediaBusy = true;
+  while (mediaQueue.length) {
+    const [m, text] = mediaQueue.shift();
+    let seen = text;
+    try {
+      const { kind, item, link } = mediaOf(m);
+      const caption = kind === 'link' ? text : (item.caption || '');
+      seen = await see(item, { kind, link, caption, id: m.key.id, root: join(dir, 'media'),
+        ffmpeg: TOOLS.ffmpeg, ytdlp: TOOLS.ytdlp, bin: WHISPER.bin, model: WHISPER.model });
+    } catch (error) { warn('media not seen:', error?.message || error); }
+    store(m, seen);
+  }
+  mediaBusy = false;
 }
 
 async function connect() {

@@ -892,3 +892,20 @@ Request: F426 and spec §9.7. The release review of b7910e1a found that a strang
 Prior art: Gmail vacation responder -> answers anyone who writes, with fixed words only, and never acts on the message; Slack bots in shared channels -> a reply from an outside user can get a text answer, while actions need a workspace member's command.
 
 Replaces: D-070's "a reply authorizes one text answer" for anyone else's reply. Now anyone else's reply to an agent message gets one plain text reply that quotes that reply, in that same chat, once, within the 30-minute window, written by whatsapp.answer_reply through a plain model call with no tools (model_router.composer_chat). It reads the existing link store (the agent's quoted message and the reply) and passes the reply as untrusted text, so a stranger's words can never drive an action. Any action (files or media, a send to another chat, tools, running work, reactions, mark-read) needs his own trigger (his JID as WhatsApp reports the sender, or from_me) or his Approve card; a tools agent that sends on a stranger's reply gets the card. Both checks enforce it: authorized(talk=True) only from answer_reply, and the bridge's authorize.mjs, which lets anyone else's reply through only as a text quoting that reply. His own replies work as in D-070. Budget: one model call per reply, at most once; no new store or process. Amended (broker review of 11c00338): the answer never goes through the configurable composer; it uses only the owner's chosen API chat routes (cloud, OpenRouter, OpenAI, Google, NVIDIA, Anthropic, LM Studio, Ollama), one HTTP turn with no tool list and only such fallbacks. Local CLI agents (Claude, Codex, Gemini plan mode and the rest) can read files, so they are never used; with no API route chosen the reply is refused and logged, nothing sent.
+
+
+## D-073 — The images and videos he sends on WhatsApp are seen on this PC
+
+Request: F426 and the founder (2026-12-06), relayed by the WhatsApp session: "انا مش هقبل موضوع انك مش عارف تشوف الفيديو ده" (I won't accept that you can't see this video) and "لازم اركهب يخلي الايجنتس بتاعتي تقدر تشوف وتعمل كل حاجة" (ArchHub must let my agents see and do everything). Until now images and videos were stored only as "[image]" and "[video]".
+
+Prior art: Baileys downloadContentFromMessage (MIT) -> WhatsApp media keys and AES-CBC decryption, already used for voice notes in D-071; video-understanding models -> a few evenly spaced frames plus the transcript instead of the whole stream, done here with ffmpeg's fps filter (FFmpeg, run as its own program); yt-dlp (Unlicense) -> the standard downloader for links from video sites.
+
+Replaces: the "[image]" and "[video]" placeholders, for new media that he sends himself (his own number, in any chat).
+- An image is fetched only from WhatsApp's media hosts, with no redirect (voice.mjs fetchMedia), decrypted with "WhatsApp Image Keys" and its tag checked. It is kept as `<state>/whatsapp/media/<id>/image.jpg`, and the message is stored as "[image] <caption> | file: <path>".
+- A video is decrypted the same way into a private temporary folder. The app's pinned ffmpeg 9.1 (only ffmpeg.exe is unpacked) keeps up to 8 evenly spaced 768 px frames, and whisper.cpp (D-071) hears its sound. The video is removed, and the message is stored as "[video] <caption> | said: <speech> | frames: <paths>".
+- A shared https link to a listed video site (Instagram, YouTube, TikTok, Facebook, X) is fetched by the app's pinned yt-dlp, with no config file, no playlist and a size cap, then handled like a video.
+- ffmpeg reads local files only (protocol whitelist), so a "video" that is really a playlist cannot reach the network.
+
+Limits: images 16 MB, videos 64 MB and the first 10 minutes, at most 10 waiting, one 10-minute budget per item. Other people's media and old history are not fetched. Anything that cannot be seen is stored as before.
+
+Budgets, measured on this PC: the runtimes were fetched and verified in 5.6 s (ffmpeg 106 MB unpacked, yt-dlp 23 MB). A 5 s clip with speech went from download to text in 5.4 s, with the speech transcribed exactly and 6 frames kept.

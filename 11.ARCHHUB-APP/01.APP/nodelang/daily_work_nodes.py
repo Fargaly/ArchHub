@@ -88,6 +88,16 @@ RUNTIMES = {
         {'url': 'https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-x64.zip',
          'sha256': '6ba69e3482d7826214f90a6a9c84ca07782aec1e1d0c6a7c30c994fd5d816ccb', 'bytes': 8928640,
          'unzip': 'bin'}]},
+    # WhatsApp images and videos (D-073): frames and sound from a video, and shared video links. Only ffmpeg.exe
+    # is unpacked from the archive; yt-dlp is one pinned executable.
+    'ffmpeg': {'lock': '', 'files': [
+        {'url': 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip',
+         'sha256': 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd', 'bytes': 119467219,
+         'unzip': 'bin', 'only': ['/bin/ffmpeg.exe']}]},
+    'ytdlp': {'lock': '', 'files': [
+        {'url': 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe',
+         'sha256': '622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c', 'bytes': 23627865,
+         'copy': 'bin'}]},
 }
 # Multilingual whisper.cpp models (Arabic and English); one is fetched when first picked.
 WHISPER_MODELS = {
@@ -153,8 +163,13 @@ def ensure_runtime(name: str, *, budget_s: float = 900) -> Path:
         (building / 'site').mkdir(parents=True)
         for row in spec['files']:
             archive = fetch(row['url'], row['sha256'], row['bytes'], runtimes_root() / 'downloads' / Path(row['url']).name)
+            if row.get('copy'):  # a single executable, kept as fetched
+                (building / row['copy']).mkdir(parents=True, exist_ok=True)
+                os.replace(archive, building / row['copy'] / archive.name)
+                continue
             with zipfile.ZipFile(archive) as bundle:
-                bundle.extractall(building / row['unzip'])
+                wanted = [n for n in bundle.namelist() if not row.get('only') or n.endswith(tuple(row['only']))]
+                bundle.extractall(building / row['unzip'], wanted)
             archive.unlink()
         if spec['lock']:
             lock = building / 'lock.txt'

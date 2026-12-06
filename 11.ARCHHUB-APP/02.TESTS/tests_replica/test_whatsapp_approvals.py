@@ -325,6 +325,54 @@ def test_only_cards_that_are_truly_his_decision_reach_his_phone(profile, tmp_pat
     assert not hook_decision.needs_founder(public)            # closed cards are never posted
 
 
+def test_twenty_parallel_decisions_make_exactly_one_decision_and_one_effect(root, profile, monkeypatch):
+    """Brief rule 41 (atomic single use): 20 decisions at once on one card, from the app and from WhatsApp (the same
+    message id twice, and different ids). Exactly one decision and one effect; every other call is closed.
+    The store read is slowed so any check-then-mark outside the lock would interleave."""
+    import threading
+    from nodelang import hook_decision, host_exec
+    effects = []
+    monkeypatch.setitem(host_exec.INVOKERS, "waap-test", lambda action, arguments: effects.append(action) or {"ok": True})
+    event = {"tool": "Send report", "input": {"to": "client"}, "vendor": "Codex", "session": "s1"}
+    digest = hook_decision._call_digest(event, "send", "agent")
+    hold = hook_decision._remember(event, "send", "agent", digest, "Codex: Send report", os.environ,
+                                   replay={"kind": "connector", "connector": "waap-test", "action": "send", "arguments": {}})
+    card = {"id": hold, "input_digest": digest, "approvalKind": "ask", "status": "pending", "title": "Send"}
+    _posted(root, card)
+    _react(root, "r1", "✅")
+    _react(root, "r2", "✅")
+    _say(root, "m1", "أيوة")
+    stamps, slow_read = [], hook_decision._read_holds
+    stamp = hook_decision._stamp_decision
+    monkeypatch.setattr(hook_decision, "_stamp_decision", lambda row, who, outcome: stamps.append(outcome) or stamp(row, who, outcome))
+    monkeypatch.setattr(hook_decision, "_read_holds", lambda path: (time.sleep(0.02), slow_read(path))[1])
+    start, results = threading.Barrier(20), []
+
+    def app():
+        start.wait()
+        try:
+            results.append(("app", hook_decision.ask_apply(hold, digest, "approve", os.environ)["status"]))
+        except ValueError as closed:
+            results.append(("app", str(closed)))
+
+    def whatsapp():
+        start.wait()
+        results.extend(("whatsapp", outcome) for _id, outcome in wa.apply_decisions([card], _ask_decide, base=root))
+
+    threads = [threading.Thread(target=app if n % 2 else whatsapp) for n in range(20)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert effects == ["send"]                                     # one effect
+    assert stamps == ["approved"]                                  # one decision written
+    assert _row(hold)["status"] == "approved"
+    decided = [r for r in results if r == ("whatsapp", "approve")]
+    assert len(decided) <= 1 and sorted(o for k, o in results if k == "whatsapp") == ["approve"] * len(decided) + ["closed"] * (3 - len(decided))
+    with _db(root) as db:                                          # each WhatsApp message evaluated once, by one thread
+        assert sorted(i for (i,) in db.execute("SELECT id FROM decisions")) == ["m1", "r1", "r2"]
+
+
 def test_receipt_must_be_short_named_values(profile):
     from nodelang import hook_decision
     hold, digest = _hold()

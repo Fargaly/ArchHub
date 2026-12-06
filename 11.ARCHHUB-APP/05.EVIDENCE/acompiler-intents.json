@@ -1,6 +1,16 @@
 {
   "schema_version": 1,
   "intents": {
+    "HOOKPYTHON": {
+      "source": "Founder 2026-12-06 (\"انتم يا ولاد الوسخة مبوظين الهوكس بين الايجنتس واركهب\", you've broken the hooks between the agents and ArchHub; \"أنا مش عاوز ... اي حاجة تعمل بوب اب او فلاش على الشاشة بدون داعي\", nothing may pop up or flash without reason). Brief rule 38: shell-started agent hooks (Claude, Codex, Gemini, Antigravity, Cursor) render the console interpreter python.exe again and our pythonw entries migrate back; only Bun-started OpenCode processes keep pythonw.",
+      "scope": [
+        "01.APP/nodelang/workshop_config.py",
+        "01.APP/nodelang/native_agent_hooks.py",
+        "02.TESTS/tests_replica/test_app_never_pops_a_console.py",
+        "02.TESTS/tests_replica/test_codex_hook_powershell.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "OFFICE-NOTION": {
       "source": "Founder (\"تعرف تعمل بروكر للاوتلوك ده؟\", can you make a broker for this Outlook?, R77; \"دي رول محتاجة تتحط لأي ايجنت بيعدل في نوشن\", this is a rule for any agent editing Notion, R138; Outlook drafts sit inside his signature template in his house style). Recurring-requests audit 001 brief B: every Outlook draft loads his own default signature with no parameter, drafts only; Notion rows go into an existing database through the existing Notion sign-in, never loose pages; no Notion token wording anywhere.",
       "scope": [

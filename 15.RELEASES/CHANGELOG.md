@@ -15,6 +15,14 @@
 - archhub.io and api.archhub.io send security headers.
 - Docs, website and Cockpit now describe Approved up front, Approve all, phone approvals, account portability and BABOOM's own window as the app behaves.
 
+## 20261205-1421-28687bb
+
+- Published build 20261205-1421-28687bb (source 28687bb).
+- Installer SHA-256: `dc4dce59c7a4dba8ec2ae25b9c59a64bb3199a2ceeda1ecca4fa2c5b5906d493`.
+- Built at 2026-12-05T10:21:53Z.
+
+Source: 28687bb7.
+
 ## 20261203-1323-81342e1
 
 - Approvals by scope: the run mode is set Everywhere, per project or per session in Settings > Agents > Approvals; a locked Everywhere mode wins. A fifth mode, Approved up front, marks a project as agreed ahead of time (also from Home > Projects, right-click).

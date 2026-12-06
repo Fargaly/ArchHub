@@ -362,7 +362,7 @@ def test_watch_video_sends_frames_and_heard_speech_to_one_vision_call(tmp_path, 
         def __init__(self, err=b""):
             self.returncode, self.stdout, self.stderr = 0, b"", err
 
-    def quiet(argv, timeout, stdin=None, env=None):
+    def quiet(argv, timeout, stdin=None, env=None, cwd=None):
         ran.append(argv)
         if argv[-1].endswith(".jpg") or argv[-1].endswith(".wav"):
             Path(argv[-1]).write_bytes(b"jpeg frame" if argv[-1].endswith(".jpg") else bytes(64000))
@@ -435,7 +435,7 @@ def test_yt_dlp_runs_without_config_or_plugins_and_only_through_the_pinned_proxy
     class Done:
         returncode, stdout, stderr = 0, b"", b""
 
-    def quiet(argv, timeout, stdin=None, env=None):
+    def quiet(argv, timeout, stdin=None, env=None, cwd=None):
         seen.update(argv=argv, env=env)
         (tmp_path / "video.18.mp4").write_bytes(b"x")
         return Done()

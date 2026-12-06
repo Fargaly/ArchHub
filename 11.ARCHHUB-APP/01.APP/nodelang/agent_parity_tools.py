@@ -513,10 +513,10 @@ def _tool(name, file):
     return str(found)
 
 
-def _quiet(argv, timeout, stdin=None, env=None):
+def _quiet(argv, timeout, stdin=None, env=None, cwd=None):
     """A helper program, windowless, bounded; no input unless one open file is handed over."""
     return subprocess.run(argv, capture_output=True, stdin=stdin or subprocess.DEVNULL, timeout=timeout,
-                          creationflags=_NO_WINDOW, env=env)
+                          creationflags=_NO_WINDOW, env=env, cwd=cwd)
 
 
 # The demuxers a video may use. Playlist and list formats (concat, hls, image2, ...) can name other files, so they
@@ -529,8 +529,8 @@ def _ffmpeg(ffmpeg, video, before, after, timeout, level='error'):
     """ffmpeg confined to the one video: read through stdin as fd:, whitelisted demuxers only."""
     with open(video, 'rb') as stream:
         return _quiet([ffmpeg, '-hide_banner', '-loglevel', level, '-protocol_whitelist', 'fd',
-                       '-format_whitelist', VIDEO_DEMUXERS, '-fd', '0', *before, '-i', 'fd:', *after],
-                      timeout, stdin=stream)
+                       '-format_whitelist', VIDEO_DEMUXERS, '-enable_drefs', '0', '-fd', '0', *before, '-i', 'fd:',
+                       *after], timeout, stdin=stream, cwd=str(Path(video).parent))  # mirrors D-073 media.mjs
 
 
 class _PinnedProxy:
@@ -609,7 +609,7 @@ def _fetch_video(source, folder, session):
                       '--no-progress', '--use-extractors', 'default,-generic', '-f', 'b[height<=720]/(bv*[height<=720],ba)/b',
                       '--max-filesize', '%dM' % (LIMITS['media_bytes'] // 2 ** 20), '--proxy', proxy.url,
                       '-o', str(folder / 'video.%(format_id)s.%(ext)s'), '--', address], LIMITS['media_timeout_s'],
-                     env={**os.environ, 'YTDLP_NO_PLUGINS': '1'})
+                     env={**os.environ, 'YTDLP_NO_PLUGINS': '1'}, cwd=str(folder))
     finally:
         proxy.close()
     # One file with picture and sound, or (when a site offers none) the picture and the sound as two files,

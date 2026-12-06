@@ -631,12 +631,24 @@
         category ? click('menu.library.toggle', toggle, toggle?.getAttribute('aria-expanded') === 'true' ? 'Collapse category' : 'Expand category') :
         search(surface, '[data-design="library.search"]')]];
     } else if ((surface = target.closest('[data-screen^="settings/"]'))) {
-      const row = target.closest('[data-setting]');
+      const row = target.closest('[data-setting],.sheet-property-row');
       const control = row?.querySelector('input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)');
       owner = row || surface;
       context = row ? 'settings-row' : 'settings';
       label = 'Settings menu';
-      rawGroups = [[row ? control && choice('menu.settings.focus', () => control.focus()) : search(surface, 'input[aria-label="Search settings"]')]];
+      // D-074: right-click a row sets it in place, through the row's own control (so a project scope keeps the value
+      // for that project only, as the page does): each choice of a list, each segment, or on/off.
+      const select = row?.querySelector('select:not(:disabled)');
+      const segments = row && !select ? [...row.querySelectorAll('button[aria-pressed]:not(:disabled)')] : [];
+      const toggle = row && !select && !segments.length && row.querySelector('[role="switch"]:not(:disabled),input[type="checkbox"]:not(:disabled)');
+      const pickOption = option => () => {
+        Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set.call(select, option.value);
+        select.dispatchEvent(new Event('change', {bubbles: true}));
+      };
+      const setTo = select ? [...select.options].filter(option => !option.disabled).map(option => choice('menu.settings.set', pickOption(option), (option.selected ? '✓ ' : '') + option.text))
+        : segments.length ? segments.map(button => click('menu.settings.set', button, (button.getAttribute('aria-pressed') === 'true' ? '✓ ' : '') + (button.textContent.trim() || button.getAttribute('aria-label'))))
+        : toggle ? [click('menu.settings.set', toggle, toggle.checked || toggle.getAttribute('aria-checked') === 'true' ? 'Turn off' : 'Turn on')] : [];
+      rawGroups = [[row ? control && choice('menu.settings.focus', () => control.focus()) : search(surface, 'input[aria-label="Search settings"]')], setTo];
     } else if ((surface = target.closest('[data-screen="docs"]'))) {
       const topic = target.closest('.docs-toc button');
       const article = target.closest('.docs-article article');

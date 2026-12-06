@@ -475,6 +475,7 @@ STUDIO_COMMANDS += tuple(
         ('menu.library.add', 'Add to canvas', 'plus', ['library-card'], True),
         ('menu.library.toggle', 'Expand category', 'library', ['library-category'], True),
         ('menu.settings.focus', 'Focus setting', 'settings', ['settings-row'], False),
+        ('menu.settings.set', 'Set to', 'settings', ['settings-row'], False),
         ('menu.docs.open', 'Open in the app', 'arrow', ['docs-article'], False),
         ('menu.workshop.inspect', 'Inspect', 'info', ['message', 'workshop'], False),
         ('menu.workshop.raw', 'Raw log', 'docs', ['workshop'], False),

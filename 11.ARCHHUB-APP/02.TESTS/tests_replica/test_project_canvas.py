@@ -131,6 +131,25 @@ def test_an_empty_project_keeps_the_all_projects_answer(monkeypatch, tmp_path):
          "taskTitle": "", "message": None}]}
     monkeypatch.setattr(nograph_server, "_list_approvals", lambda: [{"id": "c1"}])
     monkeypatch.setattr(session_files, "read_project_canvas",
-                        lambda project, approvals, show_archived=False: {"project": project, "cards": approvals})
+                        lambda project, approvals, show_archived=False, processes=(): {"project": project, "cards": approvals})
     assert nograph_server.r_agents_canvas(None, SimpleNamespace(query={"project": ["arch"]})) == {
         "project": "arch", "cards": [{"id": "c1"}]}
+
+
+def test_an_agent_that_never_declared_still_shows(tmp_path, monkeypatch):
+    """A live agent app working in the project folder appears even with no Workshop declaration; a declared one once."""
+    processes = [{"pid": 501, "runtime": "copilot", "name": "GitHub Copilot", "cwd": str(tmp_path / "00.ARCHUB" / "x")},
+                 {"pid": 502, "runtime": "codex", "name": "Codex", "cwd": str(tmp_path / "Other")},
+                 {"pid": 77, "runtime": "claude-code", "name": "Claude Code", "cwd": str(tmp_path / "00.ARCHUB")}]
+    monkeypatch.setattr(hook_decision, "_PRIVATE_PATH", re.compile(r"CLIENTS-TIER", re.I))
+    roots = _roots(tmp_path)
+    tasks, sessions, declarations, approvals, _release = _fixture(tmp_path)
+    declarations[0]["pid"] = 77
+    rows = list(roots.values())
+    of_path = lambda p: str((hook_decision._project_row(rows, path=p) or {}).get("root_id") or "")
+    view = session_files.project_canvas("arch", roots=roots, sessions=sessions, tasks=tasks, declarations=declarations,
+                                        approvals=approvals, project_of_path=of_path, processes=processes)
+    nodes = {n["id"]: n for n in view["nodes"]}
+    assert "process:501" in nodes and "process:502" not in nodes and "process:77" not in nodes
+    assert nodes["process:501"]["group"] == "Not on a task"
+    assert nodes["process:501"]["cover"] == "Not declared in the Workshop; follows the project mode for ArchHub tools only"

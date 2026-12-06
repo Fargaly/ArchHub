@@ -3043,13 +3043,16 @@ _TASK_STATE = {'open': 'Planned', 'claimed': 'Working', 'done': 'Done'}
 
 
 def project_canvas(project, *, roots, sessions, tasks, declarations, approvals, release=None, show_archived=False,
-                   project_of_path=None):
+                   project_of_path=None, processes=()):
     """D-074: the derived, read-only canvas of one registered project. No store: built from the owners' reads.
 
     sessions: list_sessions() rows; tasks: workshop_tasks.rows(); declarations: current read_declarations() rows;
     approvals: _list_approvals() cards; release: the project's Release workflow document (or None);
     project_of_path(path) -> root id (hook_decision._project_row, deepest folder wins)."""
     from .hook_decision import _PRIVATE_PATH
+    if project_of_path:  # one folder lookup per distinct working folder (agents of one project share a few)
+        resolve, seen_paths = project_of_path, {}
+        project_of_path = lambda path: seen_paths[path] if path in seen_paths else seen_paths.setdefault(path, resolve(path))
     root = roots.get(project) or {}
     private_project = bool(_PRIVATE_PATH.search(str(root.get('path') or '')))
     hidden = lambda path: bool(path) and not private_project and bool(_PRIVATE_PATH.search(str(path)))
@@ -3070,14 +3073,20 @@ def project_canvas(project, *, roots, sessions, tasks, declarations, approvals, 
         return label if label in roots else _root_of_label(label, roots) if label else ''
 
     mine = [card for card in pending if card_project(card) == project]
+    children, cards_of = {}, {}
+    for row in tasks:
+        if row.get('parent_id') and not row.get('archived'):
+            children.setdefault(row['parent_id'], []).append(row)
+    for card in mine:
+        cards_of.setdefault(card.get('taskId'), []).append(card)
     for row in sorted(tasks, key=lambda r: (r.get('parent_id') is not None, r.get('created_at') or '')):
         if project_of_task(row, by_id, roots, files) != project or row['id'].startswith('declared-'):
             continue
         archived = bool(row.get('archived'))
         if archived and not show_archived or hidden(row.get('session_path')):
             continue
-        kids = [k for k in tasks if k.get('parent_id') == row['id'] and not k.get('archived')]
-        needs = [c for c in mine if c.get('taskId') == row['id']]
+        kids = children.get(row['id'], [])
+        needs = cards_of.get(row['id'], [])
         state = 'Archived' if archived else 'Needs you' if needs else _TASK_STATE.get(row.get('status'), 'Planned')
         node = {'id': row['id'], 'kind': 'subsession' if row.get('parent_id') in by_id else 'session',
                 'title': row.get('title') or 'Session', 'state': state,
@@ -3150,6 +3159,19 @@ def project_canvas(project, *, roots, sessions, tasks, declarations, approvals, 
         nodes.append(node)
         if task:
             wires.append({'id': node['id'] + '>' + task['id'], 'from': node['id'], 'to': task['id'], 'kind': 'agent'})
+    # An agent app working in the project that never declared itself in the Workshop still shows (live process, its cwd).
+    declared_pids = {pid for row in declarations for pid in (row.get('pid'), (row.get('native_process') or {}).get('pid')) if pid}
+    for proc in processes:
+        cwd = str(proc.get('cwd') or '')
+        if not cwd or proc.get('pid') in declared_pids or hidden(cwd)                 or (project_of_path(cwd) if project_of_path else '') != project:
+            continue
+        vendor = str(proc.get('runtime') or '')
+        nodes.append({'id': 'process:%s' % proc.get('pid'), 'kind': 'agent', 'title': proc.get('name') or vendor or 'Agent',
+                      'vendor': vendor, 'state': 'Working', 'group': 'Not on a task', 'steps': {'done': 0, 'total': 0},
+                      'needsYou': 0, 'members': [], 'cover': 'Not declared in the Workshop' + (
+                          '; follows the project mode for ArchHub tools only'
+                          if vendor.casefold() in ('goose', 'baboom', 'copilot', 'github-copilot') else ''),
+                      'opens': {'kind': 'transcript', 'ref': ''}})
     for card in mine:
         node = {'id': 'approval:' + card['id'], 'kind': 'approval', 'title': card.get('title') or 'Approval needed',
                 'state': 'Needs you', 'steps': {'done': 0, 'total': 0}, 'needsYou': 1, 'members': [],
@@ -3165,7 +3187,7 @@ def project_canvas(project, *, roots, sessions, tasks, declarations, approvals, 
                        'sessions': sum(n['kind'] in ('session', 'subsession') for n in nodes)}}
 
 
-def read_project_canvas(project, approvals, *, show_archived=False):
+def read_project_canvas(project, approvals, *, show_archived=False, processes=()):
     """One read per owner (session files, Workshop tasks and declarations, approvals), then project_canvas()."""
     from .hook_decision import _project_row
     roots = _registered_roots()
@@ -3194,7 +3216,8 @@ def read_project_canvas(project, approvals, *, show_archived=False):
         row = _project_row(rows_list, path=path)
         return str((row or {}).get('root_id') or '')
     return project_canvas(project, roots=roots, sessions=sessions, tasks=tasks, declarations=declarations,
-                          approvals=approvals, release=document, show_archived=show_archived, project_of_path=of_path)
+                          approvals=approvals, release=document, show_archived=show_archived, project_of_path=of_path,
+                          processes=processes)
 
 
 def _state_of(props, task_row=None):

@@ -168,3 +168,46 @@ def test_the_standing_watchdog_runs_once_per_desktop_session(tmp_path):
         assert second.stdout.split()[0] == "False", second.stderr  # the first process holds the session's watcher
     finally:
         first.communicate("\n", timeout=60)
+
+
+def test_a_fresh_install_writes_no_pythonw_hook_for_any_vendor(tmp_path, monkeypatch):
+    """Setup's "Connect my AI assistants" into a temp HOME (every assistant folder present, even when the app
+    itself runs under pythonw): no hook command names pythonw. Only OpenCode's supervised tools-server
+    connector may (Bun ignores windowsHide); its decision hook does not."""
+    import json
+    sys.path.insert(0, str(APP))
+    from nodelang import agent_onboard, assistant_registration as registration, native_agent_hooks
+    install = tmp_path / "LocalAppData" / "ArchHub"
+    for name in (".venv/Scripts/python.exe", ".venv/Scripts/pythonw.exe", "nodelang/native_stop_hook.py",
+                 "nodelang/hook_decision.py", "BUILD_METADATA.json"):
+        (install / name).parent.mkdir(parents=True, exist_ok=True)
+        (install / name).write_text("{}", encoding="utf-8")
+    (install / "nodelang/workshop").mkdir(parents=True)
+    (install / "nodelang/workshop/opencode-plugin.mjs").write_text("export function createWorkshopPlugin(){}\n",
+                                                                   encoding="utf-8")
+    profile = tmp_path / "profile"
+    for folder in (".claude", ".codex", ".gemini/config", ".cursor"):
+        (profile / folder).mkdir(parents=True)
+    local = tmp_path / "LocalAppData"
+    (local / "Programs/@opencode-aidesktop").mkdir(parents=True)
+    (local / "Programs/@opencode-aidesktop/OpenCode.exe").write_bytes(b"MZ")
+    env = {"USERPROFILE": str(profile), "LOCALAPPDATA": str(local), "APPDATA": str(local), "PATH": "",
+           "TEMP": str(local), "TMP": str(local)}
+    monkeypatch.setattr(registration, "install_roots", lambda environment=None: (install, local / "ArchHub-Test"))
+    monkeypatch.setattr(agent_onboard, "install_rules", lambda *a, **k: None)  # rules, not hooks; no rulesync here
+    rows = {r["client"]: r["state"] for r in registration.connect_hooks_on_setup(consent=True, environment=env)}
+    assert rows["claude-code"] == rows["codex"] == rows["gemini-cli"] == "configured", rows
+    monkeypatch.setattr(native_agent_hooks.sys, "executable", str(install / ".venv/Scripts/pythonw.exe"))
+    native_agent_hooks.install_cursor_hook_entries(profile)
+    written = [p for p in profile.rglob("*") if p.is_file()]
+    hooks = [p for p in written if "opencode" not in p.parts]
+    assert {p.name for p in hooks} >= {"settings.json", "hooks.json"}
+    assert [str(p) for p in hooks if "pythonw" in p.read_text(encoding="utf-8", errors="replace")] == []
+    commands = [h["command"] for p in hooks if p.suffix == ".json"
+                for groups in json.loads(p.read_text(encoding="utf-8")).get("hooks", {}).values()
+                for g in groups for h in (g.get("hooks", [g]) if isinstance(g, dict) else [])
+                if isinstance(h, dict) and "command" in h]
+    assert commands and all("python.exe" in c for c in commands), commands
+    for plugin in (p for p in written if "opencode" in p.parts):
+        text = plugin.read_text(encoding="utf-8")
+        assert "hook_decision" not in text or "pythonw" not in text.split("hook_decision")[0].rsplit("\n", 1)[-1]

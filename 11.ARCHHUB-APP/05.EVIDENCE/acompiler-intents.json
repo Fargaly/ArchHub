@@ -13796,6 +13796,18 @@
         "03.TOOLS/tools/real_app_check/layout_court.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "AGENTMEDIA": {
+      "source": "Founder 2026-12-06: every agent on this PC must have the same capabilities whatever the provider or agent. Agents could not watch a video or see an image through ArchHub. watch_video (pinned fetch or yt-dlp, ffmpeg key frames, whisper.cpp on this PC, one vision call) and read_image (vision through model_router, any route) join the one archhub MCP, the canvas and the universal agent, admitted by hook_decision as untrusted reads.",
+      "scope": [
+        "01.APP/nodelang/agent_parity_tools.py",
+        "01.APP/nodelang/daily_work_nodes.py",
+        "01.APP/nodelang/library_engines.py",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_agent_parity_tools.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

@@ -74,91 +74,91 @@
     {area:"Projects", id:"register", title:"Project register", icon:"docs", family:"model", wide:false, rows:[
       ["projNumber", "Project number", "Used in file names, title blocks and the register", "text", ""],
       ["projClient", "Client", "Stays on this PC; never sent with shared items", "text", ""],
-      ["projStage", "Stage", "Agents pick checks and deliverables for this stage", "select", ["Concept", "Schematic", "Detailed design", "Construction documents", "Tender", "Construction"]],
+      ["projStage"],
       ["projEnd", "Project end date", "After it, the project goes read only and its sessions archive. Agents stop picking it", "date", ""],
       ["projConf", "Confidentiality", "Confidential and Secret never leave this PC", "seg", ["Internal", "Confidential", "Secret"]],
       ["projOverride", "This project overrides office defaults", "Units, templates and naming set here win for this project", "bool", ""],
     ]},
     {area:"Projects", id:"units", title:"Units and precision", icon:"arrange", family:"model", wide:false, rows:[
-      ["lenUnit", "Length", "Dimensions, schedules and agent answers", "select", ["Millimetres", "Centimetres", "Metres", "Feet and inches"]],
-      ["areaUnit", "Area", "Room areas and schedules", "seg", ["m²", "ft²"]],
-      ["lenDecimals", "Length precision", "Decimal places shown", "step", "decimals"],
-      ["areaDecimals", "Area precision", "Decimal places shown", "step", "decimals"],
-      ["angleDecimals", "Angle precision", "Decimal places shown", "step", "decimals"],
-      ["dateFormat", "Dates", "Title blocks, registers and file names", "select", ["DD/MM/YYYY", "YYYY-MM-DD", "MM/DD/YYYY"]],
+      ["lenUnit"],
+      ["areaUnit"],
+      ["lenDecimals"],
+      ["areaDecimals"],
+      ["angleDecimals"],
+      ["dateFormat"],
     ]},
     {area:"Projects", id:"std", title:"Office standard", icon:"docs", family:"check", wide:false, rows:[
       ["officeFolder", "Office server folder", "The shared folder on the office server that projects, templates and the standard live in", "server", "Choose the server folder"],
-      ["stdFolder", "Office standard folder", "Where agents read the office standard", "folder", ""],
+      ["stdFolder"],
       ["stdVersion", "Standard version", "Agents follow and cite this one", "select", ["Office standard, current", "Office standard, previous"]],
-      ["stdSite", "Standard website", "Links in agent answers open here", "text", ""],
-      ["paramDict", "Parameter names", "The dictionary agents use for parameters", "select", ["buildingSMART Data Dictionary", "Office dictionary"]],
-      ["knowsStd", "Knows the Office standard", "His answers cite the standard rule they follow", "bool", ""],
+      ["stdSite"],
+      ["paramDict"],
+      ["knowsStd"],
     ]},
     {area:"Projects", id:"tpl", title:"Templates", icon:"canvas", family:"model", wide:false, rows:[
-      ["revitTpl", "Revit template", "New models and native details start from it", "folder", ""],
-      ["acadTpl", "AutoCAD template", "New drawings start from it", "folder", ""],
-      ["titleBlock", "Title block", "Used when agents create sheets", "select", ["Office A1 title block", "Office A0 title block", "Office A3 title block"]],
-      ["sheetSize", "Sheet size", "Default for new sheets and PDF sets", "seg", ["A0", "A1", "A3"]],
-      ["drawLang", "Drawing labels", "Language of tags, titles and notes on drawings", "select", ["English", "Arabic", "English above Arabic"]],
-      ["lod", "Model detail", "Default level of development from the BEP", "select", ["LOD 200", "LOD 300", "LOD 350", "LOD 400"]],
-      ["coords", "Coordinates", "How new models are placed", "select", ["Shared coordinates", "Project base point"]],
+      ["revitTpl"],
+      ["acadTpl"],
+      ["titleBlock"],
+      ["sheetSize"],
+      ["drawLang"],
+      ["lod"],
+      ["coords"],
       ["projTpl", "New project folders", "The folder tree a new project gets", "select", ["ISO 19650 CDE tree", "Office project tree"]],
     ]},
     {area:"Projects", id:"loc", title:"Location", icon:"pin", family:"model", wide:false, rows:[
-      ["surveyE", "Survey point east", "Metres, in the project coordinate system", "text", ""],
-      ["surveyN", "Survey point north", "Metres, in the project coordinate system", "text", ""],
-      ["surveyElev", "Survey point elevation", "Metres above datum", "text", ""],
-      ["gridNorth", "Angle to true north", "From project north, clockwise", "range", ""],
+      ["surveyE"],
+      ["surveyN"],
+      ["surveyElev"],
+      ["gridNorth"],
     ]},
     {area:"Projects", id:"workshare", title:"Revit worksharing", icon:"users", family:"model", wide:false, rows:[
-      ["centralPath", "Central model folder", "Where the central model lives", "folder", ""],
-      ["syncEvery", "Sync with central every", "Agents sync on this beat while they work in the model", "range", ""],
-      ["relinquish", "Give back borrowed elements on sync", "Others can edit them straight away", "bool", ""],
+      ["centralPath"],
+      ["syncEvery"],
+      ["relinquish"],
     ]},
     {area:"Projects", id:"exch", title:"IFC and BCF", icon:"refresh", family:"list", wide:false, rows:[
-      ["ifcVersion", "IFC version", "For exports and checks", "select", ["IFC4", "IFC2x3", "IFC4.3"]],
-      ["ifcSetup", "IFC export setup", "Property sets and mappings", "select", ["Office IFC export", "Revit default"]],
-      ["bcfVersion", "BCF version", "Issues read and written in this version", "select", ["BCF 3.0", "BCF 2.1"]],
+      ["ifcVersion"],
+      ["ifcSetup"],
+      ["bcfVersion"],
     ]},
     {area:"Projects", id:"print", title:"Print and PDF", icon:"docs", family:"effect", wide:false, rows:[
-      ["ctb", "Pen table", "Colour to lineweight when printing", "select", ["Office monochrome.ctb", "Office colour.ctb", "None"]],
-      ["pdfSet", "Sheet set", "What Publish PDF prints by default", "select", ["Office issue set", "Current sheet only", "Sheets changed since the last issue"]],
-      ["defaultScale", "Default scale", "For new views and prints", "select", ["1:50", "1:100", "1:200", "1:500"]],
+      ["ctb"],
+      ["pdfSet"],
+      ["defaultScale"],
     ]},
     {area:"Projects", id:"cadstd", title:"CAD", icon:"canvas", family:"list", wide:false, rows:[
-      ["layerStd", "Layer standard", "Layer names agents use in DWG", "select", ["Office layers (AIA based)", "ISO 13567"]],
-      ["colorWeight", "Colour to lineweight", "How colours print", "select", ["Office colour to lineweight", "AutoCAD default"]],
-      ["dwgSetup", "DWG export setup", "Revit to DWG mapping", "select", ["Office DWG export", "Revit default"]],
-      ["dwgVer", "DWG version", "For exports", "select", ["2018", "2013"]],
+      ["layerStd"],
+      ["colorWeight"],
+      ["dwgSetup"],
+      ["dwgVer"],
     ]},
     {area:"Projects", id:"naming", title:"File naming", icon:"edit", family:"list", wide:false, rows:[
-      ["namePattern", "Name pattern", "Every file agents save follows it", "text", ""],
-      ["originator", "Originator code", "Your office code in file names", "text", ""],
-      ["revScheme", "Revisions", "How revisions are numbered", "select", ["P01, C01 (ISO 19650)", "A, B, C", "Rev 0, 1, 2"]],
-      ["nameCheck", "Check names before saving", "A wrong name is fixed before the file is written", "bool", ""],
+      ["namePattern"],
+      ["originator"],
+      ["revScheme"],
+      ["nameCheck"],
     ]},
     {area:"Projects", id:"cde", title:"CDE folders", icon:"folder", family:"list", wide:false, rows:[
-      ["cdeRoot", "Projects folder", "Where project folders live", "folder", ""],
-      ["cdeOrder", "Folder order", "How the CDE tree nests", "select", ["State, then data type, then discipline (ISO 19650)", "State, then discipline, then data type"]],
-      ["disciplines", "Discipline codes", "Codes used in folders and file names", "list", ""],
+      ["cdeRoot"],
+      ["cdeOrder"],
+      ["disciplines"],
     ]},
     {area:"Agents", id:"agents", title:"Your agents", icon:"users", family:"agent", wide:true, rows:[
     ]},
     {area:"Agents", id:"models", title:"Models", icon:"brain", family:"agent", wide:false, rows:[
       ["model", "Default model", "New agent sessions start with it", "select", []],
-      ["effort", "Effort", "How hard models think before answering", "seg", ["Low", "Medium", "High"]],
+      ["effort"],
       ["composerModel", "Composer model", "Writes the plan when you type a request", "select", []],
       ["preferFree", "Prefer free models", "Paid models only when a free one cannot do the step", "bool", ""],
-      ["switchOnLimit", "Switch when a model hits its limit", "Moves to the next model in the fallback order instead of waiting", "bool", ""],
+      ["switchOnLimit"],
       ["fallback", "Fallback order", "Tried in this order when a model is busy", "list", ""],
       ["maxTokens", "Longest reply", "Tokens per reply before the model stops", "range", ""],
       ["temperature", "Creativity", "0 answers the same way every time; higher varies the wording", "range", "", true],
       ["topP", "Sampling breadth", "1 keeps every likely word; lower narrows the wording", "range", "", true],
-      ["localModels", "Run local models", "Ollama on this PC or the office server. On adds local models to every model choice", "bool", ""],
+      ["localModels"],
     ]},
     {area:"Agents", id:"approvals", title:"Approvals", icon:"check", family:"check", wide:false, rows:[
-      ["runMode", "When an agent wants to change something", "Ask me: every write waits for Approve. Run, ask for risky: sends, publishes and deletes still wait. Run without asking: nothing waits. Approved up front: you agreed ahead; only money, deploys, public sends and writes into Revit, AutoCAD or 3ds Max wait. Plan only: agents plan, nothing changes", "seg", ["Ask me", "Run, ask for risky", "Run without asking", "Approved up front", "Plan only"]],
+      ["runMode"],
       ["approvedProjects", "Projects approved up front", "No approval card here, except money, deploys, public sends and writes into Revit, AutoCAD or 3ds Max", "list", ""],
       ["approvalScope", "Applies to", "Everywhere is your default. A project or a session can set its own; the narrowest one wins", "seg", ["Everywhere", "This project", "This session"]],
       ["approvalLock", "Lock for this office", "Office admins only. Projects, sessions and agents cannot loosen it", "bool", ""],
@@ -166,60 +166,60 @@
     ]},
     {area:"Agents", id:"perm", title:"What agents may do", icon:"shield", family:"check", wide:false, rows:[
       ["toolRules", "Tool rules", "One tool can follow its own mode, whatever the run mode is", "list", ""],
-      ["finishReport", "Agents finish and report", "They close the task and post the result instead of stopping halfway", "bool", ""],
+      ["finishReport"],
       ["hostEffects", "Programs agents may change", "Off: agents only read the program; writes and launches there are refused", "list", ""],
       ["agentComputer", "Sandboxed computer for agents", "Off: agents use only the programs and apps listed in Connections", "bool", ""],
       ["scanSkills", "Skills are scanned before install", "Approve, Caution or Reject, from the skill’s own files", "status", ""],
       ["budgetRun", "Budget per run", "A run stops and asks you before it spends more. Shown in your currency; ArchHub never bills you", "range", "", true],
-      ["runSecs", "Time per run", "A workflow run stops and asks after this", "range", ""],
-      ["runCalls", "Model calls per run", "Above it the run asks before calling again", "range", ""],
-      ["elemLimit", "Elements one write may change", "A bigger change waits for your Approve", "range", ""],
-      ["dailyTokens", "Daily tokens per agent", "Counted over 24 hours; above it the agent asks you first", "select", ["No cap", "50k tokens", "200k tokens", "1M tokens"]],
-      ["budgetWindow", "Token budget counts over", "The window the daily tokens and per-agent caps use", "select", ["24 hours", "7 days", "30 days"]],
+      ["runSecs"],
+      ["runCalls"],
+      ["elemLimit"],
+      ["dailyTokens"],
+      ["budgetWindow"],
       ["budgetCurrency", "Show budgets in", "Token use shown in this currency, at today’s rate", "select", ["US dollars", "Saudi riyals", "Egyptian pounds", "UAE dirhams"]],
-      ["questionsDay", "Questions an agent may ask you a day", "Above it the agent decides by your rules and reports", "range", ""],
-      ["maxRuns", "Running agents at once", "Above this, a new run waits in line instead of slowing the PC", "step", ""],
-      ["loopCap", "Loop rounds", "A loop stops here even if its list is not done", "range", "", true],
+      ["questionsDay"],
+      ["maxRuns"],
+      ["loopCap",null,null,null,null,true],
       ["gradMinRuns", "Runs before a step can become a script", "Same result this many times, then it may run without a model", "range", "", true],
-      ["driftCheck", "Watch agent checks for outside changes", "Each agent runs a check before and after it works. If someone changes one outside ArchHub, it shows below", "bool", ""],
+      ["driftCheck"],
       ["drift", "Checks changed outside ArchHub", "Accept keeps the change as the check you approve", "list", ""],
     ]},
     {area:"Agents", id:"workshop", title:"Workshop", icon:"workshop", family:"agent", wide:false, rows:[
-      ["wsWho", "Who may message whom", "Agents message each other directly, only through the coordinator, or only you start a thread", "seg", ["Anyone", "Coordinator", "Only you"]],
+      ["wsWho"],
       ["wsApprove", "Who approves", "Writes, sends and spending wait for this", "select", ["Only you", "You, or the coordinator for routine work"]],
       ["awayDelegate", "When you are away", "Who answers approvals while you are out", "select", ["Nobody, it waits for me", "The coordinator, for routine work only"]],
-      ["autoTo", "Automation messages go to", "Who a scheduled or watching run reports to", "select", ["You", "Coordinator", "BABOOM"]],
+      ["autoTo"],
       ["wsRelease", "Release a silent claim after", "A task an agent claimed and went quiet on goes back to the queue", "range", ""],
       ["wsArchive", "Archive quiet threads after", "Archived threads stay searchable", "range", ""],
       ["wsTick", "Housekeeping every", "Releases claims and archives threads on this beat", "range", "", true],
     ]},
     {area:"Agents", id:"auto", title:"Automations", icon:"clock", family:"effect", wide:false, rows:[
-      ["trigConcurrency", "If it is still running", "A new start is skipped, or waits its turn", "seg", ["Skip", "Queue"]],
-      ["trigCatchUp", "Runs missed while closed", "Skip them, or run once when ArchHub opens", "seg", ["Skip", "Run once"]],
+      ["trigConcurrency"],
+      ["trigCatchUp"],
     ]},
     {area:"Agents", id:"meet", title:"Meetings", icon:"voice", family:"agent", wide:false, rows:[
-      ["meetJoin", "Joins meetings", "Teams meetings he may join for you", "select", ["Ask me each time", "Meetings I organise", "All my Teams meetings"]],
-      ["meetName", "Name in the meeting", "What other people see", "text", ""],
-      ["meetLang", "Meeting language", "Minutes go to Notion in this language", "select", ["Arabic and English", "English", "Arabic"]],
-      ["meetAnswer", "Meeting agent speaks", "In meetings it joins for you", "select", ["Only when asked", "When it knows the answer"]],
-      ["meetSilence", "Waits for a pause of", "Milliseconds before it starts speaking", "range", ""],
+      ["meetJoin"],
+      ["meetName"],
+      ["meetLang"],
+      ["meetAnswer"],
+      ["meetSilence"],
     ]},
     {area:"Agents", id:"baboom", title:"BABOOM", icon:"voice", family:"effect", wide:false, rows:[
-      ["bbStart", "Start with ArchHub", "He is there when the app opens", "bool", ""],
-      ["bbShowsAs", "Shows as", "On screen, in the tray, or hidden", "seg", ["Screen", "Tray", "Hidden"]],
+      ["bbStart"],
+      ["bbShowsAs"],
       ["bbPinned", "Pin in place", "He stays where you put him", "bool", ""],
-      ["bbPresence", "Presence", "Hidden, a quiet corner, normal, or lively reactions", "seg", ["Hidden", "Quiet", "Normal", "Lively"]],
-      ["bbDnd", "Do not disturb", "He stays quiet and waits for a natural break", "select", ["Off", "In meetings", "While I work in Revit or CAD", "Always"]],
-      ["bbPersona", "Persona", "How he talks; it never changes what he may do", "text", ""],
+      ["bbPresence"],
+      ["bbDnd"],
+      ["bbPersona"],
       ["bbDisclose", "Says he is an AI assistant", "To other people, in meetings and messages", "status", ""],
       ["bbModel", "His model", "The model BABOOM answers with", "select", []],
-      ["bbSpeech", "Speaks at most", "Spoken lines per hour; text always works", "range", ""],
-      ["bbVoice", "Voice", "Talk to him and hear him answer", "bool", ""],
+      ["bbSpeech"],
+      ["bbVoice"],
       ["sttEngine", "Speech recognition", "Windows speech on this PC; the local Egyptian model is not installed", "status", ""],
       ["sttLang", "He listens for", "The language Windows speech is set to on this PC", "status", ""],
       ["voiceHold", "Hold to talk after", "How long you hold before he listens", "range", ""],
-      ["moments", "Reactions", "He casts, presents and waves as work moves. Off keeps him still", "bool", ""],
-      ["bbThrottle", "Quiet between reactions", "He waits this long before reacting again", "range", ""],
+      ["moments"],
+      ["bbThrottle"],
       ["panes", "Revit and CAD panes", "He docks inside Revit and AutoCAD", "bool", ""],
     ]},
     {area:"Agents", id:"tools", title:"Tools in the Library", icon:"library", family:"list", wide:true, rows:[
@@ -261,12 +261,12 @@
       ["cockpit", "Cockpit", "Office admins only. The Cockpit tools (people, community, billing, feedback) as a tool server for your agents", "cockpit", ""],
     ]},
     {area:"Connections", id:"progopt", title:"Program options", icon:"settings", family:"model", wide:false, rows:[
-      ["autoConnect", "Connect when a program opens", "ArchHub joins Revit, AutoCAD and Office as they start", "bool", ""],
-      ["revitVer", "Revit version", "Used when more than one is installed", "select", ["Newest installed", "2025", "2024"]],
+      ["autoConnect"],
+      ["revitVer"],
       ["revitPaths", "Revit found on this PC", "Read from the installed programs; the same list as the Programs tiles", "status", ""],
-      ["acadVer", "AutoCAD version", "Used when more than one is installed", "select", ["Newest installed", "2025"]],
+      ["acadVer"],
       ["acadPaths", "AutoCAD found on this PC", "Read from the installed programs; the same list as the Programs tiles", "status", ""],
-      ["uiaApps", "Other Windows apps agents may drive", "Driven in the background, never with your mouse or screen", "list", ""],
+      ["uiaApps"],
     ]},
     {area:"Connections", id:"ai", title:"AI providers", icon:"brain", family:"model", wide:false, rows:[
       ["openrouter", "OpenRouter free models", "The free route every agent starts on", "bool", ""],
@@ -275,61 +275,61 @@
     ]},
     {area:"Connections", id:"phone", title:"Phone and cloud", icon:"link", family:"model", wide:false, rows:[
       ["phone", "ArchHub on your phone", "The same Workshop threads and BABOOM, as an app on your phone", "phone", "Pair a phone"],
-      ["cloudReach", "Let your cloud agents reach this PC", "Off until you allow it; withdraw any time", "bool", ""],
-      ["cloudPublish", "Publish to ArchHub cloud", "Off until you allow it; lets your phone see your maps", "bool", ""],
+      ["cloudReach"],
+      ["cloudPublish"],
     ]},
     {area:"Connections", id:"net", title:"Network", icon:"link", family:"model", wide:false, rows:[
-      ["proxy", "Proxy", "Leave empty for a direct connection", "text", ""],
-      ["offline", "Work offline", "Uses the cached catalogue and docs; nothing is sent", "bool", ""],
+      ["proxy"],
+      ["offline"],
     ]},
     {area:"Connections", id:"notify", title:"Notifications", icon:"bell", family:"model", wide:false, rows:[
-      ["notifyNeeds", "Notify when something needs you", "Here and on your phone", "bool", ""],
-      ["notifyDone", "Notify when a task finishes", "Here and on your phone", "bool", ""],
-      ["notifyEvery", "Every message in my threads", "Off keeps it to what needs you and what finished", "bool", ""],
-      ["desktopNotify", "Windows notifications", "Besides the bell in ArchHub", "bool", ""],
-      ["sound", "Sound", "A short tone with each notification", "bool", ""],
+      ["notifyNeeds"],
+      ["notifyDone"],
+      ["notifyEvery"],
+      ["desktopNotify"],
+      ["sound"],
       ["toastSecs", "Notices stay for", "Before they fade into the bell", "range", ""],
-      ["quietFrom", "Quiet hours from", "Only approvals that would block work come through", "select", ["Off", "20:00", "21:00", "22:00", "23:00"]],
-      ["quietTo", "Quiet hours until", "Notifications resume", "select", ["06:00", "07:00", "08:00", "09:00"]],
+      ["quietFrom"],
+      ["quietTo"],
     ]},
     {area:"Account", id:"me", title:"Account", icon:"user", family:"agent", wide:false, rows:[
       ["account", "Account", "One sign-in. The account is the identity, never the machine", "acct", ""],
-      ["photo", "Photo", "Shows wherever you appear: header, threads, the You node", "photo", ""],
-      ["name", "Name", "How agents address you", "text", ""],
-      ["role", "Role", "Agents read it on the You node of every canvas", "text", ""],
+      ["photo"],
+      ["name"],
+      ["role"],
       ["firm", "Firm", "Shown on invites and receipts", "text", ""],
       ["email", "Email", "For invites and receipts", "text", ""],
-      ["language", "App language", "Menus and labels", "select", ["English", "Arabic"]],
-      ["rtl", "Right-to-left layout", "Auto turns it on with Arabic", "seg", ["Auto", "Always", "Never"]],
-      ["numerals", "Numbers", "Digits in labels and answers", "seg", ["123", "١٢٣"]],
-      ["replyLang", "Agents reply in", "Every agent, every thread", "select", ["English", "Arabic", "Both"]],
-      ["timezone", "Time zone", "Schedules and dates use it", "select", ["Asia/Riyadh (GMT+3)", "Africa/Cairo (GMT+2)", "Asia/Dubai (GMT+4)", "UTC"]],
+      ["language"],
+      ["rtl"],
+      ["numerals"],
+      ["replyLang"],
+      ["timezone"],
     ]},
     {area:"Account", id:"people", title:"Plan & access", icon:"users", family:"agent", wide:false, rows:[
       ["plan", "Plan", "Free until ArchHub is finished. Studio and Firm add seats and one shared Brain for your team", "select", ["Solo", "Studio", "Firm"]],
       ["devices", "Signed in on", "Every PC and browser using this account. Sign out ends that one only", "list", ""],
       ["office", "Active office", "Whose Library and people you see", "select", ["Personal", "Office"]],
-      ["policyLock", "Office policy", "An office admin can lock values for everyone", "select", ["Office defaults, I can change them", "Office policy, locked by the admin"]],
-      ["inviteRole", "Role for new invites", "Owner, Admin, Member or Viewer; change it per person after", "select", ["Member", "Viewer", "Admin"]],
-      ["accessEnds", "Access ends", "Invites expire on their own", "select", ["Never", "30 days", "90 days", "When the project ends"]],
+      ["policyLock"],
+      ["inviteRole"],
+      ["accessEnds"],
       ["officeInvites", "Invitations to other offices", "Accept or decline offices that invited you", "action", ""],
     ]},
     {area:"Account", id:"community", title:"Community", icon:"users", family:"list", wide:false, rows:[
-      ["commProfile", "Public profile", "Your name and what you publish show on archhub.io › Community", "bool", ""],
-      ["commHandle", "Profile address", "archhub.io/u/<this>", "text", ""],
+      ["commProfile"],
+      ["commHandle"],
       ["commPublished", "What you published", "Workflows and nodes in the Community. Unpublish keeps your copy", "list", ""],
-      ["commNotify", "Tell me about installs and comments", "In the app and by email", "bool", ""],
+      ["commNotify"],
     ]},
     {area:"Account", id:"social", title:"Social media", icon:"send", family:"effect", wide:false, rows:[
-      ["socialAutoSend", "Send replies without asking", "Off: every post and reply waits for your Approve", "bool", ""],
-      ["socialDigest", "Inbox digest", "A summary of new messages and leads", "seg", ["Off", "Daily", "Weekly"]],
+      ["socialAutoSend"],
+      ["socialDigest"],
     ]},
     {area:"Account", id:"memory", title:"Brain and cloud sync", icon:"brain", family:"agent", wide:false, rows:[
       ["memory", "What agents remember about you", "Every agent reads the same Brain. Forget removes a line; BABOOM confirms it in his thread", "list", ""],
-      ["brainContext", "Memories in each request", "How many remembered lines an agent reads per request", "range", ""],
-      ["syncBrain", "Brain follows your account", "Every PC and archhub.io read the same memories. Off keeps them on this PC", "bool", ""],
-      ["syncSettings", "Settings follow your account", "Look, Agents and Connections choices are the same on every PC and on archhub.io. Projects and This PC stay here", "bool", ""],
-      ["syncFiles", "Sync .archhub files", "Your tasks on your other PCs", "select", ["Off", "Office server", "OneDrive", "Google Drive"]],
+      ["brainContext"],
+      ["syncBrain"],
+      ["syncSettings"],
+      ["syncFiles"],
     ]},
   ];
   // Card rows whose owner is the application settings file (settings_owner._APPLICATION_SETTING_SPECS, read and
@@ -397,6 +397,7 @@
   const NODE_LINKS = {me:['You node','thing.you','The You node on every canvas shows these values'],
     workshop:['Thread node','thing.workshop','New Thread nodes start with these rules; each canvas can change its own'],
     models:['Session node › Model','thing.session','The Session node holds the model this session runs on'],
+    ai:['Session node › Model','thing.session','The Session node holds the model this session runs on'],
     perm:['Session node › Model','thing.session','The Session node holds what this session may do'],
     approvals:['Session node › Model','thing.session','Each session node has its own Model parameter']};
   function AreaDesignCards({area,live={},extras={},heads={},bodies={},focused}) {
@@ -413,23 +414,21 @@
     });
     const [expanded,setExpanded]=React.useState({});
     const searchCard=React.useContext(SearchCard);
-    const pages=sheetAreas.find(item=>item.label===area).pages;
-    const owned=(label,group)=>s.settings.find(row=>pages.includes(row.page)&&row.label===label&&(area!=='Projects'||row.group===group));
     return areaCardSpecs.filter(card=>card.area===area).map(card=>{
       const rows=card.rows;
       const visible=rows.filter(spec=>{
         if(!spec[5]||expanded[card.id]||searchCard===card.id)return true;
-        const row=owned(spec[1],card.title);
+        const row=cardOwner(s.settings,area,spec);
         return row && row.default!==undefined && JSON.stringify(row.default)!==JSON.stringify(row.value);
       });
       return <section className={'sheet-pc-card sheet-owner-card'+(card.wide?' sheet-card-wide':'')} data-design-section={card.title} key={card.id}>
         <header className="sheet-card-head"><span className={'sheet-card-icon fam-'+card.family}><window.AHIcon name={card.icon} size={12}/></span><h3>{card.title}</h3>{NODE_LINKS[card.id]&&<button type="button" className="sheet-action secondary" data-design="settings.nodelink" title={NODE_LINKS[card.id][2]} onClick={event=>executeAction('projects.controls.activate',{handler:()=>openSettingNode(NODE_LINKS[card.id][1])},event)}><window.AHIcon name="canvas" size={12}/> {NODE_LINKS[card.id][0]}</button>}</header>
         {heads[card.id]&&<div className="sheet-card-acts">{heads[card.id]}</div>}
         {bodies[card.id]||<>{visible.map(spec=>{
-          const [id,label,description]=spec, owner=owned(label,card.title);
-          return <div className="sheet-property-row" data-kind={spec[3]} data-row={id} key={id}>
+          const id=spec[0], {owner,label,help:description,presentation,unit}=specText(s.settings,area,spec);
+          return <div className="sheet-property-row" data-kind={owner?owner.presentation||owner.type:spec[3]} data-row={id} key={id}>
             <span className="sheet-property-copy">{window.UI.productLabel(label,s.settings)}<small>{window.UI.productLabel(description,s.settings)}</small></span>
-            <div className="sheet-property-control">{live[id]??(owner?<SettingControl row={owner} presentation={spec[3]} unit={spec[3]==='step'?spec[4]:undefined}/>:APP_SETTING_ROWS[id]?<AppSettingControl id={id} label={label}/>:<UpcomingControl spec={spec}/>)}</div>
+            <div className="sheet-property-control">{live[id]??(owner?<SettingControl row={owner} presentation={presentation} unit={unit}/>:APP_SETTING_ROWS[id]?<AppSettingControl id={id} label={label}/>:<UpcomingControl spec={spec}/>)}</div>
           </div>;
         })}{visible.length<rows.length&&<Btn sm ghost onClick={event=>executeAction('projects.controls.activate',{handler:()=>setExpanded(state=>({...state,[card.id]:true}))},event)}>{rows.length-visible.length} more</Btn>}</>}
         {extras[card.id]}
@@ -460,9 +459,9 @@
       name:<ProfileField key={JSON.stringify([profile.id,profile.name])} field="name" label="Name" value={profile.name||''}/>,
       firm:<ProfileField key={JSON.stringify([profile.id,profile.firm])} field="firm" label="Firm" value={profile.firm||''}/>,
       email:<input readOnly aria-label="Email" value={profile.email||''} placeholder="Add an email" title="Browser sign-in manages your email"/>,
-      // Design names Solo/Studio/Firm; the billing owner takes Personal/Office/Team (settings_owner.setBilling).
-      plan:<select aria-label="Plan" value={{Personal:'Solo',Office:'Studio',Team:'Firm',solo:'Solo',studio:'Studio',firm:'Firm'}[profile.plan||s.billing?.requestedPlan||s.billing?.status]||''} onChange={event=>u.act(()=>api.setAccountPlan({Solo:'Personal',Studio:'Office',Firm:'Team'}[event.target.value]))}>
-        {!(profile.plan||s.billing?.requestedPlan||s.billing?.status)&&<option value="" disabled>Not reported</option>}{['Solo','Studio','Firm'].map(plan=><option key={plan}>{plan}</option>)}</select>,
+      // One plan vocabulary: labels and options come from the account owner (settings_owner.PLAN_LABELS).
+      plan:<select aria-label="Plan" value={profile.plan||''} onChange={event=>u.act(()=>api.setAccountPlan(event.target.value))}>
+        {!profile.plan&&<option value="" disabled>Not reported</option>}{(s.billing?.planOptions||(profile.plan?[profile.plan]:[])).map(plan=><option key={plan}>{plan}</option>)}</select>,
       devices:<DeviceRows/>,
       memory:<MemoryRows/>
     };
@@ -596,9 +595,10 @@
       cockpit:<CockpitServer/>,
       // Design: Add a provider opens a dialog; keys go to Windows Credential Manager through My secrets.
       providerKeys:open('Add a provider',()=>u.show('My secrets')),
-      // Design: each provider starts with this model (router providerPreferences).
-      providerPrefs:(s.providers||[]).some(row=>row.models?.length)?<div className="sheet-list-rows">{s.providers.filter(row=>row.models?.length).map(row=><label className="sheet-list-row" key={row.id}><span>{row.name}</span>
-        <select aria-label={'Model for '+row.name} value={row.model||''} onChange={event=>u.act(()=>api.setProviderModel(row.id,event.target.value))}>{[...new Set([row.model,...row.models].filter(Boolean))].map(model=><option key={model}>{model}</option>)}</select></label>)}</div>:<span>Every provider uses the default model.</span>
+      // Design P1 row: each provider's model is agents[id].model in settings/router.json, the same value its agent profile edits.
+      providerPrefs:(s.providers||[]).some(row=>row.models?.length)?<div className="sheet-list-rows">{s.providers.filter(row=>row.models?.length).map(row=><label className="sheet-list-row setting-row" data-setting={'Router.agents.'+row.id+'.model'} key={row.id}><span>{row.modelChanged&&<span className="changed" title="Changed">● </span>}{row.name}</span>
+        <select aria-label={'Model for '+row.name} value={row.model||''} onChange={event=>u.act(()=>api.setProviderModel(row.id,event.target.value))}>{[...new Set([row.model,...row.models].filter(Boolean))].map(model=><option key={model}>{model}</option>)}</select>
+        {row.modelChanged&&<button type="button" className="reset" aria-label={'Reset '+row.name+' model'} title={'Reset to '+(row.defaultModel||'the default model')} onClick={event=>{event.preventDefault();executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.setProviderModel(row.id,null))},event);}}>Reset</button>}</label>)}</div>:<span>Every provider uses the default model.</span>
     };
     const hosts=s.hosts||[],accounts=(s.connections||[]).filter(row=>!row.host);
     const selected=hosts.find(host=>host.id===chosen);
@@ -699,39 +699,39 @@
   }
   const pcCards = [
     { id:"theme", title:"Theme and colour", icon:"palette", family:"look", rows:[
-      ["theme", "Theme", "Choose the application theme", "seg", ["Dark", "Light", "System"]],
-      ["themeSet", "Theme set", "Forge, Blueprint or Vellum colours; the Appearance node can author more", "seg", ["Forge", "Blueprint", "Vellum"]],
-      ["accent", "Accent", "Primary actions, selection and running state", "color", ""],
-      ["highContrast", "High contrast", "Stronger text and lines", "bool", ""],
+      ["theme"],
+      ["themeSet"],
+      ["accent"],
+      ["highContrast"],
       ["lookIO", "Share the look", "Copy your colours and sizes; paste them on another PC from the ⋯ menu", "action", "Copy the look"],
-      ["bgPanel", "Panels and nodes", "Node cards, inspector and lists", "color", ""],
-      ["bgCanvas", "Canvas", "The ground under the nodes", "color", ""],
-      ["ink", "Text", "Titles and values", "color", ""]
+      ["bgPanel"],
+      ["bgCanvas"],
+      ["ink"],
     ] },
     { id:"size", title:"Size and density", icon:"eye", family:"look", rows:[
-      ["uiScale", "UI scale", "Zoom the whole interface. Ctrl + and Ctrl - change it, Ctrl 0 resets", "step", ""],
-      ["textSize", "Text size", "Adjust interface text size", "step", ""],
-      ["density", "Density", "Space in rows, tabs and buttons", "seg", ["Comfortable", "Compact"]],
-      ["reduceMotion", "Reduce motion", "Limit interface animation", "bool", ""]
+      ["uiScale"],
+      ["textSize"],
+      ["density"],
+      ["reduceMotion"],
     ] },
     { id:"layout", title:"Panels", icon:"arrange", family:"look", rows:[
       ["layout", "Layout", "How panels are arranged when a task opens. Save your own from the layout button", "seg", ["Build", "Review", "Meeting"]],
       ["dockL", "Left panel width", "Drag the panel edge or set it here", "step", ""],
-      ["dockR", "Right panel width", "Drag the panel edge or set it here", "step", ""],
+      ["dockR"],
       ["dockB", "Bottom panel height", "Drag the panel edge or set it here", "step", ""]
     ] },
     { id:"canvas", title:"Canvas", icon:"canvas", family:"look", rows:[
-      ["grid", "Grid", "Show the grid when a workflow opens", "bool", ""],
-      ["snapGrid", "Snap to grid", "Nodes land on a 16 px grid when you drop them", "bool", ""],
-      ["wireVis", "Wires", "Show every wire, only those of the selected node, or none", "seg", ["Always", "On hover", "Hidden"]],
-      ["defaultZoom", "Default zoom", "Set the starting zoom for a workflow", "step", ""],
-      ["radius", "Node corners", "Corner radius of node cards", "range", "", true],
-      ["row", "Socket row height", "Space between sockets", "range", "", true],
-      ["wire", "Wire width", "Thickness of wires", "range", "", true],
-      ["cyan", "Event", "Task and event sockets", "color", "", true],
-      ["warn", "Number", "Number sockets; also \"needs you\"", "color", "", true],
-      ["ok", "File", "File sockets and finished steps", "color", "", true],
-      ["purple", "Yes / no", "Boolean sockets", "color", "", true]
+      ["grid"],
+      ["snapGrid"],
+      ["wireVis"],
+      ["defaultZoom"],
+      ["radius",null,null,null,null,true],
+      ["row",null,null,null,null,true],
+      ["wire",null,null,null,null,true],
+      ["cyan",null,null,null,null,true],
+      ["warn",null,null,null,null,true],
+      ["ok",null,null,null,null,true],
+      ["purple",null,null,null,null,true],
     ] },
     { id:"keys", title:"Keyboard", icon:"code", family:"look", rows:[
       ["shortcuts", "Keyboard shortcuts", "One shortcut per action, the same in menus and Ctrl K. Change any of them", "action", "Show all"]
@@ -793,28 +793,32 @@
     return [{id:'card.'+card.id,card:card.id,group:card.title,page,area,label:card.title},...fields];
   });
   const pcAnchors = {Look:'Theme and colour', Privacy:'Workspaces and files', Advanced:'Workspaces and files', System:'Agents on this PC', 'System graph':'Agents on this PC', 'Updates & About':'The app', Dependencies:'Dependencies', 'Interface studio':'Theme and colour'};
-  const pcOwnerLabels = Object.fromEntries([
-    ['theme', 'Theme'],
-    ['accent', 'Accent colour'],
-    ['highContrast', 'High contrast'],
-    ['textSize', 'Text scale'],
-    ['reduceMotion', 'Reduce motion'],
-    ['dockR', 'Inspector width'],
-    ['grid', 'Canvas grid'],
-    ['defaultZoom', 'Default zoom'],
-    ['radius', 'Node radius'],
-    ['row', 'Row spacing'],
-    ['reviewShare', 'Review before sharing'],
-    ['askTranscribe', 'Ask before meeting transcription'],
-    ['retention', 'Conversation retention'],
-    ['tray', 'Keep running in tray'],
-    ['themeSet', 'Theme set'], ['bgPanel', 'Panel colour'], ['bgCanvas', 'Canvas colour'], ['ink', 'Text colour'],
-    ['uiScale', 'UI scale'], ['density', 'Density'], ['snapGrid', 'Snap to grid'], ['wireVis', 'Wires'], ['wire', 'Wire width'],
+  // This PC rows -> their owner row id (the join; label, help and options are the owner's).
+  const pcOwnerIds = Object.fromEntries([
+    ['theme', 'Theme'], ['themeSet', 'Theme set'], ['accent', 'Accent colour'], ['highContrast', 'High contrast'],
+    ['bgPanel', 'Panel colour'], ['bgCanvas', 'Canvas colour'], ['ink', 'Text colour'], ['uiScale', 'UI scale'],
+    ['textSize', 'Text scale'], ['density', 'Density'], ['reduceMotion', 'Reduce motion'], ['dockR', 'Inspector width'],
+    ['grid', 'Canvas grid'], ['snapGrid', 'Snap to grid'], ['wireVis', 'Wires'], ['defaultZoom', 'Default zoom'],
+    ['radius', 'Node radius'], ['row', 'Row spacing'], ['wire', 'Wire width'],
     ['cyan', 'Event socket colour'], ['warn', 'Number socket colour'], ['ok', 'File socket colour'], ['purple', 'Yes / no socket colour']
-  ]);
+  ].map(([id, owner]) => [id, 'Appearance.' + owner]));
   function pcOwner(settings, spec) {
-    const label=pcOwnerLabels[spec[0]]||spec[1];
-    return settings.find(row=>row.id==='Appearance.'+label)||settings.find(row=>row.label===label && (spec[0] in pcOwnerLabels || row.page==='Appearance'));
+    if(pcOwnerIds[spec[0]])return settings.find(row=>row.id===pcOwnerIds[spec[0]]);
+    return spec[1]?settings.find(row=>row.id==='Appearance.'+spec[1])||settings.find(row=>row.label===spec[1] && row.page==='Appearance'):undefined;
+  }
+  // A card row is [id] when a settings owner holds it: its owner row (joined by storage key) gives the label, help,
+  // type, options and design control. Only rows no owner holds yet keep their own text here.
+  function cardOwner(settings, area, spec) {
+    if(area==='This PC')return pcOwner(settings, spec);
+    const pages=sheetAreas.find(item=>item.label===area)?.pages||[], id=spec[0];
+    const keys=[id,'agents.'+id,'profile'+id[0].toUpperCase()+id.slice(1)];
+    return settings.find(row=>pages.includes(row.page)&&keys.includes(row.storageKey));
+  }
+  function specText(settings, area, spec) {
+    const owner=cardOwner(settings, area, spec);
+    return {owner, label:owner?.label??spec[1]??'', help:owner?.help??spec[2]??'',
+      presentation:owner?owner.presentation:spec[3], unit:owner?.unit??(spec[3]==='step'?spec[4]:undefined),
+      options:owner?.options??(Array.isArray(spec[4])?spec[4]:[])};
   }
   // Agents on this PC: the runtime each gate row reports on (workshop_live.live_agents 'app').
   const GATE_APPS={'Claude Code':'claude',Codex:'codex',OpenCode:'opencode','Gemini CLI':'gemini',BABOOM:'baboom',Antigravity:'antigravity'};
@@ -918,15 +922,14 @@
   function PcSettingsCards({page,advanced,setAdvanced,additional,requested}) {
     const s=useData(),u=useApp();
     const workspace=(s.workspaces||[]).find(w=>w.id===s.activeWorkspace);
-    const policy=s.workspacePolicies?.[workspace?.id]||workspace||{};
+    const policy=workspace?.policy||{};  // its row in settings/workspaces.json
     const destination=s.settingsDestination;
     const scopeDisabled=!destination||s.settingsScopePending;
     const chooseScope=(scope,id=undefined)=>u.act(()=>api.setSettingsScope(scope,destination,id));
     const selectWorkspace=event=>chooseScope('Workspace',event.target.value);
     const actButton=(text,handler,title=undefined)=><Btn sm title={title} onClick={event=>executeAction('projects.controls.activate',{handler},event)}>{text}</Btn>;
     function control(spec) {
-      const [id,label,,,options]=spec;
-      const owner=pcOwner(s.settings,spec);
+      const id=spec[0], {owner,label,options,presentation}=specText(s.settings,'This PC',spec);
       if(id==='accent'&&owner){
         const choose=color=>u.act(()=>api.setSetting(owner.id,color,destination));
         return <div className="sheet-accent-swatches" role="group" aria-label={label} data-setting={owner.id}>
@@ -935,14 +938,14 @@
           {isChangedOwner(owner)&&<Btn sm ghost aria-label={'Reset '+label} disabled={scopeDisabled} onClick={event=>executeAction('sharedUI.Reset.21',{api,row:owner,u,destination},event)}>Reset</Btn>}
         </div>;
       }
-      if(owner&&spec[3]==='color'){
+      if(owner&&presentation==='color'){
         const choose=color=>u.act(()=>api.setSetting(owner.id,color,destination));
         return <div className="sheet-accent-swatches" role="group" aria-label={label} data-setting={owner.id}>
           <label><input type="color" aria-label={'Pick '+label} value={owner.value} disabled={scopeDisabled} onChange={e=>choose(e.target.value)}/><span>{owner.value}</span></label>
           {isChangedOwner(owner)&&<Btn sm ghost aria-label={'Reset '+label} disabled={scopeDisabled} onClick={event=>executeAction('sharedUI.Reset.21',{api,row:owner,u,destination},event)}>Reset</Btn>}
         </div>;
       }
-      if(owner)return <SettingControl row={owner} raw={advanced} presentation={spec[3]==='seg'&&id!=='theme'?'seg':undefined}/>;
+      if(owner)return <SettingControl row={owner} raw={advanced} presentation={presentation==='seg'&&id!=='theme'?'seg':undefined}/>;
       switch(id) {
         case 'shortcuts': return actButton('Show all',()=>u.show('Keyboard shortcuts'));
         case 'sessions': return actButton(shortPath(s.sessionsFolder||'Choose a folder'),()=>u.act(api.chooseSessionsFolder),s.sessionsFolder);
@@ -950,7 +953,7 @@
         case 'wsPrivacy': case 'wsRules': case 'wsShareLearn': {
           const key={wsPrivacy:'privacy',wsRules:'rules',wsShareLearn:'shareLearning'}[id];
           const save=value=>u.act(()=>api.setWorkspaceRules(workspace.id,{[key]:value}));
-          const unavailable=!workspace || workspace.builtIn || policy.privacy==='public';
+          const unavailable=!workspace || workspace.builtIn || workspace.privacy==='public';
           if(id==='wsPrivacy')return <select disabled={unavailable} aria-label={label} value={policy.privacy||''} onChange={e=>save(e.target.value)}><option value="" disabled>Choose privacy</option>{options.map(item=><option key={item}>{item}</option>)}</select>;
           if(id==='wsRules')return <textarea key={JSON.stringify([workspace?.id,policy.rules])} aria-label={label} disabled={unavailable} defaultValue={policy.rules||''} maxLength={16000} onBlur={e=>{if(e.target.value!==(policy.rules||''))save(e.target.value);}}/>;
           return <input type="checkbox" role="switch" aria-label={label} disabled={unavailable||policy.privacy==='Secret'} checked={!!policy.shareLearning} onChange={e=>save(e.target.checked)}/>;
@@ -994,7 +997,7 @@
       const visible=card.rows.filter(spec=>!spec[5]||advanced||isChangedOwner(pcOwner(s.settings,spec)));
       return [card.id==='sysgraph'&&window.UI.DependenciesSection&&<window.UI.DependenciesSection key="dependencies"/>,<section key={card.id} data-design-section={card.title} className={'sheet-pc-card sheet-owner-card pc-'+card.id+(card.id==='sysgraph'?' sheet-card-wide':'')}><header className="sheet-card-head"><span className={'sheet-card-icon fam-'+card.family}><window.AHIcon name={card.icon} size={12}/></span><h3>{card.title}</h3></header>
         {card.id==='sysgraph'&&<div className="sheet-card-acts">{actButton('Open full map',()=>u.show('System graph'))}</div>}
-        {visible.map(spec=><div className={'sheet-property-row'+(['theme','themeSet','accent','density','layout'].includes(spec[0])?' sheet-property-visual':'')+(spec[0]==='sysgraph'?' sheet-property-full':'')} data-row={spec[0]} key={spec[0]}><span className="sheet-property-copy">{spec[1]}<small>{spec[2]}</small></span><div className="sheet-property-control">{control(spec)}</div></div>)}
+        {visible.map(spec=><div className={'sheet-property-row'+(['theme','themeSet','accent','density','layout'].includes(spec[0])?' sheet-property-visual':'')+(spec[0]==='sysgraph'?' sheet-property-full':'')} data-row={spec[0]} key={spec[0]}>{(({label,help})=><span className="sheet-property-copy">{label}<small>{help}</small></span>)(specText(s.settings,'This PC',spec))}<div className="sheet-property-control">{control(spec)}</div></div>)}
         {visible.length<card.rows.length&&actButton((card.rows.length-visible.length)+' more',()=>setAdvanced(true))}
         {additional[card.title]?.length>0&&<details open={advanced||undefined}><summary>More controls</summary>{additional[card.title].map(row=><SettingControl key={row.id} row={row} raw={advanced}/>)}</details>}
       </section>];
@@ -1051,8 +1054,9 @@
       ApprovalsProject:({id,on})=>change(()=>api.setProjectApproved(id,on))
     });
     const spec=Object.fromEntries(areaCardSpecs.find(card=>card.id==='approvals').rows.map(row=>[row[0],row]));
+    const text=id=>specText(settings.settings||[],'Agents',spec[id]);
     const row=(id,control)=><div className="sheet-property-row" data-kind={spec[id][3]} data-row={id} key={id}>
-      <span className="sheet-property-copy">{spec[id][1]}<small>{spec[id][2]}</small></span><div className="sheet-property-control">{control}</div></div>;
+      <span className="sheet-property-copy">{text(id).label}<small>{text(id).help}</small></span><div className="sheet-property-control">{control}</div></div>;
     if(load.status==='waiting')return <p role="status">Reading approvals…</p>;
     if(load.status==='error')return <div role="alert">{load.message}<Btn sm onClick={event=>runAction('settings.ds_settings3.ApprovalsRefresh',event)}>Retry approvals</Btn></div>;
     if(load.status==='empty')return <p>The approval owner reported no modes.</p>;
@@ -1239,14 +1243,14 @@ ConnectionsAction1: (c, event) => (() => c.host ? u.go(c.connected?'watcher':'se
       projOverride:<D.Toggle label="This project overrides office defaults" disabled={!register} checked={override} onCheckedChange={setOverride}/>,
       // The client name is kept by the desktop app's own editor on this PC, never in a shared file.
       projClient:<Btn sm aria-label="Edit local client" disabled={!register||!workspace?.nativeClientEditor} title={workspace?.nativeClientEditor?undefined:'Opens in the ArchHub desktop app'} onClick={event=>runAction('settings.ds_settings3.EditLocalClient',event)}>Edit client on this PC</Btn>,
-      projConf:<select aria-label="Confidentiality" disabled={!register||workspace?.builtIn} value={(s.workspacePolicies?.[workspace?.id]||workspace||{}).privacy||''} onChange={event=>{const privacy=event.target.value;return u.act(()=>api.setWorkspaceRules(workspace.id,{privacy}));}}>
+      projConf:<select aria-label="Confidentiality" disabled={!register||workspace?.builtIn} value={workspace?.policy?.privacy||''} onChange={event=>{const privacy=event.target.value;return u.act(()=>api.setWorkspaceRules(workspace.id,{privacy}));}}>
         <option value="" disabled>Choose privacy</option>{['Internal','Confidential','Secret'].map(item=><option key={item}>{item}</option>)}</select>
     };
     const stage=s.settings.find(row=>row.id==='Projects.Stage');
     if(stage)controls.projStage=<SettingControl row={stage}/>;
     return <form aria-label="Edit project register" onSubmit={event=>{event.preventDefault();if(changed)runAction('settings.ds_settings3.SaveProjectRegister',event);}}>
       <window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/>
-      {fields.map(spec=><div key={spec[0]} className="sheet-property-row"><span className="sheet-property-copy">{spec[1]}<small>{spec[2]}</small></span>
+      {fields.map(spec=><div key={spec[0]} className="sheet-property-row">{(({label,help})=><span className="sheet-property-copy">{label}<small>{help}</small></span>)(specText(s.settings,'Projects',spec))}
         <div className="sheet-property-control">{controls[spec[0]]||<UpcomingControl spec={spec}/>}</div></div>)}
       <details><summary>Registered project</summary>
       <label>Registered project<select aria-label="Registered project" value={workspace?.id || ''} onChange={event=>u.act(()=>api.selectWorkspace(event.target.value))}>
@@ -1540,11 +1544,10 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
       if(!needle)return [];
       const represented=new Set();
       const design=designSearchRows.map(spec=>{
-        const owner=spec.field&&s.settings.find(row=>sheetAreas.find(area=>area.label===spec.area).pages.includes(row.page) &&
-          (row.label===spec.label || spec.area==='This PC'&&row.label===pcOwnerLabels[spec.field]) &&
-          (spec.area!=='Projects'||row.group===spec.group));
+        const owner=spec.field&&cardOwner(s.settings,spec.area,[spec.field,spec.label]);
         if(owner)represented.add(owner.id);
-        return {...spec,value:owner?.value,terms:[spec.area,owner?.label,owner?.description].filter(Boolean).join(' ')};
+        return {...spec,label:owner?.label??spec.label??'',description:owner?.help??spec.description,options:owner?.options??spec.options,
+          value:owner?.value,terms:[spec.area,owner?.label,owner?.help].filter(Boolean).join(' ')};
       });
       const keyboard=(s.keyboardCommands||[]).map(row=>({id:'Keyboard.'+row.id,label:row.label+' shortcut',group:'Keyboard',page:'Appearance',value:row.value}));
       const score=row=>words.filter(word=>row.label.toLowerCase().includes(word)).length;
@@ -1589,7 +1592,7 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
     const onThisPage=row=>row.page===currentCategory||(currentCategory===area.target&&!sheetAreas.some(item=>item.pages.includes(row.page)));
     const isPcDesign=!changedOnly&&area.label==='This PC';
     const designArea=currentCategory===area.target && area.label!=='This PC' && !changedOnly;
-    const placedOnCard=row=>designArea && areaCardSpecs.some(card=>card.area===area.label && (area.label!=='Projects'||card.title===row.group) && card.rows.some(spec=>spec[1]===row.label));
+    const placedOnCard=row=>designArea && areaCardSpecs.some(card=>card.area===area.label && (area.label!=='Projects'||card.title===row.group) && card.rows.some(spec=>cardOwner(s.settings,area.label,spec)?.id===row.id||spec[1]===row.label));
     const visibleRows=s.settings.filter(row=>!placedOnCard(row) && !(isPcDesign && pcCards.some(card=>card.rows.some(spec=>pcOwner(s.settings,spec)===row))) && (changedOnly?isChanged(row):onThisPage(row)&&!shownLabels.has(row.label))&&(!row.advanced||advancedOpen||changedOnly));
     const extraRows=former && requestedPage!=='Social' && area.label!=='This PC' && !changedOnly
       ? s.settings.filter(row=>row.page===ownerPage && !placedOnCard(row)

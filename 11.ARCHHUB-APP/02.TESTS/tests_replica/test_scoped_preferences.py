@@ -35,7 +35,7 @@ def test_scoped_preferences_round_trip_node_binding_and_atomic_import(tmp_path, 
     assert theme(call('setAppearance','Appearance.Theme','Light'))=='Light'
     assert prefs.path.read_bytes()==global_before,'workspace edit changed global file'
     assert roots.read()['roots'][0]['settings']['Appearance.Theme']=='Light'
-    with patch('nodelang.nograph_server._secrets',return_value=[]),patch('nodelang.settings_owner.read_router_settings',return_value={'providerPreferences':{}}):
+    with patch('nodelang.nograph_server._secrets',return_value=[]),patch('nodelang.settings_owner.read_router_settings',return_value={'agents':{}}):
         assert theme(call('readControls'))=='Light','real route did not read back workspace value'
     assert files.resolve_setting(files.read_document(path),'Appearance.Theme')=={'value':'Light','scope':'workspace'}
     from nodelang.canvas_documents import run_thing, edit
@@ -108,7 +108,7 @@ def test_scoped_preferences_round_trip_node_binding_and_atomic_import(tmp_path, 
     try:direct.change({'Appearance.Theme':'Dark'})
     except ValueError:pass
     else:raise AssertionError('direct owner silently fell back to global')
-    with patch('nodelang.nograph_server._secrets',return_value=[]),patch('nodelang.settings_owner.read_router_settings',return_value={'providerPreferences':{}}):
+    with patch('nodelang.nograph_server._secrets',return_value=[]),patch('nodelang.settings_owner.read_router_settings',return_value={'agents':{}}):
         unavailable=call('readControls')
     assert unavailable['settingsScope']=='Workspace' and unavailable['settingsScopeNotice'] and unavailable['appearanceSettings']
     call('setSettingsScope','User','',doc['id'])

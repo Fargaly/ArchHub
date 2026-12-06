@@ -19,12 +19,13 @@
   }) {
     const s = useData(),
       u = useApp(),
-      w = s.workspaces.find(w => w.id === id);
-    return w ? <div className="grid"><h2>{w.name}</h2><p className="muted">Private workspaces are never shared publicly.</p><label className="grid">Privacy tier<select aria-label="Workspace privacy tier" value={w.privacy || 'Confidential'} onChange={e => u.act(() => api.setWorkspaceRules(id, {
+      w = s.workspaces.find(w => w.id === id),
+      policy = w?.policy || {};  // the workspace's row in settings/workspaces.json, the same value Settings shows
+    return w ? <div className="grid"><h2>{w.name}</h2><p className="muted">Private workspaces are never shared publicly.</p><label className="grid">Privacy tier<select aria-label="Workspace privacy tier" value={policy.privacy || ''} onChange={e => u.act(() => api.setWorkspaceRules(id, {
           privacy: e.target.value
-        }))}><option>Internal</option><option>Confidential</option><option>Secret</option></select></label><label className="grid">Workspace rules<textarea aria-label="Workspace rules" rows={4} value={w.rules || ''} placeholder="The rules your agents follow here" onChange={e => u.act(() => api.setWorkspaceRules(id, {
+        }))}><option value="" disabled>Choose privacy</option><option>Internal</option><option>Confidential</option><option>Secret</option></select></label><label className="grid">Workspace rules<textarea key={JSON.stringify([id, policy.rules])} aria-label="Workspace rules" rows={4} defaultValue={policy.rules || ''} placeholder="The rules your agents follow here" onBlur={e => { if (e.target.value !== (policy.rules || '')) u.act(() => api.setWorkspaceRules(id, {
           rules: e.target.value
-        }))} /></label><div className="spread"><span>Share learned rules with the team</span><D.Toggle label="Workspace team learning" checked={!!w.shareLearning} onCheckedChange={v => u.act(() => api.setWorkspaceRules(id, {
+        })); }} /></label><div className="spread"><span>Share learned rules with the team</span><D.Toggle label="Workspace team learning" disabled={policy.privacy === 'Secret'} checked={!!policy.shareLearning} onCheckedChange={v => u.act(() => api.setWorkspaceRules(id, {
           shareLearning: v
         }))} /></div><Chip c={A.ok}>Every agent can work here</Chip></div> : null;
   }

@@ -28,7 +28,7 @@ def read_router_settings():
     defaults = {'default_model': DEFAULT_FREE_ROUTE,
                 'fallback_models': ['openrouter/' + model for model in _OPENROUTER_FREE_MODELS_DEFAULT], 'free_first': True,
                 'providers': {'openrouter': {'credential': 'wcm://ArchHub/openrouter', 'enabled': True}},
-                'agents': {}, 'providerPreferences': {},
+                'agents': {},
                 'generation': {'max_tokens': 900, 'temperature': 0.0, 'top_p': 1.0}}
     try:
         path = router_settings_path()
@@ -42,13 +42,31 @@ def read_router_settings():
     if type(values) is not dict:
         raise ValueError('Router settings must be an object.')
     values.pop('_test_writer', None)
-    return _checked_router_settings({**defaults, **values})
+    legacy = values.pop('providerPreferences', None)
+    if legacy is not None:
+        values = _migrated_provider_preferences(values, legacy)
+    checked = _checked_router_settings({**defaults, **values})
+    if legacy is not None:  # the old key leaves the file once; agents[X].model is the one per-agent route
+        from .canvas_documents import locked, write_json_atomic
+        with _ROUTER_LOCK, locked(path):
+            write_json_atomic(path, json.dumps(stamp_test_write(checked), ensure_ascii=False, allow_nan=False))
+    return checked
+
+
+def _migrated_provider_preferences(values, legacy):
+    """providerPreferences[X] moves to agents[X].model; a model already set on the agent wins, as it did when routing."""
+    if type(legacy) is not dict:
+        raise ValueError('Provider preference is invalid.')
+    agents = dict(values.get('agents') or {})
+    for provider, model in legacy.items():
+        if type(provider) is str and type(model) is str and not (agents.get(provider) or {}).get('model'):
+            agents[provider] = {**(agents.get(provider) or {}), 'model': model}
+    return {**values, 'agents': agents}
 
 
 def _checked_router_settings(values):
     from .model_router import resolve_model_route
-    allowed = {'default_model', 'fallback_models', 'free_first', 'providers', 'agents',
-               'providerPreferences', 'generation'}
+    allowed = {'default_model', 'fallback_models', 'free_first', 'providers', 'agents', 'generation'}
     if type(values) is not dict or set(values) - allowed or type(values.get('free_first')) is not bool:
         raise ValueError('Router settings require free-first as a Boolean and credential references only.')
     def route(value, *, free=False):
@@ -94,14 +112,6 @@ def _checked_router_settings(values):
         if (type(autonomy) is not dict or set(autonomy) - {'Read', 'Write', 'Send', 'Spend'} or
                 any(value not in {'Review all', 'Escalate hard', 'Autonomous'} for value in autonomy.values())):
             raise ValueError('Choose a supported autonomy policy.')
-    preferences = values['providerPreferences']
-    if type(preferences) is not dict or set(preferences) - {'openrouter', 'lmstudio', 'ollama', 'cloud',
-            'openai', 'google', 'nvidia', 'anthropic', 'claude-code', 'codex', 'copilot', 'gemini-cli', 'opencode', 'antigravity', 'cursor'}:
-        raise ValueError('Provider preference is invalid.')
-    for provider, value in preferences.items():
-        route(value)
-        if SettingsOwner._provider_id(value) != provider:
-            raise ValueError('Choose a model belonging to its configured provider.')
     generation = values['generation']
     if type(generation) is not dict or set(generation) != {'max_tokens', 'temperature', 'top_p'}:
         raise ValueError('Generation settings are invalid.')
@@ -154,6 +164,16 @@ class AccountFiles:
         write_json_atomic(self.path, encoded)
 
 
+# The one plan vocabulary (the design's words): cloud tier -> label. Every surface shows these labels; the
+# labels saved before (Personal/Office/Team) are read as the same tiers.
+PLAN_LABELS = {'solo': 'Solo', 'studio': 'Studio', 'firm': 'Firm', 'trial': 'Solo'}
+_PLAN_TIERS = {'Solo': 'solo', 'Studio': 'studio', 'Firm': 'firm', 'Personal': 'solo', 'Office': 'studio', 'Team': 'firm'}
+
+
+def plan_label(value):
+    return PLAN_LABELS.get(value) or PLAN_LABELS.get(_PLAN_TIERS.get(value, ''), value)
+
+
 class CloudRouteUnavailable(ValueError):
     """The pinned cloud does not serve a requested feature."""
 
@@ -164,7 +184,7 @@ class SettingsOwner:
               'retryPayment', 'downgradeBilling', 'manageDependency', 'checkDependencies',
               'readWatchGrants', 'inviteWatcher', 'stopWatcher', 'readWatching', 'readWatchedSession',
               'acceptOfficeInvitation', 'declineOfficeInvitation', 'archiveActivity',
-              'readOperations', 'setWorkspaceRules', 'setSettingsScope', 'setGraphWorkspaces', 'ensureDependency',
+              'setWorkspaceRules', 'setGraphWorkspaces', 'ensureDependency',
               'selectDevice', 'grantAccess', 'backUpNow', 'rollBack',
               'readControls', 'exposeSettingsPage', 'setProviderModel', 'disconnectSecret', 'setCompanionState')
 
@@ -243,21 +263,17 @@ class SettingsOwner:
                     result[provider].append(route)
         return result
 
-    def providerModel(self, route):
-        if not route:
-            return route
-        try:
-            provider = self._provider_id(route)
-        except ValueError:
-            return route
-        return read_router_settings()['providerPreferences'].get(provider, route)
-
     def setProviderModel(self, id, model):
-        if type(model) is not str or self._provider_id(model) != id:
+        """agents[id].model, the one per-agent route; None resets it to the default model. Never touches default_model."""
+        if model is not None and (type(model) is not str or self._provider_id(model) != id):
             raise ValueError('Choose a model belonging to this provider.')
         with _ROUTER_LOCK:
-            return self.setRouterSettings({'default_model': model, 'providerPreferences': {
-                **read_router_settings()['providerPreferences'], id: model}})
+            agents = read_router_settings()['agents']
+            profile = {k: v for k, v in (agents.get(id) or {}).items() if k != 'model'}
+            if model is not None:
+                profile['model'] = model
+            agents = {k: v for k, v in agents.items() if k != id}
+            return self.setRouterSettings({'agents': {**agents, **({id: profile} if profile else {})}})
 
     def routerSettings(self, *, refresh_catalogue=False):
         from .model_router import request_profiles
@@ -318,7 +334,7 @@ class SettingsOwner:
     def readControls(self, refresh_models=False):
         from .model_router import ProviderCredentialError, list_social_credentials
         result = {'companion': self.companionState(),
-                  'providerPreferences': read_router_settings()['providerPreferences'],
+                  'routerAgents': read_router_settings()['agents'],
                   'controlErrors': {}}
         try:
             listing = list_social_credentials()
@@ -366,15 +382,35 @@ class SettingsOwner:
         if type(id) is not str or id != SessionFiles().canvas()['root']:
             raise ValueError('The session changed. Refresh Settings and retry.')
 
-    def readOperations(self, graph=''):
-        _me, root = self._account()
-        prefs = self._preferences(root)
-        return {'settingsScope': prefs.get('settingsScope', 'User'),
-                'activeWorkspace': prefs.get('activeWorkspace', ''),
-                'workspacePolicies': prefs.get('workspacePolicies', {}),
-                'workspaceIds': prefs.get('graphWorkspaces', {}).get(graph, []),
-                'devices': self._devices(), 'activeDevice': prefs.get('activeDevice', ''),
-                'backups': self._backups()}
+    @staticmethod
+    def _roots_file():
+        from .nograph_server import JsonFile
+        return JsonFile(state_directory() / 'settings/workspaces.json', {'roots': []})
+
+    def _policy(self, id, root=None):
+        """The workspace's policy lives on its own row in settings/workspaces.json (key 'policy')."""
+        self._migrate_policies(root)
+        return dict(self._workspace(id).get('policy') or {})
+
+    def _migrate_policies(self, root=None):
+        """Policies saved in account.json before the one-owner move go onto their workspace rows, once; nothing is
+        lost: a policy whose workspace is not registered stays in the old key until that folder is registered again."""
+        root = root or self._subject()
+        legacy = self._preferences(root).get('workspacePolicies')
+        if not legacy:
+            return
+        from .canvas_documents import locked
+        store = self._roots_file()
+        with store.lock, locked(store.path):  # the workspace list is written from other processes too
+            held = store.read()
+            ids ={row.get('root_id') for row in held.get('roots', [])}
+            for row in held.get('roots', []):
+                if row.get('root_id') in legacy:
+                    row['policy'] = {**legacy[row['root_id']], **(row.get('policy') or {})}
+            store.write(held)
+        left = {id: policy for id, policy in legacy.items() if id not in ids}
+        prefs = {key: value for key, value in self._preferences(root).items() if key != 'workspacePolicies'}
+        self.store.write(root, {**prefs, **({'workspacePolicies': left} if left else {})})
 
     def setWorkspaceRules(self, id, values):
         workspace = self._workspace(id)
@@ -385,24 +421,18 @@ class SettingsOwner:
             raise ValueError('Use a private privacy tier, text rules and an on/off learning choice.')
         if workspace.get('privacy') == 'public':
             raise ValueError('Register this client folder as private before saving private workspace rules.')
-        _me, root = self._account()
-        policies = self._preferences(root).get('workspacePolicies', {})
-        policy = {**policies.get(id, {}), **values}
+        policy = {**self._policy(id), **values}
         if policy.get('privacy') == 'Secret' and policy.get('shareLearning'):
             raise ValueError('Secret work cannot share learned rules. Turn team learning off first.')
-        self._save(root, {'workspacePolicies': {**policies, id: policy}})
-        return {'workspacePolicies': self._preferences(root)['workspacePolicies'], 'message': 'Workspace policy saved'}
-
-    def setSettingsScope(self, scope, workspace='', graph=''):
-        if scope not in ('User', 'Workspace'):
-            raise ValueError('Choose User or Workspace scope.')
-        if scope == 'Workspace':
-            self._workspace(workspace)
-        _me, root = self._account()
-        active = workspace if scope == 'Workspace' else ''
-        self._save(root, {'settingsScope': scope, 'activeWorkspace': active})
-        return {'settingsScope': scope, 'activeWorkspace': active, 'scopeRoot': graph,
-                'message': 'Settings scope saved'}
+        from .canvas_documents import locked
+        store = self._roots_file()
+        with store.lock, locked(store.path):
+            held = store.read()
+            for row in held.get('roots', []):
+                if row.get('root_id') == id:
+                    row['policy'] = policy
+            store.write(held)
+        return {'workspace': id, 'policy': self._policy(id), 'message': 'Workspace policy saved'}
 
     def setGraphWorkspaces(self, graph, ids):
         self._graph(graph)
@@ -418,8 +448,7 @@ class SettingsOwner:
     def executionContext(self, graph):
         _me, root = self._account()
         prefs = self._preferences(root)
-        policies = prefs.get('workspacePolicies', {})
-        return {'workspaces': [{'id': id, 'path': self._workspace(id).get('path', ''), **policies.get(id, {})}
+        return {'workspaces': [{'id': id, 'path': self._workspace(id).get('path', ''), **self._policy(id, root)}
                                for id in prefs.get('graphWorkspaces', {}).get(graph, [])], 'device': ''}
 
     def _devices(self):
@@ -473,7 +502,7 @@ class SettingsOwner:
             import logging
             logging.getLogger(__name__).warning('cloud lacks /v1/companies/invites/mine (%s); no office invitations shown', missing)
             invitations = []
-        return {'profile': {**profile, **prefs.get('profile', {}), 'plan': {'solo':'Personal','studio':'Office','firm':'Team','trial':'Personal'}.get(me['plan'], me['plan'])},
+        return {'profile': {**profile, **prefs.get('profile', {}), 'plan': plan_label(me['plan'])},
                 'firms': companies, 'activeFirm': active['id'] if active else '',
                 'people': [{'id': m['user_id'], 'name': m.get('full_name') or m['email'],
                             'email': m['email'], 'accessRole': {'owner': 'Owner', 'admin': 'Administrator',
@@ -569,7 +598,8 @@ class SettingsOwner:
     def _billing(self, me, prefs):
         plans = self.cloud('GET', '/v1/billing/plans')
         selected = prefs.get('billing', {})
-        return {'status': me['plan'], 'requestedPlan': selected.get('requestedPlan', {'solo':'Personal','studio':'Office','firm':'Team'}.get(me['plan'], me['plan'])),
+        return {'status': me['plan'], 'requestedPlan': plan_label(selected.get('requestedPlan') or me['plan']),
+                'planOptions': list(dict.fromkeys(PLAN_LABELS.values())),
                 'cycle': selected.get('cycle', 'Monthly'), 'checkout': selected.get('checkout'),
                 'invoices': plans.get('invoices', []), 'limitReached': me.get('remaining_messages') == 0,
                 'plans': plans.get('tiers', []), 'offer': {'pricingVisible': plans.get('pricing_visible'), 'currency': plans.get('currency')},
@@ -578,7 +608,7 @@ class SettingsOwner:
     def refreshBilling(self):
         me, root = self._account()
         return {'billing': self._billing(me, self._preferences(root)),
-                'profile': {'plan': {'solo':'Personal','studio':'Office','firm':'Team','trial':'Personal'}.get(me['plan'], me['plan'])}}
+                'profile': {'plan': plan_label(me['plan'])}}
 
     def setBilling(self, values):
         if type(values) is not dict or not values or set(values) - {'requestedPlan', 'cycle', 'checkout'}:
@@ -592,7 +622,7 @@ class SettingsOwner:
         if 'requestedPlan' in values:
             plans = billing['plans']
             ids = {x.get('tier') for x in plans} if isinstance(plans, list) else set(plans)
-            if {'Personal':'solo','Office':'studio','Team':'firm'}.get(values['requestedPlan'], values['requestedPlan']) not in ids:
+            if values['requestedPlan'] not in PLAN_LABELS.values() or _PLAN_TIERS[values['requestedPlan']] not in ids:
                 raise ValueError('Refresh billing and choose a currently published plan.')
         saved = {**self._preferences(root).get('billing', {}), **values}
         self._save(root, {'billing': saved})
@@ -601,7 +631,7 @@ class SettingsOwner:
     def prepareCheckout(self):
         me, root = self._account()
         b = self._billing(me, self._preferences(root))
-        result = self.cloud('POST', '/v1/billing/checkout', {'tier': {'Personal':'solo','Office':'studio','Team':'firm'}.get(b['requestedPlan'], b['requestedPlan']), 'annual': b['cycle'] == 'Annual'})
+        result = self.cloud('POST', '/v1/billing/checkout', {'tier': _PLAN_TIERS.get(b['requestedPlan'], b['requestedPlan']), 'annual': b['cycle'] == 'Annual'})
         url = result.get('checkout_url') or result.get('url')
         if not url:
             raise ValueError('Billing did not return a checkout. Refresh billing and review the published offer.')
@@ -625,7 +655,8 @@ class SettingsOwner:
     ACCOUNT = ('read', 'updateProfile', 'invitePerson', 'selectFirm', 'setTeamAccess', 'setBilling', 'refreshBilling',
                'prepareCheckout', 'completeCheckout', 'retryPayment', 'downgradeBilling', 'acceptOfficeInvitation',
                'declineOfficeInvitation', 'manageDependency', 'ensureDependency', 'checkDependencies',
-               'readWatchGrants', 'inviteWatcher', 'stopWatcher', 'readWatching', 'readWatchedSession')
+               'readWatchGrants', 'inviteWatcher', 'stopWatcher', 'readWatching', 'readWatchedSession',
+               'setWorkspaceRules')
 
     # Invite to watch (watch_grants.py): one named account, one saved session, read-only, owner-revocable.
     def _watch(self):
@@ -633,7 +664,7 @@ class SettingsOwner:
         me, root = self._account()
         return WatchGrants(
             cloud=self.cloud, account=lambda: me, workspace=self._workspace,
-            policy=lambda id: (self._preferences(root).get('workspacePolicies', {}).get(id) or {}).get('privacy'),
+            policy=lambda id: self._policy(id, root).get('privacy'),
             read_prefs=lambda: self._preferences(root), save_prefs=lambda values: self._save(root, values))
 
     def readWatchGrants(self):
@@ -1142,6 +1173,143 @@ def _agent_rows(function, args, settings):
     return function, args, rows
 
 
+# Settings card text (help, design control) for each owner row: the one definition every surface reads.
+ROW_TEXT = {
+    "Projects.Stage": {"help":"Agents pick checks and deliverables for this stage"},
+    "Projects.Length": {"help":"Dimensions, schedules and agent answers"},
+    "Projects.Area": {"help":"Room areas and schedules","presentation":"seg"},
+    "Projects.Length precision": {"help":"Decimal places shown","presentation":"step","unit":"decimals"},
+    "Projects.Area precision": {"help":"Decimal places shown","presentation":"step","unit":"decimals"},
+    "Projects.Angle precision": {"help":"Decimal places shown","presentation":"step","unit":"decimals"},
+    "Projects.Dates": {"help":"Title blocks, registers and file names"},
+    "Projects.Office standard folder": {"help":"Where agents read the office standard"},
+    "Projects.Standard website": {"help":"Links in agent answers open here"},
+    "Projects.Parameter names": {"help":"The dictionary agents use for parameters"},
+    "Projects.Knows the Office standard": {"help":"His answers cite the standard rule they follow"},
+    "Projects.Revit template": {"help":"New models and native details start from it"},
+    "Projects.AutoCAD template": {"help":"New drawings start from it"},
+    "Projects.Title block": {"help":"Used when agents create sheets"},
+    "Projects.Sheet size": {"help":"Default for new sheets and PDF sets","presentation":"seg"},
+    "Projects.Drawing labels": {"help":"Language of tags, titles and notes on drawings"},
+    "Projects.Model detail": {"help":"Default level of development from the BEP"},
+    "Projects.Coordinates": {"help":"How new models are placed"},
+    "Projects.Survey point east": {"help":"Metres, in the project coordinate system"},
+    "Projects.Survey point north": {"help":"Metres, in the project coordinate system"},
+    "Projects.Survey point elevation": {"help":"Metres above datum"},
+    "Projects.Angle to true north": {"help":"From project north, clockwise"},
+    "Projects.Central model folder": {"help":"Where the central model lives"},
+    "Projects.Sync with central every": {"help":"Agents sync on this beat while they work in the model"},
+    "Projects.Give back borrowed elements on sync": {"help":"Others can edit them straight away"},
+    "Projects.IFC version": {"help":"For exports and checks"},
+    "Projects.IFC export setup": {"help":"Property sets and mappings"},
+    "Projects.BCF version": {"help":"Issues read and written in this version"},
+    "Projects.Pen table": {"help":"Colour to lineweight when printing"},
+    "Projects.Sheet set": {"help":"What Publish PDF prints by default"},
+    "Projects.Default scale": {"help":"For new views and prints"},
+    "Projects.Layer standard": {"help":"Layer names agents use in DWG"},
+    "Projects.Colour to lineweight": {"help":"How colours print"},
+    "Projects.DWG export setup": {"help":"Revit to DWG mapping"},
+    "Projects.DWG version": {"help":"For exports"},
+    "Projects.Name pattern": {"help":"Every file agents save follows it"},
+    "Projects.Originator code": {"help":"Your office code in file names"},
+    "Projects.Revisions": {"help":"How revisions are numbered"},
+    "Projects.Check names before saving": {"help":"A wrong name is fixed before the file is written"},
+    "Projects.Projects folder": {"help":"Where project folders live"},
+    "Projects.Folder order": {"help":"How the CDE tree nests"},
+    "Projects.Discipline codes": {"help":"Codes used in folders and file names"},
+    "Agents.Effort": {"help":"How hard models think before answering","presentation":"seg"},
+    "Agents.Switch when a model hits its limit": {"help":"Moves to the next model in the fallback order instead of waiting"},
+    "Agents.Run local models": {"help":"Ollama on this PC or the office server. On adds local models to every model choice"},
+    "Agents.Run mode": {"help":"Ask me: every write waits for Approve. Run, ask for risky: sends, publishes and deletes still wait. Run without asking: nothing waits. Approved up front: you agreed ahead; only money, deploys, public sends and writes into Revit, AutoCAD or 3ds Max wait. Plan only: agents plan, nothing changes","presentation":"seg"},
+    "Agents.Agents finish and report": {"help":"They close the task and post the result instead of stopping halfway"},
+    "Agents.Time per run": {"help":"A workflow run stops and asks after this"},
+    "Agents.Model calls per run": {"help":"Above it the run asks before calling again"},
+    "Agents.Elements one write may change": {"help":"A bigger change waits for your Approve"},
+    "Agents.Daily tokens per agent": {"help":"Counted over 24 hours; above it the agent asks you first"},
+    "Agents.Token budget counts over": {"help":"The window the daily tokens and per-agent caps use"},
+    "Agents.Questions an agent may ask you a day": {"help":"Above it the agent decides by your rules and reports"},
+    "Agents.Running agents at once": {"help":"Above this, a new run waits in line instead of slowing the PC","presentation":"step"},
+    "Agents.Loop rounds": {"help":"A loop stops here even if its list is not done"},
+    "Agents.Watch agent checks for outside changes": {"help":"Each agent runs a check before and after it works. If someone changes one outside ArchHub, it shows below"},
+    "Agents.Who may message whom": {"help":"Agents message each other directly, only through the coordinator, or only you start a thread","presentation":"seg"},
+    "Agents.Automation messages go to": {"help":"Who a scheduled or watching run reports to"},
+    "Agents.If it is still running": {"help":"A new start is skipped, or waits its turn","presentation":"seg"},
+    "Agents.Runs missed while closed": {"help":"Skip them, or run once when ArchHub opens","presentation":"seg"},
+    "Agents.Joins meetings": {"help":"Teams meetings he may join for you"},
+    "Agents.Name in the meeting": {"help":"What other people see"},
+    "Agents.Meeting language": {"help":"Minutes go to Notion in this language"},
+    "Agents.Meeting agent speaks": {"help":"In meetings it joins for you"},
+    "Agents.Waits for a pause of": {"help":"Milliseconds before it starts speaking"},
+    "Agents.Start with ArchHub": {"help":"He is there when the app opens"},
+    "Agents.Shows as": {"help":"On screen, in the tray, or hidden","presentation":"seg"},
+    "Agents.Presence": {"help":"Hidden, a quiet corner, normal, or lively reactions","presentation":"seg"},
+    "Agents.Do not disturb": {"help":"He stays quiet and waits for a natural break"},
+    "Agents.Persona": {"help":"How he talks; it never changes what he may do"},
+    "Agents.Speaks at most": {"help":"Spoken lines per hour; text always works"},
+    "Agents.Voice": {"help":"Talk to him and hear him answer"},
+    "Agents.Reactions": {"help":"He casts, presents and waves as work moves. Off keeps him still"},
+    "Agents.Quiet between reactions": {"help":"He waits this long before reacting again"},
+    "Connections.Connect when a program opens": {"help":"ArchHub joins Revit, AutoCAD and Office as they start"},
+    "Connections.Revit version": {"help":"Used when more than one is installed"},
+    "Connections.AutoCAD version": {"help":"Used when more than one is installed"},
+    "Connections.Other Windows apps agents may drive": {"help":"Driven in the background, never with your mouse or screen"},
+    "Connections.Let your cloud agents reach this PC": {"help":"Off until you allow it; withdraw any time"},
+    "Connections.Publish to ArchHub cloud": {"help":"Off until you allow it; lets your phone see your maps"},
+    "Connections.Proxy": {"help":"Leave empty for a direct connection"},
+    "Connections.Work offline": {"help":"Uses the cached catalogue and docs; nothing is sent"},
+    "Connections.Notify when something needs you": {"help":"Here and on your phone"},
+    "Connections.Notify when a task finishes": {"help":"Here and on your phone"},
+    "Connections.Every message in my threads": {"help":"Off keeps it to what needs you and what finished"},
+    "Connections.Windows notifications": {"help":"Besides the bell in ArchHub"},
+    "Connections.Sound": {"help":"A short tone with each notification"},
+    "Connections.Quiet hours from": {"help":"Only approvals that would block work come through"},
+    "Connections.Quiet hours until": {"help":"Notifications resume"},
+    "Account.Photo": {"help":"Shows wherever you appear: header, threads, the You node"},
+    "Account.Display name": {"help":"How agents address you"},
+    "Account.Your role": {"help":"Agents read it on the You node of every canvas"},
+    "Account.App language": {"help":"Menus and labels"},
+    "Account.Right-to-left layout": {"help":"Auto turns it on with Arabic","presentation":"seg"},
+    "Account.Numbers": {"help":"Digits in labels and answers","presentation":"seg"},
+    "Account.Agents reply in": {"help":"Every agent, every thread"},
+    "Account.Time zone": {"help":"Schedules and dates use it"},
+    "Account.Office policy": {"help":"An office admin can lock values for everyone"},
+    "Account.Role for new invites": {"help":"Owner, Admin, Member or Viewer; change it per person after"},
+    "Account.Access ends": {"help":"Invites expire on their own"},
+    "Account.Public profile": {"help":"Your name and what you publish show on archhub.io › Community"},
+    "Account.Profile address": {"help":"archhub.io/u/<this>"},
+    "Account.Tell me about installs and comments": {"help":"In the app and by email"},
+    "Account.Send replies without asking": {"help":"Off: every post and reply waits for your Approve"},
+    "Account.Inbox digest": {"help":"A summary of new messages and leads","presentation":"seg"},
+    "Account.Memories in each request": {"help":"How many remembered lines an agent reads per request"},
+    "Account.Brain follows your account": {"help":"Every PC and archhub.io read the same memories. Off keeps them on this PC"},
+    "Account.Settings follow your account": {"help":"Look, Agents and Connections choices are the same on every PC and on archhub.io. Projects and This PC stay here"},
+    "Account.Sync .archhub files": {"help":"Your tasks on your other PCs"},
+    "Appearance.Theme": {"help":"Choose the application theme","presentation":"seg"},
+    "Appearance.Theme set": {"help":"Forge, Blueprint or Vellum colours; the Appearance node can author more","presentation":"seg"},
+    "Appearance.Accent colour": {"help":"Primary actions, selection and running state","presentation":"color"},
+    "Appearance.High contrast": {"help":"Stronger text and lines"},
+    "Appearance.Panel colour": {"help":"Node cards, inspector and lists","presentation":"color"},
+    "Appearance.Canvas colour": {"help":"The ground under the nodes","presentation":"color"},
+    "Appearance.Text colour": {"help":"Titles and values","presentation":"color"},
+    "Appearance.UI scale": {"help":"Zoom the whole interface. Ctrl + and Ctrl - change it, Ctrl 0 resets","presentation":"step"},
+    "Appearance.Text scale": {"help":"Adjust interface text size","presentation":"step"},
+    "Appearance.Density": {"help":"Space in rows, tabs and buttons","presentation":"seg"},
+    "Appearance.Reduce motion": {"help":"Limit interface animation"},
+    "Appearance.Inspector width": {"help":"Drag the panel edge or set it here","presentation":"step"},
+    "Appearance.Canvas grid": {"help":"Show the grid when a workflow opens"},
+    "Appearance.Snap to grid": {"help":"Nodes land on a 16 px grid when you drop them"},
+    "Appearance.Wires": {"help":"Show every wire, only those of the selected node, or none","presentation":"seg"},
+    "Appearance.Default zoom": {"help":"Set the starting zoom for a workflow","presentation":"step"},
+    "Appearance.Node radius": {"help":"Corner radius of node cards"},
+    "Appearance.Row spacing": {"help":"Space between sockets"},
+    "Appearance.Wire width": {"help":"Thickness of wires"},
+    "Appearance.Event socket colour": {"help":"Task and event sockets","presentation":"color"},
+    "Appearance.Number socket colour": {"help":"Number sockets; also \"needs you\"","presentation":"color"},
+    "Appearance.File socket colour": {"help":"File sockets and finished steps","presentation":"color"},
+    "Appearance.Yes / no socket colour": {"help":"Boolean sockets","presentation":"color"},
+}
+
+
 def preference_settings(function='readControls', args=(), settings=None):
     from .canvas_documents import SESSION_PARAMS
     from .nograph_server import JsonFile
@@ -1365,7 +1533,8 @@ def preference_settings(function='readControls', args=(), settings=None):
                  "value": settings.read().get(storage_key, options[0])} for label, storage_key, options in cad]
     held = settings.read()
     declared = [_live_row({**spec, 'value': held.get(spec['storageKey'], spec['default'])}, held) for spec in DECLARED_ROWS]
-    return {**result, 'appearanceSettings': [*result['appearanceSettings'], row, bcf, ifc, setup, title_block, sheet_size, sheet_set, *cad_rows, *measurement_rows, *naming_rows, *account_rows, *agent_rows, *declared]}
+    rows = [*result['appearanceSettings'], row, bcf, ifc, setup, title_block, sheet_size, sheet_set, *cad_rows, *measurement_rows, *naming_rows, *account_rows, *agent_rows, *declared]
+    return {**result, 'appearanceSettings': [{**ROW_TEXT.get(item['id'], {}), **item} for item in rows]}
 
 
 _DRIVES = {'at': 0.0, 'missing': {}}

@@ -68,7 +68,7 @@ class KeyboardSettingsTests(unittest.TestCase):
                 for old_keys in ({'retired-command': 'broken'}, ['not-a-map'], {'menu.copy': {'bad': True}}, {'menu.copy': 'Ctrl Z'}):
                     store.update({'keybindings': old_keys, 'appearanceTheme': 'Light'})
                     before_read = store.path.read_bytes()
-                    with patch.object(server_module, '_secrets', return_value=[]), patch.object(settings_module, 'read_router_settings', return_value={'providerPreferences': {}}):
+                    with patch.object(server_module, '_secrets', return_value=[]), patch.object(settings_module, 'read_router_settings', return_value={'agents': {}}):
                         controls = call('readControls')
                     assert controls['keyboardError']
                     assert controls['keybindings'] == {}

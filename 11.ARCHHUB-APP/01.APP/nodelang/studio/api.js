@@ -363,7 +363,7 @@ async function refreshTasks(details=true) {
  return state.tasks;
 }
 function projectProviders(agentGraph=state.agentGraph) {
- const providers=providerRoster.map(p=>({...p,model:state.providerPreferences?.[p.id]||p.model,models:state.providerModels?.[p.id]||[]}));
+ const providers=providerRoster.map(p=>{const profile=state.routerAgents?.[p.id]||{};return {...p,...profile,defaultModel:p.model,modelChanged:Boolean(profile.model),model:profile.model||p.model,models:state.providerModels?.[p.id]||[]};});
  const agents=workingAgents.filter(a=>a.kind!=='observation');
  const complete=workingAgents.every(a=>a.observation_complete!==false&&a.presence!=='unknown');
  const sessions=agentGraph?.sessions||[];
@@ -767,7 +767,7 @@ async approve(id){const card=state.approvals.find(c=>c.id===id);if(card?.approva
   if(state.update.restartRefusal)throw Error(state.update.restartRefusal);
   return updateAction('reload');
  },
- async listWorkspaces(){let data;try{data=await request('/api/universal/workspace-roots',{action:'list'});}catch(error){publish({workspaceHealth:{state:'error',message:'ArchHub could not read your workspace list. Your files are unchanged.',detail:error.message}});throw error;}const roots=[...(data.built_in?[{...data.built_in,root_id:data.built_in.id,builtIn:true}]:[]),...(data.roots||[]).filter(w=>w.state!=='unregistered')];const workspaces=roots.map(w=>({id:w.root_id,name:w.label||(w.builtIn?'ArchHub':w.root_id),folder:w.path,canvas:w.canvas||'',builtIn:w.builtIn===true,removable:w.removable!==false,privacy:w.privacy,available:w.available,register:w.register,registerFiles:w.registerFiles||{},nativeClientEditor:data.native_client_editor===true,projectTemplate:w.project_template}));publish({workspaces,workspaceHealth:{...(data.health||{state:'unverified',message:'Reading workspaces…'}),projection:data.projection,revision:data.revision}});return workspaces;},
+ async listWorkspaces(){let data;try{data=await request('/api/universal/workspace-roots',{action:'list'});}catch(error){publish({workspaceHealth:{state:'error',message:'ArchHub could not read your workspace list. Your files are unchanged.',detail:error.message}});throw error;}const roots=[...(data.built_in?[{...data.built_in,root_id:data.built_in.id,builtIn:true}]:[]),...(data.roots||[]).filter(w=>w.state!=='unregistered')];const workspaces=roots.map(w=>({id:w.root_id,name:w.label||(w.builtIn?'ArchHub':w.root_id),folder:w.path,canvas:w.canvas||'',builtIn:w.builtIn===true,removable:w.removable!==false,privacy:w.privacy,policy:w.policy||{},available:w.available,register:w.register,registerFiles:w.registerFiles||{},nativeClientEditor:data.native_client_editor===true,projectTemplate:w.project_template}));publish({workspaces,workspaceHealth:{...(data.health||{state:'unverified',message:'Reading workspaces…'}),projection:data.projection,revision:data.revision}});return workspaces;},
  editLocalProjectClient(id){return request('/api/universal/workspace-roots',{action:'edit-local-client',id});},
  async updateProjectRegister(workspace, number, override, references={}){
   // references: namingRegister / issuedRegister, a register file inside the project (relative or picked); omitted keeps, '' clears.
@@ -1320,9 +1320,10 @@ api.refreshDocs=async()=>{
  publish({docs,bookGlossary:result.glossary.map(entry=>`| ${entry.term} | ${entry.definition} |`)});
  return docs;
 };
-api.refreshRouter=async(refreshCatalogue=false)=>{const result=await request('/api/router/settings'+(refreshCatalogue?'?refresh_catalogue=1':''),{});publish({router:result,providerPreferences:result.providerPreferences,providers:state.providers.map(p=>({...p,...result.agents[p.id]}))});return result;};
+api.refreshRouter=async(refreshCatalogue=false)=>{const result=await request('/api/router/settings'+(refreshCatalogue?'?refresh_catalogue=1':''),{});publish({router:result,routerAgents:result.agents});projectProviders();return result;};
 api.setRouterSettings=async values=>{await request('/api/router/settings',values);return api.refreshRouter();};
-api.setProviderModel=async(id,model)=>{const current=await api.refreshRouter();return api.setRouterSettings({default_model:model,providerPreferences:{...current.providerPreferences,[id]:model}});};
+// agents[id].model in settings/router.json is the one per-agent route; null resets it (settings_owner.setProviderModel).
+api.setProviderModel=async(id,model)=>{await settingsAction('setProviderModel',[id,model]);return api.refreshRouter();};
 api.setAgentProfile=async(id,values)=>{const current=await api.refreshRouter();return api.setRouterSettings({agents:{...current.agents,[id]:{...current.agents[id],...values}}});};
 api.disconnectSecret=async id=>{const result=await settingsAction('disconnectSecret',[id]);await refreshSocialConnections();return result;};
 api.setCompanionState=values=>settingsAction('setCompanionState',[values]);
@@ -1403,7 +1404,7 @@ const refreshBeforeSocialConnections=api.refreshSocialState;
 api.refreshSocialState=async()=>{const result=await refreshBeforeSocialConnections();await refreshSocialConnections();return result;};
 // WIRE-social end
 // WIRE-settings
-const CONTROL_KEYS=['keybindings','keyboardCommands','keyboardError','firms','activeFirm','people','billing','dependencies','officeInvitations','settingsScope','settingsScopes','settingsDestination','settingsScopeNotice','activeWorkspace','devices','activeDevice','deviceNotice','backups','companion','secrets','providerPreferences','providerModels','libraryCollapsed','libraryCategories','libraryTree','sessionListFilters','homeLayout','dockLayout'];
+const CONTROL_KEYS=['keybindings','keyboardCommands','keyboardError','firms','activeFirm','people','billing','dependencies','officeInvitations','settingsScope','settingsScopes','settingsDestination','settingsScopeNotice','activeWorkspace','devices','activeDevice','deviceNotice','backups','companion','secrets','routerAgents','providerModels','libraryCollapsed','libraryCategories','libraryTree','sessionListFilters','homeLayout','dockLayout'];
 async function settingsAction(functionName, args=[], destination=state.settingsDestination) {
  const identity=state.profile.id;
  const graph=state.graph.id;
@@ -1453,7 +1454,6 @@ async function settingsAction(functionName, args=[], destination=state.settingsD
   for(const key of functionName==='read'?['officeInvitations']:['secrets','providerModels'])delete values.controlErrors[key];
   Object.assign(values.controlErrors,result.controlErrors);
  }
- if(result.workspacePolicies)values.workspaces=state.workspaces.map(row=>({...row,...result.workspacePolicies[row.id]}));
  if(result.workspaceIds)values.graph={...state.graph,workspaceIds:result.workspaceIds};
  if(result.profile){settingsProfile={...settingsProfile,...Object.fromEntries(Object.entries(result.profile).filter(([key])=>['name','firm','plan','role','photo','picture','presence'].includes(key)))};values.profile={...(values.profile||state.profile),...settingsProfile};}
  const shownSettings=state.settings;
@@ -1474,6 +1474,8 @@ async function settingsAction(functionName, args=[], destination=state.settingsD
 for(const functionName of ['updateProfile','invitePerson','selectFirm','setTeamAccess','setBilling','refreshBilling','prepareCheckout','completeCheckout','retryPayment','downgradeBilling','manageDependency','ensureDependency','checkDependencies','acceptOfficeInvitation','declineOfficeInvitation','archiveActivity','setWorkspaceRules','selectDevice','grantAccess','backUpNow','rollBack']) {
  api[functionName]=(...args)=>settingsAction(functionName,args);
 }
+// A workspace's policy is its row in settings/workspaces.json: after the owner saves, the list is read back from it.
+api.setWorkspaceRules=async(id,values)=>{const result=await settingsAction('setWorkspaceRules',[id,values]);await api.listWorkspaces();return result;};
 api.refreshSettingsOperations=()=>settingsAction('readOperations',[state.graph.id]);
 // Settings › This PC › The app: backup place and folder, Back up now, Export diagnostics (settings_owner.maintenance_settings).
 for(const functionName of ['readMaintenance','setMaintenance','exportDiagnostics','readWorkspaceAccess','setWorkspaceReadOnly'])api[functionName]=(...args)=>settingsAction(functionName,args);
@@ -1557,11 +1559,15 @@ const settingsAccountRefresh=refreshAccount;
 let settingsAccountIdentity='',settingsProfile={},watchingIdentity='';
 refreshAccount=async()=>{
  const profile=await settingsAccountRefresh();
- if(profile.id!==settingsAccountIdentity){
+ const switched=profile.id!==settingsAccountIdentity;
+ if(switched){
   settingsAccountIdentity=profile.id;settingsProfile={};
   publish({watching:undefined,profile:{...state.profile,firm:'',plan:'',photo:'',picture:''},firms:[],activeFirm:'',people:[],officeInvitations:[],controlErrors:{},settingsScope:'User',activeWorkspace:'',activeDevice:'',devices:[],backups:[],workspaces:[],graph:{...state.graph,workspaceIds:[]},billing:{status:'',requestedPlan:'',cycle:'',checkout:null,invoices:[],plans:[]}});
  }else if(profile.signedIn){publish({profile:{...state.profile,...settingsProfile}});}
  if(profile.signedIn)await api.refreshSettingsAccount().catch(error=>publish({connectionNotice:error.message}));
+ // The reset above cleared the shown workspace: read it back from its owners (workspaces.json, settings.json activeWorkspace),
+ // so every screen's header names the same workspace after sign-in.
+ if(switched&&profile.signedIn){await api.listWorkspaces().catch(()=>{});await api.refreshPreferences().catch(()=>{});}
  // Shared-with-you count for Home: once per admitted account, in the background; an account switch reads again.
  if(profile.signedIn&&profile.id&&watchingIdentity!==profile.id){watchingIdentity=profile.id;void api.readWatching().catch(()=>{watchingIdentity='';});}
  if(!profile.signedIn)watchingIdentity='';

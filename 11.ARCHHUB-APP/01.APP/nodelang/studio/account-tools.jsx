@@ -64,7 +64,7 @@ BillingAccountAction9: (event) => (() => u.go('settings/Access'))(event)});
           marginTop: 14
         }}><label className="spread">Plan<select aria-label="Billing plan" value={b.requestedPlan} onChange={e => u.act(() => api.setBilling({
               requestedPlan: e.target.value
-            }))}>{['Personal', 'Office', 'Team'].map(x => <option key={x}>{x}</option>)}</select></label><label className="spread">Billing cycle<select aria-label="Billing cycle" value={b.cycle} onChange={e => u.act(() => api.setBilling({
+            }))}>{(b.planOptions || []).map(x => <option key={x}>{x}</option>)}</select></label><label className="spread">Billing cycle<select aria-label="Billing cycle" value={b.cycle} onChange={e => u.act(() => api.setBilling({
               cycle: e.target.value
             }))}>{['Monthly', 'Annual'].map(x => <option key={x}>{x}</option>)}</select></label><div className="spread"><span>Due today</span><b>{b.checkout?.amount ?? b.status}</b></div><Btn p onClick={event => runAction('settings.account-tools.BillingAccountAction0', event)}>Review plan</Btn>{b.checkout && <Card style={{
             padding: 16

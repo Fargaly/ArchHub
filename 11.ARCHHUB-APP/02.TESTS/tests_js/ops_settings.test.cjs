@@ -10,7 +10,7 @@ async function adapter(serve){
   const body=options.body?JSON.parse(options.body):null;calls.push({url,body,headers:options.headers});
   // Desktop work needs a verified ArchHub account (cd19d5d4); this fixture is signed in.
   const data=url==='/api/universal/desktop-access'?{ok:true,admitted:true,state:'admitted',subject:'ops-fixture'}:url==='/api/commands'?{commands:[]}:url==='/api/universal/canvas'?canvas:await serve(url,body);
-  return {ok:data.ok!==false,status:data.ok===false?409:200,json:async()=>data};
+  return {ok:data.ok!==false,status:data.ok===false?409:200,headers:new Map(),json:async()=>data};
  };
  const context={window,document:window.document,fetch,CustomEvent:class{constructor(type,options){this.detail=options.detail;}},
   setTimeout,clearTimeout,URLSearchParams,AbortSignal:globalThis.AbortSignal,console};
@@ -19,14 +19,15 @@ async function adapter(serve){
  return {api:window.ArchHubAPI,calls,notices};
 }
 test('Settings commands use one authenticated owner and publish only confirmed policy and membership',async()=>{
- let deny=false;
+ let deny=false,policy=undefined;
  const {api,calls,notices}=await adapter((url,body)=>{
-  if(url==='/api/universal/workspace-roots')return {ok:true,roots:[{root_id:'workspace',path:'C:/FIXTURE',privacy:'private'}]};
+  // The workspace's policy is its row in settings/workspaces.json: the list read is the only place it comes from.
+  if(url==='/api/universal/workspace-roots')return {ok:true,roots:[{root_id:'workspace',path:'C:/FIXTURE',privacy:'private',...(policy?{policy}:{})}]};
   // The open workflow is a session file (D-014); its id is the graph the commands name.
   if(url==='/api/session-files'&&body.action==='initial')return {ok:true,path:'',document:{format:'archhub',version:1,id:'graph',title:'Graph',nodes:[],wires:[],groups:[],notes:[],properties:{}}};
   if(url==='/api/universal/settings-action'){
    if(deny)return {ok:false,error:'Owner refused: refresh this workspace'};
-   if(body.function==='setWorkspaceRules')return {ok:true,result:{workspacePolicies:{workspace:body.args[1]},message:'Policy confirmed'}};
+   if(body.function==='setWorkspaceRules'){policy={...policy,...body.args[1]};return {ok:true,result:{workspace:body.args[0],policy,message:'Policy confirmed'}};}
    if(body.function==='setGraphWorkspaces')return {ok:true,result:{workspaceIds:body.args[1]}};
    // A signed-in desktop also reads the operations page; its owner answers with an object.
    if(body.function==='readOperations')return {ok:true,result:{}};
@@ -36,7 +37,9 @@ test('Settings commands use one authenticated owner and publish only confirmed p
  await api.listWorkspaces();
  await api.setWorkspaceRules('workspace',{rules:'Keep drawings private',privacy:'Secret'});
  await api.setGraphWorkspaces(['workspace']);
- assert.equal(api.getSnapshot().workspaces[0].rules,'Keep drawings private');
+ assert.equal(api.getSnapshot().workspaces[0].policy.rules,'Keep drawings private');
+ assert.equal(api.getSnapshot().workspaces[0].privacy,'private','the registration class is not overwritten by the tier');
+ assert.equal(api.getSnapshot().workspaces[0].policy.privacy,'Secret');
  assert.equal(api.getSnapshot().graph.workspaceIds[0],'workspace');
  assert.ok(notices.includes('Policy confirmed'));
  const saved=JSON.stringify(api.getSnapshot());deny=true;

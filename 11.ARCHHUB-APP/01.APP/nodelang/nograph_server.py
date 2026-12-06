@@ -2714,7 +2714,7 @@ def r_settings_action(s, req):
         appearance = scope_owner.read()
         rows = appearance['appearanceSettings']
         from .settings_owner import dock_layout as one_dock_layout
-        result = {'companion': companion.read(), 'providerPreferences': read_router_settings()['providerPreferences'],
+        result = {'companion': companion.read(), 'routerAgents': read_router_settings()['agents'],
                   'controlErrors': {}, 'providerModels': {},
                   **appearance,
                   'appearanceSettings': rows, 'homeLayout': settings.read().get('homeLayout', {}),
@@ -2819,7 +2819,7 @@ def r_settings_action(s, req):
                           else 'Revit %s is not installed on this PC. Choose another Revit version in Settings › Connections.' % wanted)
         os.startfile(str(found))  # noqa: S606 - the founder pressed Open; the installed program starts
         return {'ok': True, 'result': {'opened': str(found)}}
-    local = {'ok': True, 'settingsScope': settings.read().get('settingsScope', 'User'), 'workspacePolicies': {}}
+    local = {'ok': True, 'settingsScope': settings.read().get('settingsScope', 'User')}
     if function == 'readOperations':
         cached_deps = getattr(s, '_dependencies', None)
         return {'ok': True, 'result': {**local, **({'dependencies': list(cached_deps)} if cached_deps is not None else {})}}

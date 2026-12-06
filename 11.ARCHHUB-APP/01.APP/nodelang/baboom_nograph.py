@@ -128,7 +128,7 @@ def ask(prompt, context=''):
     if paused('BABOOM'):
         raise ModelRouteRefused('This agent reached its token cap and is paused.', reason_code='agent_paused')
     settings = read_router_settings()
-    explicit = settings['agents'].get('BABOOM', {}).get('model') or settings['providerPreferences'].get('BABOOM')
+    explicit = settings['agents'].get('BABOOM', {}).get('model')
     model = explicit or (DEFAULT_FREE_ROUTE if settings['free_first'] and not _is_openrouter_free_route(
         resolve_model_route(settings['default_model'])) else settings['default_model'])
     if resolve_model_route(model).family == 'openrouter' and not settings['providers']['openrouter']['enabled']:

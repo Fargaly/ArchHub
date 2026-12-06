@@ -194,7 +194,7 @@ def composer_chat(body, *, on_delta=None):
     profile = settings['agents'].get(agent, {})
     # Settings › Agents › Composer model: the Home composer (no agent named) writes the plan with it.
     route = (body.get('model') or ('agent' not in body and settings['agents'].get('Composer', {}).get('model'))
-             or profile.get('model') or settings['providerPreferences'].get(agent))
+             or profile.get('model'))
     if not route:
         if agent not in ('BABOOM', resolve_model_route(settings['default_model']).family):
             raise ModelRouteRefused('Choose a model for this agent in Settings before sending.')

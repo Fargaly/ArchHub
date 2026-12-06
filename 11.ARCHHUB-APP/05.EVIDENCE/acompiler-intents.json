@@ -23,6 +23,29 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "NOWINDOW": {
+      "source": "Founder 2026-12-06 (\"أنا مش عاوز ... اي حاجة تعمل بوب اب او فلاش على الشاشة بدون داعي\", I don't want anything making a pop-up or flash on screen without reason; \"مش عارف اشتغل\", I can't work). Principle: zero unrequested windows from ArchHub, its hooks and every agent process it starts, enforced not promised: every child of a console-less ArchHub process starts hidden by default, shell-started hooks keep the console interpreter (rule 38), the remaining offenders are fixed, and one window watcher serves the 5-minute release scan and the standing watchdog.",
+      "scope": [
+        "01.APP/nodelang/hidden_children.py",
+        "01.APP/nodelang/window_watch.py",
+        "01.APP/nodelang/launcher.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/native_stop_hook.py",
+        "01.APP/nodelang/custom_mcp_gateway.py",
+        "01.APP/nodelang/workshop_config.py",
+        "01.APP/nodelang/native_agent_hooks.py",
+        "01.APP/nodelang/workshop_gateway.py",
+        "01.APP/nodelang/clean_office_adapter.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/outlook_graph.py",
+        "02.TESTS/tests_replica/test_no_window_default.py",
+        "02.TESTS/tests_replica/test_app_never_pops_a_console.py",
+        "02.TESTS/tests_replica/test_codex_hook_powershell.py",
+        "03.TOOLS/tools/real_app_check/README.md",
+        "03.TOOLS/tools/real_app_check/scenarios/normal_session.mjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "COHERENCE-B2": {
       "source": "Founder 2026-12-06 (\"اعمل بروباجيشن لكل حاجة بتتعدل وبتتعمل\", propagate everything that is edited or made; \"ده مثال لعدم وجود كوهيرنس في الابليكيشن\", this is an example of the app having no coherence; \"التزم بالديزاين\", stick to the design). Coherence audit 001 brief B2: one owner each for the active workspace, workspace policies, plan names, model routes and Settings row definitions; every surface reads the owner live and every duplicate copy is deleted, saved values migrated losing nothing.",
       "scope": [

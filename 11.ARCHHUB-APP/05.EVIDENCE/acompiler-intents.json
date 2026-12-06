@@ -14064,6 +14064,8 @@
         "01.APP/nodelang/command_registry.py",
         "02.TESTS/tests/test_meeting_minutes.py",
         "02.TESTS/tests_replica/test_daily_work_heavy.py",
+        "01.APP/nodelang/outlook_graph.py",
+        "01.APP/nodelang/outlook_graph.ps1",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     }

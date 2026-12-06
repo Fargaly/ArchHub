@@ -513,10 +513,75 @@ def _tool(name, file):
     return str(found)
 
 
-def _quiet(argv, timeout):
-    """A helper program, windowless, no input, bounded."""
-    return subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout,
-                          creationflags=_NO_WINDOW)
+def _quiet(argv, timeout, stdin=None, env=None):
+    """A helper program, windowless, bounded; no input unless one open file is handed over."""
+    return subprocess.run(argv, capture_output=True, stdin=stdin or subprocess.DEVNULL, timeout=timeout,
+                          creationflags=_NO_WINDOW, env=env)
+
+
+# The demuxers a video may use. Playlist and list formats (concat, hls, image2, ...) can name other files, so they
+# are not on it; the only protocol is fd (the one open file on stdin, still seekable), so no other path or address
+# can be opened even by a format that tried. Outputs go only to the call's own temporary folder.
+VIDEO_DEMUXERS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi'
+
+
+def _ffmpeg(ffmpeg, video, before, after, timeout, level='error'):
+    """ffmpeg confined to the one video: read through stdin as fd:, whitelisted demuxers only."""
+    with open(video, 'rb') as stream:
+        return _quiet([ffmpeg, '-hide_banner', '-loglevel', level, '-protocol_whitelist', 'fd',
+                       '-format_whitelist', VIDEO_DEMUXERS, '-fd', '0', *before, '-i', 'fd:', *after],
+                      timeout, stdin=stream)
+
+
+class _PinnedProxy:
+    """A local CONNECT proxy for yt-dlp: every tunnel is checked and connected to the exact public address that
+    was checked (as fetch_pinned does), so yt-dlp's own requests and redirects never reach this PC or the LAN.
+    shortcut: CONNECT (https) only; a plain-http media address is refused, upgrade if a known site needs it."""
+
+    def __init__(self):
+        import socketserver
+        import threading
+        owner = self
+
+        class Tunnel(socketserver.StreamRequestHandler):
+            def handle(self):
+                owner.tunnel(self.connection, self.rfile)
+        self.server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Tunnel)
+        self.server.daemon_threads = True
+        self.url = 'http://127.0.0.1:%d' % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True, name='archhub-ytdlp-proxy').start()
+
+    def tunnel(self, client, reader):
+        import select
+        head = reader.readline(4096).decode('latin-1').split()
+        while reader.readline(4096) not in (b'\r\n', b'\n', b''):
+            pass
+        host, _, port = (head[1] if len(head) > 1 else '').rpartition(':')
+        pinned = _public_address(host.strip('[]')) if head[:1] == ['CONNECT'] and port in ('443', '80') else ''
+        if not pinned:
+            client.sendall(b'HTTP/1.1 403 Forbidden\r\n\r\n')
+            return
+        try:
+            upstream = socket.create_connection((pinned, int(port)), timeout=LIMITS['web_timeout_s'])
+        except OSError:
+            client.sendall(b'HTTP/1.1 502 Bad Gateway\r\n\r\n')
+            return
+        client.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+        with upstream:
+            ends = [client, upstream]
+            while True:
+                ready, _, _ = select.select(ends, [], [], LIMITS['web_timeout_s'] * 3)
+                if not ready:
+                    return
+                for end in ready:
+                    data = end.recv(65536)
+                    if not data:
+                        return
+                    (upstream if end is client else client).sendall(data)
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
 
 
 def _fetch_video(source, folder, session):
@@ -536,12 +601,21 @@ def _fetch_video(source, folder, session):
     held = _admit('web_fetch', {'url': address}, session)
     if held:
         return held
-    run = _quiet([_tool('ytdlp', 'yt-dlp.exe'), '--ignore-config', '--no-playlist', '--no-progress',
-                  '--use-extractors', 'default,-generic', '-f', 'b[height<=720]/b/bv*[height<=720]+ba',
-                  '--max-filesize', '%dM' % (LIMITS['media_bytes'] // 2 ** 20),
-                  '--ffmpeg-location', str(Path(_tool('ffmpeg', 'ffmpeg.exe')).parent),
-                  '-o', str(folder / 'video.%(ext)s'), '--', address], LIMITS['media_timeout_s'])
-    found = [p for p in folder.glob('video.*') if p.suffix not in ('.part', '.ytdl')]
+    # No config, no plugins, no generic scraper, no merge step (single-file formats only, so yt-dlp never runs
+    # ffmpeg itself), and every connection through the pinned proxy.
+    proxy = _PinnedProxy()
+    try:
+        run = _quiet([_tool('ytdlp', 'yt-dlp.exe'), '--ignore-config', '--no-plugin-dirs', '--no-playlist',
+                      '--no-progress', '--use-extractors', 'default,-generic', '-f', 'b[height<=720]/(bv*[height<=720],ba)/b',
+                      '--max-filesize', '%dM' % (LIMITS['media_bytes'] // 2 ** 20), '--proxy', proxy.url,
+                      '-o', str(folder / 'video.%(format_id)s.%(ext)s'), '--', address], LIMITS['media_timeout_s'],
+                     env={**os.environ, 'YTDLP_NO_PLUGINS': '1'})
+    finally:
+        proxy.close()
+    # One file with picture and sound, or (when a site offers none) the picture and the sound as two files,
+    # never merged by yt-dlp: the largest is the picture; the confined ffmpeg reads the sound from the whole folder.
+    found = sorted((p for p in folder.glob('video.*') if p.suffix not in ('.part', '.ytdl')),
+                   key=lambda p: p.stat().st_size, reverse=True)
     if run.returncode or not found:
         why = (run.stderr or run.stdout or b'').decode('utf-8', 'replace').strip().splitlines()
         raise ValueError('The video could not be fetched: %s' % (why[-1][:300] if why else 'no file'))
@@ -563,7 +637,7 @@ def watch_video(source, question='', frames=0, model='', language='auto', sessio
         if isinstance(video, dict):
             return video
         ffmpeg = _tool('ffmpeg', 'ffmpeg.exe')
-        probe = _quiet([ffmpeg, '-hide_banner', '-i', str(video)], 60).stderr.decode('utf-8', 'replace')
+        probe = _ffmpeg(ffmpeg, video, [], [], 60, level='info').stderr.decode('utf-8', 'replace')  # no output: its header
         hit = re.search(r'Duration:\s*(\d+):(\d+):([\d.]+)', probe)
         if not hit:
             raise ValueError('Not a video ffmpeg can read: %s' % source)
@@ -572,15 +646,18 @@ def watch_video(source, question='', frames=0, model='', language='auto', sessio
         for index in range(count):
             at = duration * (index + 0.5) / count
             frame = folder / ('frame%02d.jpg' % index)
-            _quiet([ffmpeg, '-hide_banner', '-loglevel', 'error', '-ss', '%.2f' % at, '-i', str(video), '-frames:v', '1',
-                    '-vf', 'scale=min(768\\,iw):-2', '-q:v', '4', '-y', str(frame)], 60)
+            _ffmpeg(ffmpeg, video, ['-ss', '%.2f' % at], ['-frames:v', '1', '-vf', 'scale=min(768\\,iw):-2', '-q:v', '4',
+                                                            '-y', str(frame)], 60)
             if frame.is_file():
                 shots.append(('image/jpeg', frame.read_bytes()))
                 times.append(round(at, 1))
         transcript, spoken = '', ''
         audio = folder / 'audio.wav'
-        _quiet([ffmpeg, '-hide_banner', '-loglevel', 'error', '-i', str(video), '-vn', '-ac', '1', '-ar', '16000',
-                '-t', str(LIMITS['audio_seconds']), '-y', str(audio)], LIMITS['media_timeout_s'])
+        for sound in [video] + sorted(p for p in folder.glob('video.*') if p != video):  # a separate sound file
+            _ffmpeg(ffmpeg, sound, [], ['-vn', '-ac', '1', '-ar', '16000', '-t', str(LIMITS['audio_seconds']), '-y',
+                                        str(audio)], LIMITS['media_timeout_s'])
+            if audio.is_file() and audio.stat().st_size > 32000:
+                break
         if audio.is_file() and audio.stat().st_size > 32000:  # under ~1 s of sound: nothing to hear
             from .daily_work_nodes import ensure_whisper_model, run_worker
             heard = run_worker('whisper', {'binary': _tool('whisper', 'whisper-cli.exe'),

@@ -362,7 +362,7 @@ def test_watch_video_sends_frames_and_heard_speech_to_one_vision_call(tmp_path, 
         def __init__(self, err=b""):
             self.returncode, self.stdout, self.stderr = 0, b"", err
 
-    def quiet(argv, timeout):
+    def quiet(argv, timeout, stdin=None, env=None):
         ran.append(argv)
         if argv[-1].endswith(".jpg") or argv[-1].endswith(".wav"):
             Path(argv[-1]).write_bytes(b"jpeg frame" if argv[-1].endswith(".jpg") else bytes(64000))
@@ -387,3 +387,81 @@ def test_watch_video_sends_frames_and_heard_speech_to_one_vision_call(tmp_path, 
     assert all(argv[0].endswith("ffmpeg.exe") for argv in ran)
     with pytest.raises(ValueError):
         tools.watch_video("http://192.168.1.10/clip.mp4")
+
+
+# ---- watch_video confinement (security review of D-073's media path) ------------------------------
+
+def _real_ffmpeg():
+    """The pinned ffmpeg in DAILY_RUNTIMES (the heavy queue's runtimes folder, as test_daily_work_heavy uses)."""
+    import glob
+    import os
+    root = os.environ.get("DAILY_RUNTIMES", "")
+    found = sorted(glob.glob(os.path.join(root, "ffmpeg-*", "bin", "**", "ffmpeg.exe"), recursive=True)) if root else []
+    return found[0] if found else ""
+
+
+def test_watch_video_ffmpeg_reads_only_the_one_video(tmp_path, monkeypatch):
+    """A crafted playlist (concat, hls) that names another file is refused; a real video still gives frames."""
+    ffmpeg = _real_ffmpeg()
+    if not ffmpeg:
+        pytest.skip("needs DAILY_RUNTIMES with the pinned ffmpeg (heavy queue)")
+    _isolate(monkeypatch, tmp_path)
+    import subprocess
+    from nodelang import agent_parity_tools as tools
+    monkeypatch.setattr(tools, "_tool", lambda name, file: ffmpeg)
+    _seen(monkeypatch, tools, "frames seen")
+    clip = tmp_path / "clip.mp4"  # moov at the end, as phones write it: the fd input must still seek
+    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "testsrc=duration=3:size=160x120:rate=5", "-y", str(clip)], check=True, capture_output=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    # Lists that name another file: a relative name passes ffmpeg's own safe mode, an absolute one does not.
+    (tmp_path / "concat.mp4").write_text("ffconcat version 1.0\nfile 'clip.mp4'\nduration 3\n")  # read as a 3 s video
+    (tmp_path / "concat-abs.mp4").write_text("ffconcat version 1.0\nfile 'C:/Windows/win.ini'\n")
+    (tmp_path / "list.mp4").write_text("#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\nclip.mp4\n#EXT-X-ENDLIST\n")
+    for crafted in ("concat.mp4", "concat-abs.mp4", "list.mp4"):
+        with pytest.raises(ValueError, match="Not a video"):
+            tools.watch_video(str(tmp_path / crafted), model="openrouter/some-vision-model")
+    answer = tools.watch_video(str(clip), frames=2, model="openrouter/some-vision-model")
+    assert answer["frames_seen"] == 2 and answer["duration_s"] == 3.0
+
+
+def test_yt_dlp_runs_without_config_or_plugins_and_only_through_the_pinned_proxy(tmp_path, monkeypatch):
+    _isolate(monkeypatch, tmp_path)
+    from nodelang import agent_parity_tools as tools
+    monkeypatch.setattr(tools, "_public_host", lambda host: True)
+    monkeypatch.setattr(tools, "_tool", lambda name, file: "C:/runtimes/%s/%s" % (name, file))
+    seen = {}
+
+    class Done:
+        returncode, stdout, stderr = 0, b"", b""
+
+    def quiet(argv, timeout, stdin=None, env=None):
+        seen.update(argv=argv, env=env)
+        (tmp_path / "video.18.mp4").write_bytes(b"x")
+        return Done()
+    monkeypatch.setattr(tools, "_quiet", quiet)
+    assert tools._fetch_video("https://videos.example.org/watch?v=abc", tmp_path, "test").name == "video.18.mp4"
+    argv = seen["argv"]
+    assert {"--ignore-config", "--no-plugin-dirs", "--proxy"} <= set(argv)
+    assert argv[argv.index("--use-extractors") + 1] == "default,-generic"
+    assert argv[argv.index("--proxy") + 1].startswith("http://127.0.0.1:")
+    assert seen["env"]["YTDLP_NO_PLUGINS"] == "1"
+    assert "--ffmpeg-location" not in argv, "yt-dlp never runs ffmpeg itself"
+
+
+def test_the_pinned_proxy_never_opens_a_tunnel_to_this_pc_or_the_lan(tmp_path, monkeypatch):
+    _isolate(monkeypatch, tmp_path)
+    import socket
+    from nodelang import agent_parity_tools as tools
+    proxy = tools._PinnedProxy()
+    try:
+        port = int(proxy.url.rsplit(":", 1)[1])
+        for target in (b"127.0.0.1:443", b"192.168.1.10:443", b"localhost:443", b"example.org:22"):
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+                client.sendall(b"CONNECT " + target + b" HTTP/1.1\r\nHost: x\r\n\r\n")
+                assert client.recv(64).startswith(b"HTTP/1.1 403"), target
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+            client.sendall(b"GET http://example.org/ HTTP/1.1\r\n\r\n")
+            assert client.recv(64).startswith(b"HTTP/1.1 403")
+    finally:
+        proxy.close()

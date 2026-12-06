@@ -13837,6 +13837,19 @@
         "02.TESTS/tests/test_agent_parity_tools.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "FOUNDERVERBATIM": {
+      "source": "Coordinator brief 2026-12-06 (brief standard rules 33 and 36): the founder asked for a final solution to his requests being reduced and cheapened and to agents clinging to his examples. Every founder request is kept verbatim with a stable id and fed to the one workbook writer; founder briefs and tasks must quote him and state the principle before examples, routine work passes; the release court fails a change that covers only the example.",
+      "scope": [
+        "01.APP/nodelang/founder_requests.py",
+        "01.APP/nodelang/workshop_mailbox.py",
+        "01.APP/nodelang/workshop_tasks.py",
+        "01.APP/nodelang/workshop_live.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "03.TOOLS/tools/real_app_check/request_court.py",
+        "02.TESTS/tests_replica/test_founder_requests.py",
+        "02.TESTS/tests_replica/test_workshop_tasks.py"
+      ]
     }
   }
 }

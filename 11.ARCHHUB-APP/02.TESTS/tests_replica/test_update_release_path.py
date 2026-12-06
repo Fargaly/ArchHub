@@ -179,6 +179,8 @@ def test_an_owned_program_in_session_zero_is_left_alone(tmp_path, monkeypatch):
 
 
 _SUPERVISOR = r"C:\Users\x\AppData\Local\Python\pythoncore-3.14-64\python.exe"
+# A refusal by a process that is alive for the whole test (a refusal by a process that is gone no longer holds).
+_LIVE_REFUSAL = "runtime process %d refused termination" % os.getpid()
 _HOSTS = {"cursor": r"C:\Users\x\AppData\Local\Programs\cursor\Cursor.exe",
           "claude": r"C:\Users\x\.local\bin\claude.exe",
           "codex": r"C:\Users\x\AppData\Roaming\npm\node_modules\codex\codex.exe",
@@ -220,7 +222,9 @@ def test_agent_hosted_connectors_are_never_stopped_but_archhub_leftovers_are(tmp
 
 
 @pytest.mark.parametrize("host", list(_HOSTS))
-def test_an_unsupervised_agent_connector_defers_the_update_before_anything_stops(tmp_path, monkeypatch, host):
+def test_an_unsupervised_agent_connector_never_holds_the_install_and_is_never_stopped(tmp_path, monkeypatch, host):
+    """2026-12-06: no update installed for days while agents held connectors. Setup replaces no file a connector
+    holds (.venv is not in [Files]), so an unsupervised one keeps the old build until its agent reconnects."""
     import psutil
 
     release = _build_output(tmp_path / "release", "next", "2026-11-17T17:44:00Z")
@@ -231,18 +235,19 @@ def test_an_unsupervised_agent_connector_defers_the_update_before_anything_stops
     transport = _fake_process(2000000301, str(app / ".venv" / "Scripts" / "python.exe"))
     chains = {2000000300: [(str(app / "nodelang" / "worker.exe"), "")],
               2000000301: _transport_chain(app, host, supervised=False)}
-    monkeypatch.setattr(psutil, "wait_procs", lambda *a, **k: pytest.fail("waited on a process"))
+    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout=None: (list(procs), []))
+    ran = []
 
     def stop(directory):
         return qu.stop_runtime_processes(directory, process_iter=lambda _attrs: [leftover, transport],
                                          session_zero=lambda _pid: False, chain_of=lambda p: chains[p.pid])
 
-    result = qu.apply_staged(state, app, runner=lambda *a, **k: pytest.fail("Setup ran"), stop_runtime=stop)
-    assert result["applied"] is False and result["reason"].startswith("deferred: an agent's ArchHub connector")
-    leftover.terminate.assert_not_called()
-    transport.terminate.assert_not_called()
-    assert qu.staged_update(state, app)["status"] == "staged"  # retried at the next check, nothing recorded as failed
-    assert qu.auto_install_held(state) == ""
+    qu.apply_staged(state, app, runner=lambda argv, **k: ran.append(argv) or SimpleNamespace(returncode=1),
+                    stop_runtime=stop, drain=None)
+    assert ran                                    # Setup ran
+    leftover.terminate.assert_called_once()       # ArchHub's own leftover is stopped
+    transport.terminate.assert_not_called()       # the agent's connector is not
+    transport.kill.assert_not_called()
 
 
 def _supervisor_fixture(tmp_path, reports):
@@ -1749,14 +1754,14 @@ def test_the_minute_by_minute_close_reopen_loop_cannot_happen(tmp_path):
 
     def refusing_preflight(_app, *, desktop_pids):
         scans.append(1)
-        return "runtime process 420 refused termination"
+        return _LIVE_REFUSAL
 
     tick = _ticking_desktop(state, app, refusing_preflight, restarts)
     for _minute in range(10):
         tick()
     assert restarts == []                               # the Studio was never closed
     assert len(scans) == 1                              # refused once, then left alone without rescanning
-    assert qu.auto_install_held(state) == "runtime process 420 refused termination"
+    assert qu.auto_install_held(state) == _LIVE_REFUSAL
     assert qu.staged_update(state, app)["status"] == "staged"   # the verified package is kept for Retry
 
 
@@ -1776,7 +1781,7 @@ def test_busy_agent_connections_never_keep_the_studio_open_for_an_update(tmp_pat
                                 can_terminate=lambda _pid: True, chain_of=lambda _p: []) == ""
 
 
-def test_an_unsupervised_agent_transport_still_keeps_the_studio_open_and_retries_after_exit(tmp_path):
+def test_an_unsupervised_agent_transport_no_longer_keeps_the_studio_open(tmp_path):
     app, state = _held_fixture(tmp_path)
     folder = qu._runtime_connectors(app)
     folder.mkdir(parents=True)
@@ -1789,16 +1794,12 @@ def test_an_unsupervised_agent_transport_still_keeps_the_studio_open_and_retries
                                     can_terminate=lambda _pid: pytest.fail("queried termination rights"),
                                     chain_of=lambda _p: _transport_chain(app, "codex", supervised=False))
 
-    assert "runs without its supervisor" in preflight(app, desktop_pids=set())
+    assert preflight(app, desktop_pids=set()) == ""
     tick = _ticking_desktop(state, app, preflight, restarts)
     tick()
-    tick()
-    assert restarts == []
+    assert restarts == ["closed the Studio"]       # the update goes ahead with the agent still connected
     assert qu.auto_install_held(state) == ""
     transport.terminate.assert_not_called()
-    processes.clear()
-    tick()
-    assert restarts == ["closed the Studio"]
 
 
 _BASH = r"C:\Program Files\Git\usr\bin\bash.exe"
@@ -1892,7 +1893,7 @@ def test_a_deferred_install_is_retried_within_a_minute_and_logged(tmp_path, monk
     monkeypatch.setattr(qu, "_desktop_running", lambda: False)
     monkeypatch.setattr(qu, "check_for_update", lambda *a, **k: {"staged": True, "status": "staged"})
     monkeypatch.setattr(qu, "apply_staged", lambda *a, **k: {"applied": False, "status": "failed",
-                                                             "reason": qu._UNSUPERVISED_TRANSPORT})
+                                                             "reason": qu._CONNECTOR_DEFERRED + "a drain request from another install attempt"})
     monkeypatch.setattr(qu, "append_update_log", lambda _state, line: lines.append(line))
 
     def sleep(seconds):
@@ -1909,10 +1910,10 @@ def test_a_refusal_inside_the_installer_step_also_holds_the_build(tmp_path):
     app, state = _held_fixture(tmp_path)
 
     def refused(_directory):
-        raise OSError("runtime process 420 refused termination")
+        raise OSError(_LIVE_REFUSAL)
 
     result = qu.apply_staged(state, app, runner=lambda *a, **k: pytest.fail("Setup ran"), stop_runtime=refused)
-    assert result["applied"] is False and qu.auto_install_held(state) == "runtime process 420 refused termination"
+    assert result["applied"] is False and qu.auto_install_held(state) == _LIVE_REFUSAL
     # The in-folder launcher that is still exiting clears by itself: never a hold.
     app2, state2 = _held_fixture(tmp_path / "second")
 
@@ -1925,7 +1926,7 @@ def test_a_refusal_inside_the_installer_step_also_holds_the_build(tmp_path):
 
 def test_only_a_newer_build_or_the_users_retry_re_arms_a_held_build(tmp_path):
     app, state = _held_fixture(tmp_path)
-    assert qu.hold_auto_install(state, "runtime process 420 refused termination") is True
+    assert qu.hold_auto_install(state, _LIVE_REFUSAL) is True
     # Retry (the user's own Update / Restart to update) is not blocked by the hold and clears it once it gets past.
     calls = []
     retried = qu.apply_staged(state, app, runner=lambda argv, **k: calls.append(argv) or SimpleNamespace(returncode=1),
@@ -2623,3 +2624,145 @@ def test_a_drain_request_held_open_never_turns_a_finished_setup_into_unresolved(
     result = qu.apply_staged(state, app, runner=_fake_installer([]), stop_runtime=None, drain=lambda _d, _a: None)
     assert result["status"] == "awaiting_boot" and result["applied"] is True
     assert qu.begin_update_boot(state, app)["status"] == "awaiting_boot"   # the next start boots the new build
+
+
+# --- 2026-12-06: updates install while agents are connected (no update installed since 12-05) ---------------------
+
+
+@pytest.mark.parametrize("interpreter", ["python.exe", "pythonw.exe", "py.exe -3", "py"])
+def test_a_supervisor_under_any_python_is_recognised_and_never_stopped(tmp_path, monkeypatch, interpreter):
+    """OpenCode's supervisor ran under pythonw.exe for a while. The supervisor and its connector are supervised
+    whatever Python runs the supervisor, even the install's own pythonw, and neither is ever stopped or waited on."""
+    import psutil
+
+    app = tmp_path / "ArchHub"
+    quiet = str(app / ".venv" / "Scripts" / "pythonw.exe")
+    runtime = str(tmp_path / "ArchHub-Runtime" / "mcp_supervisor.py")
+    supervisor = _fake_process(2000000501, quiet)  # the supervisor itself on the install's pythonw
+    connector = _fake_process(2000000502, str(app / ".venv" / "Scripts" / "python.exe"))
+    in_process = _fake_process(2000000503, str(app / ".venv" / "Scripts" / "python.exe"))  # native_agent_mcp supervise()
+    host = (_HOSTS["opencode"], "opencode")
+    chains = {2000000501: [(quiet, '%s -I -B "%s" %s' % (interpreter, runtime, app)), host],
+              2000000502: [(connector.info["exe"], "python.exe -I -B -c runpy nodelang.native_agent_mcp"),
+                           (quiet, "%s -I -B %s %s" % (interpreter, runtime, app)), host],
+              2000000503: [(in_process.info["exe"], "python.exe -m nodelang.native_agent_mcp"),
+                           (in_process.info["exe"], "python.exe -m nodelang.native_agent_mcp"), host]}
+    for pid, chain in chains.items():
+        assert qu._agent_transport(chain, app.resolve()) == "supervised", pid
+    monkeypatch.setattr(psutil, "wait_procs", lambda *a, **k: pytest.fail("waited on a connector"))
+    assert qu.stop_runtime_processes(app, process_iter=lambda _a: [supervisor, connector, in_process],
+                                     session_zero=lambda _pid: False, chain_of=lambda p: chains[p.pid]) == []
+    for process in (supervisor, connector, in_process):
+        process.terminate.assert_not_called()
+    # A test file named after the supervisor is not a supervisor.
+    assert qu._agent_transport([(quiet, "python -m pytest x/test_mcp_supervisor.py")], app.resolve()) is None
+
+
+def test_the_supervisor_is_found_whatever_python_and_path_spelling_starts_it(tmp_path):
+    app, folder, _processes = _supervisor_fixture(tmp_path, {})
+    script = folder.parent / "mcp_supervisor.py"
+    (folder / "11.json").write_text('{"pending": 1, "admission": "closed", "attempt": "A"}', encoding="utf-8")
+    spelled = [SimpleNamespace(info={"pid": 11, "cmdline": ["pythonw.exe", "-I", "-B",
+                                                            str(script).replace("\\", "/").upper(), str(app)]})]
+    assert qu.connector_acknowledgements(app, "A", process_iter=lambda _a: spelled) == ["pid 11: 1 call(s) in flight"]
+
+
+def _connected_agents(tmp_path, count, tools=None, finish_after=None):
+    """`count` live supervisors with one call in flight each: real report files, re-read on every poll. The
+    first report carries `tools`; with finish_after, every call is answered after that many polls."""
+    fixture_app, folder, _ = _supervisor_fixture(tmp_path, {})
+    script = str(folder.parent / "mcp_supervisor.py")
+    processes = [SimpleNamespace(info={"pid": pid, "cmdline": ["python.exe", "-I", "-B", script, str(fixture_app)]})
+                 for pid in range(3001, 3001 + count)]
+    polls = []
+
+    def acknowledgements(directory, attempt):
+        polls.append(attempt)
+        busy = finish_after is None or len(polls) <= finish_after
+        for number, process in enumerate(processes):
+            report = {"pending": int(busy), "admission": "closed", "attempt": attempt,
+                      "tools": (tools or []) if number == 0 and busy else []}
+            (folder / ("%d.json" % process.info["pid"])).write_text(json.dumps(report), encoding="utf-8")
+        return qu.connector_acknowledgements(fixture_app, attempt, process_iter=lambda _a: processes)
+    return folder, acknowledgements
+
+
+def test_eight_supervised_connectors_with_calls_in_flight_install_after_a_bounded_wait(tmp_path):
+    """The founder's PC: 8+ agents always hold a call. The install waits connector_wait_seconds, then Setup runs;
+    the log line names what it waited for."""
+    app, state = _held_fixture(tmp_path / "pc")
+    _folder, acknowledgements = _connected_agents(tmp_path / "agents", 8)
+    slept, ran = [], []
+    drain = lambda d, a: qu.drain_connectors(d, a, sleep=slept.append, acknowledgements=acknowledgements)
+    qu.apply_staged(state, app, runner=lambda argv, **k: ran.append(argv) or SimpleNamespace(returncode=1),
+                    stop_runtime=lambda _d: None, drain=drain)
+    assert ran, "Setup ran with 8 agents connected"
+    assert any(part.startswith("/ARCHHUBDRAIN=") for part in ran[0])
+    assert sum(slept) == pytest.approx(qu.UPDATE_INSTALL_NODE["params"]["connector_wait_seconds"], abs=1)
+    log = (state / "logs" / "updates.log").read_text(encoding="utf-8")
+    line = [entry for entry in log.splitlines() if "waited" in entry][-1]
+    assert "going ahead" in line and line.count("call(s) in flight") == 8, line
+
+
+def test_a_host_write_in_flight_is_let_finish_then_the_install_completes(tmp_path):
+    _folder, acknowledgements = _connected_agents(tmp_path, 8, tools=["revit_execute_csharp"], finish_after=40)
+    slept = []
+    waited = qu.drain_connectors(tmp_path / "LOCAL" / "ArchHub", "A", sleep=slept.append,
+                                 acknowledgements=acknowledgements)
+    bound = qu.UPDATE_INSTALL_NODE["params"]
+    assert bound["connector_wait_seconds"] < sum(slept) < bound["host_write_wait_seconds"] <= 120
+    assert waited.startswith("waited ") and "all idle" in waited and "host write: revit_execute_csharp" in waited
+
+
+def test_a_host_write_that_never_finishes_holds_the_install_at_most_two_minutes(tmp_path):
+    _folder, acknowledgements = _connected_agents(tmp_path, 1, tools=["acad_execute_csharp", "revit_ping"])
+    slept = []
+    waited = qu.drain_connectors(tmp_path / "LOCAL" / "ArchHub", "A", sleep=slept.append,
+                                 acknowledgements=acknowledgements)
+    assert sum(slept) == pytest.approx(qu.UPDATE_INSTALL_NODE["params"]["host_write_wait_seconds"], abs=1)
+    assert "going ahead" in waited and "(host write: acad_execute_csharp)" in waited
+
+
+def test_a_host_read_in_flight_gets_only_the_ordinary_wait(tmp_path):
+    _folder, acknowledgements = _connected_agents(tmp_path, 1, tools=["revit_ping", "revit_info"])
+    slept = []
+    qu.drain_connectors(tmp_path / "LOCAL" / "ArchHub", "A", sleep=slept.append, acknowledgements=acknowledgements)
+    assert sum(slept) == pytest.approx(qu.UPDATE_INSTALL_NODE["params"]["connector_wait_seconds"], abs=1)
+
+
+def test_the_supervisor_reports_which_tools_its_calls_in_flight_are(tmp_path):
+    from nodelang.mcp_supervisor import Supervisor
+
+    report = tmp_path / "connectors" / "1.json"
+    supervisor = Supervisor([], {}, None, None, report=report)
+    supervisor.child = SimpleNamespace(stdin=SimpleNamespace(close=lambda: None), wait=lambda _t=None: 0)
+    supervisor._send = lambda _child, _line: None
+    lines = [{"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "revit_execute_csharp"}},
+             {"jsonrpc": "2.0", "id": 8, "method": "tools/list"}]
+    supervisor.client_in = io.BytesIO(b"".join(json.dumps(m).encode("utf-8") + b"\n" for m in lines))
+    supervisor.start_child = lambda: True
+    supervisor.closed = True  # run() relays the two requests and ends; the report thread is not started
+    supervisor.report = None
+    supervisor.run()
+    supervisor.report, supervisor.closed = report, False
+    supervisor._publish()
+    assert json.loads(report.read_text(encoding="utf-8"))["tools"] == ["revit_execute_csharp"]
+    assert qu.host_writes(["revit_execute_csharp", "revit_ping", "outlook_inbox"]) == ["revit_execute_csharp"]
+
+
+def test_a_refusal_by_a_process_that_already_ended_never_holds_the_build(tmp_path):
+    """Build 28687bb stayed held from 2026-12-05 on 'runtime process 2628 refused termination' after it ended."""
+    app = (tmp_path / "ArchHub").resolve()
+    gone = _fake_process(2000000601, str(app / "nodelang" / "gone.exe"))
+    gone.is_running.return_value = False
+    assert qu.preflight_refusal(app, desktop_pids=set(), process_iter=lambda _a: [gone],
+                                can_terminate=lambda _pid: False, chain_of=lambda _p: []) == ""
+    _app2, state = _held_fixture(tmp_path / "held")
+    import psutil
+    ended = max(psutil.pids()) + 4096
+    while psutil.pid_exists(ended):
+        ended += 4
+    assert qu.hold_auto_install(state, "runtime process %d refused termination" % ended)
+    assert qu.auto_install_held(state) == ""        # the next start installs
+    assert qu.hold_auto_install(state, _LIVE_REFUSAL)
+    assert qu.auto_install_held(state) == _LIVE_REFUSAL

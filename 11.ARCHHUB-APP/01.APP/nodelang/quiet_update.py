@@ -30,7 +30,10 @@ RELEASE_RECORD = "https://github.com/Fargaly/ArchHub/releases/download/%s/releas
 UPDATE_FEED_NODE = {'id': 'update.feed', 'params': {'request_seconds': 15, 'gh_seconds': 5}}
 # agent_run_wait_seconds: an agent's own run on the install's python (a hook, a watcher) gets this long from its
 # start before Setup stops it. deferred_retry_seconds: a deferred install is tried again this soon, logged each time.
-UPDATE_INSTALL_NODE = {'id': 'update.install', 'params': {'agent_run_wait_seconds': 60, 'deferred_retry_seconds': 60}}
+# host_write_wait_seconds: a Revit/AutoCAD/Max/Blender/Rhino write in flight in an agent's connector is let finish this
+# long before Setup goes ahead; any other agent call gets connector_wait_seconds.
+UPDATE_INSTALL_NODE = {'id': 'update.install', 'params': {'agent_run_wait_seconds': 60, 'deferred_retry_seconds': 60,
+                                                          'host_write_wait_seconds': 120, 'connector_wait_seconds': 10}}
 ASSET_NAME = "ArchHub-Setup-0.exe"
 _BUILD_RE = re.compile(r"(?m)^BUILD_ID:[ \t]*([A-Za-z0-9._-]{1,128})[ \t]*\r?$")
 _SHA_RE = re.compile(r"(?m)^SHA256 " + re.escape(ASSET_NAME)
@@ -878,7 +881,16 @@ def auto_install_held(state_dir: Path) -> str:
     except (OSError, ValueError) as exc:
         return "update marker unreadable (%s)" % type(exc).__name__
     held = data.get("auto_held")
-    return held if data.get("phase", "staged") == "staged" and isinstance(held, str) and held else ""
+    if not (data.get("phase", "staged") == "staged" and isinstance(held, str) and held):
+        return ""
+    # Build 28687bb stayed held from 2026-12-05 on "runtime process 2628 refused termination" after that process
+    # had ended: a refusal by a process that is gone no longer applies, so the next start installs.
+    refused = re.fullmatch(r"runtime process (\d+) refused termination", held)
+    if refused:
+        import psutil
+        if not psutil.pid_exists(int(refused.group(1))):
+            return ""
+    return held
 
 
 def staged_update(state_dir: Path, app_dir: Path) -> dict:
@@ -1045,8 +1057,8 @@ def _session_zero(pid):
 _CONNECTOR_DEFERRED = "deferred: "
 _SETUP_AGENT_BUSY = "installer failed: An agent is still using ArchHub ("
 _AGENT_BUSY_NOTICE = "Agents were busy, so the update waits. It stays downloaded and installs when they finish."
-_UNSUPERVISED_TRANSPORT = (_CONNECTOR_DEFERRED + "an agent's ArchHub connector runs without its supervisor; "
-                           "Setup would cut that agent's connection, so the update waits for it to end")
+# The supervisor script under any interpreter (python, pythonw, py, the install's venv), never test_mcp_supervisor.py.
+_SUPERVISOR_SCRIPT = re.compile(r"(?:^|[\\/\s\"'])mcp_supervisor\.py", re.IGNORECASE)
 # Programs that host agent connectors. A process below one of them is that agent's work, never ArchHub's to stop.
 _AGENT_HOSTS = frozenset(("cursor.exe", "claude.exe", "codex.exe", "opencode.exe", "node.exe", "code.exe",
                           "gemini.exe", "goose.exe", "windsurf.exe", "antigravity.exe"))
@@ -1068,9 +1080,11 @@ def _agent_transport(chain, root=None):
     """None for ArchHub's own processes. For an agent's process: "supervised" or "unsupervised" when it is
     an ArchHub connector (native_agent_mcp), "agent_run" for any other one-shot run the agent started.
 
-    Agents start ArchHub's connector through mcp_supervisor (ArchHub-Runtime, outside the install).
-    It pauses its child while Setup's .archhub-installing marker exists and reconnects after, so the
-    agent keeps its connection. A connector without that supervisor would just be cut, so it defers.
+    Agents start ArchHub's connector through mcp_supervisor (ArchHub-Runtime, outside the install), or
+    native_agent_mcp supervises itself in-process. The supervisor (whatever Python runs it) and its child are
+    "supervised": it pauses the child while Setup's .archhub-installing marker exists and starts it again after,
+    so the agent keeps its connection. An "unsupervised" connector is not stopped either: Setup replaces no file
+    it holds (.venv is not in [Files]), so it keeps the old build until its agent reconnects. Neither defers.
     Anything else an agent runs on the install's python (a pre-tool hook such as hook_decision.py on every
     tool call, or the agent's own script) is not a connection: with several agents one was almost always
     alive, and deferring on it held build 20261203-1323 staged for hours. It gets a bounded wait, then stops.
@@ -1079,7 +1093,8 @@ def _agent_transport(chain, root=None):
     # Hosts outside the install only: BABOOM's own goose.exe ships inside it and is ArchHub's.
     hosted = any(Path(exe).name.lower() in _AGENT_HOSTS and _owned_executable(exe, root) is None
                  for exe, _command in chain[1:]) if root is not None else False
-    if any("mcp_supervisor" in command for _exe, command in chain[1:]):
+    if any(_SUPERVISOR_SCRIPT.search(command) for _exe, command in chain) or any(
+            "native_agent_mcp" in command for _exe, command in chain[1:]):
         return "supervised"
     if "native_agent_mcp" in commands:
         return "unsupervised"
@@ -1129,13 +1144,18 @@ def preflight_refusal(app_dir: Path, *, desktop_pids, process_iter=None, can_ter
         if pid in desktop_pids:
             continue
         transport = _agent_transport(chain_of(process), root)
-        if transport == "unsupervised":
-            return _UNSUPERVISED_TRANSPORT
-        # An agent run is the user's own process (stoppable after its bounded wait); a hook that ends between
-        # the scan and this query must not read as "refused termination" and hold the build.
-        if transport is None and not can_terminate(pid):
+        # An agent run is the user's own process (stoppable after its bounded wait); a process that ends between
+        # the scan and this query (a hook, a test run) must not read as "refused termination" and hold the build.
+        if transport is None and not can_terminate(pid) and _still_running(process):
             return "runtime process %d refused termination" % pid
     return ""
+
+
+def _still_running(process) -> bool:
+    try:
+        return bool(process.is_running())
+    except Exception:  # noqa: BLE001 - unreadable: keep the refusal (psutil answers False, never raises, once gone)
+        return True
 
 
 def connector_install_deferred(reason: str) -> bool:
@@ -1176,8 +1196,8 @@ def stop_runtime_processes(app_dir: Path, *, process_iter=None, wait_seconds: fl
     The out-of-folder updater and its Windows venv redirector must survive Setup.
     A supervisor outside the install folder, including agent connectors, is not stopped
     and is not a reason to refuse the update. An agent-hosted connector is never stopped:
-    a supervised one is paused by its own supervisor during Setup; an unsupervised one
-    defers the whole update, before anything is stopped. Any other agent run on the install's python
+    a supervised one is paused by its own supervisor during Setup; an unsupervised one keeps
+    running on the old build until its agent reconnects. Any other agent run on the install's python
     (a hook, a watcher script) may finish within agent_wait_seconds of its own start, then is stopped.
     """
     import psutil
@@ -1198,8 +1218,6 @@ def stop_runtime_processes(app_dir: Path, *, process_iter=None, wait_seconds: fl
                 continue
             raise ValueError(_LAUNCHER_HOLDS_INSTALL)
         transport = _agent_transport(chain_of(process), root)
-        if transport == "unsupervised":
-            raise ValueError(_UNSUPERVISED_TRANSPORT)  # nothing has been stopped yet
         if transport is None:
             candidates.append(process)
         elif transport == "agent_run":
@@ -1241,6 +1259,16 @@ def _runtime_connectors(app_dir) -> Path:
     return Path(app_dir).parent / "ArchHub-Runtime" / "connectors"
 
 
+# shortcut: host writes are named by the host tool prefixes in native_host_tools; a host whose tools use another
+# prefix waits only connector_wait_seconds until it is added here.
+_HOST_TOOL = re.compile(r"(revit|acad|autocad|max|blender|rhino)_(?!ping$|info$|screenshot$|search$|state$|status$)\w+")
+
+
+def host_writes(tools) -> list:
+    """The pending tool names that change a host program (a Revit/AutoCAD/Max/Blender/Rhino write)."""
+    return sorted({t for t in tools if isinstance(t, str) and _HOST_TOOL.fullmatch(t)}) if isinstance(tools, list) else []
+
+
 def connector_acknowledgements(app_dir: Path, attempt: str | None, *, process_iter=None) -> list:
     """For each live supervisor of this install, why it has NOT confirmed `attempt` idle ([] = all confirmed).
 
@@ -1250,7 +1278,7 @@ def connector_acknowledgements(app_dir: Path, attempt: str | None, *, process_it
     With no attempt, preflight predicts readiness from open, idle reports without closing admission.
     """
     import psutil
-    script = str(Path(app_dir).parent / "ArchHub-Runtime" / "mcp_supervisor.py").casefold()
+    script = os.path.normcase(os.path.normpath(Path(app_dir).parent / "ArchHub-Runtime" / "mcp_supervisor.py"))
     folder = _runtime_connectors(app_dir)
     reasons = []
     for process in (process_iter or psutil.process_iter)(["pid", "cmdline"]):
@@ -1259,7 +1287,8 @@ def connector_acknowledgements(app_dir: Path, attempt: str | None, *, process_it
             pid = process.info["pid"]
         except (psutil.Error, OSError, KeyError, TypeError, AttributeError):
             continue
-        if not any(str(part).casefold() == script for part in command):
+        # Any interpreter (python, pythonw, py) and any spelling of the path (slashes, case).
+        if not any(os.path.normcase(os.path.normpath(str(part))) == script for part in command):
             continue
         try:
             report = json.loads((folder / ("%d.json" % pid)).read_text(encoding="utf-8"))
@@ -1279,7 +1308,9 @@ def connector_acknowledgements(app_dir: Path, attempt: str | None, *, process_it
         elif attempt is not None and report.get("admission") != "closed":
             reasons.append("pid %d: admission still open" % pid)
         elif pending != 0:
-            reasons.append("pid %d: %d call(s) in flight" % (pid, pending))
+            writes = host_writes(report.get("tools"))
+            reasons.append("pid %d: %d call(s) in flight%s" % (
+                pid, pending, " (host write: %s)" % ", ".join(writes) if writes else ""))
     return reasons
 
 
@@ -1306,12 +1337,17 @@ def reopen_connectors(app_dir: Path, attempt: str, *, sleep=time.sleep, tries: i
 
 
 def drain_connectors(app_dir: Path, attempt: str, *, acknowledgements=connector_acknowledgements,
-                     sleep=time.sleep, bound: float = 10.0) -> None:
-    """Close admission for `attempt`, then wait until every live supervisor confirms it idle; raise to defer.
+                     sleep=time.sleep, bound: float | None = None, host_bound: float | None = None) -> str:
+    """Close admission for `attempt`, then wait a bounded time for every live supervisor to confirm it idle.
 
-    Order matters: admission is closed first, so no call can start after the all-clear. A deferral
-    reopens admission before it is reported, and nothing has been stopped or signalled to Setup yet.
+    Order matters: admission is closed first, so no call can start after the all-clear. Agent calls get `bound`
+    seconds; a host write in flight (Revit, AutoCAD...) gets `host_bound`, so Setup never cuts it mid-write while
+    it can finish. Past the bound the install goes ahead: each supervisor keeps its agent's connection and
+    starts the connector again after Setup. Returns what it waited for, for the update log ("" = nothing).
     """
+    params = UPDATE_INSTALL_NODE["params"]
+    bound = params["connector_wait_seconds"] if bound is None else bound
+    host_bound = params["host_write_wait_seconds"] if host_bound is None else host_bound
     from nodelang.canvas_triggers import TRIGGER_NODE
 
     folder = _runtime_connectors(app_dir)
@@ -1321,17 +1357,19 @@ def drain_connectors(app_dir: Path, attempt: str, *, acknowledgements=connector_
     os.replace(temporary, folder / DRAIN_REQUEST)
     poll = TRIGGER_NODE["params"]["file_poll_floor_seconds"]
     waited = 0
-    while True:
-        reasons = acknowledgements(app_dir, attempt)
-        if not reasons:
-            return
-        if waited >= bound:
-            # Founder 2026-11-25 "بيقفل كل حاجة ويعمل ريستارت عادي": Update closes busy agent connections and
-            # goes ahead. Admission stays closed; Setup's install marker makes each supervisor end its connector.
-            print("update: closing busy agent connections: " + "; ".join(reasons)[:400], file=sys.stderr, flush=True)
-            return
+    reasons = first = acknowledgements(app_dir, attempt)
+    while reasons and waited < (host_bound if any("(host write: " in r for r in reasons) else bound):
         sleep(poll)
         waited += poll
+        reasons = acknowledgements(app_dir, attempt)
+    if not reasons:
+        return ("waited %g s for agent connectors (%s); all idle" % (waited, "; ".join(first)[:400])) if first else ""
+    # Founder 2026-11-25 "بيقفل كل حاجة ويعمل ريستارت عادي": Update closes busy agent connections and
+    # goes ahead. Admission stays closed; Setup's install marker makes each supervisor end its connector.
+    line = "waited %g s for agent connectors; going ahead, their supervisors reconnect after Setup: %s" % (
+        waited, "; ".join(reasons)[:400])
+    print("update: " + line, file=sys.stderr, flush=True)
+    return line
 
 
 def _setup_ancestors(depth=4):
@@ -1423,7 +1461,9 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
             attempt = "%s-%d-%d" % (data["build_id"], os.getpid(), time.time_ns())
             if drain is not None:
                 try:
-                    drain(Path(app_dir), attempt)  # admission closed and confirmed idle before anything is stopped
+                    waited = drain(Path(app_dir), attempt)  # admission closed, idle or past its bound, before any stop
+                    if waited:
+                        append_update_log(state_dir, "update: " + waited)
                 except (OSError, ValueError) as exc:
                     return {**data, "applied": False, "status": "failed", "reason": str(exc)}
             # Whatever happens from here to Setup's exit (a refusal, or Setup failing to launch at all),
@@ -1794,12 +1834,23 @@ def _updater_phase(state_dir):
     try:
         data = _read_stage_marker(Path(state_dir) / "updates")
     except FileNotFoundError:
-        return {'phase': 'none', 'build_id': '', 'held': ''}
+        return {'phase': 'none', 'build_id': '', 'held': '', 'waited': ''}
     except (OSError, ValueError) as exc:
-        return {'phase': 'unknown', 'build_id': '', 'held': type(exc).__name__}
-    held = data.get('auto_held')
+        return {'phase': 'unknown', 'build_id': '', 'held': type(exc).__name__, 'waited': ''}
+    # auto_install_held is the one reading of the hold: a refusal by a process that has ended no longer holds.
     return {'phase': str(data.get('phase') or 'staged'), 'build_id': data['build_id'],
-            'held': held if isinstance(held, str) else ''}
+            'held': auto_install_held(state_dir), 'waited': _last_wait(state_dir)}
+
+
+def _last_wait(state_dir) -> str:
+    """The last "update: waited N s for agent connectors ..." line (drain_connectors), "" when there is none."""
+    try:
+        with (Path(state_dir) / "logs" / "updates.log").open("rb") as stream:
+            stream.seek(max(0, stream.seek(0, 2) - 64 * 1024))
+            lines = stream.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return next((line[len("update: "):] for line in reversed(lines) if line.startswith("update: waited ")), "")
 
 
 def _release_line(installed, published, cause, updater, train):
@@ -1811,7 +1862,8 @@ def _release_line(installed, published, cause, updater, train):
     elif latest and installed == latest:
         line = "Installed build %s is the latest release." % installed
     elif latest and updater['phase'] == 'staged' and updater['build_id'] == latest:
-        line = "Installed build %s. Latest release %s is downloaded and installs when no agent runs." % (installed, latest)
+        line = ("Installed build %s. Latest release %s is downloaded and installs on the next restart%s." % (
+            installed, latest, "; held: " + updater['held'] if updater['held'] else ", with agents connected"))
     elif latest:
         line = "Installed build %s. Latest release is %s." % (installed, latest)
     else:

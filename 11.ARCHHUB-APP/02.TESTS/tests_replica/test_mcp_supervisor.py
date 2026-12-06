@@ -194,12 +194,12 @@ def test_an_install_lets_the_call_in_flight_finish_before_the_swap(tmp_path):
         proc.stdin.flush()
         assert _report(report, 1) == 1                    # the updater sees the call in flight
         marker.write_text("build")                        # Setup starts while the call runs
-        assert _report(report, {"pending": 1, "admission": "closed", "attempt": None}, None)  # admission closed before any idle report
+        assert _report(report, {"pending": 1, "admission": "closed", "attempt": None, "tools": []}, None)  # admission closed before any idle report
         late = _call(proc, {"jsonrpc": "2.0", "id": 6, "method": "tools/call"}, 6)  # arrives during the drain
         assert late["error"]["data"] == {"archhub": "unstarted", "safe_to_retry": True}
         answered = _call(proc, {"jsonrpc": "2.0", "id": 7, "method": "noop"}, 5, timeout=30)
         assert "result" in answered                       # the call in flight got its real answer, not -32603
-        assert _report(report, {"pending": 0, "admission": "closed", "attempt": None}, None)  # proven idle
+        assert _report(report, {"pending": 0, "admission": "closed", "attempt": None, "tools": []}, None)  # proven idle
         time.sleep(2.0)                                   # Setup is still copying; the drained connector is swapped
         marker.unlink()
         for attempt in range(40):
@@ -208,7 +208,7 @@ def test_an_install_lets_the_call_in_flight_finish_before_the_swap(tmp_path):
                 break
             time.sleep(0.5)
         assert reply["result"]["content"][0]["text"] != answered["result"]["content"][0]["text"]  # swapped
-        assert _report(report, {"pending": 0, "admission": "open", "attempt": None}, None) and proc.poll() is None
+        assert _report(report, {"pending": 0, "admission": "open", "attempt": None, "tools": []}, None) and proc.poll() is None
     finally:
         proc.stdin.close()
         proc.wait(10)
@@ -256,7 +256,7 @@ def _in_flight_during_drain(tmp_path, seen):
     report.parent.mkdir(parents=True)
     (report.parent / "drain-request.json").write_text(json.dumps({"attempt": "A"}), encoding="utf-8")
     supervisor._publish()
-    assert json.loads(report.read_text(encoding="utf-8")) == {"pending": 1, "admission": "closed", "attempt": "A"}
+    assert json.loads(report.read_text(encoding="utf-8")) == {"pending": 1, "admission": "closed", "attempt": "A", "tools": []}
     supervisor.child = object()  # another connector is current, so this pump only relays its answer and returns
     answer = SimpleNamespace(stdout=io.BytesIO(b'{"jsonrpc":"2.0","id":5,"result":{}}\n'), wait=lambda: 0)
     return supervisor, report, answer
@@ -267,7 +267,7 @@ def test_the_answer_to_the_call_in_flight_writes_the_idle_receipt_before_the_age
     seen = []
     supervisor, _, answer = _in_flight_during_drain(tmp_path, seen)
     supervisor._pump(answer)  # the call in flight is released
-    assert seen == [({"jsonrpc": "2.0", "id": 5, "result": {}}, {"pending": 0, "admission": "closed", "attempt": "A"})]
+    assert seen == [({"jsonrpc": "2.0", "id": 5, "result": {}}, {"pending": 0, "admission": "closed", "attempt": "A", "tools": []})]
 
 
 def test_a_receipt_write_windows_refuses_is_written_again_not_lost(tmp_path, monkeypatch):
@@ -286,7 +286,7 @@ def test_a_receipt_write_windows_refuses_is_written_again_not_lost(tmp_path, mon
     supervisor._pump(answer)
     assert json.loads(report.read_text(encoding="utf-8"))["pending"] == 1  # that write was refused
     supervisor._publish()  # the report loop's next turn
-    assert json.loads(report.read_text(encoding="utf-8")) == {"pending": 0, "admission": "closed", "attempt": "A"}
+    assert json.loads(report.read_text(encoding="utf-8")) == {"pending": 0, "admission": "closed", "attempt": "A", "tools": []}
 
 
 def test_the_updaters_drain_request_closes_admission_acknowledges_the_attempt_and_reopens(tmp_path):
@@ -296,18 +296,18 @@ def test_the_updaters_drain_request_closes_admission_acknowledges_the_attempt_an
     request = report.parent / "drain-request.json"
     try:
         _init(proc)
-        assert _report(report, {"pending": 0, "admission": "open", "attempt": None}, None)
+        assert _report(report, {"pending": 0, "admission": "open", "attempt": None, "tools": []}, None)
         proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": 5, "method": "slow", "params": {"seconds": 3}}) + "\n").encode())
         proc.stdin.flush()
         assert _report(report, 1) == 1
         request.write_text(json.dumps({"attempt": "A"}), encoding="utf-8")
-        assert _report(report, {"pending": 1, "admission": "closed", "attempt": "A"}, None)  # not yet idle
+        assert _report(report, {"pending": 1, "admission": "closed", "attempt": "A", "tools": []}, None)  # not yet idle
         late = _call(proc, {"jsonrpc": "2.0", "id": 6, "method": "tools/call"}, 6)
         assert late["error"]["data"] == {"archhub": "unstarted", "safe_to_retry": True}
         assert "result" in _call(proc, {"jsonrpc": "2.0", "id": 7, "method": "noop"}, 5, timeout=30)
-        assert _report(report, {"pending": 0, "admission": "closed", "attempt": "A"}, None)  # the acknowledgement
+        assert _report(report, {"pending": 0, "admission": "closed", "attempt": "A", "tools": []}, None)  # the acknowledgement
         request.unlink()                                  # the attempt was refused or deferred
-        assert _report(report, {"pending": 0, "admission": "open", "attempt": None}, None)
+        assert _report(report, {"pending": 0, "admission": "open", "attempt": None, "tools": []}, None)
         assert "result" in _call(proc, {"jsonrpc": "2.0", "id": 8, "method": "tools/call"}, 8)
     finally:
         proc.stdin.close()
@@ -348,7 +348,7 @@ def test_calls_at_the_stop_step_and_at_setup_entry_are_refused_unstarted(tmp_pat
 
     try:
         _init(proc)
-        _report(report, {"pending": 0, "admission": "open", "attempt": None}, None)
+        _report(report, {"pending": 0, "admission": "open", "attempt": None, "tools": []}, None)
         drain = lambda d, a: qu.drain_connectors(d, a, acknowledgements=acknowledgements, sleep=time.sleep, bound=30)
         result = qu.apply_staged(state, app, drain=drain, stop_runtime=lambda _d: ask(20),
                                  runner=lambda argv, **k: ask(21) or SimpleNamespace(returncode=1))
@@ -357,7 +357,7 @@ def test_calls_at_the_stop_step_and_at_setup_entry_are_refused_unstarted(tmp_pat
             assert refused["error"]["data"] == {"archhub": "unstarted", "safe_to_retry": True}, refused
         assert [c["id"] for c in calls] == [20, 21]
         assert not (connectors / qu.DRAIN_REQUEST).exists()  # reopened after Setup returned
-        _report(report, {"pending": 0, "admission": "open", "attempt": None}, None)
+        _report(report, {"pending": 0, "admission": "open", "attempt": None, "tools": []}, None)
         assert "result" in _call(proc, {"jsonrpc": "2.0", "id": 22, "method": "tools/call"}, 22)
     finally:
         proc.stdin.close()

@@ -97,9 +97,21 @@ def test_staged_update_is_named_and_the_installer_is_not_hashed(tmp_path, monkey
         {"build_id": "new-build", "sha256": SHA, "phase": "staged"}), encoding="utf-8")
     monkeypatch.setattr(qu, "_digest", lambda *a: pytest.fail("a status read must never hash the installer"))
     answer = qu.release_status(state, app, _github("new-build"), train_rows=[])
-    assert answer["updater"] == {"phase": "staged", "build_id": "new-build", "held": ""}
+    assert answer["updater"] == {"phase": "staged", "build_id": "new-build", "held": "", "waited": ""}
     assert answer["line"] == ("Installed build old-build. Latest release new-build is downloaded"
-                              " and installs when no agent runs.")
+                              " and installs on the next restart, with agents connected.")
+    # The updater's bounded wait for busy agents is part of its phase; a hold by an ended process no longer holds.
+    qu.append_update_log(state, "update: waited 10 s for agent connectors; going ahead, their supervisors "
+                                "reconnect after Setup: pid 7: 1 call(s) in flight")
+    data = json.loads((state / "updates" / "staged.json").read_text(encoding="utf-8"))
+    import psutil
+    ended = max(psutil.pids()) + 4096
+    while psutil.pid_exists(ended):
+        ended += 4
+    (state / "updates" / "staged.json").write_text(json.dumps(
+        {**data, "auto_held": "runtime process %d refused termination" % ended}), encoding="utf-8")
+    updater = qu.release_status(state, app, _github("new-build"), train_rows=[])["updater"]
+    assert updater["waited"].startswith("waited 10 s for agent connectors; going ahead") and updater["held"] == ""
 
 
 def test_a_slow_github_never_holds_the_answer_past_the_budget(tmp_path, monkeypatch):

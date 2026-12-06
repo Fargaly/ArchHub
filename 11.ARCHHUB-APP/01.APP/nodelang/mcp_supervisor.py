@@ -95,6 +95,7 @@ class Supervisor:
         self.answered = False       # the agent already has its initialize reply
         self.replay_id = None       # a replayed initialize whose reply the agent must not see twice
         self.pending = set()        # agent request ids the current child has not answered
+        self.tools = {}             # request id -> tool name, for tools/call requests (host writes wait longer)
         self.restarts = 0
         self.closed = False
         self.ready_event = threading.Event()
@@ -293,8 +294,8 @@ class Supervisor:
         try:
             self.report.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.report.with_name(self.report.name + ".tmp")
-            temporary.write_text(json.dumps({"pending": state[0], "admission": state[1], "attempt": state[2]}),
-                                 encoding="utf-8")
+            temporary.write_text(json.dumps({"pending": state[0], "admission": state[1], "attempt": state[2],
+                                             "tools": list(state[3])}), encoding="utf-8")
             os.replace(temporary, self.report)
             self.report_failing = False
             return True
@@ -316,7 +317,9 @@ class Supervisor:
             with self.lock:
                 if self.closed:
                     return  # an ended supervisor reports nothing (_clear_report)
-                state = (len(self.pending), "closed" if self._admission_closed() else "open", self._drain_attempt())
+                self.tools = {i: name for i, name in self.tools.items() if i in self.pending}
+                state = (len(self.pending), "closed" if self._admission_closed() else "open", self._drain_attempt(),
+                         tuple(sorted(set(self.tools.values()))))
             if state != self.reported and self._write_report(state):
                 self.reported = state
 
@@ -446,6 +449,8 @@ class Supervisor:
                 if child is not None and not (request and method != "initialize" and self._admission_closed()):
                     if request:
                         self.pending.add(message["id"])
+                        if method == "tools/call" and isinstance(message.get("params"), dict):
+                            self.tools[message["id"]] = str(message["params"].get("name", ""))
                     try:
                         self._send(child, line)
                         continue

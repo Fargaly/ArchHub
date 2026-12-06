@@ -13325,6 +13325,35 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "CONNECTIONS": {
+      "source": "Founder 2026-12-06 (D-075): \"يعني ايه الواتساب يحل محل الميتاكلاود\" (WhatsApp replaces Meta Cloud), \"كل السوشيال ميديا\" (all social media), \"يبقى متاح ربط اكتر من حساب\" (more than one account), \"وكله من جوة اركهب\" (all from inside ArchHub): one connections owner, several accounts per network, the linked device for WhatsApp, the Meta Cloud API path deleted.",
+      "scope": [
+        "01.APP/nodelang/social_connections.py",
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/cloud_social_oauth.py",
+        "01.APP/nodelang/social_connectors.py",
+        "01.APP/nodelang/social_surface.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/social_meta_signin.py",
+        "01.APP/nodelang/model_router.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/studio/style.css",
+        "01.APP/bridges/whatsapp/link.mjs",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "02.TESTS/tests_replica/test_cloud_social_oauth_finish.py",
+        "02.TESTS/tests_replica/test_social3_oauth.py",
+        "02.TESTS/tests_replica/test_release_surfaces.py",
+        "02.TESTS/tests_replica/test_graphout.py",
+        "02.TESTS/tests_js/app_agents.test.cjs",
+        "02.TESTS/tests_js/social3_render.mjs",
+        "02.TESTS/tests_js/social3_surface_helpers.cjs",
+        "03.TOOLS/tools/real_app_check/scenarios/connection_tile.mjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "OPENROUTERFREEIDS": {
       "source": "R&D res-077/res-078 2026-11-25 (child of RELAYMODELS): live https://openrouter.ai/api/v1/models no longer lists dots-studio/dots-3-note-preview:free, cohere/north-mini-code:free or mistralai/mistral-small-3.2-24b-instruct:free; desktop and relay free defaults move to the live nemotron free ids, tests follow.",
       "scope": [

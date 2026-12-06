@@ -19,6 +19,18 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "CANVASWIRES": {
+      "source": "Founder 2026-12-06 (\"هو يعني ايه افتح ... الكانفاس ملاقيش ... وايرز\", what does it mean that I open the canvas and find no wires?; \"بتشتغلوا ازاي من غير وايرز\", how do you work without wires?). Node Spec §1/§4.1: every relationship is a visible wire. Workshop task, subtask, plan step, agent step and approval nodes are wired on creation, and a one-time migration wires existing session canvases.",
+      "scope": [
+        "01.APP/nodelang/workshop_tasks.py",
+        "01.APP/nodelang/agent_work.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/studio/ds_screens.jsx",
+        "02.TESTS/tests_replica/test_task_canvas_wires.py",
+        "02.TESTS/tests_replica/test_workshop_tasks.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "OFFICE-NOTION": {
       "source": "Founder (\"تعرف تعمل بروكر للاوتلوك ده؟\", can you make a broker for this Outlook?, R77; \"دي رول محتاجة تتحط لأي ايجنت بيعدل في نوشن\", this is a rule for any agent editing Notion, R138; Outlook drafts sit inside his signature template in his house style). Recurring-requests audit 001 brief B: every Outlook draft loads his own default signature with no parameter, drafts only; Notion rows go into an existing database through the existing Notion sign-in, never loose pages; no Notion token wording anywhere.",
       "scope": [
@@ -14052,7 +14064,7 @@
         "01.APP/nodelang/mcp_supervisor.py",
         "02.TESTS/tests_replica/test_update_release_path.py",
         "02.TESTS/tests_replica/test_mcp_supervisor.py",
-        "02.TESTS/tests_replica/test_release_status.py"
+        "02.TESTS/tests_replica/test_release_status.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },

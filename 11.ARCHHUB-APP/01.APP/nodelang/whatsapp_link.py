@@ -569,12 +569,12 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
         with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
             state, message_id, error = db.execute("SELECT state, message_id, error FROM outbox WHERE seq = ?",
                                                   (seq,)).fetchone()
-        if state == "sent":
-            return {"ok": True, "state": "sent", "id": message_id}
+        if state in ("sent", "read"):  # read: the message was marked read; its id is someone else's message
+            return {"ok": True, "state": state, "id": message_id}
         if state == "requested":  # a history page was asked of the phone; it arrives as messages
             return {"ok": True, "state": "requested"}
-        if state == "failed":
-            return {"ok": False, "state": "failed", "reason": error or "WhatsApp refused the reply."}
+        if state in ("failed", "refused"):
+            return {"ok": False, "state": state, "reason": error or "WhatsApp refused the reply."}
         time.sleep(_P["send_poll"])
     return {"ok": False, "state": "timeout", "reason": "WhatsApp has not confirmed yet; check the chat before resending."}
 

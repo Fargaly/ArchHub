@@ -23,6 +23,8 @@ export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
 // attaching its thumbnail) unless linkPreview is given; null skips generateLinkPreviewIfRequired entirely.
 // A reply someone else induced can therefore never make this PC fetch a URL.
 export const textContent = (text) => ({ text: String(text ?? ''), linkPreview: null });
+// Every text an agent sends from his number opens with the robot, so no one reads it as him (founder style rule).
+export const agentText = (text) => (String(text ?? '').trimStart().startsWith('🤖') ? String(text ?? '') : '🤖 ' + String(text ?? ''));
 
 // The next approved outbox row, with every column authorize() reads (created: a card's window starts there).
 export const nextRow = (db) => db.prepare(

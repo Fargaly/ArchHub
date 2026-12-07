@@ -8,8 +8,8 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, isEdit, nextRow, openGaps, queueBackfill,
-  settleHistory, textContent } from './authorize.mjs';
+import { agentText, askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, isEdit, nextRow, openGaps,
+  queueBackfill, settleHistory, textContent } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, fetchLatestWaWebVersion, initAuthCreds, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
@@ -389,11 +389,11 @@ setInterval(async () => {
       finishHistory(db, row.seq);
     } else if (row.kind === 'read') {
       await live.readMessages([key]);
-      finish.run('sent', row.ref, null, row.seq);
+      finish.run('read', row.ref, null, row.seq);
     } else {
       const quoted = row.kind !== 'react' && key
         ? { quoted: { key, message: { conversation: quotedText.get(row.ref)?.text || '' } } } : {};
-      const content = row.kind === 'react' ? { react: { text: row.text, key } } : textContent(row.text);
+      const content = row.kind === 'react' ? { react: { text: row.text, key } } : textContent(agentText(row.text));
       const sent = await live.sendMessage(row.chat, content, quoted);
       finish.run('sent', sent?.key?.id || '', null, row.seq);
     }

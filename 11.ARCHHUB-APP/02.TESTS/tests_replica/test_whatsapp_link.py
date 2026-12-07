@@ -789,6 +789,21 @@ console.log(JSON.stringify([before, ask(98)]));
     assert out[0] == [False, True]  # a reply quoting a history anchor is refused; quoting the agent's own text passes
 
 
+def test_every_agent_text_opens_with_the_robot_and_anchors_are_not_sent():
+    """Every text the bridge sends from his number starts with 🤖 (no one reads it as him); history and read rows
+    finish as 'requested' and 'read', never 'sent', since the id they keep is someone else's message."""
+    out = _bridge_node("""
+import { agentText } from 'BRIDGE/authorize.mjs';
+const R = String.fromCodePoint(0x1F916);
+console.log(JSON.stringify([agentText('hello') === R + ' hello', agentText(R + ' hi') === R + ' hi',
+  agentText('  ' + R + ' spaced') === '  ' + R + ' spaced', agentText('') === R + ' ']));
+""")
+    assert out[0] == [True, True, True, True]
+    bridge = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "link.mjs").read_text(encoding="utf-8")
+    assert "finishHistory(db, row.seq)" in bridge and "finish.run('read', row.ref" in bridge
+    assert "textContent(agentText(row.text))" in bridge
+
+
 def test_an_approved_card_send_carries_its_time_and_expires():
     """Release review: dispatch reads `created`, so an approved card goes out within cardWindowS and not after."""
     out = _bridge_node("""

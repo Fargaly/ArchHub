@@ -470,9 +470,112 @@ def create(history, title, creator, *, agent='', workspace='', zoom=1, parent=''
                     task_context(document, above['id'])
                     anchor['taskContext']['parent'] = above['id']
                 document['nodes'].append(anchor)
-                return []
+                return wire_task_nodes(document)
             canvas_documents.edit(path, creator, 'add task to canvas', add, solve_changed=False)
     return get(history, task)
+
+
+TASK_WIRE = 'task-'  # id prefix of the wires wire_task_nodes owns; it recomputes them, a hand-drawn wire is never touched
+
+
+def _socket(node, side, port):
+    ports = node.setdefault('ports', {'source': [], 'target': []})
+    ports.setdefault('source', []), ports.setdefault('target', [])
+    if not any(p.get('id') == port['id'] for p in ports[side]):
+        ports[side].append(dict(port))
+
+
+def wire_task_nodes(document):
+    """Node Spec §1/§4.1: every task relationship on a session canvas is a visible wire.
+
+    task or subtask -> its parent (the session for a top-level task); plan steps and agent steps -> their task in
+    order; an agent's tool steps (the Approve-card nodes) -> the step that ran them. Every wire this makes is
+    structure, not data ('inferred': drawn, never executed), so a parent's value never overwrites a subtask's.
+    Reads only the file (taskContext.parent, plan_order, document order, agentWork.owner). Idempotent: an input
+    that already has a wire (his own) keeps it. Returns [] for canvas_documents.edit()."""
+    nodes = {n['id']: n for n in document['nodes']}
+    root = ((document.get('properties') or {}).get('taskContext') or {}).get('task')
+    start = 'start' if 'start' in nodes else None
+    desired = {}
+
+    def head(task):  # the node that stands for a task: its anchor, else the session for the canvas root
+        node = nodes.get(task)
+        if node and node['type'] == 'param.value' and node.get('workshopTask') == task:
+            return task
+        return start if task and task == root else None
+
+    anchors = [n for n in document['nodes'] if n['type'] == 'param.value' and n.get('workshopTask') == n['id']]
+    for node in anchors:
+        _socket(node, 'source', {'id': 'value', 'type': 'string'})
+        _socket(node, 'target', {'id': 'parent', 'type': 'any'})
+        parent = (node.get('taskContext') or {}).get('parent')
+        source = head(parent) if parent and parent != node['id'] else start
+        if source and source != node['id']:
+            desired[TASK_WIRE + node['id']] = {'id': TASK_WIRE + node['id'], 'from': {'node': source, 'socket': 'value'},
+                                               'to': {'node': node['id'], 'socket': 'parent'}, 'inferred': True}
+    plans = {}
+    for node in document['nodes']:
+        if node['type'] == 'note' and type(node['params'].get('plan_order')) is int:
+            plans.setdefault(node.get('workshopTask', root), []).append(node)
+    for task, steps in plans.items():
+        previous, socket = head(task), 'value'
+        for node in sorted(steps, key=lambda n: n['params']['plan_order']):
+            _socket(node, 'target', {'id': 'task', 'type': 'any'})
+            _socket(node, 'source', {'id': 'next', 'type': 'any'})
+            if previous:
+                desired[TASK_WIRE + node['id']] = {'id': TASK_WIRE + node['id'], 'from': {'node': previous, 'socket': socket},
+                                                   'to': {'node': node['id'], 'socket': 'task'}, 'inferred': True}
+            previous, socket = node['id'], 'next'
+    for node in document['nodes']:
+        work = node.get('agentWork') or {}
+        owner = work.get('owner')
+        if work.get('role') == 'step' and owner in nodes and owner != node['id']:
+            _socket(node, 'target', {'id': 'step', 'type': 'any'})
+            # Observed, like agent_work's inferred wires: shown, never executed; agent_work.project rebuilds its owner's.
+            desired[TASK_WIRE + node['id']] = {'id': TASK_WIRE + node['id'], 'from': {'node': owner, 'socket': 'agent'},
+                                               'to': {'node': node['id'], 'socket': 'step'}, 'inferred': True, 'agentOwner': owner}
+    document['wires'] = [w for w in document['wires'] if not w['id'].startswith(TASK_WIRE) or desired.get(w['id']) == w]
+    taken = {(w['to']['node'], w['to']['socket']) for w in document['wires']}
+    ids = {w['id'] for w in document['wires']}
+    for wire in desired.values():
+        if wire['id'] not in ids and (wire['to']['node'], wire['to']['socket']) not in taken:
+            document['wires'].append(wire)
+            taken.add((wire['to']['node'], wire['to']['socket']))
+    # Agent steps (record_step's thing.agent nodes) run in order from their task: the same wire record_step makes.
+    previous = {}
+    for node in document['nodes']:
+        if node['type'] != 'thing.agent' or node['params'].get('workshop_step') is not True:
+            continue
+        task = node.get('workshopTask', root)
+        first = start if task == root and start else head(task)  # record_step's own choice for the first step
+        source = previous.get(task) or ((first, 'value') if first else None)
+        previous[task] = (node['id'], 'result')
+        if source and (node['id'], 'task') not in taken and 'wire-' + node['id'] not in ids:
+            document['wires'].append({'id': 'wire-' + node['id'], 'from': {'node': source[0], 'socket': source[1]},
+                                      'to': {'node': node['id'], 'socket': 'task'}})
+            taken.add((node['id'], 'task'))
+    return []
+
+
+def wire_existing_canvases(state_dir):
+    """One-time migration: wire the task nodes already on session canvases. A marker in the app state folder
+    (never a session file) records the finished pass; an interrupted pass runs again at the next start."""
+    from pathlib import Path
+    from . import canvas_documents
+    from .session_files import sessions_directory
+    marker = Path(state_dir) / 'task-wires-migrated'
+    if marker.exists():
+        return 0
+    wired = 0
+    for path in sorted(sessions_directory().glob('*.archhub')):
+        try:
+            before = path.stat().st_mtime_ns
+            canvas_documents.edit(str(path), 'Migration', 'wire task nodes', wire_task_nodes, solve_changed=False)
+            wired += path.stat().st_mtime_ns != before
+        except (OSError, ValueError):
+            continue  # an unreadable or foreign file stays exactly as it is
+    marker.write_text('1\n', encoding='ascii')
+    return wired
 
 
 def _members_now(history, task):
@@ -1306,7 +1409,7 @@ def record_step(history, task, owner, label, title, status, result="", request="
                     group['children'] = [identity for identity in group['children'] if identity not in foreign]
         node['params'] = redact(node['params'])
         node['title'] = redact(node['title'])
-        return []
+        return wire_task_nodes(document)
     canvas_documents.edit(path, label, 'agent step ' + status, change, solve_changed=False)
 
 
@@ -2380,7 +2483,7 @@ def move_legacy_child(history, task, canvas=None, *, as_subtask=False, restore=F
                             raise ValueError('A message identifier is already in use on this canvas.')
                         note = {**note, 'id':identity, 'workshopTask':task}
                     doc['notes'].append(note)
-                return []
+                return wire_task_nodes(doc)
             if restore:
                 doc = read_document(target)
                 anchor = next((n for n in doc['nodes'] if n['id'] == task), None)
@@ -3049,11 +3152,14 @@ def _write_plan_nodes(document, titles, task):
         node['workshopTask'] = task
         node['params']['plan_order'] = order
     removed = {n['id'] for n in steps}
-    if removed:
+    if removed:  # the generated task wires go with their step; wire_task_nodes rewires the rest below
+        document['wires'] = [w for w in document['wires'] if not (w['id'].startswith(TASK_WIRE) and
+                             (w['from']['node'] in removed or w['to']['node'] in removed))]
         if any(w[end]['node'] in removed for w in document['wires'] for end in ('from', 'to')) or any(
                 n.get('parent') or n.get('children') or n.get('frameMembers') for n in steps):
             raise ValueError('Remove the connected or grouped step on its canvas to update its connections.')
         document['nodes'] = [n for n in document['nodes'] if n['id'] not in removed]
+    wire_task_nodes(document)
 
 
 def update_session(history, task, values):

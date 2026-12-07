@@ -116,7 +116,6 @@ def project(document, session_node, declaration, transcript):
     session_node['params']['goal'] = session_node['title']
     session_node['params']['detail'] = '' if transcript.get('calls') else 'detail not available'
     from .canvas_documents import THING_ENGINES
-    from .library_engines import library_item_ports
     projected, before = [], copy.deepcopy(document)
     groups = steps(transcript)
     for group in groups:
@@ -138,7 +137,7 @@ def project(document, session_node, declaration, transcript):
             if item:
                 node['item'] = item
             spec = THING_ENGINES.get(engine)
-            node['ports'] = {'source': spec['out'], 'target': spec['in']} if spec else library_item_ports(item, engine)
+            node['ports'] = _work_ports(spec, item, engine)
             document['nodes'].append(node)
         else:
             node = existing
@@ -168,6 +167,15 @@ def project(document, session_node, declaration, transcript):
                     'inferred': True, 'agentOwner': session_node['id']})
 
 
+def _work_ports(spec, item, engine):
+    """A tool step's sockets plus its 'step' input: the wire from the agent step that ran it (wire_task_nodes)."""
+    from .library_engines import library_item_ports
+    ports = copy.deepcopy({'source': spec['out'], 'target': spec['in']} if spec else library_item_ports(item, engine))
+    if not any(p.get('id') == 'step' for p in ports['target']):
+        ports['target'].append({'id': 'step', 'type': 'any'})
+    return ports
+
+
 def _projection(calls):
     """The node an agent step projects to: its dominant tool mapping, with secrets removed."""
     mapped = [mapping(c) for c in calls]
@@ -190,13 +198,12 @@ _PROJECTED_KEYS = frozenset({'id', 'type', 'title', 'params', 'paramDefs', 'posi
 def _customised(node, engine, params, item):
     """True when he changed anything the projection did not make, or moved it: keep that copy."""
     from .canvas_documents import THING_ENGINES
-    from .library_engines import library_item_ports
     if set(node) - _PROJECTED_KEYS or node.get('approvalRequired') is not True or node.get('item', '') != item:
         return True
     if node.get('paramDefs') != _definitions(params):
         return True
     spec = THING_ENGINES.get(engine)
-    if node.get('ports') != ({'source': spec['out'], 'target': spec['in']} if spec else library_item_ports(item, engine)):
+    if node.get('ports') != _work_ports(spec, item, engine):
         return True
     # Before this change the projection placed steps on a 320 x 400 grid from (464, 380); anywhere else he moved it.
     position = node.get('position') or {}

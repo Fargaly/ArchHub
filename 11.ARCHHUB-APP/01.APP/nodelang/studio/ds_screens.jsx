@@ -1656,7 +1656,8 @@
         }
       }
       const members = [...childMembers, ...chips];
-      if (n.type === 'note' && !n.children?.length && !n.frameMembers && n.agentWork?.role !== 'held') {  // a held effect is a step card, not a sticky note
+      // A held effect, and a note with declared sockets (a wired plan or tool step), is a step card, not a sticky note.
+      if (n.type === 'note' && !n.children?.length && !n.frameMembers && n.agentWork?.role !== 'held' && !n.inputs?.length && !n.outputs?.length) {
         if (editingNote?.id === n.id) {
           const saveInlineNote = () => {
             const txt = editingNote.text.trim() || 'Note';

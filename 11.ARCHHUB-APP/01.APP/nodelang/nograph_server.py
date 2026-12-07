@@ -349,6 +349,14 @@ class NoGraphServer:
             migrate_tool_modes()
         except (OSError, ValueError, ImportError) as error:
             logging.getLogger(__name__).warning('Tool modes not migrated: %s', type(error).__name__)
+        if self.desktop_access is not None:  # the installed app, once, off the boot path: wire existing task nodes
+            from .workshop_tasks import wire_existing_canvases
+            def wire_canvases(state_dir=self.state_dir):
+                try:
+                    wire_existing_canvases(state_dir)
+                except (OSError, ValueError) as error:
+                    logging.getLogger(__name__).warning('Task wires not migrated: %s', type(error).__name__)
+            threading.Thread(target=wire_canvases, name='archhub-task-wires', daemon=True).start()
         try:
             apply_network_settings()
         except (OSError, ValueError) as error:  # an unreadable settings file keeps direct connections

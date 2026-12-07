@@ -262,7 +262,8 @@ def test_shared_canvas_keeps_two_tasks_subtasks_and_agent_results_separate(tmp_p
             view = workshop_tasks.open_session(history,row["id"],select=False)
             assert view["plan"] == [plan] and [m["text"] for m in view["messages"]] == [peer]
             assert {r["output"] for r in view["activity"] if r.get("output")} == {peer}
-        docs.edit(path,"Reviewer","remove selected step",lambda d:d.update(nodes=[n for n in d["nodes"] if n["id"]!=b_step["id"]]),solve_changed=False)
+        docs.edit(path,"Reviewer","remove selected step",lambda d:d.update(nodes=[n for n in d["nodes"] if n["id"]!=b_step["id"]],
+                  wires=[w for w in d["wires"] if b_step["id"] not in (w["from"]["node"],w["to"]["node"])]),solve_changed=False)
         assert workshop_tasks.handover(history,b["id"])["plan"] == []
         docs.undo_last(path,"Reviewer")
         assert workshop_tasks.handover(history,b["id"])["plan"] == ["Revised schedule"]
@@ -302,8 +303,9 @@ def test_plan_steps_survive_edit_remove_undo_and_reopen(tmp_path, monkeypatch):
         workshop_tasks.update_session(history, identity, {"plan": ["Check fire doors", "Check walls"]})
         assert steps()["Check fire doors"] == original["Check doors"]
         selected = original["Check doors"]
-        def remove(document):
+        def remove(document):  # the Studio's delete removes a node with its wires
             document["nodes"] = [n for n in document["nodes"] if n["id"] != selected]
+            document["wires"] = [w for w in document["wires"] if selected not in (w["from"]["node"], w["to"]["node"])]
         docs.edit(path, "Reviewer", "remove selected step", remove, solve_changed=False)
         assert workshop_tasks.open_session(history, identity, select=False)["plan"] == ["Check walls"]
         docs.undo_last(path, "Reviewer")

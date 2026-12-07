@@ -349,6 +349,25 @@ test('AG-24, AG-25, AG-26, AG-27: Docs 6-group TOC, search + Enter docsFind, Con
   }
 });
 
+test('Design audit D2, D3: First task shows the design session-node workflow, and Try it is a small button', async () => {
+  // A site visual for "home" exists, as on the installed app; First task still draws the design's figure, not the Home mock.
+  const h = await mountStudio({docs: [{id: 'home', category: 'START', title: 'Home', summary: 'Home.', steps: [], visual: '<div class="home-mock">Say what you need</div>'}]}, {}, 'docs');
+  try {
+    const fig = h.doc.querySelector('article.card figure.dfig');
+    assert.equal(fig.querySelector('.home-mock'), null);
+    assert.deepEqual([...fig.querySelectorAll('svg text')].map(t => t.textContent), ['Details assistant', 'Read details ind…', 'Convert DWG to d…',
+      'Split one detail…', 'Describe and rev…', 'Make native Revi…', 'Sync CAD on Offi…', 'Publish to offic…']);
+    assert.match(fig.querySelector('figcaption').textContent, /^Details library, a real task/);
+    assert.equal(fig.previousElementSibling.className, 'dsteps', 'the figure follows the steps, as in the design');
+    const tryIt = h.doc.querySelector('#dtry');
+    assert.equal(tryIt.textContent.trim(), 'Start a task now');
+    assert.equal(tryIt.style.width, 'fit-content');
+    assert.equal(tryIt.style.justifySelf, 'start');
+  } finally {
+    h.close();
+  }
+});
+
 test('AG-21, AG-22, AG-23: Glossary merges 6 core + 9 status + bookGlossary; Node reference 3-col table and per-node page', async () => {
   const h = await mountStudio({}, {}, 'docs');
   try {

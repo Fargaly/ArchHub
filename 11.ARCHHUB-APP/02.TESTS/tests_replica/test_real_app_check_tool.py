@@ -255,6 +255,24 @@ _DECLARED = 'DECLARED ["one", "two"]'
 _ROWS = [{"asked": "one", "result": "PASS"}, {"asked": "two", "result": "PASS"}]
 
 
+def test_a_step_bounded_scenario_gets_time_for_every_declared_step():
+    rig = _rig()
+    declared = "DECLARED " + json.dumps(["step %d" % i for i in range(28)])
+    assert rig.probe_deadline(100.0, 1200, 240, []) == 1300.0, "before DECLARED: --probe-seconds"
+    assert rig.probe_deadline(100.0, 1200, 240, [declared]) == 100.0 + 28 * 240 + 120
+    assert rig.probe_deadline(100.0, 9000, 240, [declared]) == 9100.0
+    assert rig.probe_deadline(100.0, 1200, 240, ["DECLARED " + json.dumps(["a", "b"])]) == 1300.0
+    assert rig.probe_deadline(100.0, 1200, None, [declared]) == 1300.0, "no --step-seconds: --probe-seconds alone"
+
+
+def test_the_crawl_runs_every_step_in_budget_and_never_rewrites_home():
+    url = (TOOL / "scenarios" / "everything.mjs").as_uri()
+    got = _node("const m=await import(%s);console.log(JSON.stringify({n:m.steps.length,last:m.steps.at(-1),"
+                "skip:['Duplicate','Remove block','Reset block','Reset Home'].map(x=>m.SKIP.test(x)),keep:m.SKIP.test('Add block')}))"
+                % json.dumps(url))
+    assert got == {"n": 28, "last": "Home layout is the same after the crawl",
+                   "skip": [True, True, True, True], "keep": False}
+
 def test_a_finished_probe_with_its_declared_steps_has_no_problem():
     rig = _rig()
     assert rig.probe_problems([_DECLARED, "STEP {}", "DONE []"], 0, False, _ROWS) == []

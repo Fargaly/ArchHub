@@ -9,16 +9,19 @@ import path from 'node:path';
 import {english} from './english.mjs';
 import {pressVerdict, IS_CURRENT} from './press_verdict.mjs';
 
-const widths = [[1920,1032],[944,968]];
+const widths = [[1920,1032],[1440,900],[944,968]];
 const AREAS=['Account','Projects','Agents','Connections','This PC'];
 const surfaces = ['Home','Canvas',...AREAS.map(a=>'Settings:'+a),'Workspaces','Thread dock'];
+const HOME_KEPT = 'Home layout is the same after the crawl';
 
-
-export const steps = widths.flatMap(([w,h]) => surfaces.map(s => `Crawl ${s} at ${w}x${h}`));
+// Each step ends within ctx.stepSeconds (real_app_check.py --step-seconds; presses, then menu items, stop early with
+// NOT-CLICKED rows), and the runner gives the probe at least steps x that, so every declared step runs.
+export const steps = [...widths.flatMap(([w,h]) => surfaces.map(s => `Crawl ${s} at ${w}x${h}`)), HOME_KEPT];
 const FORBIDDEN = /^(Social media|Dependencies|Logs (&|and) receipts|Team|Brain|Plan (&|and) access|Model routing|Feedback|Runs|Workshop|Meetings|Present|Model review|X-RAY|Watcher|Interface studio|First run)$/i;
 const OLD_SCREENS = ['social','meetings','model-review','watcher','interface','community','desktop','dependencies','receipts','brain','team','plan','routing','feedback','runs','workshop','present','xray','firstrun','first-run'];
-// Never pressed: leave the app, act on the outside world, or sign with the protected key.
-const SKIP = /quit|sign ?out|log ?out|minimi|maximi|restore down|close (the )?window|^close archhub|uninstall|^(add|remove|republish|stop governing)$|delete|archive|stop everything|reset (all|page|everything)|^reset$/i;
+// Never pressed: leave the app, act on the outside world, sign with the protected key, or rewrite the profile's Home
+// (a reused QA profile kept "(copy)" blocks after Duplicate and Remove block were pressed).
+export const SKIP = /quit|sign ?out|log ?out|minimi|maximi|restore down|close (the )?window|^close archhub|uninstall|^(add|remove|republish|stop governing)$|delete|archive|stop everything|reset (all|page|everything)|^reset$|duplicate|remove block|reset block|reset home/i;
 
 // Page-side: no effect stubbing (api is frozen); only window.open/links and error counters.
 const INSTALL = `(()=>{ if(window.__gate)return true; const log=[];
@@ -79,6 +82,8 @@ export default async function run(ctx) {
     const n = await js(`document.querySelectorAll('.react-flow__node').length`); if (!n) { await js(`window.ArchHubAPI.addNode('n_number',{x:200,y:160})`); await sleep(T.surfaceOpen); }
     const p = await js(`(()=>{const e=document.querySelector('.react-flow__node');if(!e)return null;const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+12};})()`); if (p) { await mouse(p); await sleep(T.afterSelect); } };
   
+  // Without a per-step bound the probe budget ran out after 4 of 27 steps: refuse at once, with the fix.
+  assert.ok(Number.isInteger(ctx.stepSeconds) && ctx.stepSeconds > 60, 'run the crawl with real_app_check.py --step-seconds (240 on the reference PC)');
   await english(js, until);
   const blocked = [];
   ctx.on('Fetch.requestPaused', p => { const r = p.request; const deny = r.method !== 'GET' && (URL_DENY.test(r.url) || BODY_DENY.test(r.postData || ''));
@@ -92,16 +97,22 @@ export default async function run(ctx) {
   const blk = () => blocked.length;
   // The crawl presses Settings rows and dock folds; each surface starts from the fixture's settings and dock layout again,
   // so a label never changes because an earlier surface flipped a choice (Numbers 123/١٢٣, Fold/Open).
-  const fixture = await js(`(()=>{const s=window.ArchHubAPI.getSnapshot();return {settings:(s.settings||[]).map(r=>[r.id,r.value]),dock:s.dockLayout?.layout||null};})()`);
-  const resetToFixture = () => js(`(async f=>{const api=window.ArchHubAPI,s=api.getSnapshot(),now=new Map((s.settings||[]).map(r=>[r.id,r.value]));
+  // The Home layout too: the crawl often runs on a reused QA profile, and must leave its Home exactly as it found it.
+  const fixture = await js(`(async()=>{const api=window.ArchHubAPI,s=api.getSnapshot();return {settings:(s.settings||[]).map(r=>[r.id,r.value]),dock:s.dockLayout?.layout||null,home:(await api.readHomeLayout()).homeLayout};})()`);
+  assert.ok(fixture?.home && typeof fixture.home === 'object', 'the Home layout could not be read before the crawl');
+  const homeMoved = [];
+  const resetToFixture = async where => { const r = await js(`(async f=>{const api=window.ArchHubAPI,s=api.getSnapshot(),now=new Map((s.settings||[]).map(r=>[r.id,r.value]));
     for(const [id,v] of f.settings) if(JSON.stringify(now.get(id))!==JSON.stringify(v)) await api.setSetting(id,v,s.settingsDestination).catch(()=>{});
-    if(f.dock&&JSON.stringify(s.dockLayout?.layout)!==JSON.stringify(f.dock)) await api.setDockLayout(f.dock).catch(()=>{});return true;})(${JSON.stringify(fixture)})`);
+    if(f.dock&&JSON.stringify(s.dockLayout?.layout)!==JSON.stringify(f.dock)) await api.setDockLayout(f.dock).catch(()=>{});
+    const home=(await api.readHomeLayout()).homeLayout,moved=JSON.stringify(home)!==JSON.stringify(f.home);
+    if(moved) await api.setHomeLayout(f.home);return {moved};})(${JSON.stringify(fixture)})`);
+    if (r?.moved) homeMoved.push(where); };
   const all = [], menuDone = new Set(), menuRows = [];
   for (const [w,h] of widths) {
     await native({kind:'window-frame',client:[w,h]});
     await cdp('Emulation.setDeviceMetricsOverride',{width:w,height:h,deviceScaleFactor:1,mobile:false,screenWidth:w,screenHeight:h});
-    for (const surface of surfaces) await step(`Crawl ${surface} at ${w}x${h}`, async () => {
-      await resetToFixture();
+    for (const surface of surfaces) await step(`Crawl ${surface} at ${w}x${h}`, async () => { try {
+      await resetToFixture(`before ${surface} at ${w}x${h}`);
       const opened = await enter[surface]();
       if (opened === false) { all.push({surface, size:`${w}x${h}`, opened:false, rows:[]}); writeFileSync(path.join(out, 'crawl.json'), JSON.stringify({blocked, all, menuRows}, null, 1));
         return {not_exercised: surface + ' has no control to open it on this build'}; }
@@ -140,6 +151,7 @@ export default async function run(ctx) {
       for (const opener of rows.filter(r => r.menuOf)) {
         for (const item of opener.items.slice(0, 25)) {
           if (!item || SKIP.test(item)) { menuRows.push({menu: opener.name, item, cls: 'SKIPPED'}); continue; }
+          if (Date.now() - t0 > (ctx.stepSeconds - 60) * 1000) { menuRows.push({menu: opener.name, item, cls: 'NOT-CLICKED', why: 'step time bound'}); continue; }
           await enter[surface]();
           const o = await js(FIND(opener)); if (!o || o.covered) { menuRows.push({menu: opener.name, item, cls: 'OPENER-NOT-FOUND'}); continue; }
           await mouse(o); await sleep(T.menuOpen);
@@ -166,6 +178,12 @@ export default async function run(ctx) {
       const bad = rows.filter(r => ['DEAD','error','opened-a-standalone-page'].includes(r.cls));
       return {pass: bad.length === 0, why: bad.length ? bad.map(b => b.cls + ': ' + b.name).join('; ').slice(0, 900) : undefined,
         got: {controls: controls.length, counts: rows.reduce((a, r) => (a[r.cls] = (a[r.cls] || 0) + 1, a), {})}};
-    });
+    } finally { await resetToFixture(`after ${surface} at ${w}x${h}`).catch(() => {}); } });
   }
+  await step(HOME_KEPT, async () => {
+    const home = await js(`window.ArchHubAPI.readHomeLayout().then(r=>r.homeLayout)`);
+    const same = JSON.stringify(home) === JSON.stringify(fixture.home);
+    return {pass: same, why: same ? undefined : 'Home layout differs from before the crawl: ' + JSON.stringify(home).slice(0, 400),
+      got: {same, restoredAfter: homeMoved, blocks: (fixture.home.board?.blocks || []).length || 'default'}};
+  });
 }

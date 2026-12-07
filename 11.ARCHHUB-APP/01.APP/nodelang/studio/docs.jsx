@@ -139,8 +139,8 @@
   };
 
   // Core topics show the same code-drawn picture as their guide (site_export.docs_visual), never a screenshot.
+  // First task draws the design's own session-node workflow (renderArticleFigure), as archhub-directions does.
   const CORE_VISUAL = {
-    'First task': 'home',
     'Canvas and nodes': 'composer-canvas',
     'Threads': 'workshop',
     'Approvals': 'approvals',
@@ -243,13 +243,15 @@
   };
 
   const DOCS_CSS = `
-    .page.docs { padding: 24px 28px 40px; max-width: 1380px; margin: 0 auto; color: var(--color-ink, #ece8e1); }
+    .page.docs { padding: 24px 28px 40px; max-width: none; margin: 0 auto; color: var(--color-ink, #ece8e1); }
     .page.docs .spread { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
     .page.docs h1 { font-size: 22px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
     .page.docs .sfind.dfind { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 280px; max-width: 440px; background: var(--color-bg-panel, #15151a); border: 1px solid var(--color-line, #2a2a33); border-radius: 8px; padding: 0 10px; height: 34px; }
     .page.docs .sfind.dfind .field { border: 0; background: transparent; color: inherit; width: 100%; outline: none; font: inherit; font-size: 13px; }
-    .page.docs .docgrid.d3 { display: grid; grid-template-columns: 220px minmax(0, 1fr) 230px; gap: 20px; align-items: start; }
-    @media (max-width: 980px) { .page.docs .docgrid.d3 { grid-template-columns: 1fr; } }
+    .page.docs .docgrid.d3 { display: grid; grid-template-columns: 240px minmax(0, 1fr) 320px; gap: 32px; align-items: start; }
+    /* The design's breakpoints (archhub-directions): the side column leaves at 1300, one column at phone width. */
+    @media (max-width: 1300px) { .page.docs .docgrid.d3 { grid-template-columns: 220px minmax(0, 1fr); } .page.docs .docgrid.d3 > .dside { display: none; } }
+    @media (max-width: 760px) { .page.docs .docgrid.d3 { grid-template-columns: minmax(0, 1fr); } }
     .page.docs .toc, .page.docs .dside { display: flex; flex-direction: column; gap: 3px; }
     .page.docs .eyebrow, .guide .eyebrow { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-ink-soft, #9b958d); margin: 12px 0 4px; display: block; }
     .page.docs .toc .eyebrow:first-child, .page.docs .dside section:first-child .eyebrow, .guide .eyebrow { margin-top: 0; }
@@ -260,15 +262,13 @@
     .page.docs article.card h2 { margin: 0 0 8px; font-size: 20px; font-weight: 650; }
     .page.docs article.card h3 { margin: 20px 0 8px; font-size: 14px; font-weight: 600; }
     .page.docs .dlead { font-size: 14.5px; line-height: 1.55; color: var(--color-ink, #ece8e1); margin: 0 0 16px; }
-    .page.docs .dsteps { margin: 0 0 18px; padding: 0; list-style: none; display: grid; gap: 8px; line-height: 1.5; font-size: 13.5px; counter-reset: dstep; }
-    .page.docs .dsteps li { counter-increment: dstep; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; align-items: start; padding: 10px 12px; border-radius: 8px; background: var(--color-bg-soft, #1c1c23); border: 1px solid var(--color-line, #2a2a33); }
-    .page.docs .dsteps li::before { content: counter(dstep); width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--color-accent, #d97757); color: var(--color-on-fill, #180f08); font-size: 12px; font-weight: 700; }
-    .page.docs .dsteps li.cue { border-color: var(--color-accent, #d97757); background: rgba(217,119,87,0.16); transition: background 0.25s ease; }
+    .page.docs .dsteps { margin: 10px 0 0; padding-left: 20px; list-style: disc; display: grid; gap: 8px; line-height: 1.5; color: var(--color-ink-soft, #9b958d); }
+    .page.docs .dsteps li.cue { outline: 2px solid var(--color-accent, #d97757); outline-offset: 4px; border-radius: 6px; }
     .page.docs .dfig.dvfig { background: none; border: 0; padding: 0; margin: 4px 0 8px; }
     .page.docs .dmore { margin: 4px 0 18px; border-top: 1px solid var(--color-line, #2a2a33); padding-top: 10px; }
     .page.docs .dmore > summary { cursor: pointer; font-weight: 600; color: var(--color-accent, #d97757); margin-bottom: 10px; }
-    .page.docs .dfig { margin: 20px 0 4px; padding: 16px; border-radius: 10px; background: rgba(0,0,0,0.22); border: 1px solid var(--color-line, #2a2a33); }
-    .page.docs .dfig figcaption { margin-top: 10px; font-size: 12px; color: var(--color-ink-soft, #9b958d); }
+    .page.docs .dfig { margin: 22px 0 0; display: grid; gap: 8px; }
+    .page.docs .dfig figcaption { font-size: 12.5px; color: var(--color-ink-muted, #77726b); }
     .page.docs .dside section { margin-bottom: 14px; display: flex; flex-direction: column; gap: 4px; }
     .page.docs .gloss { display: grid; grid-template-columns: minmax(120px, 160px) 1fr; gap: 8px 16px; margin: 14px 0 0; font-size: 13px; }
     .page.docs .gloss dt { font-weight: 600; color: var(--color-ink, #ece8e1); }
@@ -592,9 +592,23 @@
         </div>
       </div>;
     }
-    const labels = title === 'First task'
-      ? ['Session', 'Collect details', 'Write index']
-      : title === 'Canvas and nodes'
+    if (title === 'First task') {
+      // The design's Docs figure (archhub-directions miniMap of the Details library task): the Session node on the left,
+      // the steps to the right in run order, same 220x80 boxes, positions, status outlines and 16-character titles.
+      const ring = {session: 'var(--color-line)', done: 'var(--color-ok)', running: 'var(--color-accent)', pending: 'var(--color-line)'};
+      const nodes = [['session', 0, 30, 'Details assistant'], ['done', 300, 0, 'Read details ind…'], ['done', 610, 0, 'Convert DWG to d…'],
+        ['done', 920, 0, 'Split one detail…'], ['running', 1230, 0, 'Describe and rev…'], ['pending', 300, 500, 'Make native Revi…'],
+        ['pending', 610, 500, 'Sync CAD on Offi…'], ['pending', 920, 500, 'Publish to offic…']];
+      return <div className="hmap" data-design="docs.firsttask.map" style={{display: 'block', width: '100%', border: '1px solid var(--color-line)', borderRadius: 10, background: 'var(--color-bg-canvas)', overflow: 'hidden'}}>
+        <svg viewBox="0 0 1470 620" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Details library workflow: the Session node, then seven steps" style={{display: 'block', width: '100%', height: 'auto', maxHeight: 260, minHeight: 150}}>
+          {nodes.map(([st, x, y, t]) => <g key={t}>
+            <rect x={x} y={y} width="220" height="80" rx="10" fill={st === 'session' ? 'var(--color-bg-raised)' : 'var(--color-bg-panel)'} stroke={ring[st]} strokeWidth="3" />
+            <text x={x + 16} y={y + 46} fill="var(--color-ink-soft)" style={{font: '600 21px Inter, system-ui, sans-serif'}}>{t}</text>
+          </g>)}
+        </svg>
+      </div>;
+    }
+    const labels = title === 'Canvas and nodes'
         ? ['Open model', 'Collect sheets', 'Check title block']
         : ['Session · Thread', 'Export IFC', 'Package issue'];
     return <svg viewBox="0 0 460 74" width="100%" height="74" role="img" aria-label={title + ' diagram'}>
@@ -970,7 +984,7 @@
         </section>}
         {tryAction && <section className="dtry">
           <div className="eyebrow">Try it</div>
-          <button type="button" className="btn btn-primary sm" id="dtry" onClick={event => executeAction('projects.docs.OpenInTheApp.6', { article: active, u, handler: () => tryAction[1](u) }, event)}>
+          <button type="button" className="btn btn-primary sm" id="dtry" style={{width: 'fit-content', justifySelf: 'start', alignSelf: 'start'}} onClick={event => executeAction('projects.docs.OpenInTheApp.6', { article: active, u, handler: () => tryAction[1](u) }, event)}>
             {tryAction[0]}
           </button>
         </section>}
@@ -1059,10 +1073,7 @@
             {active.visual ? <figure className="dfig dvfig">
               <div className="dvhost" data-doc-visual={active.id} dangerouslySetInnerHTML={{ __html: active.visual }} />
               {DOC_CAP[active.title] && <figcaption>{DOC_CAP[active.title]}</figcaption>}
-            </figure> : DOC_CAP[active.title] && <figure className="dfig">
-              {renderArticleFigure(active.title, s)}
-              <figcaption>{DOC_CAP[active.title]}</figcaption>
-            </figure>}
+            </figure> : null}
             {active.steps?.length > 0 && (active.visual && active.steps.length > 4
               ? <details className="dmore"><summary>Full text</summary><ul className="dsteps">
                 {active.steps.map((st, idx) => <li key={idx} className={cuedStep === idx ? 'cue' : undefined}>{st}</li>)}
@@ -1070,6 +1081,11 @@
               : <ul className="dsteps">
                 {active.steps.map((st, idx) => <li key={idx} className={cuedStep === idx ? 'cue' : undefined}>{st}</li>)}
               </ul>)}
+            {/* A drawn figure follows the steps, as in the design (archhub-directions docsHTML). */}
+            {!active.visual && DOC_CAP[active.title] && <figure className="dfig">
+              {renderArticleFigure(active.title, s)}
+              <figcaption>{DOC_CAP[active.title]}</figcaption>
+            </figure>}
             {active.title === 'Glossary' && renderGlossary()}
             {active.title === 'Node reference' && renderNodeRef()}
             {active.group === 'TUTORIALS' && <button type="button" className="btn btn-primary" id="starttut" onClick={event => executeAction('projects.docs.StartTutorial', { handler: () => createTutorialCopy(api, s, u) }, event)}>

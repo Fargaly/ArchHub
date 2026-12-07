@@ -148,7 +148,8 @@ const step = async (asked, fn) => {
   return row;
 };
 
-const ctx = { on: session.on, input: setup.input, label: setup.label, out, isolatedRoot:setup.isolated_root, cdp, js, sleep, until, rectOf, mouse, clickText, native, step, shot };
+// stepSeconds: real_app_check.py --step-seconds; it gives the probe at least that much per declared step.
+const ctx = { on: session.on, input: setup.input, label: setup.label, out, isolatedRoot:setup.isolated_root, stepSeconds: setup.step_seconds, cdp, js, sleep, until, rectOf, mouse, clickText, native, step, shot };
 try {
   if(setup.qa_email){
     const admitted=await until(async()=>{
@@ -164,8 +165,7 @@ try {
   if (!Array.isArray(scenario.steps) || !scenario.steps.length || scenario.steps.some(name => typeof name !== 'string' || !name)) {
     throw new Error('the scenario must export its step names as `steps`');
   }
-  console.log('DECLARED ' + JSON.stringify(scenario.steps));
-  await scenario.default(ctx);
+  console.log('DECLARED ' + JSON.stringify(scenario.steps));  await scenario.default(ctx);
 } catch (error) {
   await step('scenario ran to its end', async () => ({ pass: false, why: String(error.message || error).slice(0, 300) }));
 }

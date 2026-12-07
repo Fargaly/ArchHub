@@ -214,6 +214,18 @@ def run_result(steps: list, problems: list) -> str:
     return "PASS"
 
 
+def probe_deadline(started: float, probe_seconds: int, step_seconds, lines: list) -> float:
+    """The probe gets --probe-seconds, and never less than --step-seconds for each step it declared
+    (plus two minutes to start and finish), so a long crawl runs all its steps instead of the first few.
+    The scenario is handed the same --step-seconds and ends each step within it."""
+    declared = [str(line)[len("DECLARED "):] for line in lines if str(line).startswith("DECLARED ")]
+    try:
+        count = len(json.loads(declared[0])) if declared else 0
+    except (ValueError, TypeError):
+        count = 0
+    return started + max(probe_seconds, count * step_seconds + 120 if count and step_seconds else 0)
+
+
 def probe_problems(lines: list, exit_code, timed_out: bool, steps: list) -> list:
     """The probe passes only when it declared its steps, ran exactly those, said DONE and exited 0.
     Anything else is a failed run, whatever the rows say."""
@@ -723,6 +735,8 @@ def main(argv=None) -> int:
     parser.add_argument("--winapp", default=os.environ.get("ARCHHUB_WINAPP", DEFAULT_WINAPP))
     parser.add_argument("--boot-seconds", type=int, default=600)
     parser.add_argument("--probe-seconds", type=int, default=1200)
+    parser.add_argument("--step-seconds", type=int,
+                        help="bound on each declared step; the probe gets at least steps x this (the crawl needs it)")
     parser.add_argument("--verify-warm-close", action="store_true")
     args = parser.parse_args(argv)
     if args.verify_warm_close and (args.overlay or args.scenario or args.input):
@@ -821,12 +835,14 @@ def main(argv=None) -> int:
             if args.scenario.name in ('settings.mjs', 'settings_right_click.mjs'):
                 scenario_input = {**(scenario_input or {}), 'installedPython': str(python)}
             probe.stdin.write(json.dumps({"cdp": cdp, "out": str(out), "label": label, "input": scenario_input,
-                                          "isolated_root": str(run_dir), "qa_email": qa_email}) + "\n")
+                                          "isolated_root": str(run_dir), "qa_email": qa_email,
+                                          "step_seconds": args.step_seconds}) + "\n")
             probe.stdin.flush()
             natives, sink = [], queue.Queue()
             report["native"] = natives
             threading.Thread(target=_lines, args=(probe.stdout, sink), daemon=True).start()
-            deadline = time.monotonic() + args.probe_seconds
+            probe_started = time.monotonic()
+            deadline = probe_deadline(probe_started, args.probe_seconds, args.step_seconds, lines)
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -840,6 +856,8 @@ def main(argv=None) -> int:
                 if line is None:
                     break
                 lines.append(line.rstrip())
+                if line.startswith("DECLARED "):
+                    deadline = probe_deadline(probe_started, args.probe_seconds, args.step_seconds, lines)
                 if line.startswith("NATIVE "):
                     request = json.loads(line[len("NATIVE "):])
                     if request.get("kind") == "pick-folder":

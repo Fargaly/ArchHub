@@ -14162,6 +14162,14 @@
         "02.TESTS/tests_replica/test_gatecache.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "QUIETAPPLY": {
+      "source": "Founder 2026-12-07 via the Workshop: \"there's no such thing as 'when I open the app'\". Updates install themselves while the app runs, with no restart by him, no button and no next app start. Installed b0fad45 sat in awaiting_boot after one failed boot health check, so every check answered 'nothing offered' and the published 0b5c1c3 was never seen. The running app now confirms its own boot on each update pulse until healthy, a booted build that never confirms stops hiding newer releases after a timeout, and the existing idle install then applies the newer release.",
+      "scope": [
+        "01.APP/nodelang/quiet_update.py",
+        "01.APP/nodelang/nograph_launcher.py",
+        "02.TESTS/tests_replica/test_update_release_path.py"
+      ]
     }
   }
 }

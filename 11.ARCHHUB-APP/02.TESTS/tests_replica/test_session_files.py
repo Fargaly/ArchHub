@@ -348,9 +348,40 @@ def test_file_health_uses_http_and_real_workshop_database(tmp_path, monkeypatch)
         server.files['settings'].path.write_text('',encoding='utf-8')
         threading.Timer(0.3,lambda:server.files['settings'].path.write_text(held,encoding='utf-8')).start()
         assert server.health_check()
-        server.files['settings'].path.write_text('invalid json',encoding='utf-8')
-        with pytest.raises(ValueError,match='settings/settings.json'):
+        server.files['settings'].path.write_text('é',encoding='utf-8')
+        with pytest.raises(ValueError,match=r'settings/settings.json \(2 bytes\)'):
             server.health_check()
+    finally:
+        server.httpd.shutdown()
+        server.httpd.server_close()
+        server.thread.join(timeout=5)
+
+
+def test_boot_health_budget_is_a_hard_total(tmp_path, monkeypatch):
+    # A hanging /api/alive may not stretch boot confirmation past worker_join_ms (old code: one more full timeout).
+    import socket
+    import threading
+    import time
+    import urllib.request
+    from nodelang.library_engines import LIBRARY_ITEM_ENGINES
+    from nodelang.nograph_server import NoGraphServer
+    monkeypatch.setenv('LOCALAPPDATA',str(tmp_path))
+    monkeypatch.setitem(LIBRARY_ITEM_ENGINES['tool_workshop']['params'],'worker_join_ms',1000)
+    timeouts=[]
+    def hanging(url,timeout):
+        timeouts.append(timeout)
+        time.sleep(timeout)
+        raise socket.timeout('timed out')
+    monkeypatch.setattr(urllib.request,'urlopen',hanging)
+    server=NoGraphServer(tmp_path/'ArchHub')
+    server.thread=threading.Thread(target=server.httpd.serve_forever,daemon=True)
+    server.thread.start()
+    try:
+        started=time.monotonic()
+        with pytest.raises((socket.timeout,TimeoutError)):
+            server.health_check()
+        assert time.monotonic()-started<1.4
+        assert timeouts and max(timeouts)<=1.0
     finally:
         server.httpd.shutdown()
         server.httpd.server_close()

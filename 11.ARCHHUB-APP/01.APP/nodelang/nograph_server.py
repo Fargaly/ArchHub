@@ -443,25 +443,27 @@ class NoGraphServer:
         from .library_engines import LIBRARY_ITEM_ENGINES
         limits = LIBRARY_ITEM_ENGINES['tool_workshop']['params']
         deadline = time.monotonic() + limits['worker_join_ms'] / 1000
-        while time.monotonic() < deadline:
+        failure = TimeoutError('boot health check had no time left')
+        while time.monotonic() < deadline:  # a hard total: no attempt starts, and no wait runs, past the deadline
             try:
-                return self._health_once()
-            except Exception:  # noqa: BLE001 - retried; the last attempt below raises the real error
-                time.sleep(limits['mutation_poll_ms'] / 1000)
-        return self._health_once()
+                return self._health_once(deadline)
+            except Exception as error:  # noqa: BLE001 - retried; the last error is raised below
+                failure = error
+                time.sleep(max(0.0, min(limits['mutation_poll_ms'] / 1000, deadline - time.monotonic())))
+        raise failure
 
-    def _health_once(self):
+    def _health_once(self, deadline):
         import sqlite3
         from urllib.request import urlopen
         from .session_files import sessions_directory
         from .library_engines import LIBRARY_ITEM_ENGINES
         limits = LIBRARY_ITEM_ENGINES['tool_workshop']['params']
         for path in self.settings_dir.glob('*.json'):
-            text = path.read_text(encoding='utf-8')
+            raw = path.read_bytes()
             try:
-                json.loads(text)
+                json.loads(raw.decode('utf-8'))
             except ValueError as error:
-                raise ValueError('settings/%s (%d bytes): %s' % (path.name, len(text), error)) from None
+                raise ValueError('settings/%s (%d bytes): %s' % (path.name, len(raw), error)) from None
         sessions_directory()
         database = self.state_dir / 'workshop' / 'messages.sqlite3'
         if database.exists():
@@ -469,7 +471,10 @@ class NoGraphServer:
                 verdict = connection.execute('PRAGMA quick_check').fetchone()
                 if verdict != ('ok',):
                     raise RuntimeError('workshop database quick_check: %r' % (verdict,))
-        with urlopen(self.public_url + '/api/alive', timeout=limits['worker_join_ms'] / 1000) as response:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('boot health check ran out of time before /api/alive')
+        with urlopen(self.public_url + '/api/alive', timeout=remaining) as response:
             if response.status != 204 or not self.thread.is_alive():
                 raise RuntimeError('/api/alive answered %s (%r), server thread alive=%s'
                                    % (response.status, response.read(200), self.thread.is_alive()))

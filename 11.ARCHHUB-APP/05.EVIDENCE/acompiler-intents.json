@@ -14080,6 +14080,19 @@
         "01.APP/nodelang/outlook_graph.ps1",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "DEADBUTTONS": {
+      "source": "Founder 2026-12-06 (\"ليه في ديد بوتنز\", why are there dead buttons). Principle: no control in the app does nothing when pressed; the release crawl tells a dead control from one whose effect the page-text hash cannot see (a chosen option, a pressed or current state, a scroll), uses a select by choosing an option, and a list with one choice is shown without inviting a press.",
+      "scope": [
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "02.TESTS/tests_js/settings_design_areas.test.cjs",
+        "02.TESTS/tests_js/crawl_press_verdict.test.mjs",
+        "02.TESTS/tests_replica/test_crawl_compare.py",
+        "03.TOOLS/tools/real_app_check/crawl_compare.py",
+        "03.TOOLS/tools/real_app_check/scenarios/everything.mjs",
+        "03.TOOLS/tools/real_app_check/scenarios/press_verdict.mjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

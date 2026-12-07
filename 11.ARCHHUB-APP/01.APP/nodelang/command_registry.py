@@ -187,10 +187,11 @@ def _guard_agent_effects(server, commands):
                 name, spec, params = folded['id'], folded, {**folded['params'], **given}
             else:
                 params = tool.fn_metadata.arg_model.model_validate(arguments).model_dump()
-            from .hook_decision import decide, draft_only
-            if draft_only(name):
-                # A draft in his own mailbox never asks (founder); the one decision still applies Plan only and any
-                # per-tool Off/Ask he set, and a draft that sends or targets anything public still waits.
+            from .hook_decision import decide, documentation_write, draft_only
+            if draft_only(name) or documentation_write(name, params):
+                # A draft in his own mailbox never asks (founder), nor documentation in his own workspaces (A17); the
+                # one decision still applies Plan only and any per-tool Off/Ask he set, and anything that sends,
+                # shares or targets something public still waits.
                 verdict = decide({'tool_name': name, 'tool_input': {'connector': 'archhub.commands', 'arguments': params}})
                 if verdict['verdict'] in ('allow', 'organize'):
                     return await original(name, arguments, context=context, convert_result=convert_result)

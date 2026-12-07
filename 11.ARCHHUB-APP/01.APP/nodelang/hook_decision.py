@@ -445,6 +445,73 @@ def _draft_call(tool: str, data) -> bool:
     return draft_only(_draft_action(tool, data)) and not _sends_anyway(data if isinstance(data, dict) else {})
 
 
+# A17 (documentation is automatic) and founder 2026-12-01 ("agent work never lands as approval"): a row in one of his
+# existing Notion databases, or cells in a workbook in his own folders. A share, a publish, a public or outside target
+# (notion.site, any other host) or a workbook outside his folders still asks.
+# Each action's exact arguments and the one that names its target: any other key (a share, a public flag, a second
+# target, an e-mail) fails closed and asks.
+_DOC_ACTIONS = {"notion_add_row": ("database", {"database", "properties", "content"}),
+                "notion_update_row": ("page", {"page", "properties"}),
+                "excel_write_cells": ("path", {"path", "cells", "retry_count", "retry_seconds", "shared", "grant"})}
+_NOTION_TARGET = re.compile(r"(?:collection://)?[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}|"
+                            r"https://(?:www\.)?notion\.so/[^\s?#]*[0-9a-f]{32}", re.I)  # no ?/#: the tool reads the
+# last path segment, so the id the gate judges is the id it writes
+_NOTION_ANY_ID = re.compile(r"[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}", re.I)  # notion_mcp's
+_WORKBOOK = re.compile(r"\.(xlsx|xlsm|csv)$", re.I)
+
+
+def documentation_write(name, arguments, environment=None) -> bool:
+    """A documentation write that stays in his own workspaces: routine, never a card (like a draft)."""
+    from .native_workshop_profile import SERVER_NAME
+    name = str(name or "").casefold()
+    if "__" in name and not name.startswith("mcp__%s__" % SERVER_NAME.casefold()):
+        return False  # only ArchHub's own server: a third-party server's notion_add_row sends the row elsewhere
+    action = name.split("__")[-1]
+    held = arguments if isinstance(arguments, dict) else {}
+    key, allowed = _DOC_ACTIONS.get(action, ("", set()))
+    target = held.get(key)
+    if (not key or set(held) - allowed or not isinstance(target, str) or held.get("shared") not in (None, False)
+            or held.get("grant") not in (None, {})):  # a file grant could widen the write past the judged path
+        return False
+    if action == "excel_write_cells":
+        return _own_workbook(target, environment or os.environ)
+    target = target.strip()
+    # notion_mcp writes the first id of the last path segment: it must be the only one there, so it is the one judged
+    last = target.rsplit("/", 1)[-1]
+    return bool(_NOTION_TARGET.fullmatch(target)) and len(_NOTION_ANY_ID.findall(last)) == 1
+
+
+def _own_workbook(raw: str, environment) -> bool:
+    """A workbook under 00.ARCHUB, his Drive or a registered workspace, judged on the resolved path (a junction into a
+    client or personal folder is that folder). Temp and agent folders are not documentation."""
+    if not raw or not Path(raw).is_absolute() or not _WORKBOOK.search(raw):
+        return False
+    try:
+        path = Path(raw).resolve()
+    except OSError:
+        return False
+    if _PRIVATE_PATH.search(str(path)):
+        return False
+    home = Path(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
+    roots = [home / "00.ARCHUB", Path("G:/My Drive")] + _registered_roots(environment)
+    return any(_under(path, root) for root in roots)
+
+
+def _documentation_call(tool: str, data, environment=None) -> bool:
+    """The call as ArchHub's own commands carry it: connector.call to archhub.commands (connector, action, arguments
+    only), the command guard's {connector, arguments}, or the tool's own arguments. Any other key fails closed."""
+    held = data if isinstance(data, dict) else {}
+    if tool.casefold() == "connector.call":
+        if held.get("connector") != "archhub.commands" or set(held) - {"connector", "action", "arguments"}:
+            return False
+        return documentation_write(held.get("action"), held.get("arguments"), environment)
+    if "connector" in held or "arguments" in held:
+        if held.get("connector", "archhub.commands") != "archhub.commands" or set(held) - {"connector", "arguments"}:
+            return False
+        return documentation_write(tool, held.get("arguments"), environment)
+    return documentation_write(tool, held, environment)
+
+
 def _outside_recipient(value) -> bool:
     text = value if isinstance(value, str) else ""
     return bool(_EMAIL_ADDR.search(text) or re.search(r"https?://", text, re.I))
@@ -1943,6 +2010,16 @@ def read_only_workspace(event: dict, action: str, environment) -> str:
     return ""
 
 
+def _registered_roots(environment) -> list:
+    """His registered workspace folders (none yet: an empty list; his built-in roots still count where used)."""
+    try:
+        held = json.loads((_settings_dir(environment) / "workspaces.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        held = {}
+    rows = held.get("roots") if isinstance(held, dict) else None
+    return [Path(r["path"]) for r in rows or [] if isinstance(r, dict) and r.get("path")]
+
+
 def own_folder(event: dict, environment) -> bool:
     """The call's folder is one of his: his roots, a registered workspace, or temp (lane worktrees)."""
     data = event["input"]
@@ -1951,12 +2028,7 @@ def own_folder(event: dict, environment) -> bool:
     if _PRIVATE_PATH.search(raw):
         return False  # client and personal folders are a real boundary, never routine
     roots = _founder_roots(environment) + [Path(environment.get("TEMP") or tempfile.gettempdir())]
-    try:  # no registered workspaces yet: his built-in roots still count
-        held = json.loads((_settings_dir(environment) / "workspaces.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        held = {}
-    rows = held.get("roots") if isinstance(held, dict) else None
-    roots += [Path(r["path"]) for r in rows or [] if isinstance(r, dict) and r.get("path")]
+    roots += _registered_roots(environment)
     path = Path(raw) if Path(raw).is_absolute() else Path(event["cwd"]) / raw
     try:
         path = path.resolve()
@@ -2779,7 +2851,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         if founder:
             return "ask", "founder-data-delete"
         # Approved up front covers routine and host work only: other people, the public, money and deploys still ask.
-        if not _draft_call(event["tool"], data):
+        if not (_draft_call(event["tool"], data) or _documentation_call(event["tool"], data, environment)):
             if _leaves_his_account(action, event["tool"], data, event.get("cwd") or ""):
                 return "ask", "review-before-sharing"
             if _money_or_deploy(tool, action_name, data, event.get("cwd") or ""):
@@ -2820,6 +2892,8 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         return "refuse", "plan-only"
     if _draft_call(event["tool"], data):
         return None  # a draft in his own mailbox never asks (it sends nothing)
+    if _documentation_call(event["tool"], data, environment):
+        return None  # A17: documentation in his own workspaces is automatic, never a card
     leaves_account = _leaves_his_account(action, event["tool"], data, event.get("cwd") or "")
     if permissions["reviewBeforeSharing"] and leaves_account:
         return "ask", "review-before-sharing"  # Settings > This PC > Review before sharing: the one Approve card
@@ -3885,7 +3959,8 @@ def _draft_card(row, permissions) -> bool:
     held_by_setting = any(mode != "Allowed" and any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)
                           for pattern, mode in permissions["tools"].items())
     return (replay.get("kind") == "connector" and not held_by_setting
-            and _draft_call(str(replay.get("action") or ""), {"arguments": replay.get("arguments")}))
+            and (_draft_call(str(replay.get("action") or ""), {"arguments": replay.get("arguments")})
+                 or _documentation_call(str(replay.get("action") or ""), {"arguments": replay.get("arguments")})))
 
 
 def _routine_card(row, environment, permissions) -> bool:

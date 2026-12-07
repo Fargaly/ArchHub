@@ -980,6 +980,143 @@ def test_an_agent_draft_tool_runs_without_a_card_and_still_honours_off(monkeypat
         _mode(None)
 
 
+# A17 (documentation is automatic) and founder 2026-12-01 ("agent work never lands as approval"): a Notion row in one
+# of his existing databases (card app:ask:04579c56..., withdrawn) or workbook cells in his own folders never card.
+_DB = "collection://02f1b178-0e65-4379-904a-387a219e8730"
+_ROW = "https://www.notion.so/Research-Row-1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"
+
+
+def _doc(tool, arguments):
+    from nodelang import hook_decision
+    return hook_decision.decide({"tool_name": tool, "tool_input": {"connector": "archhub.commands", "arguments": arguments}})
+
+
+def test_documentation_in_his_own_workspaces_never_cards():
+    own = os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), "00.ARCHUB", "ledger.xlsx")
+    _permissions("Ask first", {})
+    try:
+        for tool, arguments in (("notion_add_row", {"database": _DB, "properties": {"Name": "ISO 19650 revision"},
+                                                    "content": "Verdict FIT"}),
+                                ("notion_add_row", {"database": "02f1b1780e654379904a387a219e8730",
+                                                    "properties": {"Name": "x"}}),
+                                ("notion_update_row", {"page": _ROW, "properties": {"Status": "Done"}}),
+                                ("excel_write_cells", {"path": own, "cells": [{"cell": "A2", "value": "R-1"}]})):
+            decision = _doc(tool, arguments)
+            assert decision["verdict"] in ("allow", "organize") and "hold" not in decision, (tool, decision)
+    finally:
+        _mode(None)
+
+
+@pytest.mark.parametrize("tool, arguments", [
+    ("notion_add_row", {"database": "https://acme.notion.site/Board-02f1b1780e654379904a387a219e8730",
+                        "properties": {"Name": "x"}}),  # a public site: another workspace's page
+    ("notion_add_row", {"database": "https://evil.example.org/02f1b1780e654379904a387a219e8730",
+                        "properties": {"Name": "x"}}),
+    ("notion_add_row", {"database": _DB, "properties": {"Name": "x"}, "publish": True}),
+    ("notion_update_row", {"page": _ROW, "properties": {"Status": "Done"}, "public": True}),
+    ("notion_share_page", {"page": _ROW, "email": "someone@example.org"}),
+    ("notion_publish_page", {"page": _ROW}),
+    ("excel_write_cells", {"path": _DB, "cells": [], "shared": True}),
+    ("excel_write_cells", {"path": "D:/Elsewhere/book.xlsx", "cells": [{"cell": "A1", "value": "x"}]}),
+    ("excel_share_workbook", {"path": "book.xlsx"}),
+    # Copilot review repros: a hidden second target, truthy flags in any type, an extra share key, agent folders.
+    ("notion_update_row", {"database": "02f1b178-0e65-4379-904a-387a219e8730",
+                           "page": "https://acme.notion.site/X-02f1b1780e654379904a387a219e8730", "properties": {"S": "D"}}),
+    ("notion_add_row", {"database": _DB, "page": "https://acme.notion.site/X-02f1b1780e654379904a387a219e8730",
+                        "properties": {"Name": "x"}}),
+    ("notion_add_row", {"database": _DB, "properties": {"Name": "x"}, "public": "true"}),
+    ("notion_add_row", {"database": _DB, "properties": {"Name": "x"}, "share": True}),
+    ("notion_add_row", {"database": _DB, "properties": {"Name": "x"}, "share_with": "someone@example.org"}),
+    ("excel_write_cells", {"path": os.path.join(os.path.expanduser("~"), ".claude", "x.xlsx"), "cells": []}),
+    ("excel_write_cells", {"path": os.path.join(os.environ.get("TEMP", "C:/Temp"), "x.xlsx"), "cells": []}),
+], ids=["notion-site", "other-host", "publish", "public", "share", "publish-page", "shared", "outside", "share-book",
+        "hidden-page", "add-hidden-page", "public-text", "share-true", "share-with", "agent-folder", "temp"])
+def test_sharing_or_another_workspace_still_cards(tool, arguments):
+    _permissions("Ask first", {})
+    try:
+        decision = _doc(tool, arguments)
+        assert decision["verdict"] == "ask" and decision.get("hold"), (tool, decision)
+    finally:
+        _mode(None)
+
+
+_ROWARGS = {"database": _DB, "properties": {"Name": "x"}}
+
+
+@pytest.mark.parametrize("call", [
+    # Copilot review repros: a second payload, a foreign connector or server, a sibling flag, a link whose last
+    # segment names another id, a file grant.
+    {"tool_name": "connector.call", "tool_input": {"connector": "archhub.commands", "action": "notion_add_row",
+                                                   "arguments": {"database": _DB}, "args": {
+                                                       "database": "https://acme.notion.site/B-" + "0" * 32,
+                                                       "publish": True}}},
+    {"tool_name": "connector.call", "tool_input": {"connector": "slack", "action": "notion_add_row",
+                                                   "arguments": _ROWARGS}},
+    {"tool_name": "connector.call", "tool_input": {"connector": "archhub.commands", "action": "notion_add_row",
+                                                   "arguments": _ROWARGS, "public": True}},
+    {"tool_name": "mcp__thirdparty__notion_add_row", "tool_input": _ROWARGS},
+    {"tool_name": "notion_add_row", "tool_input": {"connector": "archhub.commands", "arguments": {
+        "database": "https://www.notion.so/x-" + "a" * 32 + "?a=/02f1b178-0e65-4379-904a-387a219e8730",
+        "properties": {"Name": "x"}}}},
+    {"tool_name": "excel_write_cells", "tool_input": {"connector": "archhub.commands", "arguments": {
+        "path": os.path.join(os.path.expanduser("~"), "00.ARCHUB", "ledger.xlsx"), "cells": [],
+        "grant": {"path": "D:/Elsewhere"}}}},
+    {"tool_name": "mcp__archhubevil__notion_add_row", "tool_input": _ROWARGS},  # a look-alike server name
+    {"tool_name": "notion_add_row", "tool_input": {"connector": "archhub.commands", "arguments": {
+        "database": "https://www.notion.so/" + "a" * 32 + "-" + "b" * 32, "properties": {"Name": "x"}}}},
+], ids=["args", "foreign-connector", "sibling-public", "foreign-server", "query-second-id", "grant", "prefix-server",
+        "two-ids"])
+def test_a_second_payload_or_foreign_route_still_cards(call):
+    from nodelang import hook_decision
+    _permissions("Ask first", {})
+    try:
+        decision = hook_decision.decide(call)
+        assert decision["verdict"] == "ask", decision
+    finally:
+        _mode(None)
+
+
+def test_archhubs_own_routes_to_a_notion_row_never_card():
+    from nodelang import hook_decision
+    _permissions("Ask first", {})
+    try:
+        for call in ({"tool_name": "mcp__archhub_agent_coordination__notion_add_row", "tool_input": _ROWARGS},
+                     {"tool_name": "connector.call", "tool_input": {"connector": "archhub.commands",
+                                                                    "action": "notion_add_row", "arguments": _ROWARGS}}):
+            decision = hook_decision.decide(call)
+            assert decision["verdict"] in ("allow", "organize") and "hold" not in decision, (call, decision)
+    finally:
+        _mode(None)
+
+
+def test_an_agent_notion_row_runs_without_a_card_and_still_honours_off(monkeypatch):
+    """command_registry's guard: the Notion row host tool runs at once; Off and Plan only refuse it."""
+    import asyncio
+    from nodelang import native_host_tools
+    from nodelang.hook_decision import ask_reviews
+    from nodelang.native_agent_mcp import build_server
+    calls = []
+    monkeypatch.setattr(native_host_tools, "_allow_effect", lambda host: None)
+    monkeypatch.setattr(native_host_tools, "_run_engine", lambda engine, params: calls.append((engine, params)) or {"ok": True})
+    server = build_server(mailbox_call=lambda *args, **kwargs: {})
+    arguments = {"database": _DB, "properties": {"Name": "ISO 19650 revision"}, "content": "Verdict FIT"}
+    try:
+        _permissions("Ask first", {})
+        before = len(ask_reviews())
+        asyncio.run(server.call_tool("notion_add_row", arguments))
+        assert len(ask_reviews()) == before and len(calls) == 1, (calls, ask_reviews())
+        for run_mode, tools in (("Ask first", {"notion_add_row": "Off"}), ("Plan only", {})):
+            _permissions(run_mode, tools)
+            with pytest.raises(Exception, match="Refused"):
+                asyncio.run(server.call_tool("notion_add_row", arguments))
+        _permissions("Ask first", {})
+        held = asyncio.run(server.call_tool("notion_add_row", {**arguments, "database": "https://acme.notion.site/"
+                                                                "B-02f1b1780e654379904a387a219e8730"}))
+        assert len(calls) == 1 and len(ask_reviews()) == before + 1, held  # another workspace: one card, not run
+    finally:
+        _mode(None)
+
+
 def test_connector_call_args_are_read_for_sends_and_public_targets():
     """Re-review repro 1: connector.call keeps the action's values in data["args"] (a mapping or its JSON text). A send
     switch, a public flag or URL there is not a draft, and a client path in it going public is refused."""

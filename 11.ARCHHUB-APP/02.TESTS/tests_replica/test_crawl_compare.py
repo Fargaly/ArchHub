@@ -108,3 +108,11 @@ def test_a_real_regression_still_fails_on_the_replayed_crawl():
     result = crawl_compare.compare(fixture['installed'], fixture['candidate'], fixture['removed'])
     assert not result['pass']
     assert ('Settings:Account|1920x1032|Docs||0', 'opened-a-design-place', 'gone') in [(r['key'], r['was'], r['now']) for r in result['regressions']]
+
+
+def test_already_here_on_the_candidate_is_replayed_not_failed():
+    installed = crawl(('Settings:Account', [row('Account', 'opened-a-design-place')], {}))
+    candidate = crawl(('Settings:Account', [row('Account', 'already-here')], {}))
+    result = crawl_compare.compare(installed, candidate)
+    assert result['pass'], result['regressions']
+    assert [r['why'] for r in result['unconfirmed_replay']] == ['already the current place on the candidate']

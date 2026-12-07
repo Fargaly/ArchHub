@@ -537,3 +537,29 @@ test('workspace rules show owner titles, preserve confirmed values on refusal an
   assert.equal(await rules.getByRole('combobox',{name:'A second workspace rule'}).inputValue(),'Off');
  }finally{await browser.close();}
 });
+
+// Founder 2026-12-06: "ليه في ديد بوتنز" (why are there dead buttons). A list with one choice offers nothing to press:
+// Account › Active office shows that one office without inviting a press; with two offices it switches through the owner.
+test('Active office and Which project with one choice are not pressable; with two they switch',async()=>{
+ const browser=await chromium.launch({headless:true,executablePath:executable()});
+ try{
+  for(const [firms,enabled] of [[undefined,false],[[{id:'a',name:'Office A'}],false],[[{id:'a',name:'Office A'},{id:'b',name:'Office B'}],true]]){
+   const page=await browser.newPage({viewport:{width:1440,height:950}}),errors=[];
+   page.setDefaultTimeout(6000);page.on('pageerror',e=>errors.push(e.message));
+   await mount(page,{name:'Reviewer',email:'review@example.test',signedIn:true},{firms,activeFirm:'a'});
+   await page.evaluate(()=>{window.ArchHubAPI.selectFirm=async id=>{window.writes.push({firm:id});return {ok:true};};});
+   const office=page.getByLabel('Active office',{exact:true});await office.waitFor();
+   assert.equal(await office.isEnabled(),enabled,"firms: "+JSON.stringify(firms??null));
+   if(enabled){await office.selectOption('b');assert.deepEqual(await page.evaluate(()=>window.writes.filter(w=>w.firm)),[{firm:'b'}]);}
+   else assert.equal(await office.getAttribute('title'),'Join or create an office to switch');
+   assert.deepEqual(errors,[]);await page.close();
+  }
+  // The same for Which project: with no registered project, "All projects" is the one choice.
+  for(const [workspaces,enabled] of [[[{id:'shared',name:'Shared',builtIn:true}],false],[[{id:'example',name:'Example workspace',available:true}],true]]){
+   const page=await browser.newPage({viewport:{width:1440,height:950}});page.setDefaultTimeout(6000);
+   await mount(page,{name:'Reviewer'},{workspaces});
+   const project=page.getByLabel('Which project',{exact:true});await project.waitFor();
+   assert.equal(await project.isEnabled(),enabled,'workspaces: '+JSON.stringify(workspaces));await page.close();
+  }
+ }finally{await browser.close();}
+});

@@ -467,9 +467,10 @@
     };
     live.role=<ProfileField key={JSON.stringify([profile.id,profile.role])} field="role" label="Role" value={profile.role||''}/>;
     live.photo=<window.UI.PhotoControl value={u.userPhoto||''}/>;
-    // An account in no office works in Personal only: the one choice there is.
-    live.office=s.firms?.length?<select aria-label="Active office" value={s.activeFirm||''} onChange={event=>u.act(()=>api.selectFirm(event.target.value))}>
-      {s.firms.map(firm=><option key={firm.id} value={firm.id}>{firm.name}</option>)}</select>:<select aria-label="Active office" value="Personal" onChange={()=>{}}><option>Personal</option></select>;
+    // One office (or none: Personal) is the only choice there is, so the list shows it without inviting a press.
+    const oneOffice='Join or create an office to switch';
+    live.office=s.firms?.length?<select aria-label="Active office" disabled={s.firms.length<2} title={s.firms.length<2?oneOffice:undefined} value={s.activeFirm||''} onChange={event=>u.act(()=>api.selectFirm(event.target.value))}>
+      {s.firms.map(firm=><option key={firm.id} value={firm.id}>{firm.name}</option>)}</select>:<select aria-label="Active office" disabled title={oneOffice} value="Personal"><option>Personal</option></select>;
     live.commPublished=open('Publish a workflow',()=>u.show('Publish to Community'));
     if(Array.isArray(s.officeInvitations))live.officeInvites=<div>
       {s.controlErrors?.officeInvitations?<span role="status">{s.controlErrors.officeInvitations}</span>:!s.officeInvitations.length&&<span>No office invitations.</span>}
@@ -1643,7 +1644,7 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
     },[focusSection,page,sources,advancedOpen]);
 
     return <SearchCard.Provider value={searchTarget?.card||revealedCard}><div data-screen={'settings/'+currentCategory} data-settings-full={full?'1':'0'} className="settings-sheet-stage settings-reference"><section className="settings-sheet" aria-label="Settings"><header><h1>Settings</h1>
-      <label className="sheet-settings-scope" title="Which project these settings are for"><window.AHIcon name="folder" size={14}/><select aria-label="Which project" disabled={!s.settingsDestination || s.settingsScopePending}
+      <label className="sheet-settings-scope" title="Which project these settings are for"><window.AHIcon name="folder" size={14}/><select aria-label="Which project" disabled={!s.settingsDestination || s.settingsScopePending || !(s.workspaces||[]).some(row=>!row.builtIn && row.available!==false)}
         value={s.settingsScope==='Workspace' ? s.settingsDestination?.workspace || '' : ''} onChange={event=>{
           const project=event.target.value, destination=s.settingsDestination;
           return act(async()=>{

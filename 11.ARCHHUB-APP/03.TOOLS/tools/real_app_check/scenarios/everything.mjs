@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {english} from './english.mjs';
+import {pressVerdict, IS_CURRENT} from './press_verdict.mjs';
 
 const widths = [[1920,1032],[944,968]];
 const AREAS=['Account','Projects','Agents','Connections','This PC'];
@@ -38,7 +39,10 @@ const OBSERVE = `(()=>{const vis=e=>e&&e.getClientRects().length&&getComputedSty
  const soon=[...document.querySelectorAll('[data-soon]')].filter(vis).length;  // UI.Soon marks every unbuilt control
  const status=[...document.querySelectorAll('[role=status],[role=alert],.toast')].filter(vis).map(e=>e.innerText.trim()).filter(Boolean).join(' | ').slice(0,200);
  const t=document.body.innerText; let h=0; for(let i=0;i<t.length;i+=3)h=(h*31+t.charCodeAt(i))|0;
- return {title:document.title,screens,pages,dialogs:dlg.map(d=>(d.getAttribute('aria-label')||d.innerText.split('\\n')[0]).slice(0,60)),menus,soon,status,hash:h+':'+document.querySelectorAll('*').length,
+ const all=[...document.querySelectorAll('*')];
+ const state=[...document.querySelectorAll('select,input,[aria-current],[aria-selected],[aria-pressed],[aria-expanded],[aria-checked]')].filter(vis).map(e=>(e.value??'')+'/'+[e.getAttribute('aria-current'),e.getAttribute('aria-selected'),e.getAttribute('aria-pressed'),e.getAttribute('aria-expanded'),e.getAttribute('aria-checked'),e.checked].join(',')).join(';')
+  +'|'+all.filter(e=>e.scrollTop||e.scrollLeft).map(e=>e.scrollTop+':'+e.scrollLeft).join(',')+'|'+scrollY;
+ return {state,title:document.title,screens,pages,dialogs:dlg.map(d=>(d.getAttribute('aria-label')||d.innerText.split('\\n')[0]).slice(0,60)),menus,soon,status,hash:h+':'+document.querySelectorAll('*').length,
   log:window.__gate?window.__gate.log.length:0,errs:window.__gate?window.__gate.errs.length:0,fetches:window.__gate?window.__gate.fetches():0,focusExpanded:document.activeElement?.getAttribute?.('aria-expanded')};})()`;
 
 const LIST = scope => `(()=>{const root=${scope};if(!root)return [];const vis=e=>{const r=e.getBoundingClientRect();return r.width>2&&r.height>2&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth&&getComputedStyle(e).visibility!=='hidden';};
@@ -48,8 +52,8 @@ const LIST = scope => `(()=>{const root=${scope};if(!root)return [];const vis=e=
 const FIND = c => `(()=>{const vis=e=>{const r=e.getBoundingClientRect();return r.width>2&&r.height>2&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth;};
  const els=[...document.querySelectorAll('button,[role=button],[role=menuitem],[role=tab],[role=switch],[role=checkbox],a[href],summary,select')].filter(e=>vis(e)&&!e.disabled);
  const m=els.filter(e=>((e.getAttribute('aria-label')||e.getAttribute('title')||e.innerText||e.getAttribute('data-design')||'').trim().replace(/\\s+/g,' ').slice(0,70))===${JSON.stringify(c.name)}&&(e.getAttribute('data-design')||'')===${JSON.stringify(c.design)});
- const e=m[${c.nth}]||m[0];if(!e)return null;const r=e.getBoundingClientRect();const x=r.left+Math.min(r.width/2,r.width-3),y=r.top+r.height/2;const hit=document.elementFromPoint(x,y);
- return {x,y,w:r.width,h:r.height,covered:!(hit&&(e===hit||e.contains(hit)||hit.contains(e))),coveredBy:hit&&!(e===hit||e.contains(hit))?(hit.getAttribute('aria-label')||hit.className||hit.tagName).toString().slice(0,60):''};})()`;
+ const e=m[${c.nth}]||m[0];if(!e)return null;window.__pressTarget=e;const r=e.getBoundingClientRect();const x=r.left+Math.min(r.width/2,r.width-3),y=r.top+r.height/2;const hit=document.elementFromPoint(x,y);
+ return {x,y,w:r.width,h:r.height,current:(${IS_CURRENT})(e),select:e.tagName==='SELECT',covered:!(hit&&(e===hit||e.contains(hit)||hit.contains(e))),coveredBy:hit&&!(e===hit||e.contains(hit))?(hit.getAttribute('aria-label')||hit.className||hit.tagName).toString().slice(0,60):''};})()`;
 
 const keyOf = (surface, w, h, c) => [surface, w + 'x' + h, String(c.name).replace(/\d+([.:,]\d+)*/g, '#'), c.design || '', c.nth].join('|');
 
@@ -57,6 +61,7 @@ export default async function run(ctx) {
   const {js,cdp,step,until,mouse,native,sleep,shot,out} = ctx;
   // Waits (ms) after each kind of press; a slower PC passes larger ones as input.timing.
   const T = {yield:0, afterEscape:150, afterSelect:400, menuOpen:450, canvasOpen:500, areaOpen:600, afterClick:650, surfaceOpen:700, ...(ctx.input?.timing || {})};
+  const key = async k => { for (const type of ['rawKeyDown','keyUp']) await cdp('Input.dispatchKeyEvent',{type,key:k,code:k,windowsVirtualKeyCode:{ArrowDown:40,ArrowUp:38}[k]}); };
   const esc = async () => { for (const type of ['rawKeyDown','keyUp']) await cdp('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27}); };
   const rail = async label => { const p = await js(`(()=>{const e=[...document.querySelectorAll('nav button,nav [role=button]')].find(b=>(b.getAttribute('aria-label')||b.innerText||'').trim()===${JSON.stringify(label)});if(!e)return null;const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`); if (!p) return false; await mouse(p); await sleep(T.surfaceOpen); return true; };
   const enter = {
@@ -114,17 +119,14 @@ export default async function run(ctx) {
         const p = await js(FIND(c));
         if (!p) { rows.push({...c, key:keyOf(surface, w, h, c), cls:'NOT-FOUND'}); await enter[surface](); continue; }
         if (p.covered) { rows.push({...c, key:keyOf(surface, w, h, c), cls:'COVERED', why:p.coveredBy}); continue; }
-        await mouse(p); await sleep(T.afterClick);
+        // A select is used by choosing an option; a mouse press only opens the OS list, which the page never sees.
+        // The next option is chosen from the keyboard, observed, then the first choice is put back.
+        if (p.select) { await js(`window.__pressTarget.focus()`); await key('ArrowDown'); } else await mouse(p);
+        await sleep(T.afterClick);
         await sleep(T.yield); const after = {...await js(OBSERVE), blk: blk()};
-        let cls = 'did-its-action';
         const newPages = after.pages.filter(x => !before.pages.includes(x));
-        const titleName = after.title.replace(/^ArchHub · /,'');
-        if (after.errs > before.errs) cls = 'error';
-        else if (newPages.length || (FORBIDDEN.test(titleName) && titleName !== before.title.replace(/^ArchHub · /,'') && !after.screens.includes('task-file'))) cls = 'opened-a-standalone-page';
-        else if (after.title !== before.title || after.screens.join() !== before.screens.join()) cls = 'opened-a-design-place';
-        else if (after.dialogs.length > before.dialogs.length || after.menus > before.menus) cls = 'opened-dialog-or-menu';
-        else if (after.log > before.log || after.blk > before.blk) cls = 'did-its-action(stubbed-effect)';
-        else if (after.hash === before.hash && after.fetches === before.fetches && after.status === before.status) cls = 'DEAD';
+        const cls = pressVerdict(before, after, {wasCurrent: p.current, forbidden: (a, b) => { const t = a.title.replace(/^ArchHub · /,''); return FORBIDDEN.test(t) && t !== b.title.replace(/^ArchHub · /,'') && !a.screens.includes('task-file'); }});
+        if (p.select) { await js(`window.__pressTarget&&window.__pressTarget.isConnected&&window.__pressTarget.focus()`); await key('ArrowUp'); await sleep(T.afterSelect); }
         const row = {...c, key:keyOf(surface, w, h, c), cls, title:after.title, screens:after.screens, newPages, dialogs:after.dialogs, status:after.status, stubbed: after.blk > before.blk ? blocked.slice(before.blk) : (after.log > before.log ? (await js('window.__gate.log.slice(-2)')) : undefined)};
         if (cls === 'DEAD' || cls === 'error' || cls === 'opened-a-standalone-page') row.shot = path.basename(await shot(`${surface}-${w}-${cls}-${c.name}`.replace(/[^\w.-]+/g,'_').slice(0,90)));
         // One level into menus/dialogs it opened: list their items (named, not pressed).
@@ -143,19 +145,13 @@ export default async function run(ctx) {
           await mouse(o); await sleep(T.menuOpen);
           const ip = await js(`(()=>{const m=[...document.querySelectorAll('[role=menu],[role=dialog]')].filter(e=>e.getClientRects().length).at(-1);if(!m)return null;
             const e=[...m.querySelectorAll('button,[role=button],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],a[href]')].find(e=>(e.getAttribute('aria-label')||e.getAttribute('title')||e.innerText||'').trim().replace(/\s+/g,' ').slice(0,70)===${JSON.stringify(item)});
-            if(!e)return null;const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+            if(!e)return null;const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,current:(${IS_CURRENT})(e)};})()`);
           if (!ip) { menuRows.push({menu: opener.name, item, cls: 'ITEM-NOT-FOUND'}); await esc(); continue; }
           const before = {...await js(OBSERVE), blk: blk()};
           await mouse(ip); await sleep(T.afterClick);
           const after = {...await js(OBSERVE), blk: blk()};
-          let cls = 'did-its-action';
           const newPages = after.pages.filter(x => !before.pages.includes(x));
-          if (after.errs > before.errs) cls = 'error';
-          else if (newPages.length || FORBIDDEN.test(after.title.replace(/^ArchHub · /,''))) cls = 'opened-a-standalone-page';
-          else if (after.title !== before.title || after.screens.join() !== before.screens.join()) cls = 'opened-a-design-place';
-          else if (after.dialogs.length > before.dialogs.length || after.menus > before.menus) cls = 'opened-dialog-or-menu';
-          else if (after.blk > before.blk || after.log > before.log) cls = 'did-its-action(stubbed-effect)';
-          else if (after.hash === before.hash && after.fetches === before.fetches && after.status === before.status) cls = 'DEAD';
+          const cls = pressVerdict(before, after, {wasCurrent: ip.current, forbidden: a => FORBIDDEN.test(a.title.replace(/^ArchHub · /,''))});
           const mr = {menu: opener.name, item, cls, title: after.title, screens: after.screens, newPages, dialogs: after.dialogs, status: after.status, stubbed: after.blk > before.blk ? blocked.slice(before.blk) : undefined};
           if (['DEAD','error','opened-a-standalone-page'].includes(cls)) mr.shot = path.basename(await shot(`menu-${w}-${cls}-${opener.name}-${item}`.replace(/[^\w.-]+/g,'_').slice(0,90)));
           menuRows.push(mr); rows.push({...mr, name: opener.name + ' > ' + item, key: keyOf(surface, w, h, {name: opener.name + ' > ' + item, design: '', nth: 0})});

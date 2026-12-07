@@ -103,6 +103,9 @@ def compare(installed: dict, candidate: dict, removed: dict | None = None) -> di
         elif now.get('cls') == 'DEAD' and (row['cls'] not in STRONG or 'SELECT' in tags):
             unconfirmed.append({'key': key, 'was': row['cls'], 'now': 'DEAD', 'shot': now.get('shot', ''),
                                 'why': 'select opens a native dropdown' if 'SELECT' in tags else 'baseline evidence was weak'})
+        elif now.get('cls') == 'already-here':
+            # The candidate crawl stood on that place already (Home on Home, the open tab); replay it from elsewhere.
+            unconfirmed.append({'key': key, 'was': row['cls'], 'now': 'already-here', 'why': 'already the current place on the candidate'})
         else:
             regressions.append({'key': key, 'was': row['cls'], 'now': now['cls'], 'why': now.get('why') or now.get('status') or '', 'shot': now.get('shot', '')})
     for key, row in after.items():

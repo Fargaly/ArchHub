@@ -14142,6 +14142,18 @@
         "03.TOOLS/tools/real_app_check/scenarios/press_verdict.mjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "WARESPONDER": {
+      "source": "Founder 2026-12-07 (\"أنا عاوز دلوقتي الاسيستانت ده يبقى اوبيريتيد باي اركهب واي ايجنت موجود يسد مكانه مش لازم كلود\", ArchHub operates the assistant and any available agent fills its place, not necessarily Claude): the WhatsApp and Telegram responder runs inside the app server as one integration on the D-076 layer; each event (his channel message, his robot-reaction ask, a reply to an agent message) is claimed once and answered by the first installed agent that answers in its budget, with failover; only the service sends (D-080).",
+      "scope": [
+        "01.APP/nodelang/whatsapp_responder.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/model_execution_broker.py",
+        "02.TESTS/tests_replica/test_whatsapp_responder.py",
+        "02.TESTS/tests_replica/test_model_execution_broker.py",
+        "../14.DOCS/DECISIONS.md",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

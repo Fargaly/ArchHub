@@ -14189,6 +14189,16 @@
         "02.TESTS/tests_js/desktop_access.test.cjs",
         "02.TESTS/tests_replica/test_update_resume_view.py"
       ]
+    },
+    "LOCALROUTE": {
+      "source": "D-076 parity item from the llama.cpp R&D trial (res-llamacpp-001): model_router could not reach a local llama.cpp, vLLM or other OpenAI-compatible server because the lmstudio/ route was pinned to port 1234. The local route's base URL becomes router.json local_base_url (default LM Studio http://127.0.0.1:1234, unchanged for existing users), a Model node parameter writing the same owner value, limited to loopback and LAN hosts; the Anthropic route is unchanged.",
+      "scope": [
+        "01.APP/nodelang/model_router.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/canvas_documents.py",
+        "01.APP/nodelang/model_catalogue.py",
+        "02.TESTS/tests_replica/test_local_openai_route_base_url.py"
+      ]
     }
   }
 }

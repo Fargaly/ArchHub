@@ -532,7 +532,7 @@ db.exec(`CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT U
 const G = '1203630@g.us', CH = '1203631@g.us';
 const ins = db.prepare('INSERT INTO messages (id, chat, sender, from_me, ts, text) VALUES (?, ?, ?, ?, ?, ?)');
 ins.run('old-g', G, 'x', 0, 900, 'before the gap'); ins.run('old-ch', CH, 'me', 1, 950, 'mine before');
-openGaps(db);  // the link starts: each chat's gap opens at its newest held message
+openGaps(db, 3000);  // the link starts: the gap opens at the store's newest held message (950)
 const m = (id, chat, ts, fromMe = false) => ({ key: { id, remoteJid: chat, fromMe }, messageTimestamp: ts });
 // first messages after reconnect: one anchor per chat, the oldest newer than its gap; his own keeps fromMe
 const first = gapAnchors(db, [m('g-2005', G, 2005), m('g-2000', G, 2000), m('ch-2100', CH, 2100, true)]);
@@ -591,9 +591,9 @@ const G = '1203630@g.us', CH = '1203631@g.us', now = 1000000;
 const m = (id, chat, ts) => ({ key: { id, remoteJid: chat, fromMe: false }, messageTimestamp: ts });
 let db = make();
 db.prepare("INSERT INTO messages (id, chat, sender, from_me, ts, text) VALUES ('g-900', ?, 'x', 0, 900, 'last before the gap')").run(G);
-openGaps(db);                                                    // start 1: down since 900
+openGaps(db, now);                                               // start 1: down since 900
 db.prepare("INSERT INTO messages (id, chat, sender, from_me, ts, text) VALUES ('g-1500', ?, 'x', 0, 1500, 'after')").run(G);
-db.close(); db = make(); openGaps(db);                           // start 2: newest held is now 1500
+db.close(); db = make(); openGaps(db, now);                      // start 2: newest held is now 1500
 const kept = db.prepare('SELECT since FROM gaps WHERE chat = ?').get(G).since;
 const page = gapAnchors(db, [m('g-1300', G, 1300), m('g-1200', G, 1200)]).map((a) => a.id);  // still pages over 900..1500
 // his own message in his channel, used as a history anchor by the old code
@@ -612,6 +612,50 @@ console.log(JSON.stringify({ kept, page, before, settled, after: asks(),
     assert got["kept"] == 900 and got["page"] == ["g-1200"]
     assert got["before"] is False and got["settled"] == 1 and got["after"] is True
     assert got["rows"] == [{"state": "requested", "message_id": None}] * 2
+
+
+def test_an_outage_asks_every_active_chat_once_and_paces_the_phone(tmp_path):
+    """Live 2026-12-07 after 0b5c1c3d: gaps opened at each chat's own last message (months back, dormant chats too)
+    and only one history request was queued. A gap is the outage: one store-wide start, active chats only; every
+    active chat holding a message after it is asked over it; requests are paced and never hold a real send."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { gapRequests, historyTurn, nextRow, nextSend, openGaps, queueBackfill } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync('STORE');
+db.exec(`CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, chat TEXT, sender TEXT, name TEXT,
+           from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+           error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT, done INTEGER);
+         CREATE TABLE gaps (chat TEXT PRIMARY KEY, since INTEGER)`);
+const now = 10000000, day = 86400, G = '1203630@g.us', CH = '201000000001@s.whatsapp.net', D = '1203632@g.us', Z = '0@s.whatsapp.net';
+const ins = db.prepare('INSERT INTO messages (id, chat, sender, from_me, ts, text) VALUES (?, ?, ?, ?, ?, ?)');
+ins.run('g-y', G, 'x', 0, now - day - 4000, 'yesterday'); ins.run('ch-a', CH, 'me', 1, now - 9000, 'before');
+ins.run('g-a', G, 'x', 0, now - 8000, 'last before the outage');
+ins.run('g-b', G, 'x', 0, now - 1000, 'after it'); ins.run('ch-b', CH, 'y', 0, now - 900, 'after it');
+ins.run('d-1', D, 'x', 0, now - 60 * day, 'dormant'); ins.run('z-1', Z, 'x', 0, now - 80 * day, 'dormant');
+// rows left by the per-chat scheme: each chat's own last message, months back
+db.prepare('INSERT INTO gaps VALUES (?, ?), (?, ?)').run(Z, now - 80 * day, D, now - 60 * day);
+openGaps(db, now);    // the upgrade: the outage is the most recent long silence (now-8000 .. now-1000)
+const gaps = db.prepare('SELECT chat, since FROM gaps ORDER BY chat').all();
+const asked = gapRequests(db).map((a) => a.id).sort();
+for (const a of gapRequests(db)) queueBackfill(db, { ...a, now });
+openGaps(db, now + 100);  // a later start keeps the open outage
+const kept = db.prepare('SELECT DISTINCT since FROM gaps').all().map((r) => r.since);
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind) VALUES (?, 'hi', 'approved', ?, 'text')").run(CH, now);
+const first = historyTurn(db, now);
+db.prepare("UPDATE outbox SET state = 'requested', done = ? WHERE seq = 1").run(now);
+const pace = [historyTurn(db, now + 10), nextRow(db).kind, nextSend(db).kind, historyTurn(db, now + 40)];
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind, done) VALUES (?, '', 'requested', ?, 'history', ?)").run(G, now, now - 600);
+for (let i = 0; i < 18; i++) db.prepare("INSERT INTO outbox (chat, text, state, created, kind, done) VALUES (?, '', 'requested', ?, 'history', ?)").run(G, now, now - 600);
+console.log(JSON.stringify({ gaps, asked, kept, first, pace, capped: historyTurn(db, now + 40),
+  later: historyTurn(db, now + 3600) }));
+""".replace("STORE", (tmp_path / "link.sqlite3").as_posix()))
+    got = out[0]
+    start = 10000000 - 8000
+    assert got["gaps"] == [{"chat": "1203630@g.us", "since": start}, {"chat": "201000000001@s.whatsapp.net", "since": start}]
+    assert got["asked"] == ["ch-b", "g-b"] and got["kept"] == [start]
+    assert got["first"] is True and got["pace"] == [False, "history", "text", True]
+    assert got["capped"] is False and got["later"] is True
 
 
 def test_voice_media_is_fetched_only_from_whatsapp_media_hosts():

@@ -96,20 +96,53 @@ export const queueBackfill = (db, { chat, id, fromMe, ts, now }) => Boolean(chat
   + " WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE kind = 'history' AND chat = ? AND ref = ?)")
   .run(chat, String(Number(ts) || 0), Math.floor(now), id, fromMe ? 1 : 0, chat, id).changes === 1;
 
-// Each chat's open gap lives in the store (live 2026-12-07: a restart before the gap was filled forgot it). When the
-// link starts, or comes back after a long drop, every chat's newest held message opens a gap there; INSERT OR IGNORE
-// keeps an older gap that is still open. A gap closes when a batch reaches a held message at or before its start.
-export function openGaps(db) {
+// A gap means the link was down. Its start is one time for the whole store: the newest message held when the link
+// starts or comes back after a long drop. It is kept in the store (a restart before it is filled never forgets it)
+// and opened only for chats active in the last activeDays, never for dormant ones; INSERT OR IGNORE keeps an older
+// gap still open. A gap closes when a batch reaches a held message at or before its start, or after activeDays.
+// Rows from the earlier per-chat scheme (each chat's own last message, months back) are replaced once; that one
+// time, the start is the most recent store-wide silence longer than silenceS in the last day (the outage it missed).
+export function openGaps(db, now, { activeDays = 30, silenceS = 3600 } = {}) {
   db.exec('CREATE TABLE IF NOT EXISTS gaps (chat TEXT PRIMARY KEY, since INTEGER)');
-  db.exec("INSERT OR IGNORE INTO gaps (chat, since) SELECT chat, MAX(ts) FROM messages"
-    + " WHERE ts > 0 AND chat != 'status@broadcast' GROUP BY chat");
+  db.exec('CREATE TABLE IF NOT EXISTS link_state (key TEXT PRIMARY KEY, value INTEGER)');
+  let since = Number(db.prepare("SELECT MAX(ts) AS t FROM messages WHERE chat != 'status@broadcast'").get().t || 0);
+  if (db.prepare("SELECT value FROM link_state WHERE key = 'gaps'").get()?.value !== 2) {
+    db.exec('DELETE FROM gaps');
+    const silence = db.prepare('SELECT prev FROM (SELECT ts, LAG(ts) OVER (ORDER BY ts) AS prev FROM messages'
+      + " WHERE ts > ? AND chat != 'status@broadcast') WHERE prev IS NOT NULL AND ts - prev > ? ORDER BY ts DESC LIMIT 1")
+      .get(now - 86400, silenceS);
+    if (silence) since = Number(silence.prev);
+    db.prepare("INSERT OR REPLACE INTO link_state (key, value) VALUES ('gaps', 2)").run();
+  }
+  const cutoff = now - activeDays * 86400;
+  db.prepare('DELETE FROM gaps WHERE since < ?').run(cutoff);
+  if (since) db.prepare("INSERT OR IGNORE INTO gaps (chat, since) SELECT chat, ? FROM messages WHERE ts > ?"
+    + " AND chat != 'status@broadcast' GROUP BY chat").run(since, cutoff);
 }
+
+// Every chat with an open gap that already holds a message after it: page back from its oldest such message, so each
+// active chat is asked over the outage, not only the chats that happen to get a new message.
+export const gapRequests = (db) => db.prepare(
+  'SELECT g.chat AS chat, (SELECT id FROM messages WHERE chat = g.chat AND ts > g.since ORDER BY ts LIMIT 1) AS id,'
+  + ' (SELECT from_me FROM messages WHERE chat = g.chat AND ts > g.since ORDER BY ts LIMIT 1) AS fromMe,'
+  + ' (SELECT ts FROM messages WHERE chat = g.chat AND ts > g.since ORDER BY ts LIMIT 1) AS ts FROM gaps g').all()
+  .filter((a) => a.id);
+
+// History requests are paced so the phone is never flooded (account risk): at most historyPerHour an hour and one
+// per historySpacingS, counted from `done` (stamped when a request is tried, success or not). A held history row
+// never blocks a real send: nextSend is the next approved row that is not a history request.
+export function historyTurn(db, now, { historyPerHour = 20, historySpacingS = 30 } = {}) {
+  const r = db.prepare("SELECT COUNT(*) AS n, MAX(done) AS last FROM outbox WHERE kind = 'history' AND done > ?").get(now - 3600);
+  return r.n < historyPerHour && !(Number(r.last) > now - historySpacingS);
+}
+export const nextSend = (db) => db.prepare("SELECT seq, chat, text, kind, ref, ref_from_me, trigger, created FROM outbox"
+  + " WHERE state = 'approved' AND COALESCE(kind, 'text') != 'history' ORDER BY seq LIMIT 1").get();
 
 // The anchors a batch of not-yet-stored messages gives: per chat with an open gap, its oldest message newer than the
 // gap start, unless the batch reaches a held message at or before that start (then the gap is closed), or something
 // newer than the start and older than that anchor is held (the gap below it was reached already). `pending`
 // (chat -> time) is a chat's own gap: a message there could not be decrypted then, so the next readable one pages back.
-// openGaps(db) must have run (the bridge calls it at start and after a long drop, never per batch).
+// openGaps must have run (the bridge calls it at start and after a long drop, never per batch).
 export function gapAnchors(db, list, pending = new Map()) {
   const held = db.prepare('SELECT ts FROM messages WHERE id = ?');
   const gap = db.prepare('SELECT since FROM gaps WHERE chat = ?');

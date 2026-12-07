@@ -8,8 +8,8 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { agentText, askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, isEdit, nextRow, openGaps,
-  queueBackfill, settleHistory, textContent } from './authorize.mjs';
+import { agentText, askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
+  nextRow, nextSend, openGaps, queueBackfill, settleHistory, textContent } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, fetchLatestWaWebVersion, initAuthCreds, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
@@ -69,7 +69,7 @@ async function useSealedAuthState(folder) {
 }
 
 // The link node's typed parameters (milliseconds).
-const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖', noticePerHour: 6, noticeDedupeS: 3600, gapMinS: 120 } };  // voice limits: VOICE in voice.mjs
+const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖', noticePerHour: 6, noticeDedupeS: 3600, gapMinS: 120, activeDays: 30, historyPerHour: 20, historySpacingS: 30 } };  // voice limits: VOICE in voice.mjs
 const PARAMS = NODE.params;
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
@@ -91,7 +91,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMEN
 // kind: text (ref = message quoted), react (text = emoji, ref = message), read (ref = message),
 // history (page back one batch in this chat).
 const present = new Set(db.prepare('PRAGMA table_info(outbox)').all().map((row) => row.name));
-for (const column of ['kind TEXT', 'ref TEXT', 'ref_from_me INTEGER', 'trigger TEXT']) {
+for (const column of ['kind TEXT', 'ref TEXT', 'ref_from_me INTEGER', 'trigger TEXT', 'done INTEGER']) {
   if (!present.has(column.split(' ')[0])) db.exec('ALTER TABLE outbox ADD COLUMN ' + column);
 }
 db.exec('CREATE TABLE IF NOT EXISTS names (jid TEXT PRIMARY KEY, name TEXT)');
@@ -107,6 +107,7 @@ const quotedText = db.prepare('SELECT text FROM messages WHERE id = ?');
 const oldestIn = db.prepare('SELECT id, from_me, ts FROM messages WHERE chat = ? AND ts > 0 ORDER BY ts LIMIT 1');
 const claim = db.prepare("UPDATE outbox SET state = 'sending' WHERE seq = ? AND state = 'approved'");
 const finish = db.prepare('UPDATE outbox SET state = ?, message_id = ?, error = ? WHERE seq = ?');
+const stampTry = db.prepare('UPDATE outbox SET done = ? WHERE seq = ?');
 // quoted: the message this one replies to (so "from this message on" can be read exactly).
 if (!new Set(db.prepare('PRAGMA table_info(messages)').all().map((r) => r.name)).has('quoted')) {
   db.exec('ALTER TABLE messages ADD COLUMN quoted TEXT');
@@ -182,7 +183,7 @@ function keep(list, live = false) {
 
 // Backfill (authorize.mjs): each chat's open gap is kept in the store (gaps), opened at start and after the socket
 // was closed for longer than gapMinS, so a restart never forgets it. Anchors become 'history' outbox rows.
-openGaps(db);
+openGaps(db, Date.now() / 1000, PARAMS);
 settleHistory(db);  // older history rows that ended 'sent' with their anchor as message_id
 let closedAt = 0;
 function backfill(list) {
@@ -194,6 +195,13 @@ function backfill(list) {
     if (!only.size || only.has(a.chat)) queueBackfill(db, { ...a, now });
   }
   for (const a of askAnchors(db)) queueBackfill(db, { ...a, now });
+}
+// At each connect: every active chat that already holds a message after its open gap is asked over the outage.
+function backfillGaps() {
+  const only = allowed();
+  const now = Date.now() / 1000;
+  for (const a of gapRequests(db)) if (!only.size || only.has(a.chat)) queueBackfill(db, { ...a, now });
+  backfill([]);  // asks whose message never arrived
 }
 
 // A message WhatsApp delivered but this device could not decrypt arrives as an empty stub: never silent. Baileys
@@ -329,9 +337,9 @@ async function connect() {
       // The founder's own identities, read from these credentials: only they can authorize an action.
       for (const jid of [sock.user?.id, sock.user?.lid]) if (jid) founderIds.add(bare(jid));
       status('linked', { me: sock.user?.name || '', me_ids: [...founderIds] }); live = sock;
-      if (closedAt && Date.now() / 1000 - closedAt >= PARAMS.gapMinS) openGaps(db);
+      if (closedAt && Date.now() / 1000 - closedAt >= PARAMS.gapMinS) openGaps(db, Date.now() / 1000, PARAMS);
       closedAt = 0;
-      backfill([]);  // asks whose message never arrived
+      backfillGaps();
       // Group subjects, so a chat can be found by its name.
       sock.groupFetchAllParticipating().then((groups) => keepNames(Object.values(groups), 'subject'))
         .catch((error) => warn('group names unavailable:', error?.message || error));
@@ -373,8 +381,11 @@ let live = null;
 let busy = false;
 setInterval(async () => {
   if (!live || busy) return;
-  const row = nextRow(db);
+  const now = Date.now() / 1000;
+  let row = nextRow(db);
+  if (row?.kind === 'history' && !historyTurn(db, now, PARAMS)) row = nextSend(db);  // paced; sends never wait
   if (!row || claim.run(row.seq).changes !== 1) return;
+  if (row.kind === 'history') stampTry.run(Math.floor(now), row.seq);  // counts toward the pace even if it fails
   if (!authorized(row)) { finish.run('refused', null, 'not asked for by the user', row.seq); return; }
   busy = true;
   try {

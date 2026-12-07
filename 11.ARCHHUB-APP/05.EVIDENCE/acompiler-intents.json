@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "BOOTHEALTH": {
+      "source": "Founder principle: the updater is the delivery; an install must confirm cleanly and nothing may break. Build 20261206-2232 booted but its post-install health check read a settings file mid-write (\"Expecting value: line 1 column 1\") and stayed unconfirmed. The boot health check retries within its budget and names the real failure.",
+      "scope": [
+        "01.APP/nodelang/nograph_server.py",
+        "02.TESTS/tests_replica/test_session_files.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "HOOKPYTHON": {
       "source": "Founder 2026-12-06 (\"انتم يا ولاد الوسخة مبوظين الهوكس بين الايجنتس واركهب\", you've broken the hooks between the agents and ArchHub; \"أنا مش عاوز ... اي حاجة تعمل بوب اب او فلاش على الشاشة بدون داعي\", nothing may pop up or flash without reason). Brief rule 38: shell-started agent hooks (Claude, Codex, Gemini, Antigravity, Cursor) render the console interpreter python.exe again and our pythonw entries migrate back; only Bun-started OpenCode processes keep pythonw.",
       "scope": [

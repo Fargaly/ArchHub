@@ -14199,6 +14199,14 @@
         "01.APP/nodelang/model_catalogue.py",
         "02.TESTS/tests_replica/test_local_openai_route_base_url.py"
       ]
+    },
+    "ANTIHACK": {
+      "source": "Founder 2026-12-07 (\"اتأكد من الكلام ده هل كلود فعلا بيعمل كده وازاي نعالج ده\", check whether Claude really does this and how we fix it; brief rules 42 and 43): a builder's own \"tests pass\" is never the evidence. A commit that weakens a test while changing the code it covers needs a cross-vendor review record; the release re-checks every commit since the last build and re-runs the changed tests on the host.",
+      "scope": [
+        "03.TOOLS/tools/pipeline/integrity_gate.py",
+        "02.TESTS/tests_replica/test_integrity_gate.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

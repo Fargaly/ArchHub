@@ -66,7 +66,7 @@ def test_a_delete_inside_an_agent_sandbox_never_makes_a_card(profile):
 
 
 @pytest.mark.parametrize("command", ["tasklist", "git status", "git log --oneline -3", "ls -la", "free -m",
-                                     "systeminfo", "wmic OS get FreePhysicalMemory /Value",
+                                     "systeminfo",
                                      "powershell -NoProfile -Command \"Get-CimInstance Win32_OperatingSystem\""])
 def test_reading_and_measuring_never_makes_a_card_even_in_ask_me_outside_his_folders(tmp_path, command):
     hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
@@ -80,7 +80,7 @@ def test_a_command_that_changes_something_still_asks_in_ask_me_outside_his_folde
     hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    for command in ("git status > out.txt", "git branch -D main", "wmic process call create calc",
+    for command in ("git status > out.txt", "git branch -D main", "wmic process call create calc", "wmic os get /format:x.xsl",
                     "tasklist && python build.py", "bash deploy.sh -c x", "sh -c build", "nvidia-smi -pl 100",
                     "git diff --output=notes.txt", "git log --output=notes.txt",
                     "powershell -Command \"Get-Process | Select-Object @{n='x';e={Stop-Process -Id 1}}\"",

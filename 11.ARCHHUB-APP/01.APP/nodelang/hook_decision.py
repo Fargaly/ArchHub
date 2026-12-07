@@ -2993,9 +2993,7 @@ def _measuring(command: str) -> bool:
         if (name == "git" and low[:1] and low[0] in _MEASURE_GIT
                 and not any(w.startswith(("--output", "--ext-diff", "-o")) for w in low)):
             continue
-        if name == "wmic" and "get" in low and not {"call", "delete", "set", "create"} & set(low):
-            continue
-        if name not in _MEASURE_PROGRAMS:
+        if name not in _MEASURE_PROGRAMS:  # wmic stays out: /format runs a remote script, /output writes a file
             return False
     return bool(parts)
 

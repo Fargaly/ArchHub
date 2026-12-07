@@ -463,9 +463,14 @@ def create(history, title, creator, *, agent='', workspace='', zoom=1, parent=''
                     document['nodes'].append({'id':root, 'type':'param.value', 'title':document['title'],
                         'params':{'type':'text', 'value':document['title']}, 'workshopTask':root,
                         'position':canvas_documents.free_spot(document,480,80)})
+                # A subtask sits in the row under its parent, one column right, so each parent wire has its own path.
+                holder = next((n for n in document['nodes'] if above and n['id'] == above['id']), None)
+                near = ((holder['position']['x'] + canvas_documents.CARD_W + canvas_documents.CARD_GAP,
+                         holder['position']['y'] + canvas_documents.CARD_H + canvas_documents.CARD_GAP)
+                        if holder else (480, 80))
                 anchor = {'id':task, 'type':'param.value', 'title':title, 'params':{'type':'text', 'value':title},
                           'workshopTask':task, 'taskContext':{'task':task, 'agents':[agent] if agent else []},
-                          'position':canvas_documents.free_spot(document, 480, 80)}
+                          'position':canvas_documents.free_spot(document, *near)}
                 if above:
                     task_context(document, above['id'])
                     anchor['taskContext']['parent'] = above['id']

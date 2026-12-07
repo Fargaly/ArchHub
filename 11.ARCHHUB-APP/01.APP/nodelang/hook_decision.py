@@ -2974,19 +2974,20 @@ _MEASURE_PROGRAMS = frozenset({
     "get-ciminstance", "get-counter", "get-process", "get-psdrive", "get-volume", "get-childitem",
     "select-object", "select", "sort-object", "format-table", "format-list", "ft", "fl", "measure-object"})
 _MEASURE_GIT = frozenset({"status", "log", "diff", "show", "rev-parse"})
-# A shell running exactly one quoted body (_commands lists the body as its own parts): nothing else on its line.
-_QUOTED_SHELL = re.compile(r"^(?:bash|sh|pwsh|powershell)(?:\.exe)?(?:\s+-(?:noprofile|noninteractive|nologo))*"
-                           r"\s+(?:-c|-command)\s+''$", re.I)
+# The whole line is one shell running one quoted body: the body is judged instead.
+_QUOTED_SHELL = re.compile(r"^\s*(?:bash|sh|pwsh|powershell)(?:\.exe)?(?:\s+-(?:noprofile|noninteractive|nologo))*"
+                           r"\s+(?:-c|-command)\s+(?:\"([^\"]*)\"|'([^']*)')\s*$", re.I)
 
 
 def _measuring(command: str) -> bool:
     # No redirect, substitution, script block or splat: each could write or run code inside a reading program.
     if not command.strip() or re.search(r"[>`{}@]|\$\(", command):
         return False
+    inner = _QUOTED_SHELL.match(command)
+    if inner:
+        return _measuring(inner.group(1) if inner.group(1) is not None else inner.group(2))
     parts = _commands(command)
     for part in parts:
-        if _QUOTED_SHELL.match(part):
-            continue  # its quoted body is listed among the parts and judged there
         words = _split(_program(part))
         name = _program_name(words[0]) if words else ""
         low = [w.lower() for w in words[1:]]

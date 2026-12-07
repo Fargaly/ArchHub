@@ -82,3 +82,39 @@ export const isEdit = (m) => Boolean(m?.message?.editedMessage || m?.message?.pr
 
 // The decision reactions kept from his channel (✅ approve, ❌ deny; nodelang/whatsapp_approvals decides).
 export const DECISION_EMOJI = new Set(['✅', '❌']);
+
+// Backfill after the link was down (founder 2026-12-07: messages sent while it was down never arrived).
+// WhatsApp's on-demand history (fetchMessageHistory, the existing 'history' outbox kind) returns the messages
+// BEFORE an anchor, so a gap is filled from the first message held after it, page by page, until a page reaches a
+// message already held. One statement checks and queues, so an anchor is asked for once however often it is seen.
+export const queueBackfill = (db, { chat, id, fromMe, ts, now }) => Boolean(chat && id) && db.prepare(
+  "INSERT INTO outbox (chat, text, state, created, kind, ref, ref_from_me) SELECT ?, ?, 'approved', ?, 'history', ?, ?"
+  + " WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE kind = 'history' AND chat = ? AND ref = ?)")
+  .run(chat, String(Number(ts) || 0), Math.floor(now), id, fromMe ? 1 : 0, chat, id).changes === 1;
+
+// The anchors a batch of not-yet-stored messages gives for a gap that began at `since` (unix seconds): per chat,
+// its oldest message newer than `since`, unless the batch already reaches a held message, or something newer than
+// `since` and older than that anchor is held (the gap below it was reached already). `pending` (chat -> time) is a
+// chat's own gap: a message there could not be decrypted at that time, so the next readable one pages back over it.
+export function gapAnchors(db, list, since, pending = new Map()) {
+  const held = db.prepare('SELECT 1 FROM messages WHERE id = ?');
+  const between = db.prepare('SELECT 1 FROM messages WHERE chat = ? AND ts > ? AND ts < ? LIMIT 1');
+  const chats = new Map();
+  for (const m of list || []) {
+    const chat = m?.key?.remoteJid;
+    const from = pending.has(chat) ? pending.get(chat) - 1 : since;
+    if (!from || !chat || !m.key.id || chat === 'status@broadcast') continue;
+    const entry = chats.get(chat) || { reached: false, oldest: null, from };
+    if (held.get(m.key.id)) entry.reached = true;
+    const ts = Number(m.messageTimestamp || 0);
+    if (ts > from && (!entry.oldest || ts < entry.oldest.ts)) entry.oldest = { chat, id: m.key.id, fromMe: !!m.key.fromMe, ts };
+    chats.set(chat, entry);
+  }
+  return [...chats.values()].filter((e) => e.oldest && !e.reached && !between.get(e.oldest.chat, e.from, e.oldest.ts))
+    .map((e) => e.oldest);
+}
+
+// His 🤖 asks whose message never arrived: the ask (his reaction, in that chat, after the message) is the anchor.
+export const askAnchors = (db) => db.prepare(
+  "SELECT a.chat AS chat, a.id AS id, 1 AS fromMe, a.ts AS ts FROM asks a WHERE a.state = 'open'"
+  + ' AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = a.target)').all();

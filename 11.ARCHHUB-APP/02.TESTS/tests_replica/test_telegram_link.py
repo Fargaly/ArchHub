@@ -184,6 +184,44 @@ def _node() -> str:
     return node
 
 
+def test_messages_missed_while_down_are_backfilled_once():
+    """After the link was down, TDLib's getChatHistory pages back to what is held: missed messages land (his own
+    too), each id once even when two catch-ups run at once, quiet chats are not asked, and nothing is sent."""
+    module = (BRIDGE / "authorize.mjs").as_uri()
+    script = f"""
+import {{ DatabaseSync }} from 'node:sqlite';
+import {{ backfill }} from '{module}';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, chat TEXT, sender TEXT, name TEXT,
+           from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT)`);
+const now = 10000000, ME = '{ME}', G = '-1001';
+const ins = db.prepare('INSERT OR IGNORE INTO messages (id, chat, sender, from_me, ts, text) VALUES (?, ?, ?, ?, ?, ?)');
+ins.run(ME + ':10', ME, ME, 1, now - 5000, 'held'); ins.run(G + ':5', G, '9', 0, now - 4000, 'held');
+ins.run('42:1', '42', '42', 0, now - 40 * 86400, 'quiet chat');
+// the server: newest first; ids above the held ones were sent while the link was down
+const server = {{ [ME]: [13, 12, 11, 10, 9].map((id) => ({{ id, chat_id: Number(ME), is_outgoing: true, date: now - 5000 + id }})),
+  [G]: Array.from({{ length: 7 }}, (_, i) => ({{ id: 12 - i, chat_id: -1001, is_outgoing: false, date: now - 4000 + 12 - i }})) }};
+const asked = [];
+const invoke = async (q) => {{
+  asked.push([q._, String(q.chat_id), q.from_message_id]);
+  const list = server[String(q.chat_id)] || [];
+  const start = q.from_message_id ? list.findIndex((m) => m.id === q.from_message_id) + 1 : 0;
+  return {{ messages: list.slice(start, start + q.limit) }};
+}};
+const keep = (m) => ins.run(`${{m.chat_id}}:${{m.id}}`, String(m.chat_id), '', m.is_outgoing ? 1 : 0, m.date, 'missed');
+await Promise.all([backfill({{ db, invoke, keep, now, page: 3 }}), backfill({{ db, invoke, keep, now, page: 3 }})]);
+console.log(JSON.stringify({{
+  ids: db.prepare('SELECT id FROM messages ORDER BY id').all().map((r) => r.id),
+  mine: db.prepare("SELECT COUNT(*) AS n FROM messages WHERE chat = ? AND from_me = 1").get(ME).n,
+  kinds: [...new Set(asked.map((a) => a[0]))], quiet: asked.some((a) => a[1] === '42') }}));
+"""
+    run = subprocess.run([_node(), "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr[-800:]
+    got = json.loads(run.stdout.strip().splitlines()[-1])
+    assert got["ids"] == sorted(["42:1"] + [f"{ME}:{n}" for n in (9, 10, 11, 12, 13)] + [f"-1001:{n}" for n in range(5, 13)])
+    assert got["mine"] == 5 and got["kinds"] == ["getChatHistory"] and got["quiet"] is False
+
+
 def test_bridge_authorize_module_refuses_the_same_loops():
     """The bridge's own check, run for real in Node against an in-memory store."""
     module = (BRIDGE / "authorize.mjs").as_uri()

@@ -25,3 +25,26 @@ export function authorize({ db, row, meId, now, triggerWindowS, cardWindowS }) {
   const said = db.prepare('SELECT chat, from_me, ts FROM messages WHERE id = ?').get(trigger);
   return Boolean(said && meId && said.chat === String(meId) && said.from_me && now - said.ts <= triggerWindowS);
 }
+
+// Backfill after the link was down (founder 2026-12-07): TDLib's own getChatHistory, newest first, page by page,
+// for every chat held with a message in the last `days`, until a page reaches a message already held or older
+// than the newest held. keep() stores with INSERT OR IGNORE, so each message id lands once. A read; nothing is sent.
+export async function backfill({ db, invoke, keep, now, days = 30, page = 50, maxPages = 20, warn = () => {} }) {
+  const chats = db.prepare('SELECT chat, MAX(ts) AS newest FROM messages GROUP BY chat HAVING MAX(ts) > ?').all(now - days * 86400);
+  const held = db.prepare('SELECT 1 FROM messages WHERE id = ?');
+  for (const { chat, newest } of chats) {
+    try {
+      let from = 0;
+      for (let n = 0; n < maxPages; n++) {
+        const { messages = [] } = await invoke({ _: 'getChatHistory', chat_id: Number(chat), from_message_id: from,
+          offset: 0, limit: page, only_local: false }) || {};
+        const list = messages.filter(Boolean);
+        if (!list.length) break;
+        const reached = list.some((m) => held.get(`${chat}:${m.id}`) || Number(m.date || 0) < newest);
+        for (const m of list) keep(m);
+        if (reached) break;
+        from = list[list.length - 1].id;
+      }
+    } catch (error) { warn('telegram backfill skipped a chat:', error?.message || error); }
+  }
+}

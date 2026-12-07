@@ -7,7 +7,7 @@
 import { mkdirSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { authorize, nextRow } from './authorize.mjs';
+import { authorize, backfill, nextRow } from './authorize.mjs';
 
 // The link node's typed parameters (milliseconds, seconds where named S).
 const NODE = { id: 'telegram.link', params: { busyMs: 10000, paceMs: 3000, sendBudgetMs: 60000, triggerWindowS: 1800, cardWindowS: 60 } };
@@ -90,6 +90,16 @@ const client = tdl.createClient({
 });
 client.on('error', (error) => warn('telegram error:', error?.message || error));
 
+// Messages sent while this link was down: fetched once on sign-in and after each reconnect (authorize.mjs backfill).
+let wasDown = false;
+let catching = false;
+async function catchUp() {
+  if (catching) return;
+  catching = true;
+  try { await backfill({ db, invoke: (q) => client.invoke(q), keep, now: Date.now() / 1000, warn }); }
+  finally { catching = false; }
+}
+
 function sendSettled(oldId, result) {
   const done = waiting.get(oldId);
   if (done) { waiting.delete(oldId); done(result); } else settled.set(oldId, result);
@@ -116,6 +126,7 @@ client.on('update', async (u) => {
         status('linked', { me: [me.first_name, me.last_name].filter(Boolean).join(' '), me_ids: [meId] });
         live = true;
         drain();
+        catchUp();
       } else if (a._ === 'authorizationStateLoggingOut') {
         loggingOut = true; live = false;
         status('logged_out');
@@ -124,9 +135,13 @@ client.on('update', async (u) => {
       }
       break;
     }
-    case 'updateConnectionState':
-      if (meId) status(u.state._ === 'connectionStateReady' ? 'linked' : 'reconnecting', { me_ids: [meId] });
+    case 'updateConnectionState': {
+      const ready = u.state._ === 'connectionStateReady';
+      if (meId) status(ready ? 'linked' : 'reconnecting', { me_ids: [meId] });
+      if (ready && wasDown && meId) catchUp();
+      wasDown = !ready;
       break;
+    }
     case 'updateNewChat': nameOf.run(String(u.chat.id), String(u.chat.title || '').slice(0, 200)); break;
     case 'updateChatTitle': nameOf.run(String(u.chat_id), String(u.title || '').slice(0, 200)); break;
     case 'updateUser': nameOf.run(String(u.user.id), [u.user.first_name, u.user.last_name].filter(Boolean).join(' ').slice(0, 200)); break;

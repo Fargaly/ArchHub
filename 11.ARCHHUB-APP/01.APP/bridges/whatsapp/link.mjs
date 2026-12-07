@@ -8,7 +8,7 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { authorize, bare, DECISION_EMOJI, isEdit, nextRow, textContent } from './authorize.mjs';
+import { askAnchors, authorize, bare, DECISION_EMOJI, gapAnchors, isEdit, nextRow, queueBackfill, textContent } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, initAuthCreds, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
@@ -68,7 +68,7 @@ async function useSealedAuthState(folder) {
 }
 
 // The link node's typed parameters (milliseconds).
-const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖', noticePerHour: 6, noticeDedupeS: 3600 } };  // voice limits: VOICE in voice.mjs
+const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖', noticePerHour: 6, noticeDedupeS: 3600, gapMinS: 120 } };  // voice limits: VOICE in voice.mjs
 const PARAMS = NODE.params;
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
@@ -170,6 +170,7 @@ function keep(list, live = false) {
       continue;
     }
     const text = textOf(m);
+    if (!text && m?.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && m.key?.remoteJid) { unreadable(m); continue; }
     if (!m?.key?.id || !text || m.key.remoteJid === 'status@broadcast') continue;
     if (only.size && !only.has(m.key.remoteJid)) continue;
     if (live && text === '[voice note]' && WHISPER.bin && WHISPER.model) { voiceLater(m); continue; }
@@ -177,6 +178,41 @@ function keep(list, live = false) {
     store(m, text);
   }
 }
+
+// Backfill (authorize.mjs): `since` is when the current gap began, the newest message held when this process
+// starts, or the time the socket closed for longer than gapMinS. Anchors become 'history' outbox rows.
+let since = Number(db.prepare('SELECT MAX(ts) AS t FROM messages').get().t || 0);
+let closedAt = 0;
+function backfill(list) {
+  const only = allowed();
+  const now = Date.now() / 1000;
+  const real = (list || []).filter((m) => !isEdit(m) && !m?.message?.reactionMessage && textOf(m));
+  for (const a of gapAnchors(db, real, since, pending)) {
+    pending.delete(a.chat);
+    if (!only.size || only.has(a.chat)) queueBackfill(db, { ...a, now });
+  }
+  for (const a of askAnchors(db)) queueBackfill(db, { ...a, now });
+}
+
+// A message WhatsApp delivered but this device could not decrypt arrives as an empty stub: never silent. Baileys
+// asks the sender to retry; the chat is also marked so its next readable message pages back over the stub.
+const pending = new Map();
+let unreadCount = 0;
+let unreadSaid = 0;
+function unreadable(m) {
+  const ts = Number(m.messageTimestamp || 0) || Date.now() / 1000;
+  pending.set(m.key.remoteJid, Math.min(pending.get(m.key.remoteJid) || ts, ts));
+  unreadCount += 1;
+  if (Date.now() - unreadSaid > 60000) {
+    warn('messages not decrypted yet (WhatsApp retries; the next readable message in that chat pages back):', unreadCount);
+    unreadSaid = Date.now();
+  }
+}
+
+// A batch that fails to store is logged, never dropped silently (Baileys' own logger is silent here).
+const guarded = (name, work) => (...args) => {
+  try { work(...args); } catch (error) { warn(name + ' not stored:', error?.message || error); }
+};
 
 function store(m, text) {
   insert.run(m.key.id, m.key.remoteJid || '', m.key.participant || m.key.remoteJid || '', m.pushName || '',
@@ -264,10 +300,13 @@ async function connect() {
     syncFullHistory: true, logger: (await import('pino')).default({ level: 'silent' }) });
   sock.ev.on('creds.update', saveCreds);
   // 'append' carries messages that arrived while this bridge was down: they are heard and seen like new ones.
-  sock.ev.on('messages.upsert', ({ messages, type }) => keep(messages, type === 'notify' || type === 'append'));
-  sock.ev.on('messaging-history.set', ({ messages, chats, contacts }) => {
-    keep(messages); keepNames(chats, 'name'); keepNames(contacts, 'name');
-  });
+  // Anchors are read before the batch is stored, so "already held" means held before this batch.
+  sock.ev.on('messages.upsert', guarded('messages', ({ messages, type }) => {
+    backfill(messages); keep(messages, type === 'notify' || type === 'append');
+  }));
+  sock.ev.on('messaging-history.set', guarded('history', ({ messages, chats, contacts }) => {
+    backfill(messages); keep(messages); keepNames(chats, 'name'); keepNames(contacts, 'name');
+  }));
   sock.ev.on('contacts.upsert', (list) => keepNames(list, 'name'));
   sock.ev.on('contacts.update', (list) => keepNames(list, 'name'));
   sock.ev.on('chats.upsert', (list) => keepNames(list, 'name'));
@@ -283,6 +322,9 @@ async function connect() {
       // The founder's own identities, read from these credentials: only they can authorize an action.
       for (const jid of [sock.user?.id, sock.user?.lid]) if (jid) founderIds.add(bare(jid));
       status('linked', { me: sock.user?.name || '', me_ids: [...founderIds] }); live = sock;
+      if (closedAt && Date.now() / 1000 - closedAt >= PARAMS.gapMinS) since = closedAt;
+      closedAt = 0;
+      backfill([]);  // asks whose message never arrived
       // Group subjects, so a chat can be found by its name.
       sock.groupFetchAllParticipating().then((groups) => keepNames(Object.values(groups), 'subject'))
         .catch((error) => warn('group names unavailable:', error?.message || error));
@@ -300,6 +342,7 @@ async function connect() {
       const code = lastDisconnect?.error?.output?.statusCode;
       if (code === DisconnectReason.loggedOut) { status('logged_out'); process.exit(0); }
       status('reconnecting', { code: code || 0 });
+      if (!closedAt) closedAt = Date.now() / 1000;
       setTimeout(connect, PARAMS.reconnectMs);
     }
   });

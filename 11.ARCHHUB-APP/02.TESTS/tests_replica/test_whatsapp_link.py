@@ -505,6 +505,62 @@ def _bridge_node(module_js: str) -> list:
     return [json.loads(line) for line in run.stdout.strip().splitlines()]
 
 
+def test_messages_missed_while_down_are_backfilled_once(tmp_path):
+    """A gap (link down from `since`) is filled from the first message after it, page by page, until a page reaches
+    what is held; an open ask whose message never arrived pages back from the ask; each anchor is queued once,
+    even by 8 threads at the same moment (brief rule 41)."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
+import { askAnchors, gapAnchors, queueBackfill } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync('STORE');
+db.exec(`CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, chat TEXT, sender TEXT, name TEXT,
+           from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+           error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT);
+         CREATE TABLE asks (id TEXT PRIMARY KEY, chat TEXT, target TEXT, ts INTEGER, state TEXT DEFAULT 'open')`);
+const G = '1203630@g.us', CH = '1203631@g.us', since = 1000;
+const ins = db.prepare('INSERT INTO messages (id, chat, sender, from_me, ts, text) VALUES (?, ?, ?, ?, ?, ?)');
+ins.run('old-g', G, 'x', 0, 900, 'before the gap'); ins.run('old-ch', CH, 'me', 1, 950, 'mine before');
+const m = (id, chat, ts, fromMe = false) => ({ key: { id, remoteJid: chat, fromMe }, messageTimestamp: ts });
+// first messages after reconnect: one anchor per chat, the oldest newer than since; his own keeps fromMe
+const first = gapAnchors(db, [m('g-2005', G, 2005), m('g-2000', G, 2000), m('ch-2100', CH, 2100, true)], since);
+const anchor = first.find((a) => a.chat === G);
+// the same anchor seen from 8 threads at once: one history row
+const workers = Array.from({ length: 8 }, () => new Worker(`
+  const { workerData } = require('node:worker_threads');
+  import(workerData.mod).then(({ queueBackfill }) => {
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(workerData.store); db.exec('PRAGMA busy_timeout = 10000');
+    queueBackfill(db, { ...workerData.anchor, now: 3000 });
+  });`, { eval: true, workerData: { mod: 'BRIDGE/authorize.mjs', store: 'STORE', anchor } }));
+await Promise.all(workers.map((w) => new Promise((ok, no) => { w.on('exit', ok); w.on('error', no); })));
+const again = queueBackfill(db, { ...anchor, now: 3000 });
+for (const a of first) queueBackfill(db, { ...a, now: 3000 });
+// a page that is all new and still after since: page again from its oldest; one that reaches a held id: stop
+const deeper = gapAnchors(db, [m('g-1500', G, 1500), m('g-1200', G, 1200)], since);
+const reached = gapAnchors(db, [m('g-1100', G, 1100), m('old-g', G, 900)], since);
+ins.run('g-2000', G, 'x', 0, 2000, 'stored now');
+const covered = gapAnchors(db, [m('g-2500', G, 2500)], since);
+db.prepare("INSERT INTO asks (id, chat, target, ts) VALUES ('ask-1', ?, 'never-arrived', 2200), ('ask-2', ?, 'old-g', 2300)").run(G, G);
+db.prepare("INSERT INTO asks (id, chat, target, ts, state) VALUES ('ask-3', ?, 'gone', 2400, 'done')").run(G);
+const asks = askAnchors(db);
+// no gap, but a message in CH could not be decrypted at 2200: the next readable one there pages back over it
+const stub = gapAnchors(db, [m('ch-2300', CH, 2300), m('g-5000', G, 5000)], 0, new Map([[CH, 2200]]));
+console.log(JSON.stringify({ first, again, deeper, reached, covered, asks, stub, none: gapAnchors(db, [m('z', G, 5000)], 0),
+  rows: db.prepare("SELECT chat, ref, ref_from_me, text, state, kind FROM outbox ORDER BY seq").all() }));
+""".replace("STORE", (tmp_path / "link.sqlite3").as_posix()))
+    got = out[0]
+    assert sorted((a["id"], a["fromMe"], a["ts"]) for a in got["first"]) == [("ch-2100", True, 2100), ("g-2000", False, 2000)]
+    assert got["again"] is False
+    assert got["rows"] == [
+        {"chat": "1203630@g.us", "ref": "g-2000", "ref_from_me": 0, "text": "2000", "state": "approved", "kind": "history"},
+        {"chat": "1203631@g.us", "ref": "ch-2100", "ref_from_me": 1, "text": "2100", "state": "approved", "kind": "history"}]
+    assert [a["id"] for a in got["deeper"]] == ["g-1200"] and got["reached"] == [] and got["covered"] == []
+    assert got["asks"] == [{"chat": "1203630@g.us", "id": "ask-1", "fromMe": 1, "ts": 2200}]
+    assert got["none"] == [] and [(a["id"], a["fromMe"]) for a in got["stub"]] == [("ch-2300", False)]
+
+
 def test_voice_media_is_fetched_only_from_whatsapp_media_hosts():
     """Release review: a sender sets the media url and directPath; nothing but WhatsApp's media hosts is fetched."""
     out = _bridge_node("""

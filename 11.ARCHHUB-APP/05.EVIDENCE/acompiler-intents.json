@@ -14207,6 +14207,20 @@
         "02.TESTS/tests_replica/test_integrity_gate.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "REDACTPII": {
+      "source": "Founder rules: security is sacred trust; client data never goes public; secrets and personal data never go to prompts. Measured 2026-12-07 (R&D record archhub-cc-res-openmed-001): the one redactor masked 0 of 49 synthetic personal-data items. agent_work.redact gains a personal-data level (email, phone, national/Emirates/passport IDs, IBAN, English and Arabic address cues), applied in model_router._checked_messages (every HTTP and local-assistant model call) and the two side paths (review broker prompt, standard-site question); the level is router.json 'redaction' and the Model node's Redaction parameter, default the strongest.",
+      "scope": [
+        "01.APP/nodelang/agent_work.py",
+        "01.APP/nodelang/model_router.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/canvas_documents.py",
+        "01.APP/nodelang/node_params.py",
+        "01.APP/nodelang/model_execution_broker.py",
+        "01.APP/nodelang/baboom_standard.py",
+        "02.TESTS/tests_replica/test_redact_pii.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

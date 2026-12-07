@@ -2981,7 +2981,8 @@ _QUOTED_SHELL = re.compile(r"^\s*(?:bash|sh|pwsh|powershell)(?:\.exe)?(?:\s+-(?:
 
 def _measuring(command: str) -> bool:
     # No redirect, substitution, script block or splat: each could write or run code inside a reading program.
-    if not command.strip() or re.search(r"[>`{}@]|\$\(", command):
+    # Nor any control or line-break character (PowerShell breaks lines on \r, \x85,  ,   too).
+    if not command.strip() or re.search(r"[>`{}@\x00-\x1f\x7f\x85  ]|\$\(", command):
         return False
     inner = _QUOTED_SHELL.match(command)
     if inner:

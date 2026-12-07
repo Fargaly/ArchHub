@@ -84,7 +84,8 @@ def test_a_command_that_changes_something_still_asks_in_ask_me_outside_his_folde
                     "tasklist && python build.py", "bash deploy.sh -c x", "sh -c build", "nvidia-smi -pl 100",
                     "git diff --output=notes.txt", "git log --output=notes.txt",
                     "powershell -NoProfile -Command \"Stop-Process -Id 5\"", "./df", ".\\tasklist.ps1",
-                    "tasklist.cmd", "cmd /c tasklist", "C:\\tmp\\ls.exe", "bash -c \"tasklist; python x.py\"",
+                    "tasklist.cmd", "cmd /c tasklist", "C:\\tmp\\ls.exe", "tasklist\rpython x.py",
+                    "tasklist\u2028python x.py", "tasklist\tpython x.py", "bash -c \"tasklist; python x.py\"",
                     "powershell -Command \"Get-Process | Select-Object @{n='x';e={Stop-Process -Id 1}}\"",
                     "powershell -Command \"Get-ChildItem | Sort-Object { Remove-Item $_ }\""):
         assert _bash(command, elsewhere).get("hold"), command

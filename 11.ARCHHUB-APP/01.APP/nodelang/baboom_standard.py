@@ -489,8 +489,11 @@ def ask_standard(question):
             cookie = SimpleCookie()
             cookie['bbm_s'] = token
             headers['Cookie'] = cookie.output(header='').strip()
+    from .agent_work import redact
+    from .model_router import redaction_level
+    # The standard site answers with a model: the question leaves masked at the router level.
     request = http.Request(SITE + '/api/chat',
-                                    json.dumps({'question': question, 'page': '/'}).encode(),
+                                    json.dumps({'question': redact(str(question), redaction_level()), 'page': '/'}).encode(),
                                     headers, method='POST')
     try:
         with http.build_opener(_NoRedirect).open(request, timeout=STANDARD_NODE['params']['request_seconds']) as response:

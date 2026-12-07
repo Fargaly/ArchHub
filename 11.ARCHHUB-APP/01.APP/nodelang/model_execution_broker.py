@@ -812,8 +812,11 @@ class ModelExecutionBroker:
             ("opencode", "local-cli:opencode"),
         }:
             return _failed(b"", "provider_binding_denied")
+        from .agent_work import redact
+        from .model_router import redaction_level
         prompt = (
-            task
+            # The review prompt goes to a CLI or Ollama without route_chat, so it is masked here at the router level.
+            redact(task, redaction_level())
             + '\n\nReturn ONLY one JSON object with exactly these fields: '
             '"summary": a nonempty string of at most 1200 UTF-8 bytes; '
             '"next_actions": an array of 1 to 8 nonempty strings, each at most 280 UTF-8 bytes; '

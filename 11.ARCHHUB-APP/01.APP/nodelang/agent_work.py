@@ -7,17 +7,75 @@ from hashlib import sha256
 from uuid import uuid4
 
 
-def redact(value):
+# The redaction level is one router.json value and the Model node's "Redaction" parameter; the first is the strongest.
+REDACTION_LEVELS = ('Secrets and personal data', 'Secrets only')
+PERSONAL = REDACTION_LEVELS[0]
+# Arabic-Indic and Persian digits read as ASCII for matching only (one char to one char, so spans stay put).
+_DIGITS = str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789')
+_NB = r'(?<![\w+@./-])'  # no word, sign or path glyph before a number
+_NA = r'(?![\w@-]|\.\w)'  # and none after it
+
+
+def _iban(match):
+    """ISO 13616 mod-97, so a part code shaped like an IBAN stays."""
+    code = match.group(0).replace(' ', '')
+    return int(''.join(str(int(ch, 36)) for ch in code[4:] + code[:4])) % 97 == 1
+
+
+# Order matters: a longer shape (IBAN, Emirates ID) is masked before a shorter one could take part of it.
+_PII = tuple((re.compile(p), tag, check) for p, tag, check in (
+    # Every run here starts where its run starts (lookbehind) and is possessive: linear on long input, no ReDoS.
+    (r'(?<![\w.+%-])[\w.+%-]++@[\w-]++(?:\.[\w-]++)+', '[email]', None),
+    (r'\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b', '[iban]', _iban),
+    (_NB + r'784[- ]?\d{4}[- ]?\d{7}[- ]?\d' + _NA, '[id]', None),
+    # Egyptian national ID: century, birth date, governorate, serial; a 14-digit timestamp fails the date.
+    (_NB + r'[23]\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:0[1-4]|1[1-9]|2[1-9]|3[1-5]|88)\d{5}' + _NA, '[id]', None),
+    (r'(?i)(?:passport(?:\s+(?:no\.?|number))?|national\s+id(?:\s+(?:no\.?|number))?|id\s+no\.?|employee\s+(?:id|no\.?)'
+     r'|رقم\s+(?:قومي|الهوية|جواز\s+السفر|الجواز)|الرقم\s+القومي|جواز\s+(?:سفر|السفر)|الهوية)\s*[:#-]?\s*(?P<v>[A-Z0-9][A-Z0-9-]{4,})', '[id]', None),
+    (r'\b(?:EMP|EID|NID)-?\d{4,}\b', '[id]', None),
+    # shortcut: a bare passport shape (A12345678, AB1234567) also masks part codes of that exact shape; the model pass will judge context.
+    (r'\b(?:[A-Z]\d{8}|[A-Z]{2}\d{7})\b', '[id]', None),
+    # Possessive digit runs and an 8-digit floor, so a level (+3.50) never reads as a number split in two.
+    (_NB + r'(?:\+|00(?=20|971|966))(?=(?:[ .()-]?\d){8})\d{1,3}+(?:[ .-]?\(?\d{1,4}+\)?){2,5}' + _NA, '[phone]', None),
+    (_NB + r'(?:01[0125](?:[ -]?\d){8}|05\d(?:[ -]?\d){7}|0[2-4][ -]?\d{3,4}[ -]?\d{4})' + _NA, '[phone]', None),
+    (r'(?i)\b(?:p\.?\s?o\.?\s?box|post\s+box)\s*\d+', '[address]', None),
+    # A house number anchors an English street, so "Ground Floor Road" or "Revit Family Street" stays.
+    (r"\b\d{1,5}[A-Za-z]?,?\s+(?:[A-Z][\w'-]*\s+){1,3}(?:Street|St\.|Road|Rd\.|Avenue|Ave\.|Boulevard|Blvd\.?)(?!\w)"
+     r"|(?:\b[A-Z][\w'-]*\s+){0,3}\b(?:Street|Road)\s+\d+\b", '[address]', None),
+    (r'(?:(?<!\d)\d++\s*+)?(?:شارع|ش\.|عمارة|ص\.\s?ب\.?)\s*[^\s،,.;:؛\n]+(?:\s+(?!(?:في|من|إلى|الى|على|و)\s)[^\s،,.;:؛\n]+){0,2}', '[address]', None),
+))
+
+
+def _redact_personal(text):
+    """Every whole personal-data token becomes its tag, so no fragment (a domain, a +20) is left."""
+    probe = text.translate(_DIGITS)
+    for pattern, tag, check in _PII:
+        pieces, kept, last = [], [], 0
+        for match in pattern.finditer(probe):
+            if check is not None and not check(match):
+                continue
+            start, end = match.span('v') if 'v' in pattern.groupindex else match.span()  # a cue word stays readable
+            pieces += [text[last:start], tag]
+            kept += [probe[last:start], tag]
+            last = end
+        if pieces:
+            text, probe = ''.join(pieces) + text[last:], ''.join(kept) + probe[last:]
+    return text
+
+
+def redact(value, level='Secrets only'):
+    """Credential shapes always go; at PERSONAL, emails, phones, IDs, IBANs and street addresses go too."""
     from .session_files import _SECRET
     if isinstance(value, dict):
-        return {k: redact(v) for k, v in value.items() if not _SECRET.search(k)
+        return {k: redact(v, level) for k, v in value.items() if not _SECRET.search(k)
                 and k.casefold() not in ('authorization', 'cookie', 'set-cookie', 'x-api-key')}
     if isinstance(value, list):
-        return [redact(v) for v in value]
+        return [redact(v, level) for v in value]
     if isinstance(value, str):
         value = re.sub(r'-----BEGIN [^-]*PRIVATE KEY[^-]*-----.*?(?:-----END [^-]*PRIVATE KEY[^-]*-----|$)', '[redacted]', value, flags=re.S | re.I)
         value = re.sub(r'''(?i)(bearer\s+|(?:password|secret|token|api[_-]?key|private[_-]?key|credential)["']?\s*[=:]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;"'}]+)''', r'\1[redacted]', value)
-        return re.sub(r'\b(?:sk-[A-Za-z0-9_-]{8,}|(?:sk_live_|rk-|gh[pousr]_|github_pat_|AIza|xox[bpas]-)[A-Za-z0-9_-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b', '[redacted]', value)
+        value = re.sub(r'\b(?:sk-[A-Za-z0-9_-]{8,}|(?:sk_live_|rk-|gh[pousr]_|github_pat_|AIza|xox[bpas]-)[A-Za-z0-9_-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b', '[redacted]', value)
+        return _redact_personal(value) if level != 'Secrets only' else value
     return value
 
 

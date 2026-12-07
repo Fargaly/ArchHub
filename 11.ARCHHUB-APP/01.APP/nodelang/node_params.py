@@ -145,9 +145,9 @@ def bound_value(document, node):
 
 def set_value(document, node_ref, key, value):
     """Set a parameter; a bound Parameter node writes its owner's value (one identity). Returns changed ids."""
+    from .canvas_documents import WRITE_THROUGH, write_through
     node = _node(document, node_ref)
     if node['type'] == 'thing.setting' and node['params'].get('setting') and key == 'value':
-        from .canvas_documents import write_through
         write_through(node, key, value, document=document)
         return [node['id']]
     if node['type'] == PARAM_ENGINE and node.get('bind') and key == 'value':
@@ -159,7 +159,10 @@ def set_value(document, node_ref, key, value):
         raise ValueError('Parameter is absent. Parameters: %s' % list(node['params']))
     user = [d for d in node.get('paramDefs', []) if d['id'] == key]
     entry = definition(node, key) if user else None
-    node['params'][key] = coerce(entry['type'], value, entry) if entry else value
+    value = coerce(entry['type'], value, entry) if entry else value
+    if (node['type'], key) in WRITE_THROUGH:  # e.g. Model › Redaction: the owner accepts it first, then the node shows it
+        write_through(node, key, value, document=document)
+    node['params'][key] = value
     promoted = user[0].get('promoted') if user else None
     return [node['id']] + ([promoted] if promoted else [])
 

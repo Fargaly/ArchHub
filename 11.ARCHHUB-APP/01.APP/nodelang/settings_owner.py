@@ -25,12 +25,14 @@ def router_settings_path():
 
 def read_router_settings():
     from .model_router import DEFAULT_FREE_ROUTE, LM_STUDIO_BASE, _OPENROUTER_FREE_MODELS_DEFAULT
+    from .agent_work import PERSONAL
     defaults = {'default_model': DEFAULT_FREE_ROUTE,
                 'fallback_models': ['openrouter/' + model for model in _OPENROUTER_FREE_MODELS_DEFAULT], 'free_first': True,
                 'providers': {'openrouter': {'credential': 'wcm://ArchHub/openrouter', 'enabled': True}},
                 'agents': {},
                 'generation': {'max_tokens': 900, 'temperature': 0.0, 'top_p': 1.0},
-                'local_base_url': LM_STUDIO_BASE}
+                'local_base_url': LM_STUDIO_BASE,
+                'redaction': PERSONAL}
     try:
         path = router_settings_path()
         if path.stat().st_size > 65536:
@@ -67,9 +69,13 @@ def _migrated_provider_preferences(values, legacy):
 
 def _checked_router_settings(values):
     from .model_router import LM_STUDIO_BASE, LOCAL_BASE_BEING_SAVED, checked_local_base_url, resolve_model_route
-    allowed = {'default_model', 'fallback_models', 'free_first', 'providers', 'agents', 'generation', 'local_base_url'}
+    from .agent_work import REDACTION_LEVELS
+    allowed = {'default_model', 'fallback_models', 'free_first', 'providers', 'agents', 'generation', 'local_base_url',
+               'redaction'}
     if type(values) is not dict or set(values) - allowed or type(values.get('free_first')) is not bool:
         raise ValueError('Router settings require free-first as a Boolean and credential references only.')
+    if values.get('redaction', REDACTION_LEVELS[0]) not in REDACTION_LEVELS:
+        raise ValueError('Choose a redaction level: ' + ' or '.join(REDACTION_LEVELS) + '.')
     # Checked before any route: an lmstudio/ default would otherwise resolve against the old file.
     values['local_base_url'] = checked_local_base_url(values.get('local_base_url', LM_STUDIO_BASE))
     def route(value, *, free=False):

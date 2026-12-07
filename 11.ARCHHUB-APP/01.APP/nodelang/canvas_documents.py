@@ -126,6 +126,8 @@ def _run_model(params, feeds):
     body = {'prompt': prompt, 'agent': 'BABOOM', 'model': str(params.get('route') or _router()['default_model'])}
     if feeds.get('temperature') not in (None, ''):
         body['temperature'] = float(feeds['temperature'])
+    if params.get('redaction') not in (None, ''):  # the Redaction parameter or its wired socket; else router.json
+        body['redaction'] = str(params['redaction'])
     result = composer_chat(body)
     return {'text': result['answer'], 'model': result['model']}, result['model']
 
@@ -352,6 +354,7 @@ WRITE_THROUGH = {
     ('thing.model', 'top_p'): lambda value: _set_router({'generation': {**_router()['generation'], 'top_p': float(value)}}),
     # Local OpenAI-compatible server (LM Studio, llama.cpp, vLLM): loopback or LAN only, checked by the owner.
     ('thing.model', 'local_base_url'): lambda value: _set_router({'local_base_url': str(value)}),
+    ('thing.model', 'redaction'): lambda value: _set_router({'redaction': str(value)}),
 }
 
 
@@ -366,11 +369,16 @@ def thing_items():
                 'settingsKeys': settings, 'ports': {'source': typed(spec['out']), 'target': typed(spec['in'])}}
     items = []
     try:
+        from .agent_work import REDACTION_LEVELS
         router = _router()
-        items.append(card('thing:model:default', 'models', 'Model', 'Default model from router.json', 'thing.model',
-                          {'route': router['default_model'], 'default_model': router['default_model'], 'prompt': '',
-                           'temperature': router['generation']['temperature'], 'top_p': router['generation']['top_p'],
-                           'max_tokens': router['generation']['max_tokens'], 'local_base_url': router['local_base_url']}))
+        model = card('thing:model:default', 'models', 'Model', 'Default model from router.json', 'thing.model',
+                     {'route': router['default_model'], 'default_model': router['default_model'], 'prompt': '',
+                      'temperature': router['generation']['temperature'], 'top_p': router['generation']['top_p'],
+                      'max_tokens': router['generation']['max_tokens'], 'local_base_url': router['local_base_url'],
+                      'redaction': router['redaction']})
+        # What leaves for any model is masked first (model_router._checked_messages); default the strongest level.
+        model['paramDefs'] = [{'id': 'redaction', 'name': 'Redaction', 'type': 'choice', 'options': list(REDACTION_LEVELS)}]
+        items.append(model)
         for route in router['fallback_models'][:8]:
             items.append(card('thing:model:' + route, 'models', route.split('/')[-1], 'Free model', 'thing.model',
                               {'route': route, 'prompt': ''}))

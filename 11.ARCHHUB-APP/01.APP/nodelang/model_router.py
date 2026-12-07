@@ -183,7 +183,7 @@ def request_profiles(record=None):
 def composer_chat(body, *, on_delta=None):
     """The Home/BABOOM text turn reads the one settings file on every send."""
     from .settings_owner import read_router_settings
-    if type(body) is not dict or set(body) - {'prompt', 'model', 'agent', 'temperature', 'top_p', 'max_tokens'} or any(
+    if type(body) is not dict or set(body) - {'prompt', 'model', 'agent', 'temperature', 'top_p', 'max_tokens', 'redaction'} or any(
             type(body[k]) not in (int, float) or not 0 <= body[k] <= 1e6 for k in ('temperature', 'top_p', 'max_tokens') if k in body):
         raise ModelRouteRefused('Composer fields are invalid.')
     prompt, agent = body.get('prompt'), body.get('agent', 'BABOOM')
@@ -228,7 +228,7 @@ def composer_chat(body, *, on_delta=None):
             {'role': 'user', 'content': prompt.strip()}],
             free_only=free_only, environ=env, secrets_loader=credential,
             fallback_routes=fallbacks, reasoning_effort=effort,
-            on_delta=on_delta if free else None,
+            on_delta=on_delta if free else None, redaction=body.get('redaction'),
             # A canvas Model node may wire a typed generation value for this one call; router.json stays the default.
             response_byte_limit=_FREE_CHAT_TRACE_BYTES, **{**settings['generation'],
                                                            **{k: body[k] for k in ('temperature', 'top_p', 'max_tokens') if k in body}})
@@ -1500,10 +1500,29 @@ def default_cloud_session() -> Optional[dict]:
         return None
 
 
-def _checked_messages(messages: object) -> list:
+def redaction_level() -> str:
+    """router.json's level (the Model node's Redaction parameter); unreadable settings fail to the strongest."""
+    from .agent_work import PERSONAL, REDACTION_LEVELS
+    try:
+        from .settings_owner import read_router_settings
+        level = read_router_settings().get("redaction")
+    except Exception:  # noqa: BLE001 - a broken settings file must never lower redaction
+        return PERSONAL
+    return level if level in REDACTION_LEVELS else PERSONAL
+
+
+def _checked_messages(messages: object, level: Optional[str] = None) -> list:
+    """Every model path (HTTP and local assistant) builds its rows here, so every text part leaves redacted.
+
+    level None reads router.json; a Model node wiring its Redaction socket passes one of REDACTION_LEVELS."""
+    from .agent_work import REDACTION_LEVELS, redact
     rows = list(messages or ())
     if not rows:
         raise ModelRouteRefused("There was nothing to send to the model.")
+    if level is None:
+        level = redaction_level()
+    elif level not in REDACTION_LEVELS:
+        raise ModelRouteRefused("Choose a redaction level: " + " or ".join(REDACTION_LEVELS) + ".")
     checked = []
     for row in rows:
         if not isinstance(row, Mapping):
@@ -1520,18 +1539,28 @@ def _checked_messages(messages: object) -> list:
                     raise ModelRouteRefused(
                         "A message part must be text or an image_url."
                     )
-                parts.append(dict(part))
+                part = dict(part)
+                if part["type"] == "text":
+                    part["text"] = redact(str(part.get("text") or ""), level)
+                parts.append(part)
             if not parts:
                 raise ModelRouteRefused("A message with parts must carry at least one.")
             content = parts
         else:
-            content = str(content)
+            content = redact(str(content), level)
         checked_row = {
             "role": str(row.get("role") or "user"),
             "content": content,
         }
         if isinstance(row.get("tool_calls"), (list, tuple)):
             checked_row["tool_calls"] = _checked_message_tool_calls(row["tool_calls"])
+            for call in checked_row["tool_calls"]:  # replayed arguments leave masked too, still valid JSON
+                fn = call["function"]
+                try:
+                    fn["arguments"] = json.dumps(redact(json.loads(fn["arguments"]), level), ensure_ascii=False,
+                                                 sort_keys=True, separators=(",", ":"), default=str)
+                except ValueError:
+                    fn["arguments"] = redact(fn["arguments"], level)
         if isinstance(row.get("tool_call_id"), str):
             checked_row["tool_call_id"] = row["tool_call_id"]
         checked.append(checked_row)
@@ -2576,13 +2605,13 @@ def bind_local_cli_broker(broker) -> None:
                 installed_cli_version(executable, wait=False)
 
 
-def _local_cli_chat(destination, messages, *, timeout, before_dispatch, session=None):
+def _local_cli_chat(destination, messages, *, timeout, before_dispatch, session=None, redaction=None):
     broker = _LOCAL_CLI["broker"]
     if broker is None:
         raise ModelRouteRefused(
             "Local assistants are not available in this process. Choose another model.",
             reason_code="provider_unavailable")
-    rows = _checked_messages(messages)
+    rows = _checked_messages(messages, redaction)
     if _carries_an_image(rows):
         raise ModelRouteRefused("A local assistant chat carries text only.")
     assistant, _, model = destination.model.partition("/")
@@ -2947,8 +2976,11 @@ def route_chat(
     local_cli_session: Optional[Mapping[str, str]] = None,
     fallback_routes: Optional[Sequence[str]] = None,
     on_delta: Optional[Callable] = None,
+    redaction: Optional[str] = None,
 ) -> dict:
     """Send these messages to the provider this route names, and read its answer.
+
+    redaction (None = router.json) is the level every message is masked at before it leaves.
 
     local_cli_session ({cwd, effort, access}) runs a local assistant as a stand-in for a
     Claude Code session (ArchHub Switch) instead of the tools-off chat turn.
@@ -3054,15 +3086,17 @@ def route_chat(
         if not (free_only and destination.model.startswith("opencode/")):
             # No HTTP: one turn through the model broker's host process.
             return _local_cli_chat(destination, messages, timeout=timeout,
-                                   before_dispatch=before_dispatch_once, session=local_cli_session)
+                                   before_dispatch=before_dispatch_once, session=local_cli_session,
+                                   redaction=redaction)
         try:
             return _local_cli_chat(destination, messages, timeout=timeout,
-                                   before_dispatch=before_dispatch_once, session=local_cli_session)
+                                   before_dispatch=before_dispatch_once, session=local_cli_session,
+                                   redaction=redaction)
         except ModelRouteRefused:
             if dispatched:
                 raise
             destination = resolve_model_route("openrouter/free")
-    rows = _checked_messages(messages)
+    rows = _checked_messages(messages, redaction)
     if destination.url == GOOGLE_CHAT:
         # Gemini 3 refuses replayed tool calls without a thought signature; history from other hosts has none, so use Google's documented bypass value.
         for row in rows:

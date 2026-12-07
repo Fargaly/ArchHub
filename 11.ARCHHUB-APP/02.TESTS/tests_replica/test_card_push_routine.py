@@ -65,8 +65,7 @@ def test_a_delete_inside_an_agent_sandbox_never_makes_a_card(profile):
         assert decision["verdict"] == "allow" and not decision.get("hold"), (command, decision)
 
 
-@pytest.mark.parametrize("command", ["tasklist", "git status", "git log --oneline -3", "ls -la", "free -m",
-                                     "systeminfo",
+@pytest.mark.parametrize("command", ["tasklist", "ls -la", "free -m", "systeminfo",
                                      "powershell -NoProfile -Command \"Get-CimInstance Win32_OperatingSystem\""])
 def test_reading_and_measuring_never_makes_a_card_even_in_ask_me_outside_his_folders(tmp_path, command):
     hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
@@ -76,13 +75,20 @@ def test_reading_and_measuring_never_makes_a_card_even_in_ask_me_outside_his_fol
     assert not decision.get("hold"), (command, decision)
 
 
+@pytest.mark.parametrize("mode", ["Ask me", "Run, ask for risky"])
+def test_git_status_and_log_never_make_a_card_in_his_folders(profile, mode):
+    hd.write_permissions({"runMode": mode}, writer=hd.SETTINGS_WRITER)
+    for command in ("git status", "git log --oneline -3"):
+        assert not _bash(command, profile / "10.PRODUCT" / "app").get("hold"), (mode, command)
+
+
 def test_a_command_that_changes_something_still_asks_in_ask_me_outside_his_folders(tmp_path):
     hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     for command in ("git status > out.txt", "git branch -D main", "wmic process call create calc", "wmic os get /format:x.xsl",
                     "tasklist && python build.py", "bash deploy.sh -c x", "sh -c build", "nvidia-smi -pl 100",
-                    "git diff --output=notes.txt", "git log --output=notes.txt",
+                    "git diff --output=notes.txt", "git log --output=notes.txt", "git status",  # fsmonitor runs a program
                     "powershell -NoProfile -Command \"Stop-Process -Id 5\"", "./df", ".\\tasklist.ps1",
                     "tasklist.cmd", "cmd /c tasklist", "C:\\tmp\\ls.exe", "tasklist\rpython x.py",
                     "tasklist\u2028python x.py", "tasklist\tpython x.py", "bash -c \"tasklist; python x.py\"",

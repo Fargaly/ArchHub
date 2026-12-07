@@ -14130,6 +14130,17 @@
         "02.TESTS/tests_js/nav_destinations_live.cjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "LASTDEAD": {
+      "source": "Founder 2026-12-06/07 (\"احا ليه في ديد بوتنز\", why are there dead buttons; \"خلي الابديتر يطلع النهارده\", get the update out today). The last gate-crawl failures: Photo Change read as DEAD because its OS file chooser is invisible to the page, and openTaskGraph answered HTTP 400 for a task whose session file is gone.",
+      "scope": [
+        "01.APP/nodelang/nograph_server.py",
+        "02.TESTS/tests/test_open_task_missing_file.py",
+        "02.TESTS/tests_js/crawl_press_verdict.test.mjs",
+        "03.TOOLS/tools/real_app_check/scenarios/everything.mjs",
+        "03.TOOLS/tools/real_app_check/scenarios/press_verdict.mjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

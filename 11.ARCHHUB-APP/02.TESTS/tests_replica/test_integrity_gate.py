@@ -204,3 +204,90 @@ def test_a_moved_test_with_a_code_change_passes(tmp_path, monkeypatch):
     _git(repo, "mv", "test_calc.py", "tests/test_calc.py")
     _stage(repo, code=CODE + "# moved its tests\n")
     assert _staged(repo) == 0
+
+
+# Brief rule 42: the writer and the reviewer of a release are different vendors, checked at release only.
+CLAUDE = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+
+
+def _commit(repo, files, message):
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--no-verify", "-m", message)
+
+
+def _broker(tmp_path, vendor):
+    path = tmp_path / f"broker-{vendor}.json"
+    record = {"schema": "archhub-broker-review/v1", "reviewer": "independent", "decision": "approve-activation"}
+    path.write_text(json.dumps({**record, **({"reviewer_vendor": vendor} if vendor else {})}))
+    return str(path)
+
+
+def test_writer_vendor_comes_from_the_co_author_trailer(tmp_path):
+    repo = _repo(tmp_path)
+    base = _head(repo)
+    _commit(repo, {"calc.py": CODE + "# a\n"}, f"a\n\n{CLAUDE}")
+    _commit(repo, {"calc.py": CODE + "# b\n"}, "b\n\nCo-Authored-By: Copilot <123+Copilot@users.noreply.github.com>")
+    assert ti.writer_vendors(str(repo), base, "HEAD") == {"claude", "copilot"}
+    # a person's own GitHub or Google mail is not a vendor; a commit naming no vendor shows as ""
+    _commit(repo, {"calc.py": CODE + "# c\n"}, "c\n\nCo-Authored-By: A Person <9+someone@users.noreply.github.com>")
+    assert ti.writer_vendors(str(repo), base, "HEAD") == {"claude", "copilot", ""}
+    assert ti.vendor_of("A Person <someone@google.com>") is None
+
+
+def test_an_effect_commit_naming_no_writer_vendor_is_held(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
+    repo = _repo(tmp_path)
+    base = _head(repo)
+    _commit(repo, {"calc.py": CODE + "# no trailer, routine\n"}, "routine by the person")
+    assert ti.vendor_holds(str(repo), base, "HEAD") == []
+    _commit(repo, {"01.APP/nodelang/model_execution_broker.py": "x = 1\n"}, "effect, no trailer")
+    assert "names no writer vendor" in ti.vendor_holds(str(repo), base, "HEAD")[0]
+
+
+def test_same_vendor_broker_review_is_refused_and_cross_vendor_accepted(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
+    repo = _repo(tmp_path)
+    base = _head(repo)
+    _commit(repo, {"calc.py": CODE + "# routine\n"}, f"routine\n\n{CLAUDE}")
+    broker = lambda vendor: ti.main(["--repo", str(repo), "broker", base, "HEAD", "--broker-review", _broker(tmp_path, vendor)])
+    assert broker("claude") == 1  # Claude wrote it; Claude may not review it
+    assert broker("") == 1  # a review that records no vendor does not count
+    assert broker("copilot") == 0
+    # the release gate itself: same refusal, routine non-effect commits need nothing else
+    gate = lambda vendor: ti.main(["--repo", str(repo), "gate", base, "HEAD", "--broker-review", _broker(tmp_path, vendor)])
+    assert gate("claude") == 1
+    assert gate("codex") == 0
+
+
+def test_effect_paths_need_a_cross_vendor_record_and_routine_commits_do_not(tmp_path, monkeypatch):
+    reviews = tmp_path / "reviews"
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(reviews))
+    repo = _repo(tmp_path)
+    base = _head(repo)
+    _commit(repo, {"calc.py": CODE + "# routine\n", "tests_x/test_broker_thing.py": "def test_x():\n    pass\n"},
+            f"routine\n\n{CLAUDE}")
+    assert ti.vendor_holds(str(repo), base, "HEAD") == []  # code and tests outside effect paths: never held
+    _commit(repo, {"01.APP/nodelang/hook_decision.py": "def decide():\n    return 'allow'\n"}, f"policy\n\n{CLAUDE}")
+    holds = ti.vendor_holds(str(repo), base, "HEAD")
+    assert len(holds) == 1 and "hook_decision.py" in holds[0] and "other than claude" in holds[0]
+    assert ti.main(["--repo", str(repo), "gate", base, "HEAD"]) == 1
+
+    def verdict(text):
+        return lambda command, **kw: subprocess.CompletedProcess(command, 0, stdout=f"{text}\n", stderr="")
+    # a same-vendor approval never admits it, even when its writer field names another vendor
+    changes = ti.range_changes(str(repo), base, "HEAD")
+    key = ti.path_digest(changes, ti.effect_paths(changes))
+    reviews.mkdir()
+    (reviews / f"{key}.json").write_text(json.dumps(
+        {"digest": key, "verdict": "approve", "writer_vendor": "codex", "reviewer_vendor": "claude"}))
+    assert ti.vendor_holds(str(repo), base, "HEAD") != []
+    assert ti.review(str(repo), "claude", "copilot", runner=verdict("VERDICT: REJECT"), commit="HEAD", base=base, effects=True) == 1
+    assert ti.vendor_holds(str(repo), base, "HEAD") != []
+    assert ti.review(str(repo), "claude", "copilot", runner=verdict("VERDICT: APPROVE"), commit="HEAD", base=base, effects=True) == 0
+    assert ti.vendor_holds(str(repo), base, "HEAD") == []
+    # the approval binds that exact change: one more effect edit needs a new review
+    _commit(repo, {"01.APP/bridges/send.py": "def send():\n    pass\n"}, f"bridge\n\n{CLAUDE}")
+    assert len(ti.vendor_holds(str(repo), base, "HEAD")) == 1

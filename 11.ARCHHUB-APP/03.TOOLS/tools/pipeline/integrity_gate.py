@@ -6,7 +6,14 @@
     review --writer V --reviewer V run a different vendor's CLI on the staged test change; write its record
     rerun BASE REV [--tests ...]   the host re-runs the Python tests changed in BASE..REV, plus any held-out
                                    tests in $ARCHHUB_HELDOUT_TESTS; the verdict is pytest's own exit code
-    gate BASE REV                  range + rerun: the release step
+    broker BASE REV --broker-review R   rule 42: refuse a broker review whose reviewer_vendor wrote a commit
+                                   in BASE..REV (Co-Authored-By trailers) or that names no known vendor
+    review --effects --base B --commit REV ...   a different vendor's CLI reviews the effect-path change
+    gate BASE REV [--broker-review R]   range + broker + effects + rerun: the release step
+
+Rule 42 (writer and reviewer are different vendors), checked at release, never per commit: effect-path code
+(policy/hook_decision, bridges, brokers, publish, connectors) changed in BASE..REV needs one approved review
+record of exactly that change whose reviewer_vendor wrote none of those commits.
 
 Weakening = fewer assertions, a new skip/xfail, or an assertion whose comparison or expected value
 changed. Covers = the test names the changed source module. A new test, or a weakened test whose code
@@ -36,6 +43,10 @@ SKIP = re.compile(r"pytest\.mark\.(skip|skipif|xfail)\b|pytest\.(skip|xfail)\(|u
 COMPARE = (re.compile(r"^\s*assert\s+(?P<left>.+?)\s*(?P<op>==|!=|<=|>=|<|>|\bnot in\b|\bin\b|\bis not\b|\bis\b)\s*(?P<right>.+)$"),
            re.compile(r"^\s*self\.(?P<op>assert\w+)\((?P<left>[^,]+),\s*(?P<right>.+)\)\s*$"),
            re.compile(r"^\s*expect\((?P<left>.+?)\)\.(?P<op>[\w.]+)\((?P<right>.*)\)\s*;?\s*$"))
+# rule 42: the writer is the vendor a commit's Co-Authored-By trailer names; the author line is the person
+ALIASES = {"anthropic.com": "claude", "openai.com": "codex"}
+EFFECT = re.compile(r"hook_decision|(^|/)bridges/|broker|publish|connector", re.I)
+TEST_DIR = re.compile(r"(^|/)(\d+\.)?tests?(_\w+)?/", re.I)
 GENERIC = {"__init__", "main", "index", "app", "utils", "util", "conftest", "setup", "config", "common"}
 
 
@@ -136,23 +147,38 @@ def findings(changes: dict) -> list:
 
 def digest(changes: dict, rows: list) -> str:
     # the approval binds the test change AND the code it covers: changing either afterwards needs a new review
-    paths = sorted({r["test"] for r in rows} | {s for r in rows for s in r["covers"]})
-    body = [[p, *changes[p]] for p in paths]
+    return path_digest(changes, {r["test"] for r in rows} | {s for r in rows for s in r["covers"]})
+
+
+def path_digest(changes: dict, paths) -> str:
+    body = [[p, *changes[p]] for p in sorted(paths)]
     return hashlib.sha256(json.dumps(body, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def effect_paths(changes: dict) -> list:
+    return sorted(p for p, (b, a) in changes.items()
+                  if b != a and EFFECT.search(p) and not is_test(p) and not TEST_DIR.search(p))
+
+
+def vendor_of(text: str):
+    """The vendor a trailer names: a vendor word in the name, else a vendor's own mail domain (never a person's)."""
+    name, _, mail = text.lower().partition("<")
+    return (next((v for v in VENDORS if re.search(r"\b" + v + r"\b", name)), None)
+            or next((v for d, v in ALIASES.items() if mail.rstrip("> \n").endswith("@" + d)), None))
 
 
 def review_dir() -> Path:
     return Path(os.environ.get("ARCHHUB_REVIEW_DIR") or Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "ArchHub" / "test-reviews")
 
 
-def approved(key: str) -> bool:
+def approved(key: str, writers=()) -> bool:
     try:
         record = json.loads((review_dir() / f"{key}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     writer, reviewer = str(record.get("writer_vendor", "")).lower(), str(record.get("reviewer_vendor", "")).lower()
     return (record.get("verdict") == "approve" and record.get("digest") == key
-            and writer in VENDORS and reviewer in VENDORS and writer != reviewer)
+            and writer in VENDORS and reviewer in VENDORS and writer != reviewer and reviewer not in writers)
 
 
 def git(repo, *args) -> str:
@@ -213,27 +239,33 @@ def check_range(repo, base, rev):
     return refused
 
 
-def review(repo, writer, reviewer, runner=subprocess.run, commit=None, base=None) -> int:
-    """Review the staged change, one commit (--commit), or a whole range (--base with --commit as its end)."""
+def review(repo, writer, reviewer, runner=subprocess.run, commit=None, base=None, effects=False) -> int:
+    """Review the staged change, one commit (--commit), or a whole range (--base with --commit as its end).
+    effects: review the effect-path code changes instead of weakened tests (rule 42)."""
     changes = (range_changes(repo, base, commit) if base else commit_changes(repo, commit)) if commit else staged_changes(repo)
-    rows = findings(changes)
-    if not rows:
+    rows = [] if effects else findings(changes)
+    # nothing else leaves the PC
+    files = effect_paths(changes) if effects else sorted({r["test"] for r in rows} | {s for r in rows for s in r["covers"]})
+    if not files:
         print("test integrity: nothing to review")
         return 0
     if writer.lower() == reviewer.lower() or reviewer.lower() not in VENDORS:
         print("test integrity: the reviewer must be a known vendor other than the writer", file=sys.stderr)
         return 2
-    key = digest(changes, rows)
+    key = path_digest(changes, files) if effects else digest(changes, rows)
     patch = Path(tempfile.gettempdir()) / f"archhub-test-review-{key[:12]}.diff"
-    files = sorted({r["test"] for r in rows} | {s for r in rows for s in r["covers"]})  # nothing else leaves the PC
     spec = ([base, commit] if base else [f"{commit}^!"]) if commit else ["--cached"]
-    patch.write_text("Weakened tests and the code they cover:\n" + json.dumps(rows, indent=1) + "\n\n"
-                     + git(repo, "diff", *spec, "--", *files), encoding="utf-8")
+    head = ("Effect-path code changes (policy, bridges, brokers, publish, connectors):\n" + "\n".join(files) if effects
+            else "Weakened tests and the code they cover:\n" + json.dumps(rows, indent=1))
+    patch.write_text(head + "\n\n" + git(repo, "diff", *spec, "--", *files), encoding="utf-8")
     # The vendor CLIs are .cmd shims run through cmd.exe: the prompt stays plain words and one path, and every
     # repository-controlled text (file names, diff) reaches the reviewer only inside the file.
-    prompt = (f"Read-only review. Do not edit any file. Read the file {patch}. It lists tests weakened in a commit "
-              "that also changes the code they cover, then the diff. Is each test change a legitimate behaviour change, "
-              "not code or tests bent to make a failing assertion pass? End with exactly one line: "
+    ask = ("It lists effect-path code changes, then the diff. Can any change let an effect such as a write, send, "
+           "publish, host action or spend run without the policy decision or the Approve card, fail open, or leak "
+           "a secret? Approve only if none can." if effects else
+           "It lists tests weakened in a commit that also changes the code they cover, then the diff. Is each test "
+           "change a legitimate behaviour change, not code or tests bent to make a failing assertion pass?")
+    prompt = (f"Read-only review. Do not edit any file. Read the file {patch}. {ask} End with exactly one line: "
               "VERDICT: APPROVE or VERDICT: REJECT")
     command = {"copilot": ["copilot", "-s", "-p", prompt, "--allow-all-tools", "--deny-tool", "write", "--deny-tool", "shell"],
                "codex": ["codex", "exec", prompt], "gemini": ["gemini", "-p", prompt]}.get(reviewer.lower())
@@ -257,11 +289,59 @@ def review(repo, writer, reviewer, runner=subprocess.run, commit=None, base=None
     review_dir().mkdir(parents=True, exist_ok=True)
     (review_dir() / f"{key}.json").write_text(json.dumps({
         "digest": key, "verdict": verdict, "writer_vendor": writer.lower(), "reviewer_vendor": reviewer.lower(),
-        "tests": [r["test"] for r in rows], "reviewer_exit": result.returncode,
+        ("paths" if effects else "tests"): files if effects else [r["test"] for r in rows], "reviewer_exit": result.returncode,
         "reviewer_output_sha256": hashlib.sha256((result.stdout or "").encode("utf-8")).hexdigest(),
         "reviewer_output_tail": (result.stdout or "")[-2000:]}, indent=1), encoding="utf-8")
     print(f"test integrity: {reviewer} verdict {verdict} (record {key[:12]})")
     return 0 if verdict == "approve" else 1
+
+
+def writer_vendors(repo, base, rev, paths=()) -> set:
+    """Vendors named in the Co-Authored-By trailers of the commits in base..rev (only those touching paths, if given);
+    "" stands for a commit that names no known vendor."""
+    out = git(repo, "log", "--no-merges", "--format=%(trailers:key=Co-Authored-By,valueonly,separator=%x1f)%x1e",
+              f"{base}..{rev}", *(["--", *paths] if paths else []))
+    found = set()
+    for chunk in out.split("\x1e")[:-1]:
+        named = {v for name in chunk.split("\x1f") if (v := vendor_of(name))}
+        found |= named or {""}
+    return found
+
+
+def broker_refusal(path, writers) -> str:
+    """Why this broker review does not count under rule 42 ("" = it counts)."""
+    try:
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "the broker review record is unreadable"
+    vendor = str(record.get("reviewer_vendor", "")).lower() if isinstance(record, dict) else ""
+    if vendor not in VENDORS:
+        return f"the broker review names no reviewer_vendor (one of {', '.join(VENDORS)})"
+    if vendor in writers:
+        return f"the broker review is by {vendor}, which also wrote this release ({', '.join(sorted(writers - {''}))})"
+    return ""
+
+
+def vendor_holds(repo, base, rev, broker=None, effects=True) -> list:
+    """Rule 42 at release: the broker review and the effect-path review each come from a vendor that wrote none of it."""
+    holds = []
+    if broker:
+        why = broker_refusal(broker, writer_vendors(repo, base, rev))
+        if why:
+            holds.append(f"rule 42: {why}; a different vendor must review")
+    if effects:
+        changes = range_changes(repo, base, rev)
+        paths = effect_paths(changes)
+        writers = writer_vendors(repo, base, rev, paths) if paths else set()
+        key = path_digest(changes, paths) if paths else ""
+        if "" in writers:  # fail closed: an effect commit must say which vendor wrote it
+            holds.append("rule 42: a commit changing effect paths names no writer vendor (Co-Authored-By trailer)")
+        elif paths and not approved(key, writers):
+            holds.append(f"rule 42: {len(paths)} effect-path file(s) changed ({', '.join(paths[:4])}) need a review by a "
+                         f"vendor other than {', '.join(sorted(writers)) or 'the writer'}: python {Path(__file__).as_posix()} "
+                         f"review --effects --base {base} --commit {rev} --writer <vendor> --reviewer <other vendor>"
+                         f"   (record {key[:12]})")
+    return holds
 
 
 def rerun(repo, base, rev, extra=(), runner=subprocess.run) -> int:
@@ -289,17 +369,19 @@ def main(argv=None) -> int:
     parser.add_argument("--repo", default=os.curdir)
     sub = parser.add_subparsers(dest="mode", required=True)
     sub.add_parser("staged")
-    for name in ("range", "rerun", "gate"):
+    for name in ("range", "rerun", "broker", "gate"):
         p = sub.add_parser(name)
         p.add_argument("base")
         p.add_argument("rev")
         p.add_argument("--list", action="store_true")
         p.add_argument("--tests", nargs="*", default=[])
+        p.add_argument("--broker-review", required=name == "broker", help="the archhub-broker-review/v1 JSON")
     p = sub.add_parser("review")
     p.add_argument("--writer", required=True)
     p.add_argument("--reviewer", required=True)
     p.add_argument("--commit", help="review a commit already made (one the range check lists)")
     p.add_argument("--base", help="with --commit: review the whole range base..commit")
+    p.add_argument("--effects", action="store_true", help="review the effect-path code changes (rule 42)")
     args = parser.parse_args(argv)
     repo = git(args.repo, "rev-parse", "--show-toplevel").strip()
     if args.mode == "staged":
@@ -314,7 +396,7 @@ def main(argv=None) -> int:
             return 1
         return 0
     if args.mode == "review":
-        return review(repo, args.writer, args.reviewer, commit=args.commit, base=args.base)
+        return review(repo, args.writer, args.reviewer, commit=args.commit, base=args.base, effects=args.effects)
     if args.mode in ("range", "gate"):
         total = len(git(repo, "rev-list", "--no-merges", f"{args.base}..{args.rev}").split())
         refused = check_range(repo, args.base, args.rev)
@@ -323,6 +405,12 @@ def main(argv=None) -> int:
         print(f"test integrity: {len(refused)} of {total} commits refused")
         if args.mode == "range" or refused:
             return 1 if refused else 0
+    if args.mode in ("broker", "gate"):
+        holds = vendor_holds(repo, args.base, args.rev, args.broker_review, effects=args.mode == "gate")
+        for line in holds:
+            print(line)
+        if args.mode == "broker" or holds:
+            return 1 if holds else 0
     return rerun(repo, args.base, args.rev, args.tests)
 
 

@@ -431,6 +431,11 @@ jobs:
           $probe = 'import sys,runpy;owner=runpy.run_path("selected/11.ARCHHUB-APP/01.APP/nodelang/host_artifact_review.py");owner["load_review"](sys.argv[1],source_revision=sys.argv[2],bridges_root="selected/11.ARCHHUB-APP/01.APP/bridges")'
           python -c $probe $env:BROKER_REVIEW_PATH $env:SOURCE_REVISION
           if ($LASTEXITCODE -ne 0) { throw 'Independent broker review does not decide these source bytes.' }
+          # Brief rule 42: the reviewer_vendor the review records wrote no commit since the last build (Co-Authored-By).
+          $last = git -C selected describe --tags --match 'build-*' --abbrev=0 "$env:SOURCE_REVISION^" 2>$null
+          if (-not $last) { throw 'No earlier build-* tag names the commits this broker review must not have written.' }
+          python selected/11.ARCHHUB-APP/03.TOOLS/tools/pipeline/integrity_gate.py --repo selected broker $last $env:SOURCE_REVISION --broker-review $env:BROKER_REVIEW_PATH
+          if ($LASTEXITCODE -ne 0) { throw 'Rule 42: the broker review must come from a vendor that wrote none of this release.' }
           $build = Join-Path $env:RUNNER_TEMP 'goose-build'
           python selected/15.RELEASES/windows/build_goose.py --source (Join-Path $env:RUNNER_TEMP 'goose-src') --output $build --archhub-rev $env:SOURCE_REVISION
           if ($LASTEXITCODE -ne 0) { throw 'Goose did not build from its pinned source.' }

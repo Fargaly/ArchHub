@@ -201,6 +201,61 @@ def test_compiler_is_built_once_then_executed_and_stale_inputs_rebuild(tmp_path,
     assert len(builds) == 5
 
 
+def test_new_worktree_reuses_a_compiler_built_from_the_same_sources(tmp_path, monkeypatch):
+    """HOOKSPEED: a fresh worktree's first commit cold-built the compiler (20-56 min under load)."""
+    cargo_home = tmp_path / "CARGO"
+    cargo = cargo_home / "bin" / ("cargo.exe" if os.name == "nt" else "cargo")
+    cargo.parent.mkdir(parents=True)
+    cargo.touch()
+    monkeypatch.setenv("CARGO_HOME", str(cargo_home))
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setattr(strict_check, "_environment", lambda *a, **k: dict(os.environ))
+
+    def worktree(name, rules="{}"):
+        owner = tmp_path / name / "OWNER"
+        crate = owner / "tools" / "archhub-compiler"
+        (crate / "src").mkdir(parents=True)
+        (crate / "src" / "main.rs").write_text("fn main() {}")
+        (crate / "Cargo.toml").write_text('[package]\nname="archhub-compiler"\nversion="0.1.0"\n')
+        (crate / "Cargo.lock").write_text("version = 4\n")
+        (crate / "rules.json").write_text(rules)
+        return owner, crate
+
+    builds = []
+    def run(command, **kwargs):
+        builds.append(command)
+        crate = Path(command[command.index("--manifest-path") + 1]).parent
+        executable = crate / "target" / "release" / ("archhub-compiler.exe" if os.name == "nt" else "archhub-compiler")
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        executable.write_bytes(b"compiler " + str(len(builds)).encode())
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"reason": "compiler-artifact",
+            "target": {"name": "archhub-compiler"}, "executable": str(executable)}))
+    monkeypatch.setattr(strict_check.subprocess, "run", run)
+    monkeypatch.setattr(strict_check, "_BUILT_COMPILERS", {})
+
+    first, _ = worktree("WT1")
+    monkeypatch.setattr(strict_check, "__file__", str(first / "tools" / "pipeline" / "strict_check.py"))
+    monkeypatch.setattr(strict_check, "idle_or_away", lambda: True)
+    built = strict_check._command(first)
+    assert len(builds) == 1
+
+    # Another worktree, same sources, founder at the keyboard: the shared build runs, no cargo at all.
+    second, _ = worktree("WT2")
+    monkeypatch.setattr(strict_check, "__file__", str(second / "tools" / "pipeline" / "strict_check.py"))
+    monkeypatch.setattr(strict_check, "idle_or_away", lambda: False)
+    reused = strict_check._command(second)
+    assert len(builds) == 1 and len(reused) == 1
+    assert Path(reused[0]).read_bytes() == Path(built[0]).read_bytes()
+
+    # A tampered cache entry and a different source never match.
+    Path(reused[0]).write_bytes(b"tampered")
+    assert strict_check._command(second)[1] == "run"
+    third, _ = worktree("WT3", rules='{"changed": true}')
+    monkeypatch.setattr(strict_check, "__file__", str(third / "tools" / "pipeline" / "strict_check.py"))
+    assert strict_check._command(third)[1] == "run"
+    assert len(builds) == 1
+
+
 @pytest.mark.parametrize("age, expected", [(0.0, False), (2.0, True), (float("inf"), False), (float("nan"), False)])
 def test_idle_preparation_uses_baboom_presence(age, expected, monkeypatch):
     from nodelang import baboom_native_companion

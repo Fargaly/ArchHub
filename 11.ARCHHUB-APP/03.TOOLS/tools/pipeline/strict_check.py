@@ -353,6 +353,9 @@ def _command(root, options=None, *, executable_only=False):
     prepared = _BUILT_COMPILERS.get(key)
     if prepared and prepared[0].is_file() and hashlib.sha256(prepared[0].read_bytes()).hexdigest() == prepared[1]:
         return [str(prepared[0])]
+    shared = _shared_compiler(cargo_home, crate, inputs, env)
+    if not prepared and shared:
+        return [str(shared)]
     if executable_only or idle_or_away():
         try:
             # Cold compilation must not consume or inherit the executable scan deadline.
@@ -373,12 +376,42 @@ def _command(root, options=None, *, executable_only=False):
                 raise CompilerFailure("compiler build did not identify exactly one executable")
             executable = Path(executables.pop())
             _BUILT_COMPILERS[key] = executable, hashlib.sha256(executable.read_bytes()).hexdigest()
+            _shared_compiler(cargo_home, crate, inputs, env, store=_BUILT_COMPILERS[key])
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             detail = getattr(exc, "stderr", None) or str(exc)
             raise CompilerFailure(f"compiler build failed: {detail}") from exc
         return [str(executable)]
     else:
         return [str(cargo), "run", "--quiet", "--release", "--locked", "--jobs", str(options["jobs"]), "--manifest-path", str(manifest), "--"]
+
+
+def _shared_compiler(cargo_home, crate, inputs, env, store=None):
+    """One built compiler per identical source set, shared by every worktree through the shared CARGO_HOME.
+
+    Without it each new worktree cold-built ~100 crates inside its first commit hook (20-56 min under load,
+    2026-12-07). The key is the input bytes by crate-relative name, so a different source never matches.
+    Returns the cached executable, or None; store=(executable, sha256) records a fresh build.
+    shortcut: an input outside the crate is keyed by file name only; key by full path if those ever differ per worktree.
+    """
+    named = sorted((path.relative_to(crate).as_posix() if path.is_relative_to(crate) else path.name,
+                    hashlib.sha256(path.read_bytes()).hexdigest()) for path in inputs if path.is_file())
+    key = source_digest([named, env.get("RUSTFLAGS", ""), env.get("CARGO_ENCODED_RUSTFLAGS", ""), str(cargo_home)])
+    folder = Path(cargo_home) / "archhub-compiler-cache" / key[:32]
+    executable, digest = folder / ("archhub-compiler.exe" if os.name == "nt" else "archhub-compiler"), folder / "sha256"
+    try:
+        if store is not None:
+            if not (executable.is_file() and digest.is_file() and digest.read_text().strip() == store[1]):
+                folder.mkdir(parents=True, exist_ok=True)
+                partial = folder / f"partial-{os.getpid()}"
+                partial.write_bytes(Path(store[0]).read_bytes())
+                os.replace(partial, executable)
+                digest.write_text(store[1])  # written last: a half-copied executable never verifies
+            return None
+        if executable.is_file() and digest.is_file() and hashlib.sha256(executable.read_bytes()).hexdigest() == digest.read_text().strip():
+            return executable
+    except OSError as exc:  # a busy or unwritable cache only costs the local build
+        print(f"compiler cache not used: {exc}", file=sys.stderr)
+    return None
 
 
 def _toolchain_owner(owner):

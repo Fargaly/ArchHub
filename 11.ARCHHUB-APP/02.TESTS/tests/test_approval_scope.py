@@ -227,6 +227,73 @@ def test_routine_shell_work_still_runs_with_no_card(tmp_path, monkeypatch, comma
     assert decision["verdict"] == "allow", decision
 
 
+# Standing yes (founder 2026-12-06): the ArchHub update publish to his own repository, through the governed publish
+# script, never waits on his Approve card; a provable dry run never cards; money and other targets still do.
+_GOVERNED = __import__("pathlib").Path(__file__).resolve().parents[3] / "15.RELEASES" / "windows" / "publish_release.ps1"
+_RELEASE = "15.RELEASES/windows/publish_release.ps1"
+
+
+def _release_build(tmp_path, body=None):
+    build = tmp_path / "Project" / "build-worktree"
+    script = build / _RELEASE
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(_GOVERNED.read_text(encoding="utf-8") if body is None else body, encoding="utf-8")
+    return build.as_posix()
+
+
+def _no_card(decision):
+    return not decision.get("hold") and "money-or-deploy" not in decision["rules"]
+
+
+@pytest.mark.parametrize("tail", [
+    "-Repository Fargaly/ArchHub -DryRun 2>&1 | tail -3",  # the withdrawn card's command, verbatim shape
+    "-Repository Fargaly/ArchHub",  # the real publish: standing yes
+    "-DryRun",  # the script's default repository
+], ids=["dry-run-card", "publish", "default-repo"])
+def test_the_governed_release_publish_runs_under_the_standing_yes(tmp_path, monkeypatch, tail):
+    build = _release_build(tmp_path)
+    command = (f"cd {build} && GH_TOKEN=$(gh auth token) timeout 600 pwsh -NoProfile -File {_RELEASE} "
+               f"-ReleaseDirectory 'C:\\Temp\\nograph-out' -ExpectedSourceRevision {'a' * 40} {tail}")
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert _no_card(decision), decision
+
+
+@pytest.mark.parametrize("command", ["npm publish --dry-run", "cargo publish --dry-run",
+                                     "kubectl --context prod apply --dry-run=client -f k8s/",
+                                     "helm upgrade site ./chart --dry-run", "gh release view --repo Fargaly/ArchHub"])
+def test_a_provable_dry_run_or_read_never_cards(tmp_path, monkeypatch, command):
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert _no_card(decision), decision
+
+
+@pytest.mark.parametrize("tail, body", [
+    ("-Repository Someone/Fork -DryRun", None),  # another repository
+    ("-Repository fargaly/archhub", None),  # the script compares case-sensitively
+    ("-Repo:Someone/Fork", None),  # abbreviated, colon form
+    ("C:\\Temp\\out " + "a" * 40 + " Someone/Fork", None),  # a positional word binds -Repository
+    ("-DryRun; fly deploy", None),  # another deploy on the same line
+    ("-DryRun", "gh release create v1 --repo Someone/Fork\n"),  # a look-alike script at the same path
+], ids=["other-repo", "case", "abbrev", "positional", "chained", "look-alike"])
+def test_a_look_alike_release_still_cards(tmp_path, monkeypatch, tail, body):
+    build = _release_build(tmp_path, body)
+    command = f"cd {build} && pwsh -NoProfile -File {_RELEASE} {tail}"
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
+
+
+@pytest.mark.parametrize("command", ["kubectl apply --dry-run=none -f k8s/", "npm run deploy --dry-run",
+                                     "stripe charges create --amount 100 --dry-run",
+                                     "pwsh -NoProfile -File ops/deploy-site.ps1 -DryRun"])
+def test_a_dry_run_the_program_does_not_honour_still_cards(tmp_path, monkeypatch, command):
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
+
+
+def test_a_payment_still_cards_whatever_the_standing_yes():
+    assert _verdict({"tool_name": "mcp__stripe__create_payment", "tool_input": {"amount": 10}}, "write") == \
+        ("ask", "money-or-deploy")
+
+
 @pytest.mark.parametrize("call", [
     {"tool_name": "mcp__stripe__create_payment_link", "tool_input": {"amount": 100}},
     {"tool_name": "mcp__shop__purchase", "tool_input": {"item": "x"}},

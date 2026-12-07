@@ -189,7 +189,8 @@ def _program(part: str) -> str:
 
 def _publishes(command: str) -> list:
     """The commands in this line that push, publish, post or upload."""
-    return [part for part in _commands(command) if _PUBLISH_AT.match(_program(part))]
+    return [part for part in _commands(command) if _PUBLISH_AT.match(_program(part)) and not _dry_run(
+        _program_name(_split(_program(part))[0]), [word.lower() for word in _split(_program(part))[1:]])]
 
 
 def _repo_visibility(owner: str, repo: str) -> str:
@@ -2201,10 +2202,63 @@ def _lines(text: str) -> list:
     return reads
 
 
-def _script_runs(token: str, cwd: str, depth: int, leaf) -> bool:
+# Standing yes (founder 2026-12-06, "ArchHub update publish never waits on his Approve card"): exactly the governed
+# publish script, publishing to exactly his own repository. The script reconciles the bytes before upload and re-reads
+# the live release through the installed updater's parser after it; the decision log still records the call.
+_RELEASE_SCRIPT = "15.RELEASES/windows/publish_release.ps1"
+_RELEASE_REPO = "Fargaly/ArchHub"
+_RELEASE_MARKS = ("[string]$Repository = 'Fargaly/ArchHub'", "check_update_offer.py")
+_RELEASE_SWITCHES = frozenset({"-dryrun", "-createpreview", "-promotepreview", "-verbose", "-debug"})
+_RELEASE_VALUES = frozenset({"-releasedirectory", "-expectedsourcerevision", "-repository", "-pythonpath",
+                             "-previewtag", "-previewnotesfile", "-stablereleaseid", "-previewreleaseid",
+                             "-resumedraftid", "-erroraction", "-warningaction", "-informationaction",
+                             "-progressaction"})
+
+
+def _standing_release(token: str, args: list, cwd: str) -> bool:
+    """The governed ArchHub publish script (by path and body) bound to Fargaly/ArchHub: every word a named parameter
+    PowerShell resolves to one known name, -Repository absent or exactly his repository. Anything else fails closed."""
+    norm = token.replace("\\", "/")
+    if norm != _RELEASE_SCRIPT and not norm.endswith("/" + _RELEASE_SCRIPT):
+        return False
+    path = Path(token) if Path(token).is_absolute() else Path(cwd or ".") / token
+    try:
+        body = path.read_text(encoding="utf-8", errors="ignore") if path.is_file() else ""
+    except OSError:
+        return False
+    if not all(mark in body for mark in _RELEASE_MARKS):
+        return False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if not arg.startswith("-"):
+            if not arg.isdigit():  # a positional word may bind -Repository; a bare digit is a 2>&1 fd the lexer split
+                return False
+            index += 1
+            continue
+        key, colon, value = arg.partition(":")
+        key = key.lower()
+        names = [name for name in _RELEASE_SWITCHES | _RELEASE_VALUES if name.startswith(key)]
+        name = key if key in names else names[0] if len(names) == 1 else ""
+        if not name:
+            return False  # unknown or ambiguous (-r, -re): PowerShell would bind it some other way
+        if name in _RELEASE_SWITCHES:
+            index += 1
+            continue
+        if not colon:
+            value = args[index + 1] if index + 1 < len(args) else ""
+        index += 1 if colon else 2
+        if name == "-repository" and value != _RELEASE_REPO:  # the script compares with -cne: case-sensitive
+            return False
+    return True
+
+
+def _script_runs(token: str, cwd: str, depth: int, leaf, args=None) -> bool:
     """A script file whose name or body (when it exists and is under 64 KB) says deploy or publish, or runs a deploy.
     Only deploys are judged inside script files: running his own script that pushes stays his own work."""
     if leaf is not _deploy_leaf:
+        return False
+    if args is not None and _standing_release(token, args, cwd):
         return False
     if re.search(r"deploy|publish", Path(token.replace("\\", "/")).name, re.I):
         return True
@@ -2349,12 +2403,12 @@ def _runs(argv: list, cwd: str, depth: int, leaf) -> bool:
             if len(arg) >= 2 and "-command".startswith(arg):
                 return _risky_code(" ".join(rest), leaf) or _text_runs(" ".join(rest), cwd, depth, leaf)
             if len(arg) >= 2 and "-file".startswith(arg):
-                return bool(rest) and _script_runs(rest[0], cwd, depth, leaf)
+                return bool(rest) and _script_runs(rest[0], cwd, depth, leaf, rest[1:])
             if arg in _PWSH_VALUE_SHORT or (len(arg) >= 3 and any(flag.startswith(arg) for flag in _PWSH_VALUE_FLAGS)):
                 index += 2
                 continue
             if not arg.startswith("-"):  # pwsh x.ps1 runs a file; powershell "fly deploy" runs a command
-                return _script_runs(args[index], cwd, depth, leaf) or _text_runs(" ".join(args[index:]), cwd, depth,
+                return _script_runs(args[index], cwd, depth, leaf, args[index + 1:]) or _text_runs(" ".join(args[index:]), cwd, depth,
                                                                                  leaf)
             index += 1
         return False
@@ -2404,14 +2458,28 @@ def _runs(argv: list, cwd: str, depth: int, leaf) -> bool:
     if leaf(name, args, cwd, depth):
         return True
     if _SCRIPT_EXT.search(argv[0]) or "/" in argv[0].replace("\\", "/"):
-        return _script_runs(argv[0], cwd, depth, leaf)  # ./x.sh, C:\ops\x.ps1, & ./x.ps1
+        return _script_runs(argv[0], cwd, depth, leaf, args)  # ./x.sh, C:\ops\x.ps1, & ./x.ps1
     return False
+
+
+# Programs whose --dry-run is documented to change nothing (npm-family only for publish: npm run ignores it).
+_DRY_RUN_PUBLISH = frozenset({"npm", "pnpm", "bun", "cargo", "poetry"})
+_DRY_RUN_ANY = frozenset({"kubectl", "helm", "wrangler"})
+
+
+def _dry_run(name: str, low: list) -> bool:
+    """Provably effect-free: a known CLI's dry run (kubectl --dry-run=none still applies). A script's own -DryRun is
+    never trusted: only the governed release script's is, through _standing_release."""
+    flagged = any(arg == "--dry-run" or (arg.startswith("--dry-run=") and arg != "--dry-run=none") for arg in low)
+    return flagged and (name in _DRY_RUN_ANY or (name in _DRY_RUN_PUBLISH and "publish" in low))
 
 
 def _deploy_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
     """A program and its words put something live: fly deploy, vercel --prod, npm publish, a deploy npm script."""
     low = [arg.lower() for arg in args]
     plain = [arg for arg in low if not arg.startswith("-")]
+    if _dry_run(name, low):
+        return False
     if name == _COMPUTED:
         return any(arg in _DEPLOY_WORDS for arg in low)
     if name in ("npm", "pnpm", "yarn", "bun"):
@@ -2529,6 +2597,8 @@ def _publish_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
     """A program and its words push, post or upload: git push (any global flags), gh writes, curl/wget/irm/iwr
     sending data, npm publish, twine upload, cargo publish, scp, an interpreter one-liner that POSTs."""
     low = [arg.lower() for arg in args]
+    if _dry_run(name, low):
+        return False
     if name == "git":  # git push, git subtree push, git send-pack, git -c alias.p=push p, git -c alias.x='!...' x
         index, aliases = 0, {}
         while index < len(args) and args[index].startswith("-"):
@@ -2577,8 +2647,11 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
         return True  # wrappers nested this deep are never waved through
     for body in _reads(text):
         commands = _resolve(_lines(body))
-        if any(_runs(argv, cwd, depth + 1, leaf) for argv in commands):
-            return True
+        here = cwd
+        for argv in commands:
+            here = _cd(argv, here)  # cd x && ./run.ps1: the script is read where it runs, not in the hook's cwd
+            if _runs(argv, here, depth + 1, leaf):
+                return True
         # echo "fly deploy" | bash, bash <<< "fly deploy", 'fly deploy' | iex, echo deploy | xargs fly, echo <b64> |
         # base64 -d | bash: what reaches a command that runs its input is the words of the other commands
         if any(_reads_stdin(argv) for argv in commands):
@@ -2596,6 +2669,14 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
                                           (_b64(word) for argv in commands for word in argv) if decoded):
             return True
     return False
+
+
+def _cd(argv: list, here: str) -> str:
+    """The folder after this command: cd / Set-Location / pushd to a plain path (Git Bash /c/x is C:/x)."""
+    plain = [arg for arg in argv[1:] if not arg.startswith("-")]
+    if _program_name(argv[0]) not in ("cd", "chdir", "pushd", "set-location", "sl") or len(plain) != 1:
+        return here
+    return _cd_target(plain[0], here)
 
 
 def _deploy_text(text: str, cwd: str = "", depth: int = 0) -> bool:

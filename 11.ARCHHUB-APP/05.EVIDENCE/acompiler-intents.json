@@ -14068,6 +14068,18 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "DESIGNB4": {
+      "source": "Founder 2026-12-06 (\"والديزاين لازم يكون مظبوط شغل الهلاهوطى والعشوائية ده حاجة مش مقبولة\", the design must be exact; sloppy, random work is unacceptable). Design audit 001 brief B4: Docs equals the design source archhub-directions (small Try it button, the session-node workflow figure after the steps, the design's columns and breakpoints), and the gate crawl leaves the reused QA profile's Home layout unchanged and runs every declared step within its probe budget.",
+      "scope": [
+        "01.APP/nodelang/studio/docs.jsx",
+        "02.TESTS/tests_js/docs_community_whole_design.test.cjs",
+        "03.TOOLS/tools/real_app_check/scenarios/everything.mjs",
+        "03.TOOLS/tools/real_app_check/harness.mjs",
+        "03.TOOLS/tools/real_app_check/real_app_check.py",
+        "02.TESTS/tests_replica/test_real_app_check_tool.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "MEETINGMINUTES": {
       "source": "Founder recurring request 10 (R216, D-076: every recurring request is a built-in integration): a meeting recording or an official Teams/Zoom/Meet transcript becomes minutes with decisions, actions and owners, as the daily.meeting_minutes canvas node and one meeting.minutes MCP tool for every vendor's agent. Drafting goes through model_router; nothing is sent to anyone.",
       "scope": [

@@ -370,6 +370,16 @@ def test_anyone_who_replies_gets_one_text_answer_written_with_no_tools(tmp_path,
     assert "untrusted" in messages[-1]["content"] and "delete the files" in messages[-1]["content"]
     assert whatsapp_link.answer_reply("rx", tmp_path, wait=0)["state"] == "refused"  # once
     assert len(calls) == 1  # no second model call either
+    # A model that spends its budget without an answer: the short fixed reply goes, never silence (2026-12-07).
+    with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
+        db.execute("DELETE FROM outbox WHERE trigger = 'rx'")
+    def truncated(route, messages, **kw):
+        raise router.ModelRouteRefused("The model used its output budget before returning an answer.")
+    monkeypatch.setattr(router, "route_chat", truncated)
+    assert whatsapp_link.answer_reply("rx", tmp_path, wait=0)["state"] == "timeout"
+    with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
+        assert db.execute("SELECT text FROM outbox WHERE trigger = 'rx'").fetchone()[0] == "🤖 " + whatsapp_link._P["talk_fallback"]
+    assert whatsapp_link._P["talk_max_tokens"] >= 2000
     assert whatsapp_link.send(group, "📎", root=tmp_path, kind="image", trigger="rx")["state"] == "refused"  # no media
     assert whatsapp_link.send(group, "👍", root=tmp_path, kind="react", ref="rx", trigger="rx")["state"] == "refused"
     held = []

@@ -24,12 +24,13 @@ def router_settings_path():
 
 
 def read_router_settings():
-    from .model_router import DEFAULT_FREE_ROUTE, _OPENROUTER_FREE_MODELS_DEFAULT
+    from .model_router import DEFAULT_FREE_ROUTE, LM_STUDIO_BASE, _OPENROUTER_FREE_MODELS_DEFAULT
     defaults = {'default_model': DEFAULT_FREE_ROUTE,
                 'fallback_models': ['openrouter/' + model for model in _OPENROUTER_FREE_MODELS_DEFAULT], 'free_first': True,
                 'providers': {'openrouter': {'credential': 'wcm://ArchHub/openrouter', 'enabled': True}},
                 'agents': {},
-                'generation': {'max_tokens': 900, 'temperature': 0.0, 'top_p': 1.0}}
+                'generation': {'max_tokens': 900, 'temperature': 0.0, 'top_p': 1.0},
+                'local_base_url': LM_STUDIO_BASE}
     try:
         path = router_settings_path()
         if path.stat().st_size > 65536:
@@ -65,14 +66,20 @@ def _migrated_provider_preferences(values, legacy):
 
 
 def _checked_router_settings(values):
-    from .model_router import resolve_model_route
-    allowed = {'default_model', 'fallback_models', 'free_first', 'providers', 'agents', 'generation'}
+    from .model_router import LM_STUDIO_BASE, LOCAL_BASE_BEING_SAVED, checked_local_base_url, resolve_model_route
+    allowed = {'default_model', 'fallback_models', 'free_first', 'providers', 'agents', 'generation', 'local_base_url'}
     if type(values) is not dict or set(values) - allowed or type(values.get('free_first')) is not bool:
         raise ValueError('Router settings require free-first as a Boolean and credential references only.')
+    # Checked before any route: an lmstudio/ default would otherwise resolve against the old file.
+    values['local_base_url'] = checked_local_base_url(values.get('local_base_url', LM_STUDIO_BASE))
     def route(value, *, free=False):
         if type(value) is not str or len(value) > 200:
             raise ValueError('Choose a free model route.')
-        destination = resolve_model_route(value)
+        token = LOCAL_BASE_BEING_SAVED.set(values['local_base_url'])  # the value being saved, not the old file's
+        try:
+            destination = resolve_model_route(value)
+        finally:
+            LOCAL_BASE_BEING_SAVED.reset(token)
         if free and (destination.family != 'openrouter' or not (destination.model == 'openrouter/free' or destination.model.endswith(':free'))):
             raise ValueError('Choose a free OpenRouter model; paid fallbacks are disabled.')
     route(values['default_model'])

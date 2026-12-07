@@ -54,7 +54,9 @@ from .model_execution_broker import (
 _LOG = logging.getLogger(__name__)
 
 OPENROUTER_CHAT = "https://openrouter.ai/api/v1/chat/completions"
-LM_STUDIO_CHAT = "http://127.0.0.1:1234/v1/chat/completions"
+# The local OpenAI-compatible route (lmstudio/): router.json local_base_url, LM Studio by default.
+LM_STUDIO_BASE = "http://127.0.0.1:1234"
+LM_STUDIO_CHAT = LM_STUDIO_BASE + "/v1/chat/completions"
 LM_STUDIO_V0_MODELS = "http://127.0.0.1:1234/api/v0/models"
 OLLAMA_CHAT = "http://127.0.0.1:11434/api/chat"
 OLLAMA_PS = "http://127.0.0.1:11434/api/ps"
@@ -574,7 +576,7 @@ def _destination(
     family: str, model: str, cloud_base_url: Optional[str]
 ) -> ModelRoute:
     if family == "lmstudio":
-        return ModelRoute(family, model, LM_STUDIO_CHAT, "LM Studio", False)
+        return ModelRoute(family, model, _local_openai_chat(), "LM Studio", False)
     if family == "ollama":
         return ModelRoute(family, model, OLLAMA_CHAT, "Ollama", False)
     if family == "openrouter":
@@ -609,6 +611,64 @@ def _destination(
     return ModelRoute(
         family, model, base + CLOUD_CHAT_PATH, "the ArchHub cloud", True
     )
+
+
+_LAN_NETWORKS = tuple(__import__("ipaddress").ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
+
+
+def checked_local_base_url(value: object) -> str:
+    """The local route's base URL, only on this machine or the LAN: never an internet host.
+
+    shortcut: hostnames other than localhost are refused (no DNS, so no rebinding);
+    a LAN box is named by its IP. Upgrade to resolve-and-pin if .local names are asked for.
+    """
+    import ipaddress  # noqa: PLC0415
+    from urllib.parse import urlsplit  # noqa: PLC0415
+    text = value.strip().rstrip("/") if type(value) is str else ""
+    if any(char in text for char in "?#%\\"):  # empty query/fragment, zone ids, backslashes
+        text = ""
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        parts = port = None
+    if (len(text) > 200 or parts is None or parts.scheme not in ("http", "https") or not parts.hostname
+            or parts.username is not None or parts.path or parts.query or parts.fragment or port == 0):
+        raise ValueError("The local model server must be an http address with no path, e.g. http://127.0.0.1:1234.")
+    host = parts.hostname
+    if host != "localhost":
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is None or not (ip.is_loopback or any(ip in net for net in _LAN_NETWORKS)):
+            raise ValueError("The local model server must be on this machine or the local network (127.x, 10.x, 172.16-31.x, 192.168.x).")
+    return text
+
+
+# Set while router.json itself is being checked, so its routes resolve against the value being saved.
+LOCAL_BASE_BEING_SAVED: ContextVar[Optional[str]] = ContextVar("LOCAL_BASE_BEING_SAVED", default=None)
+
+
+def local_openai_base() -> str:
+    """router.json's local_base_url, checked; read raw so validating router.json never recurses."""
+    base = LOCAL_BASE_BEING_SAVED.get()
+    if base is None:
+        from .settings_owner import router_settings_path  # noqa: PLC0415
+        try:
+            held = json.loads(router_settings_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            held = {}  # no or unreadable router.json: the LM Studio default, as before
+        base = held.get("local_base_url", LM_STUDIO_BASE) if type(held) is dict else LM_STUDIO_BASE
+    try:
+        return checked_local_base_url(base)
+    except ValueError as exc:
+        raise ModelRouteRefused(str(exc)) from None
+
+
+def _local_openai_chat() -> str:
+    return local_openai_base() + "/v1/chat/completions"
 
 
 def _default_cloud_base() -> str:
@@ -1372,11 +1432,20 @@ def _family_readiness(family, *, environ, secrets_loader, session, local_states)
                          cloud_session=session)
         except ModelRouteRefused:
             state = "no_key"
-    elif isinstance(local_states, Mapping) and local_states.get(_LOCAL_PORTS[family]) is False:
+    elif (isinstance(local_states, Mapping) and local_states.get(_LOCAL_PORTS[family]) is False
+          and not (family == "lmstudio" and _local_base_is_elsewhere())):
         state = "unavailable"
     key = state + ":" + family
     return {"state": state, "message": READINESS_COPY.get(key, ""),
             "actions": list(_READINESS_ACTIONS.get(key, []))}
+
+
+def _local_base_is_elsewhere() -> bool:
+    """router.json points the local route away from LM Studio's port, so the :1234 probe says nothing about it."""
+    try:
+        return local_openai_base() != LM_STUDIO_BASE
+    except ModelRouteRefused:
+        return False
 
 
 def composer_readiness(route: object, *, environ=None, secrets_loader=None,
@@ -2642,7 +2711,8 @@ def _local_catalogue_routes(
             candidates.append((loaded_rank, chat_rank, index, model))
         return tuple(item[3] for item in sorted(candidates))
 
-    if states.get(_LOCAL_PORTS["lmstudio"]):
+    # LM Studio's own /api/v0 listing: only when the local route still points at LM Studio.
+    if states.get(_LOCAL_PORTS["lmstudio"]) and not _local_base_is_elsewhere():
         try:
             data = load(LM_STUDIO_V0_MODELS)
             rows = (data.get("data") if isinstance(data, Mapping) else data) or []

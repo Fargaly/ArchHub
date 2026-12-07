@@ -260,7 +260,9 @@ def openrouter_models(*, opener: Callable, timeout: float, prices: Optional[dict
 def local_models(*, opener: Callable, timeout: float) -> list[dict]:
     items = []
     try:
-        data = _get_json(LM_STUDIO_MODELS, timeout=timeout, opener=opener)
+        from .model_router import LM_STUDIO_BASE, local_openai_base  # noqa: PLC0415
+        base = local_openai_base()  # router.json local_base_url: the server lmstudio/ routes really reach
+        data = _get_json(LM_STUDIO_MODELS if base == LM_STUDIO_BASE else base + "/v1/models", timeout=timeout, opener=opener)
         for row in (data.get("data") if isinstance(data, Mapping) else []) or []:
             if isinstance(row, Mapping) and row.get("id"):
                 items.append({"name": str(row["id"]), "route": "lmstudio/" + str(row["id"]), "vendor": "LM Studio",

@@ -350,6 +350,8 @@ WRITE_THROUGH = {
     ('thing.model', 'temperature'): lambda value: _set_router({'generation': {**_router()['generation'], 'temperature': float(value)}}),
     ('thing.model', 'max_tokens'): lambda value: _set_router({'generation': {**_router()['generation'], 'max_tokens': int(value)}}),
     ('thing.model', 'top_p'): lambda value: _set_router({'generation': {**_router()['generation'], 'top_p': float(value)}}),
+    # Local OpenAI-compatible server (LM Studio, llama.cpp, vLLM): loopback or LAN only, checked by the owner.
+    ('thing.model', 'local_base_url'): lambda value: _set_router({'local_base_url': str(value)}),
 }
 
 
@@ -368,7 +370,7 @@ def thing_items():
         items.append(card('thing:model:default', 'models', 'Model', 'Default model from router.json', 'thing.model',
                           {'route': router['default_model'], 'default_model': router['default_model'], 'prompt': '',
                            'temperature': router['generation']['temperature'], 'top_p': router['generation']['top_p'],
-                           'max_tokens': router['generation']['max_tokens']}))
+                           'max_tokens': router['generation']['max_tokens'], 'local_base_url': router['local_base_url']}))
         for route in router['fallback_models'][:8]:
             items.append(card('thing:model:' + route, 'models', route.split('/')[-1], 'Free model', 'thing.model',
                               {'route': route, 'prompt': ''}))

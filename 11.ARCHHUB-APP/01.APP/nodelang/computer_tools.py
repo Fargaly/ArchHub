@@ -85,6 +85,8 @@ def _browse(url, action, selector, text, timeout_ms, max_chars):
         from playwright.sync_api import Error as PlaywrightError, sync_playwright
     except ImportError:
         return {'ok': False, 'error': 'Browse needs Playwright, which this install does not have yet.'}
+    from .hidden_children import install
+    install()  # the driver's node.exe gets CREATE_NO_WINDOW when this process has no console
     with sync_playwright() as playwright:
         browser, tried = None, []
         for channel in ('msedge', 'chrome', None):  # the installed browser first: nothing is downloaded

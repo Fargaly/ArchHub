@@ -661,7 +661,7 @@ Object.assign(api,{
   }
   throw Error('Choose a saved graph or a completed node result to export.');
  },
- getSnapshot:desktopSnapshot,refreshDesktopAccess,readDesktopView:()=>desktopAdmitted()?copy(state.desktopView||{}):{},rememberDesktopView:view=>{if(desktopAdmitted()&&desktopAccess.ready)publish({desktopView:copy(view)});},subscribe(fn){listeners.add(fn);watchRefresh();watchFile();if(desktopAdmitted()&&!state.chatAgents)api.listChatAgents();return()=>{listeners.delete(fn);if(listeners.size===0){stopRefresh();stopFile();}};},
+ getSnapshot:desktopSnapshot,refreshDesktopAccess,readDesktopView:()=>desktopAdmitted()?copy(state.desktopView&&Object.keys(state.desktopView).length?state.desktopView:takeResumeView()||{}):{},takeResumeFile:()=>desktopAdmitted()?takeResumeFile():'',rememberDesktopView:view=>{if(desktopAdmitted()&&desktopAccess.ready)publish({desktopView:copy(view)});},subscribe(fn){listeners.add(fn);watchRefresh();watchFile();if(desktopAdmitted()&&!state.chatAgents)api.listChatAgents();return()=>{listeners.delete(fn);if(listeners.size===0){stopRefresh();stopFile();}};},
  listTasks:refreshTasks,listAgentsWorking:refreshAgents,
  async setTaskActivity(id,values){const result=await workshop('setTaskActivity',[id,values]);await refreshTasks();return result;},
  async listWorkshopMessages(before){const epoch=scopeEpoch,binding=JSON.stringify(workshopBinding());const page=await workshop('listWorkshopMessages',[before??null]);return epoch===scopeEpoch&&binding===JSON.stringify(workshopBinding())?page:null;},
@@ -2403,6 +2403,30 @@ catch(error){console.warn('Previous page draft unreadable:',error.message);}
 Promise.resolve().then(refreshOrphanDrafts);
 // The desktop asks the live page right before an automatic close; no answer means it does not close.
 window.__archhubEditState=()=>{reportEditState(true);return currentEditState();};
+// An update relaunch keeps his open work (founder 2026-12-07): the desktop asks for this view before it closes
+// and hands it back as window.__archhubResume (nograph_launcher._carry_view_then_quit / _resume_script).
+function scrollMarks(){
+ const marks=[];
+ document.querySelectorAll('[id],[aria-label]').forEach(el=>{if(el.scrollTop>0||el.scrollLeft>0)marks.push({id:el.id||'',label:el.id?'':el.getAttribute('aria-label')||'',top:el.scrollTop,left:el.scrollLeft});});
+ return marks.slice(0,40);
+}
+function restoreScroll(marks,tries=40){
+ // Waits for this account's admission, and stops at once if another account is the one signed in.
+ if(!carriedView()){if(!desktopSubject&&tries>0)setTimeout(()=>restoreScroll(marks,tries-1),pollMs());return;}
+ const left=(marks||[]).filter(mark=>{
+  const el=mark.id?document.getElementById(mark.id):document.querySelector('[aria-label="'+String(mark.label).replace(/["\\]/g,'\\$&')+'"]');
+  if(!el||el.scrollHeight<=el.clientHeight&&el.scrollWidth<=el.clientWidth)return true;
+  el.scrollTop=mark.top;el.scrollLeft=mark.left;return false;
+ });
+ if(left.length&&tries>0)setTimeout(()=>restoreScroll(left,tries-1),pollMs());  // panes fill in as their data arrives
+}
+window.__archhubResumeState=()=>desktopAdmitted()?{subject:desktopSubject,view:copy(state.desktopView||{}),file:sessionPath||'',scroll:scrollMarks()}:null;
+// A carried view belongs to the account that left it: another account signing in after the relaunch never sees it.
+const carriedView=()=>{const carried=window.__archhubResume;return carried&&carried.subject&&carried.subject===desktopSubject?carried:null;};
+function takeResumeFile(){const carried=carriedView(),file=carried?.file||'';if(carried)carried.file='';return file;}
+// The view is handed back once (the App's first mount); a later sign-in of the same account starts fresh.
+function takeResumeView(){const carried=carriedView(),view=carried?.view||null;if(carried)carried.view=null;return view;}
+if(window.__archhubResume?.scroll)Promise.resolve().then(()=>restoreScroll(window.__archhubResume.scroll));
 function queueAutosave(){
  reportEditState();  // the first edit is protected at once, not at the next file poll
  const now=currentEditState();keepDraftForRecovery(now.unsaved,now.file);  // every edit refreshes the stored draft

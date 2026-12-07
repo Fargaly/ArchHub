@@ -37,6 +37,86 @@ def edit_project_client(window, project, current, timeout_ms=600_000):
         dialog.deleteLater()
 
 
+RESUME_FILE = 'resume.json'   # <state>/updates: what an update relaunch puts back (window, screen, session, scroll)
+
+
+def _resume_params():
+    from .quiet_update import UPDATE_INSTALL_NODE
+    return UPDATE_INSTALL_NODE['params']
+
+
+def _save_resume(state_dir, geometry, page):
+    """Write the view an update relaunch restores: window geometry (hex of saveGeometry) and the page's own state."""
+    folder = Path(state_dir) / 'updates'
+    folder.mkdir(parents=True, exist_ok=True)
+    temporary = folder / (RESUME_FILE + '.tmp')
+    temporary.write_text(json.dumps({'saved': time.time(), 'geometry': geometry or '',
+                                     'page': page if isinstance(page, dict) else None}), encoding='utf-8')
+    os.replace(temporary, folder / RESUME_FILE)
+
+
+def _take_resume(state_dir, now=None):
+    """The carried view, read once and removed; {} when there is none, it is unreadable or it is too old."""
+    path = Path(state_dir) / 'updates' / RESUME_FILE
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        print('  update     : carried view unreadable (%s); opening normally' % type(error).__name__, flush=True)
+        data = {}
+    try:
+        path.unlink()
+    except OSError as error:
+        print('  update     : carried view not removed (%s)' % error, flush=True)
+    fresh = isinstance(data, dict) and isinstance(data.get('saved'), (int, float)) and (
+        (now or time.time()) - data['saved'] <= _resume_params()['resume_carry_seconds'])
+    return data if fresh else {}
+
+
+def _carry_view_then_quit(state_dir, window, page, quit_app, *, timer=None):
+    """Before an update restart: keep the window geometry and ask the page for its view, then quit.
+
+    The page answers through window.__archhubResumeState (studio/api.js); no answer within 2 s still quits,
+    with the window geometry kept, so an update never hangs on a busy renderer.
+    """
+    done = {'value': False}
+    try:
+        geometry = bytes(window.saveGeometry().toHex()).decode('ascii') if window is not None else ''
+    except Exception as error:  # noqa: BLE001 - a window going away still restarts, just without its place
+        print('  update     : window place not kept (%s)' % type(error).__name__, flush=True)
+        geometry = ''
+
+    def finish(answer=None):
+        if done['value']:
+            return
+        done['value'] = True
+        try:
+            _save_resume(state_dir, geometry, answer)
+        except Exception as error:  # noqa: BLE001 - an odd page answer never stops the update restart
+            print('  update     : view not carried (%s); restarting anyway' % type(error).__name__, flush=True)
+        finally:
+            quit_app()
+    if page is None:
+        finish()
+        return
+    try:
+        page.runJavaScript("window.__archhubResumeState ? window.__archhubResumeState() : null", finish)
+        if timer is None:
+            from PyQt6.QtCore import QTimer
+            timer = QTimer.singleShot
+        timer(_resume_params()['resume_answer_ms'], finish)
+    except Exception as error:  # noqa: BLE001 - a dead renderer: restart with the window place only
+        print('  update     : page not asked (%s)' % type(error).__name__, flush=True)
+        finish()
+
+
+def _resume_script(page_state):
+    """The page's carried state, set before any Studio script runs (QWebEngineScript at DocumentCreation)."""
+    # ASCII-only JSON with "<" escaped: the draft text and file path are data, never markup or script.
+    return 'window.__archhubResume=' + json.dumps(page_state, ensure_ascii=True).replace('<', '\\u003c') + ';'
+
+
 def _native_boot_document():
     """The same #studio-boot card, with no script, so the window can paint before the server exists."""
     studio = Path(__file__).resolve().parent / 'studio'
@@ -111,6 +191,7 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
     migrate_sessions(state_dir)
     restart = {'requested': False, 'quit': None, 'tray': False}
     app = window = view = icon = title_bar = None
+    resume = {}
     if not os.environ.get('ARCHHUB_TEST_NO_OPEN'):
         # Cold start shows the loading card before the server and pipeline import.
         from PyQt6.QtGui import QColor, QIcon
@@ -134,6 +215,12 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
         view = QWebEngineView(window)
         window.setCentralWidget(view)
         window.resize(1440, 900)
+        resume = _take_resume(state_dir)
+        place = resume.get('geometry')
+        if isinstance(place, str) and place and all(c in '0123456789abcdefABCDEF' for c in place):
+            from PyQt6.QtCore import QByteArray
+            # An update relaunch comes back where the window was: same screen, size and maximized state.
+            window.restoreGeometry(QByteArray.fromHex(place.encode('ascii')))
         from .window_chrome import install_one_title_bar
         title_bar = install_one_title_bar(window, view)
         from .studio_window import lock_studio_navigation
@@ -176,9 +263,14 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
         # "Update and reload": close the window; after the event loop ends the staged build is armed and relaunched.
         if restart['quit'] is None:
             raise RuntimeError('no desktop window to close')
+        if restart['requested']:
+            return  # already closing for this update; a second ask carries and quits nothing twice
         restart['requested'] = True
         restart['tray'] = window is not None and not window.isVisible()  # an idle install from the tray stays there
-        restart['quit']()
+        # The founder: an update keeps his open work. The relaunch restores the window and the page's view.
+        quit_app = restart['quit']
+        asker.ask.emit(lambda: _carry_view_then_quit(state_dir, window, view.page() if view is not None else None,
+                                                     quit_app))
     try:
         from .application_update import ApplicationUpdate
         # Restart, Quit-install and idle/tray auto-install all ask this first; live work is never interrupted.
@@ -370,6 +462,19 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
                                          on_status=lambda status: window.statusBar().showMessage(status['detail']))
     app.aboutToQuit.connect(downloads.close)
     app.aboutToQuit.connect(lambda: companion.get('link') and companion['link'].close())  # the companion process ends with the app
+    if resume.get('page'):
+        from PyQt6.QtWebEngineCore import QWebEngineScript
+        carried = QWebEngineScript()
+        carried.setName('archhub-resume')
+        carried.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        carried.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        carried.setSourceCode(_resume_script(resume['page']))
+        view.page().scripts().insert(carried)
+        # Only the first Studio load is a resume; a later reload opens normally.
+        def studio_loaded(ok):
+            if ok and view.url().path() == '/studio':
+                view.page().scripts().remove(carried)
+        view.loadFinished.connect(studio_loaded)
     view.load(QUrl(server.public_url + '/studio?bootstrap=' + server.browser_bootstrap_token))
 
     def companion_asks(request):

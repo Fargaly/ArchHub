@@ -236,3 +236,23 @@ test('a closed window real edit is kept as a copy automatically and releases its
  assert.equal(storage.has(key),false);assert.equal(b.api.getSnapshot().orphanDrafts.length,0);assert(!b.api.getSnapshot().orphanDraftError);
  await b.close();
 });
+test('an update relaunch gives the same account its screen, file and draft back, and never another account',async()=>{
+ // The closing page's answer (nograph_launcher._carry_view_then_quit) is handed to the relaunched page as window.__archhubResume.
+ const scrolled=[];const pane={scrollHeight:4000,clientHeight:200,scrollWidth:10,clientWidth:10,set scrollTop(v){scrolled.push(v);},set scrollLeft(_v){}};
+ const document={hidden:true,addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[],getElementById:id=>id==='pane'?pane:null};
+ const first=fixture(new Map(),null,{document});first.set('A');await first.api.refreshDesktopAccess(true);await first.api.ready;
+ first.api.rememberDesktopView({route:'canvas',task:'T-7',selected:'n3',composerDraft:{home:'half-typed words'}});
+ const carried=first.context.__archhubResumeState();await first.close();
+ assert.equal(carried.subject,'A');assert.equal(carried.view.route,'canvas');assert.equal(carried.file,'C:/fixture/A.archhub');
+ const resume={...carried,scroll:[{id:'pane',label:'',top:1234,left:0}]};
+ const again=fixture(new Map(),null,{document,__archhubResume:structuredClone(resume)});again.set('A');await again.api.refreshDesktopAccess(true);await again.api.ready;
+ await new Promise(resolve=>setTimeout(resolve,1100));  // one file-poll tick: the scroll restore waits for admission
+ const view=again.api.readDesktopView();assert.equal(view.route,'canvas');assert.equal(view.selected,'n3');
+ assert.equal(view.composerDraft.home,'half-typed words');
+ assert.equal(again.api.readDesktopView().route,undefined,'handed back once: a later sign-in starts fresh');
+ assert.equal(again.api.takeResumeFile(),'C:/fixture/A.archhub');assert.equal(again.api.takeResumeFile(),'','the file reopens once');
+ assert.deepEqual(scrolled,[1234]);await again.close();
+ const other=fixture(new Map(),null,{document,__archhubResume:structuredClone(resume)});other.set('B');await other.api.refreshDesktopAccess(true);await other.api.ready;
+ assert.equal(other.api.readDesktopView().route,undefined,'another account never sees the carried view');assert.equal(other.api.takeResumeFile(),'');
+ await other.close();
+});

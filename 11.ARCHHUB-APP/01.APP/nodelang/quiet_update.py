@@ -34,7 +34,10 @@ UPDATE_FEED_NODE = {'id': 'update.feed', 'params': {'request_seconds': 15, 'gh_s
 # long before Setup goes ahead; any other agent call gets connector_wait_seconds.
 UPDATE_INSTALL_NODE = {'id': 'update.install', 'params': {'agent_run_wait_seconds': 60, 'deferred_retry_seconds': 60,
                                                           'host_write_wait_seconds': 120, 'connector_wait_seconds': 10,
-                                                          'boot_confirm_timeout_minutes': 30}}
+                                                          'boot_confirm_timeout_minutes': 30,
+                                                          'resume_carry_seconds': 600, 'resume_answer_ms': 2000}}
+# resume_carry_seconds: an update restart's carried window and view older than this is dropped (a different sitting);
+# resume_answer_ms: how long the closing desktop waits for the page's view before it restarts anyway.
 # boot_confirm_timeout_minutes: an installed build that booted but never confirmed stops hiding newer releases after this.
 ASSET_NAME = "ArchHub-Setup-0.exe"
 _BUILD_RE = re.compile(r"(?m)^BUILD_ID:[ \t]*([A-Za-z0-9._-]{1,128})[ \t]*\r?$")

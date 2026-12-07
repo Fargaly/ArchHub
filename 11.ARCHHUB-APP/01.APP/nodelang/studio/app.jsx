@@ -106,7 +106,7 @@
       [advanced, setAdvanced] = React.useState(false),
       [homeThreadId, setHomeThreadId] = React.useState(null),
       [libraryOpen, setLibraryOpen] = React.useState(true),  // design v63: the Library sits in its dock by default; he hides it
-      [selectedNodeId, setSelectedNodeId] = React.useState(null);
+      [selectedNodeId, setSelectedNodeId] = React.useState(restoredView.selected||null);
     const [agentLoad, setAgentLoad] = React.useState({status: 'empty'});
     const [canvasTabs, setCanvasTabs] = React.useState({tabs: [], active: '', split: '', collapsed: false});
     const tabsRef = React.useRef(canvasTabs), tabWrites = React.useRef(Promise.resolve());
@@ -125,7 +125,13 @@
       return () => {live = false;};
     }, []);
     // homeThread: the Home thread BABOOM's panel (in his own desktop window) shows the last lines of.
-    React.useEffect(()=>{if(desktopAccess?.admitted&&desktopAccess.ready)api.rememberDesktopView({route,canvasOpened,task,taskFace,composerDraft,homeThread:homeThreadId||''});},[route,canvasOpened,task,taskFace,composerDraft,homeThreadId,desktopAccess?.admitted,desktopAccess?.ready]);
+    React.useEffect(()=>{if(desktopAccess?.admitted&&desktopAccess.ready)api.rememberDesktopView({route,canvasOpened,task,taskFace,composerDraft,homeThread:homeThreadId||'',selected:selectedNodeId||''});},[route,canvasOpened,task,taskFace,composerDraft,homeThreadId,selectedNodeId,desktopAccess?.admitted,desktopAccess?.ready]);
+    // An update relaunch reopens the file that was open (window.__archhubResume, carried by the desktop).
+    React.useEffect(()=>{
+      if(!desktopAccess?.admitted||!desktopAccess.ready||api.getSessionPath?.())return;
+      const carried=api.takeResumeFile?.();
+      if(carried)api.openSession(carried).catch(error=>setToast(error.message));
+    },[desktopAccess?.admitted,desktopAccess?.ready]);
     const agentLoadGeneration = React.useRef(0);
     const reloadWorkshop = async () => {
       const generation = ++agentLoadGeneration.current;

@@ -28,6 +28,10 @@ PROGRAM_TYPES = {".py", ".pyc", ".pyd", ".pyi", ".js", ".jsx", ".mjs", ".cjs", "
 LEGACY_DIRS = ('_config_backup_2026-06-01', '_deploy_backup_20260623-002259',
                '_syncrung_backup_20260623-005335', '.retired-v1-docs')
 LEGACY_IDENTITY_FILE = 'nodelang/legacy_cleanup_identities.json'
+# bridges/<name> folders installed whole ([Files] "..\bridges\<name>\*" in ArchHub.iss).
+RUNTIME_BRIDGES = ("whatsapp", "telegram")
+# Compiled per host year from bridges/sources; check_host_payloads covers them.
+COMPILED_BRIDGES = {"revit", "autocad"}
 
 
 def cleanup_legacy(root, expected=None):
@@ -172,6 +176,11 @@ def write_manifest(source, hosts, destination):
         ("bridges/max/max_mcp_startup.py", "bridges/sources/max_mcp/max_mcp_startup.py"),
     ):
         rows[installed] = source / original
+    for name in RUNTIME_BRIDGES:
+        folder = source / "bridges" / name
+        for path in sorted(folder.iterdir()) if folder.is_dir() else []:
+            if path.is_file():
+                rows["bridges/%s/%s" % (name, path.name)] = path
     for host in ("revit", "autocad"):
         for path in files(hosts / "bridges" / host):
             rows[path.relative_to(hosts).as_posix()] = path
@@ -179,6 +188,28 @@ def write_manifest(source, hosts, destination):
     for relative, path in sorted(rows.items()):
         lines.append(relative + "\t" + hashlib.sha256(path.read_bytes()).hexdigest())
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def referenced_bridges(nodelang):
+    """bridges/<name> folders the app opens at runtime: ... / "bridges" / "<name>" in its Python."""
+    names = set()
+    for path in nodelang.rglob("*.py"):
+        names.update(re.findall(r"""["']bridges["']\s*/\s*["']([A-Za-z0-9_-]+)["']""",
+                                path.read_text(encoding="utf-8", errors="replace")))
+    return names - COMPILED_BRIDGES
+
+
+def check_bridges(source, manifest):
+    """Refuse a payload that misses any file of a bridges folder the app opens at runtime."""
+    rows = manifest_rows(manifest.read_bytes())
+    missing = []
+    for name in sorted(referenced_bridges(source / "nodelang")):
+        folder = source / "bridges" / name
+        paths = sorted(folder.iterdir()) if folder.is_dir() else []
+        names = ["bridges/%s/%s" % (name, path.name) for path in paths if path.is_file()]
+        missing += [name + "/ (empty or absent)"] if not names else [n for n in names if n.casefold() not in rows]
+    if missing:
+        raise ValueError("bridges missing from the installed payload: " + ", ".join(missing))
 
 
 def manifest_rows(raw):
@@ -460,6 +491,9 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if len(argv) == 4 and argv[0] == "--manifest":
         write_manifest(Path(argv[1]), Path(argv[2]), Path(argv[3]))
+        return 0
+    if len(argv) == 3 and argv[0] == "--check-bridges":
+        check_bridges(Path(argv[1]), Path(argv[2]))
         return 0
     if len(argv) == 4 and argv[0] == "--prepare":
         prepare(Path(argv[1]), Path(argv[2]), argv[3])

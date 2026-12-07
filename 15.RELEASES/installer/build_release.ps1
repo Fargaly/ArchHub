@@ -255,9 +255,8 @@ function Test-CandidateInput([string]$Source, [string]$Path) {
         if ($Path -cin @('installer/build_host_bridges.ps1', 'installer/host_registrations.iss',
                          'bridges/README.md', 'bridges/sources/PROVENANCE.md',
                          'bridges/sources/NOTICE.txt', 'bridges/sources/BUILD-PROPOSAL.md')) { return $true }
-        # The WhatsApp linked-device bridge (D-058..D-066): whatsapp_link.py stages exactly these files.
-        if ($Path -cin @('bridges/whatsapp/link.mjs', 'bridges/whatsapp/authorize.mjs', 'bridges/whatsapp/voice.mjs',
-                         'bridges/whatsapp/voice-decode.mjs', 'bridges/whatsapp/media.mjs', 'bridges/whatsapp/package.json', 'bridges/whatsapp/package-lock.json.txt')) { return $true }
+        # The WhatsApp (D-058..D-066) and Telegram (D-077) linked-account bridges, whole folders: ArchHub.iss installs each as one.
+        if ($Path -cmatch '^bridges/(whatsapp|telegram)/[A-Za-z0-9][A-Za-z0-9._-]*\.(mjs|json|txt)$') { return $true }
         if ($Path -cmatch '^bridges/sources/(revit_mcp|revit_mcp_core|shared|acad_mcp|legacy-build-evidence)/[A-Za-z0-9][A-Za-z0-9_.-]*\.(cs|csproj|addin|json)$') { return $true }
         return $Path -cmatch '^nodelang/.+\.(py|jsx|js|mjs|cjs|html|png)$'
     }
@@ -904,6 +903,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Preflight import closure generation failed; no
 $installedManifest = Join-Path $output 'installed-source-manifest.tsv'
 & $PythonPath -B (Join-Path $selectedRoot 'nodelang/host_addin_retarget.py') --manifest $selectedRoot $hostPayload $installedManifest
 if ($LASTEXITCODE -ne 0) { throw 'Installed source manifest generation failed.' }
+# Every bridges/<name> folder nodelang opens at runtime must be in the payload (build b0fad45 shipped no bridges/whatsapp).
+& $PythonPath -B (Join-Path $selectedRoot 'nodelang/host_addin_retarget.py') --check-bridges $selectedRoot $installedManifest
+if ($LASTEXITCODE -ne 0) { throw 'A bridges folder the app opens at runtime is missing from the installed payload; no installer was compiled.' }
 $installedManifestSha = (Get-FileHash -LiteralPath $installedManifest -Algorithm SHA256).Hash.ToLowerInvariant()
 if (-not $candidate) {
     $hostChecker = Join-Path $selectedRoot 'packaging/windows/check_update_offer.py'

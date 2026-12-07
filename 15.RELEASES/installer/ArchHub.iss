@@ -156,6 +156,9 @@ Source: "..\packaging\windows\licenses\ArchHub-components-MIT.txt"; DestDir: "{a
 Source: "..\bridges\rhino\archhub_mcp.py"; DestDir: "{app}\bridges\rhino"; Flags: ignoreversion
 Source: "..\bridges\blender\archhub_mcp\__init__.py"; DestDir: "{app}\bridges\blender\archhub_mcp"; Flags: ignoreversion
 Source: "..\bridges\sources\max_mcp\max_mcp_startup.py"; DestDir: "{app}\bridges\max"; Flags: ignoreversion
+; Runtime bridge folders, whole (host_addin_retarget.RUNTIME_BRIDGES; --check-bridges refuses a missing one).
+Source: "..\bridges\whatsapp\*"; DestDir: "{app}\bridges\whatsapp"; Flags: ignoreversion
+Source: "..\bridges\telegram\*"; DestDir: "{app}\bridges\telegram"; Flags: ignoreversion
 ; Compiled add-in closure per Revit / AutoCAD year the build machine carries; none when it carries none.
 Source: "{#HostPayloadPath}\bridges\revit\*"; DestDir: "{app}\bridges\revit"; Flags: recursesubdirs createallsubdirs ignoreversion skipifsourcedoesntexist
 Source: "{#HostPayloadPath}\bridges\autocad\*"; DestDir: "{app}\bridges\autocad"; Flags: recursesubdirs createallsubdirs ignoreversion skipifsourcedoesntexist

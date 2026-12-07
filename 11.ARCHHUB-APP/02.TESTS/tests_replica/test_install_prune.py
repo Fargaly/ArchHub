@@ -429,6 +429,30 @@ def test_manifest_covers_real_workshop_programs(tmp_path):
     assert prune.protected(Path('nodelang/workshop/messages.sqlite3'))
 
 
+def test_every_runtime_bridge_folder_ships_whole(tmp_path):
+    # Build b0fad45 installed no bridges/whatsapp although whatsapp_link._SOURCE opens it.
+    source = ROOT / '01.APP'
+    output = tmp_path / 'manifest.tsv'
+    prune.write_manifest(source, tmp_path / 'hosts', output)
+    rows = prune.manifest_rows(output.read_bytes())
+    assert {'bridges/whatsapp/link.mjs', 'bridges/telegram/link.mjs'} <= rows.keys()
+    iss = (ROOT / '../15.RELEASES/installer/ArchHub.iss').read_text(encoding='utf-8')
+    referenced = prune.referenced_bridges(source / 'nodelang')
+    assert {'whatsapp', 'telegram'} <= referenced
+    for name in referenced:
+        assert 'Source: "..\\bridges\\%s\\*"; DestDir: "{app}\\bridges\\%s"' % (name, name) in iss
+        shipped = [path for path in (source / 'bridges' / name).iterdir() if path.is_file()]
+        assert shipped
+        for path in shipped:
+            assert rows['bridges/%s/%s' % (name, path.name)] == hashlib.sha256(path.read_bytes()).hexdigest()
+    prune.check_bridges(source, output)
+    # The build check refuses a payload that drops one.
+    lines = [line for line in output.read_text(encoding='utf-8').splitlines() if 'bridges/whatsapp/' not in line]
+    output.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='whatsapp/link.mjs'):
+        prune.check_bridges(source, output)
+
+
 def test_changed_persona_hash_refuses_before_pruning(install_root):
     _manifest(install_root)
     persona = install_root / 'nodelang/data/baboom/persona.json'

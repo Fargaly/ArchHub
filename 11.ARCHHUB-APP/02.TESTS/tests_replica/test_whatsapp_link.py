@@ -528,12 +528,11 @@ const first = gapAnchors(db, [m('g-2005', G, 2005), m('g-2000', G, 2000), m('ch-
 const anchor = first.find((a) => a.chat === G);
 // the same anchor seen from 8 threads at once: one history row
 const workers = Array.from({ length: 8 }, () => new Worker(`
-  const { workerData } = require('node:worker_threads');
-  import(workerData.mod).then(({ queueBackfill }) => {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(workerData.store); db.exec('PRAGMA busy_timeout = 10000');
-    queueBackfill(db, { ...workerData.anchor, now: 3000 });
-  });`, { eval: true, workerData: { mod: 'BRIDGE/authorize.mjs', store: 'STORE', anchor } }));
+  const { workerData } = await import('node:worker_threads');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { queueBackfill } = await import(workerData.mod);
+  const db = new DatabaseSync(workerData.store); db.exec('PRAGMA busy_timeout = 10000');
+  queueBackfill(db, { ...workerData.anchor, now: 3000 });`, { eval: true, workerData: { mod: 'BRIDGE/authorize.mjs', store: 'STORE', anchor } }));
 await Promise.all(workers.map((w) => new Promise((ok, no) => { w.on('exit', ok); w.on('error', no); })));
 const again = queueBackfill(db, { ...anchor, now: 3000 });
 for (const a of first) queueBackfill(db, { ...a, now: 3000 });

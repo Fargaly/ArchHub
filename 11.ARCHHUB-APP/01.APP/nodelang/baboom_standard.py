@@ -17,6 +17,25 @@ STANDARD_NODE = {'id': 'baboom.standard', 'params': {'request_seconds': 10}}
 _STOP = set('the a an of to and or in on for is are be how what which do does i we my our it this that with by at as from can use'.split())
 _GROUND_STOP = set('where go should must put keep standard std'.split())
 _ARABIC = re.compile(r'[\u0621-\u064a]')
+# ISO 19650:2018 terms (binding) and their ISO/DIS 19650 ed.2 draft terms (proposed, not in force): either finds the same passage.
+# Kept in this module because the BABOOM chat package ships it alone (52.03 deploy.py file list).
+ISO19650_ALIASES = [
+    (('BEP', 'BIM execution plan'), ('information production plan', 'IPP')),
+    (('EIR', 'exchange information requirements'), ('information production requirements', 'IPR')),
+    (('TIDP', 'MIDP', 'task information delivery plan', 'master information delivery plan'), ('information production schedule', 'IPS')),
+    (('delivery team',), ('information production team',)),
+]
+# shortcut: IPR also means intellectual property rights, so it is added as an alias but never read as a mention; revisit at publication
+_ISO_TRIGGERS = [re.compile(r'(?<![A-Za-z0-9])(?:' + '|'.join(re.escape(t) if t.isupper() else '(?i:' + re.escape(t) + ')'
+                                                              for t in old + new if t != 'IPR') + r')s?(?![A-Za-z0-9])')  # plurals too
+                 for old, new in ISO19650_ALIASES]
+
+
+def iso19650_aliases(text):
+    """The alias words of every ISO 19650 term group the text mentions (BEP -> information production plan IPP, and back)."""
+    return ' '.join(' '.join(old + new) for (old, new), rx in zip(ISO19650_ALIASES, _ISO_TRIGGERS) if rx.search(text))
+
+
 _ARABIC_IDENTITY = 'أنا بابوم، مساعد ذكاء اصطناعي.'
 _MACHINE_NODE_CATEGORIES = {'skill', 'workspaces', 'models', 'agents'}
 _NODE_FIELD_QUESTIONS = {
@@ -147,7 +166,12 @@ class Index:
         names = '|'.join(map(re.escape, sorted(self.node_aliases, key=len, reverse=True)))
         self.node_names = re.compile(r'(?<![\w.-])(?:' + names + r')(?!\w|[.-]\w)') if names else None
         self.rows = self.chunks + [row for row in self.public_docs if not _ARABIC.search(row['text'])]
-        self.tf = [Counter(words(c['text']) + words(f"{c['id']} {c['title']} {c['head']}") * 3) for c in self.rows]
+        self.tf = []
+        for c in self.rows:
+            terms = Counter(words(c['text']) + words(f"{c['id']} {c['title']} {c['head']}") * 3)
+            # a passage on the BEP is also found as the information production plan (ISO/DIS 19650 term), once per missing word
+            terms.update(w for w in set(words(iso19650_aliases(f"{c['title']} {c['head']} {c['text']}"))) if w not in terms)
+            self.tf.append(terms)
         self.n = len(self.chunks)
         self.df = Counter(w for f in self.tf[:self.n] for w in f)
         self.lengths = [sum(terms.values()) for terms in self.tf]

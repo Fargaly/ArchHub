@@ -14260,6 +14260,19 @@
         "02.TESTS/tests_replica/test_workshop_tasks.py",
         "04.DOCS/DECISIONS.md"
       ]
+    },
+    "BABOOMCOMPANION": {
+      "source": "Founder 2026-12-08: BABOOM is a companion, not a notifier (\"you made it a useless thing that gives notifications\"). Audit every BABOOM notification; he moves with agent work but speaks only for blocked work the founder must see and a finished task the founder asked for; his own request outranks silent agent poses.",
+      "scope": [
+        "01.APP/nodelang/baboom_reactions.py",
+        "01.APP/nodelang/baboom_work_presence.py",
+        "01.APP/nodelang/baboom_native_companion.py",
+        "02.TESTS/tests/test_home_look.py",
+        "02.TESTS/tests_replica/test_baboom_speaks_only_when_it_helps.py",
+        "02.TESTS/tests_replica/test_baboom_work_presence.py",
+        "02.TESTS/tests_replica/test_baboom_native_companion.py",
+        "02.TESTS/tests_replica/test_baboom_persona_standard_reactions.py"
+      ]
     }
   }
 }

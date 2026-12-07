@@ -571,6 +571,8 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
                                                   (seq,)).fetchone()
         if state == "sent":
             return {"ok": True, "state": "sent", "id": message_id}
+        if state == "requested":  # a history page was asked of the phone; it arrives as messages
+            return {"ok": True, "state": "requested"}
         if state == "failed":
             return {"ok": False, "state": "failed", "reason": error or "WhatsApp refused the reply."}
         time.sleep(_P["send_poll"])

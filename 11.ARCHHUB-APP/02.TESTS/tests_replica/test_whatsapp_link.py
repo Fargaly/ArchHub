@@ -512,19 +512,20 @@ def test_messages_missed_while_down_are_backfilled_once(tmp_path):
     out = _bridge_node("""
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import { askAnchors, gapAnchors, queueBackfill } from 'BRIDGE/authorize.mjs';
+import { askAnchors, gapAnchors, openGaps, queueBackfill } from 'BRIDGE/authorize.mjs';
 const db = new DatabaseSync('STORE');
 db.exec(`CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, chat TEXT, sender TEXT, name TEXT,
            from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
          CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
            error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT);
          CREATE TABLE asks (id TEXT PRIMARY KEY, chat TEXT, target TEXT, ts INTEGER, state TEXT DEFAULT 'open')`);
-const G = '1203630@g.us', CH = '1203631@g.us', since = 1000;
+const G = '1203630@g.us', CH = '1203631@g.us';
 const ins = db.prepare('INSERT INTO messages (id, chat, sender, from_me, ts, text) VALUES (?, ?, ?, ?, ?, ?)');
 ins.run('old-g', G, 'x', 0, 900, 'before the gap'); ins.run('old-ch', CH, 'me', 1, 950, 'mine before');
+openGaps(db);  // the link starts: each chat's gap opens at its newest held message
 const m = (id, chat, ts, fromMe = false) => ({ key: { id, remoteJid: chat, fromMe }, messageTimestamp: ts });
-// first messages after reconnect: one anchor per chat, the oldest newer than since; his own keeps fromMe
-const first = gapAnchors(db, [m('g-2005', G, 2005), m('g-2000', G, 2000), m('ch-2100', CH, 2100, true)], since);
+// first messages after reconnect: one anchor per chat, the oldest newer than its gap; his own keeps fromMe
+const first = gapAnchors(db, [m('g-2005', G, 2005), m('g-2000', G, 2000), m('ch-2100', CH, 2100, true)]);
 const anchor = first.find((a) => a.chat === G);
 // the same anchor seen from 8 threads at once: one history row
 const workers = Array.from({ length: 8 }, () => new Worker(`
@@ -537,16 +538,16 @@ await Promise.all(workers.map((w) => new Promise((ok, no) => { w.on('exit', ok);
 const again = queueBackfill(db, { ...anchor, now: 3000 });
 for (const a of first) queueBackfill(db, { ...a, now: 3000 });
 // a page that is all new and still after since: page again from its oldest; one that reaches a held id: stop
-const deeper = gapAnchors(db, [m('g-1500', G, 1500), m('g-1200', G, 1200)], since);
-const reached = gapAnchors(db, [m('g-1100', G, 1100), m('old-g', G, 900)], since);
-ins.run('g-2000', G, 'x', 0, 2000, 'stored now');
-const covered = gapAnchors(db, [m('g-2500', G, 2500)], since);
+const deeper = gapAnchors(db, [m('g-1500', G, 1500), m('g-1200', G, 1200)]);
+const reached = gapAnchors(db, [m('g-1100', G, 1100), m('old-g', G, 900)]);  // closes G's gap
+ins.run('ch-2100', CH, 'me', 1, 2100, 'stored now');
+const covered = gapAnchors(db, [m('ch-2500', CH, 2500)]);
 db.prepare("INSERT INTO asks (id, chat, target, ts) VALUES ('ask-1', ?, 'never-arrived', 2200), ('ask-2', ?, 'old-g', 2300)").run(G, G);
 db.prepare("INSERT INTO asks (id, chat, target, ts, state) VALUES ('ask-3', ?, 'gone', 2400, 'done')").run(G);
 const asks = askAnchors(db);
 // no gap, but a message in CH could not be decrypted at 2200: the next readable one there pages back over it
-const stub = gapAnchors(db, [m('ch-2300', CH, 2300), m('g-5000', G, 5000)], 0, new Map([[CH, 2200]]));
-console.log(JSON.stringify({ first, again, deeper, reached, covered, asks, stub, none: gapAnchors(db, [m('z', G, 5000)], 0),
+const stub = gapAnchors(db, [m('ch-2300', CH, 2300), m('g-5000', G, 5000)], new Map([[CH, 2200]]));
+console.log(JSON.stringify({ first, again, deeper, reached, covered, asks, stub, none: gapAnchors(db, [m('z', G, 5000)]),
   rows: db.prepare("SELECT chat, ref, ref_from_me, text, state, kind FROM outbox ORDER BY seq").all() }));
 """.replace("STORE", (tmp_path / "link.sqlite3").as_posix()))
     got = out[0]
@@ -558,6 +559,49 @@ console.log(JSON.stringify({ first, again, deeper, reached, covered, asks, stub,
     assert [a["id"] for a in got["deeper"]] == ["g-1200"] and got["reached"] == [] and got["covered"] == []
     assert got["asks"] == [{"chat": "1203630@g.us", "id": "ask-1", "fromMe": 1, "ts": 2200}]
     assert got["none"] == [] and [(a["id"], a["fromMe"]) for a in got["stub"]] == [("ch-2300", False)]
+
+
+def test_a_gap_survives_restarts_and_a_history_row_is_never_a_send(tmp_path):
+    """Live 2026-12-07: the bridge restarted after new messages had landed and forgot the 12:51 gap; and a history
+    row ended 'sent' with its anchor (the founder's own channel message) as message_id, which then read as a message
+    the bridge itself sent, so his own message could no longer ask for anything."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { authorize, finishHistory, gapAnchors, openGaps, settleHistory } from 'BRIDGE/authorize.mjs';
+const make = () => {
+  const db = new DatabaseSync('STORE');
+  db.exec(`CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, chat TEXT, sender TEXT,
+             name TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+           CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT,
+             message_id TEXT, error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT);
+           CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, chat TEXT, target TEXT, ts INTEGER, state TEXT DEFAULT 'open')`);
+  return db;
+};
+const G = '1203630@g.us', CH = '1203631@g.us', now = 1000000;
+const m = (id, chat, ts) => ({ key: { id, remoteJid: chat, fromMe: false }, messageTimestamp: ts });
+let db = make();
+db.prepare("INSERT INTO messages (id, chat, sender, from_me, ts, text) VALUES ('g-900', ?, 'x', 0, 900, 'last before the gap')").run(G);
+openGaps(db);                                                    // start 1: down since 900
+db.prepare("INSERT INTO messages (id, chat, sender, from_me, ts, text) VALUES ('g-1500', ?, 'x', 0, 1500, 'after')").run(G);
+db.close(); db = make(); openGaps(db);                           // start 2: newest held is now 1500
+const kept = db.prepare('SELECT since FROM gaps WHERE chat = ?').get(G).since;
+const page = gapAnchors(db, [m('g-1300', G, 1300), m('g-1200', G, 1200)]).map((a) => a.id);  // still pages over 900..1500
+// his own message in his channel, used as a history anchor by the old code
+db.prepare("INSERT INTO messages (id, chat, sender, from_me, ts, text) VALUES ('f-1', ?, 'me', 1, ?, 'answer them')").run(CH, now - 10);
+db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind, ref) VALUES (?, '900', 'sent', 'f-1', 0, 'history', 'f-1')").run(CH);
+const asks = () => authorize({ db, channelDb: db, founderIds: new Set(), channel: CH, now, triggerWindowS: 1800, cardWindowS: 60,
+  row: { seq: 99, chat: CH, kind: 'text', text: 'done', created: now, trigger: 'f-1' } });
+const before = asks();
+const settled = settleHistory(db);
+const seq = Number(db.prepare("INSERT INTO outbox (chat, text, state, created, kind, ref) VALUES (?, '0', 'sending', 0, 'history', 'g-1500')").run(G).lastInsertRowid);
+finishHistory(db, seq);
+console.log(JSON.stringify({ kept, page, before, settled, after: asks(),
+  rows: db.prepare("SELECT state, message_id FROM outbox WHERE kind = 'history' ORDER BY seq").all() }));
+""".replace("STORE", (tmp_path / "link.sqlite3").as_posix()))
+    got = out[0]
+    assert got["kept"] == 900 and got["page"] == ["g-1200"]
+    assert got["before"] is False and got["settled"] == 1 and got["after"] is True
+    assert got["rows"] == [{"state": "requested", "message_id": None}] * 2
 
 
 def test_voice_media_is_fetched_only_from_whatsapp_media_hosts():

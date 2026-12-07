@@ -8,7 +8,8 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { askAnchors, authorize, bare, DECISION_EMOJI, gapAnchors, isEdit, nextRow, queueBackfill, textContent } from './authorize.mjs';
+import { askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, isEdit, nextRow, openGaps, queueBackfill,
+  settleHistory, textContent } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, fetchLatestWaWebVersion, initAuthCreds, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
@@ -179,15 +180,16 @@ function keep(list, live = false) {
   }
 }
 
-// Backfill (authorize.mjs): `since` is when the current gap began, the newest message held when this process
-// starts, or the time the socket closed for longer than gapMinS. Anchors become 'history' outbox rows.
-let since = Number(db.prepare('SELECT MAX(ts) AS t FROM messages').get().t || 0);
+// Backfill (authorize.mjs): each chat's open gap is kept in the store (gaps), opened at start and after the socket
+// was closed for longer than gapMinS, so a restart never forgets it. Anchors become 'history' outbox rows.
+openGaps(db);
+settleHistory(db);  // older history rows that ended 'sent' with their anchor as message_id
 let closedAt = 0;
 function backfill(list) {
   const only = allowed();
   const now = Date.now() / 1000;
   const real = (list || []).filter((m) => !isEdit(m) && !m?.message?.reactionMessage && textOf(m));
-  for (const a of gapAnchors(db, real, since, pending)) {
+  for (const a of gapAnchors(db, real, pending)) {
     pending.delete(a.chat);
     if (!only.size || only.has(a.chat)) queueBackfill(db, { ...a, now });
   }
@@ -327,7 +329,7 @@ async function connect() {
       // The founder's own identities, read from these credentials: only they can authorize an action.
       for (const jid of [sock.user?.id, sock.user?.lid]) if (jid) founderIds.add(bare(jid));
       status('linked', { me: sock.user?.name || '', me_ids: [...founderIds] }); live = sock;
-      if (closedAt && Date.now() / 1000 - closedAt >= PARAMS.gapMinS) since = closedAt;
+      if (closedAt && Date.now() / 1000 - closedAt >= PARAMS.gapMinS) openGaps(db);
       closedAt = 0;
       backfill([]);  // asks whose message never arrived
       // Group subjects, so a chat can be found by its name.
@@ -384,7 +386,7 @@ setInterval(async () => {
       if (!oldest) { finish.run('failed', null, 'no message in this chat to page back from', row.seq); return; }
       await live.fetchMessageHistory(NODE.params.historyPage,
         { remoteJid: row.chat, id: oldest.id, fromMe: !!oldest.from_me }, oldest.ts);
-      finish.run('sent', oldest.id, null, row.seq);
+      finishHistory(db, row.seq);
     } else if (row.kind === 'read') {
       await live.readMessages([key]);
       finish.run('sent', row.ref, null, row.seq);

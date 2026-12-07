@@ -94,27 +94,50 @@ export const queueBackfill = (db, { chat, id, fromMe, ts, now }) => Boolean(chat
   + " WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE kind = 'history' AND chat = ? AND ref = ?)")
   .run(chat, String(Number(ts) || 0), Math.floor(now), id, fromMe ? 1 : 0, chat, id).changes === 1;
 
-// The anchors a batch of not-yet-stored messages gives for a gap that began at `since` (unix seconds): per chat,
-// its oldest message newer than `since`, unless the batch already reaches a held message, or something newer than
-// `since` and older than that anchor is held (the gap below it was reached already). `pending` (chat -> time) is a
-// chat's own gap: a message there could not be decrypted at that time, so the next readable one pages back over it.
-export function gapAnchors(db, list, since, pending = new Map()) {
-  const held = db.prepare('SELECT 1 FROM messages WHERE id = ?');
+// Each chat's open gap lives in the store (live 2026-12-07: a restart before the gap was filled forgot it). When the
+// link starts, or comes back after a long drop, every chat's newest held message opens a gap there; INSERT OR IGNORE
+// keeps an older gap that is still open. A gap closes when a batch reaches a held message at or before its start.
+export function openGaps(db) {
+  db.exec('CREATE TABLE IF NOT EXISTS gaps (chat TEXT PRIMARY KEY, since INTEGER)');
+  db.exec("INSERT OR IGNORE INTO gaps (chat, since) SELECT chat, MAX(ts) FROM messages"
+    + " WHERE ts > 0 AND chat != 'status@broadcast' GROUP BY chat");
+}
+
+// The anchors a batch of not-yet-stored messages gives: per chat with an open gap, its oldest message newer than the
+// gap start, unless the batch reaches a held message at or before that start (then the gap is closed), or something
+// newer than the start and older than that anchor is held (the gap below it was reached already). `pending`
+// (chat -> time) is a chat's own gap: a message there could not be decrypted then, so the next readable one pages back.
+// openGaps(db) must have run (the bridge calls it at start and after a long drop, never per batch).
+export function gapAnchors(db, list, pending = new Map()) {
+  const held = db.prepare('SELECT ts FROM messages WHERE id = ?');
+  const gap = db.prepare('SELECT since FROM gaps WHERE chat = ?');
+  const close = db.prepare('DELETE FROM gaps WHERE chat = ? AND since = ?');
   const between = db.prepare('SELECT 1 FROM messages WHERE chat = ? AND ts > ? AND ts < ? LIMIT 1');
   const chats = new Map();
   for (const m of list || []) {
     const chat = m?.key?.remoteJid;
-    const from = pending.has(chat) ? pending.get(chat) - 1 : since;
-    if (!from || !chat || !m.key.id || chat === 'status@broadcast') continue;
-    const entry = chats.get(chat) || { reached: false, oldest: null, from };
-    if (held.get(m.key.id)) entry.reached = true;
+    if (!chat || !m.key.id || chat === 'status@broadcast') continue;
+    const open = gap.get(chat)?.since;
+    const from = pending.has(chat) ? pending.get(chat) - 1 : open;
+    if (!from) continue;
+    const entry = chats.get(chat) || { reached: false, oldest: null, from, open };
+    const was = held.get(m.key.id);
+    if (was && Number(was.ts) <= from) entry.reached = true;
     const ts = Number(m.messageTimestamp || 0);
     if (ts > from && (!entry.oldest || ts < entry.oldest.ts)) entry.oldest = { chat, id: m.key.id, fromMe: !!m.key.fromMe, ts };
     chats.set(chat, entry);
   }
+  for (const [chat, e] of chats) if (e.reached && e.open) close.run(chat, e.open);
   return [...chats.values()].filter((e) => e.oldest && !e.reached && !between.get(e.oldest.chat, e.from, e.oldest.ts))
     .map((e) => e.oldest);
 }
+
+// A history request reads from the phone and sends nothing: it ends 'requested' with no message id, so its anchor
+// (someone's message, kept in ref) is never taken for a message this bridge sent. settleHistory fixes older rows.
+export const finishHistory = (db, seq) =>
+  db.prepare("UPDATE outbox SET state = 'requested', message_id = NULL, error = NULL WHERE seq = ?").run(seq);
+export const settleHistory = (db) =>
+  db.prepare("UPDATE outbox SET state = 'requested', message_id = NULL WHERE kind = 'history' AND state = 'sent'").run().changes;
 
 // His 🤖 asks whose message never arrived: the ask (his reaction, in that chat, after the message) is the anchor.
 export const askAnchors = (db) => db.prepare(

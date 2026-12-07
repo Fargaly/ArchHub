@@ -14221,6 +14221,45 @@
         "02.TESTS/tests_replica/test_redact_pii.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "INTEGRATIONLAYER": {
+      "source": "Founder 2026-12-06 (D-076): ArchHub is an integration layer at its foundation and everything is built on it; every capability of any model available to any model; recurring requests, all subscriptions and several accounts, all from inside ArchHub. One registry nodelang/integrations.py derives the MCP tools, commands, nodes, the one Approve guard and the Settings rows; the duplicate registrations and classification lists are deleted.",
+      "scope": [
+        "01.APP/nodelang/agent_parity_tools.py",
+        "01.APP/nodelang/agent_work.py",
+        "01.APP/nodelang/canvas_documents.py",
+        "01.APP/nodelang/canvas_tools.py",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/computer_tools.py",
+        "01.APP/nodelang/custom_mcp.py",
+        "01.APP/nodelang/custom_mcp_gateway.py",
+        "01.APP/nodelang/flow_import.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/host_brokers.py",
+        "01.APP/nodelang/host_exec.py",
+        "01.APP/nodelang/integrations.py",
+        "01.APP/nodelang/library_engines.py",
+        "01.APP/nodelang/model_router.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/native_host_tools.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/session_files.py",
+        "01.APP/nodelang/social_connections.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "02.TESTS/tests/test_agent_parity_tools.py",
+        "02.TESTS/tests/test_integrations.py",
+        "02.TESTS/tests/test_meeting_minutes.py",
+        "02.TESTS/tests/test_task_session_keeps_canvas.py",
+        "02.TESTS/tests_replica/fixtures/agent-tools-before-d076.json",
+        "02.TESTS/tests_replica/test_agent_capabilities.py",
+        "02.TESTS/tests_replica/test_command_registry.py",
+        "02.TESTS/tests_replica/test_graphout.py",
+        "02.TESTS/tests_replica/test_ifc_export_canvas.py",
+        "02.TESTS/tests_replica/test_social_tools_are_offered.py",
+        "02.TESTS/tests_replica/test_workshop_tasks.py",
+        "04.DOCS/DECISIONS.md"
+      ]
     }
   }
 }

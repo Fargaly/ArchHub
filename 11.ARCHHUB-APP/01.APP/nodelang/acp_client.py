@@ -744,13 +744,14 @@ def approve_card(agent_label, deadline, stopped=lambda: False, cwd='', refused=l
         options = {row.get('kind'): row.get('optionId') for row in request.get('options') or ()}
         if not hold:
             return {'outcome': 'cancelled'}
+        asker = hook_decision._asker({'vendor': agent_label, 'session': str(request.get('sessionId') or '')})
         while time.monotonic() < deadline and not stopped():
             try:
                 status = hook_decision.approval_status(os.environ, hold)
             except OSError:   # the file could not be read just now: unknown, not a denial; read again
                 time.sleep(ACP_NODE['params']['card_poll_seconds'])
                 continue
-            if status == 'approved' and hook_decision._take_permit(digest, os.environ) and options.get('allow_once'):
+            if status == 'approved' and hook_decision._take_permit(digest, os.environ, asker, card=hold) and options.get('allow_once'):
                 return {'outcome': 'selected', 'optionId': options['allow_once']}
             if status not in ('pending', 'releasing', 'approved'):
                 break

@@ -206,8 +206,8 @@ def test_approve_card_payload_rendered(tmp_path, monkeypatch):
         approved = _card(push['hold'])
         assert approved['status'] == 'approved', approved
         # The waiting agent's identical call now runs once: the permit is taken, then the next ask holds again.
-        assert hook_decision._take_permit(approved['input_digest'], os.environ) is True
-        assert hook_decision._take_permit(approved['input_digest'], os.environ) is False
+        assert hook_decision._take_permit(approved['input_digest'], os.environ, hook_decision._read_holds(hook_decision._ask_path(os.environ))["holds"][push['hold']]['asker']) is True
+        assert hook_decision._take_permit(approved['input_digest'], os.environ, hook_decision._read_holds(hook_decision._ask_path(os.environ))["holds"][push['hold']]['asker']) is False
     finally:
         client.close()
         server.close()

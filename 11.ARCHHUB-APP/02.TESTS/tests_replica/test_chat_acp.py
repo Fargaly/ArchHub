@@ -749,7 +749,7 @@ def test_approve_and_deny_under_a_polling_agent_give_exactly_one_decision_each_t
         worker.join(10)
         assert saved['status'] == ('approved' if decision == 'approve' else 'declined')
         assert outcome == [{'outcome': 'selected', 'optionId': 'yes' if decision == 'approve' else 'no'}], turn
-        assert hook_decision._take_permit(card['input_digest'], os.environ) is False   # taken once, by the waiter
+        assert hook_decision._take_permit(card['input_digest'], os.environ, hook_decision._read_holds(hook_decision._ask_path(os.environ))["holds"][card['id']]['asker']) is False   # taken once, by the waiter
     rows = json.loads(hook_decision._ask_path(os.environ).read_text(encoding='utf-8'))['holds'].values()
     assert len(rows) == 30 and not [row for row in rows if row['status'] in ('releasing', 'pending')]
 
@@ -847,7 +847,7 @@ def test_what_an_agent_calls_its_action_never_chooses_what_approve_does(monkeypa
     worker.join(10)
     assert outcome == [{'outcome': 'selected', 'optionId': 'yes'}]
     assert replayed == [] and 'releasing' not in written                 # nothing was run here; no half-way state
-    assert hook_decision._take_permit(card['input_digest'], os.environ) is False   # the one grant went to the waiter
+    assert hook_decision._take_permit(card['input_digest'], os.environ, hook_decision._read_holds(hook_decision._ask_path(os.environ))["holds"][card['id']]['asker']) is False   # the one grant went to the waiter
 
 
 @pytest.mark.parametrize('init', [{'mcp_servers': [{'name': 'plugin:data:hex', 'status': 'connected'}], 'tools': ['Read', 'Write']},

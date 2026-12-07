@@ -204,7 +204,7 @@ def test_old_permit_cannot_be_consumed(monkeypatch):
     then = hook_decision.time.time()
     limit = hook_decision.APPROVAL_NODE["params"]["expire_seconds"]
     monkeypatch.setattr(hook_decision.time, "time", lambda: then + limit + 1)
-    assert not hook_decision._take_permit(digest, os.environ)
+    assert not hook_decision._take_permit(digest, os.environ, _rows()[hold]['asker'])
 
 
 def test_stale_releasing_approval_has_unknown_outcome():
@@ -287,8 +287,8 @@ def test_a_decision_made_while_the_file_is_being_read_is_saved_once(decision, st
     _hold_reader_open(0.4)
     assert hook_decision.ask_apply(hold, digest, decision)['status'] == status
     assert _rows()[hold]['status'] == status
-    assert hook_decision._take_permit(digest, os.environ) is (decision == 'approve')   # exactly one grant, or none
-    assert hook_decision._take_permit(digest, os.environ) is False
+    assert hook_decision._take_permit(digest, os.environ, _rows()[hold]['asker']) is (decision == 'approve')   # exactly one grant, or none
+    assert hook_decision._take_permit(digest, os.environ, _rows()[hold]['asker']) is False
 
 
 def test_an_approval_that_cannot_be_saved_stays_pending_and_the_click_can_be_repeated(monkeypatch):
@@ -302,9 +302,9 @@ def test_an_approval_that_cannot_be_saved_stays_pending_and_the_click_can_be_rep
     finally:
         reader.close()
     assert _rows()[hold]['status'] == 'pending'                          # not `releasing`, not closed
-    assert hook_decision._take_permit(digest, os.environ) is False       # nothing was granted by the failed click
+    assert hook_decision._take_permit(digest, os.environ, _rows()[hold]['asker']) is False       # nothing was granted by the failed click
     assert hook_decision.ask_apply(hold, digest, 'approve')['status'] == 'approved'
-    assert hook_decision._take_permit(digest, os.environ) is True
+    assert hook_decision._take_permit(digest, os.environ, _rows()[hold]['asker']) is True
 
 
 def test_an_action_that_ran_is_recorded_once_even_when_the_file_is_being_read_at_the_finish(monkeypatch):
@@ -512,3 +512,76 @@ def test_a_card_says_who_asks_what_it_does_and_where_in_plain_words(tmp_path):
     assert card["who"] == "Claude Code / 00.ARCHUB" and card["session"] == "Door schedule release"
     assert card["where"] == "11.ARCHHUB-APP" and card["payload"]["what"] == "Push to origin main"
     assert hook_decision._ask_card({**row, "scope": {"projectName": "Door Tower"}})["where"] == "Door Tower"
+
+
+# ---- a permit is bound to its card: the asker, the input and the scope it was approved for (security review) ----
+_PUSH = {'command': 'git push -q origin HEAD:main'}
+
+
+def _ask_push(session, tmp_path):
+    from nodelang import hook_decision
+    return hook_decision.decide({'tool_name': 'Bash', 'tool_input': dict(_PUSH), 'session_id': session,
+                                 'cwd': str(tmp_path)}, 'claude-code')
+
+
+def _approve(hold):
+    from nodelang import hook_decision
+    assert hook_decision.ask_apply(hold, _rows()[hold]['input_digest'], 'approve')['status'] == 'approved'
+
+
+def test_another_askers_identical_command_is_not_released_by_this_cards_approval(tmp_path):
+    from nodelang import hook_decision
+    # Two agents that report no session of their own send the identical command: the digest alone cannot tell them
+    # apart, so a permit is never shared on it.
+    first = _ask_push('', tmp_path)
+    assert first['verdict'] == 'ask', first
+    _approve(first['hold'])
+    other = _ask_push('', tmp_path)
+    assert other['verdict'] == 'ask', other
+    # A named session's card is never taken by another session, even when the digest is handed over.
+    mine = _ask_push('session-a', tmp_path)
+    _approve(mine['hold'])
+    digest = _rows()[mine['hold']]['input_digest']
+    stranger = hook_decision._asker({'vendor': 'claude-code', 'session': 'session-b'})
+    assert hook_decision._take_permit(digest, os.environ, stranger) is False
+    assert hook_decision._take_permit(digest, os.environ, stranger, card=mine['hold']) is False
+    assert _rows()[mine['hold']]['permit_open'] is True                  # still there for its own asker
+
+
+def test_the_same_askers_retry_is_released_once(tmp_path):
+    first = _ask_push('session-a', tmp_path)
+    assert first['verdict'] == 'ask', first
+    _approve(first['hold'])
+    assert _ask_push('session-a', tmp_path)['verdict'] in ('allow', 'organize')   # the approved call runs
+    assert _ask_push('session-a', tmp_path)['verdict'] == 'ask'          # once
+
+
+def test_twenty_parallel_takes_yield_exactly_one(tmp_path):
+    from nodelang import hook_decision
+    first = _ask_push('session-a', tmp_path)
+    _approve(first['hold'])
+    row = _rows()[first['hold']]
+    start, results = threading.Barrier(20), []
+
+    def take():
+        start.wait()
+        results.append(hook_decision._take_permit(row['input_digest'], os.environ, row.get('asker')))
+
+    workers = [threading.Thread(target=take) for _ in range(20)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(30)
+    assert sorted(results) == [False] * 19 + [True]
+
+
+def test_a_withdrawn_card_releases_nothing(tmp_path):
+    from nodelang import hook_decision
+    first = _ask_push('session-a', tmp_path)
+    row = _rows()[first['hold']]
+    hook_decision.withdraw_approval(os.environ, first['hold'], 'Claude')
+    with pytest.raises(ValueError, match='closed'):
+        hook_decision.ask_apply(first['hold'], row['input_digest'], 'approve')
+    assert hook_decision._take_permit(row['input_digest'], os.environ, row.get('asker')) is False
+    assert _ask_push('session-a', tmp_path)['verdict'] == 'ask'
+    assert _rows()[first['hold']]['status'] == 'withdrawn'

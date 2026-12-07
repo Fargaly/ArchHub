@@ -3248,7 +3248,7 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
             notes.append(_REASONS.get(mode[1], mode[1]) + "; actions are not available in chat yet.")
         else:
             digest = _call_digest(event, action, mode[1], replay=replay)
-            if _take_permit(digest, environment):
+            if _take_permit(digest, environment, _asker(event, scope)):
                 mode = None
             else:
                 summary = _REASONS.get(mode[1], mode[1])
@@ -4127,11 +4127,12 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
     session = session_file(event) if payload is not None else ("", {}, {})
     named = str(session[2].get("display_name") or session[2].get("agent") or "")
     saved = {"id": "", "new": False}
+    asked_by = _asker(event, scope)  # the only identity that may later take this card's permit
 
     def change(path):
         held = _read_holds(path)
         for row in held["holds"].values():
-            if row.get("status") == "pending" and row.get("input_digest") == digest:
+            if row.get("status") == "pending" and row.get("input_digest") == digest and row.get("asker") == asked_by:
                 saved["id"] = row["id"]
                 return None
         base = "app:ask:" + digest[:24]
@@ -4143,7 +4144,7 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
             identity = base + ":" + str(number)
         asker = who or named or _ask_who(event, data)
         held["holds"][identity] = {
-            "id": identity, "input_digest": digest, "status": "pending", "at": time.time(),
+            "id": identity, "input_digest": digest, "status": "pending", "at": time.time(), "asker": asked_by,
             "title": _ASK_TITLES.get(action, "Run"), "who": asker,
             "taskTitle": str(session[1].get("title") or ""), "project": str(session[1].get("project") or ""),
             "text": text, "textLabel": label, "summary": summary, "permit_open": False, "payload": payload,
@@ -4184,7 +4185,19 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
     return saved["id"]
 
 
-def _take_permit(digest, environment) -> bool:
+def _asker(event, scope=None) -> dict:
+    """Who asked, in which task and project: the identity a permit is bound to (never the vendor alone)."""
+    scope = scope or {}
+    return {"vendor": str(event.get("vendor") or ""), "session": str(event.get("session") or ""),
+            "task": str(scope.get("session") or ""), "project": str(scope.get("project") or "")}
+
+
+def _take_permit(digest, environment, asker, card=None) -> bool:
+    """Use one approved permit: only the card's own asker, for the exact input and scope it was approved for, once.
+    An asker with no session cannot be told from another, so it never takes a permit; neither does a card made
+    before cards recorded their asker. card: the exact card the asker holds, when it knows it."""
+    if not isinstance(asker, dict) or not asker.get("session"):
+        return False
     path = _ask_path(environment)
     if not path.is_file():
         return False
@@ -4193,10 +4206,12 @@ def _take_permit(digest, environment) -> bool:
 
     def change(file_path):
         held = _read_holds(file_path)
-        for row in held["holds"].values():
-            if (row.get("permit_open") and row.get("input_digest") == digest and row.get("status") == "approved"
+        rows = [held["holds"].get(card)] if card is not None else held["holds"].values()
+        for row in rows:
+            if (row and row.get("permit_open") is True and row.get("input_digest") == digest
+                    and row.get("status") == "approved" and row.get("asker") == asker
                     and (row.get("at") or 0) > expires_before):
-                row["permit_open"] = False
+                row["permit_open"] = False   # checked and marked in one locked write (brief rule 41)
                 _write_holds(file_path, held)
                 found["ok"] = True
                 return None

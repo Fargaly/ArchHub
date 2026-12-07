@@ -145,14 +145,14 @@ def test_hook_stdin_cannot_answer_app_approval(tmp_path, monkeypatch):
     assert 'Answer approvals in the ArchHub app.' in result.stderr
     card = next(card for card in hook_decision.ask_reviews() if card['id'] == approval_id)
     assert card['status'] == 'pending'
-    assert not hook_decision._take_permit(digest, os.environ)
+    assert not hook_decision._take_permit(digest, os.environ, hook_decision._read_holds(hook_decision._ask_path(os.environ))["holds"][approval_id]['asker'])
 
     request = SimpleNamespace(method='POST', body={
         'action': 'data-api', 'function': 'answerApproval',
         'args': ['ask', approval_id, digest, 'approve']})
     outcome = r_workshop(None, request)
     assert outcome['result']['status'] == 'approved'
-    assert hook_decision._take_permit(digest, os.environ)
+    assert hook_decision._take_permit(digest, os.environ, hook_decision._read_holds(hook_decision._ask_path(os.environ))["holds"][approval_id]['asker'])
 
 
 @pytest.mark.parametrize('outcome', ['ok', 'timeout', 'reset', 'refused', 'pending', 'over_limit'])

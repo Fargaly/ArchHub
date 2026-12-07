@@ -297,10 +297,10 @@ def test_whatsapp_approve_of_an_app_approved_card_is_closed(root, profile):
     card = {"id": hold, "input_digest": digest, "approvalKind": "ask", "status": "pending", "title": "Send"}
     _posted(root, card)
     hook_decision.ask_apply(hold, digest, "approve", os.environ)
-    assert hook_decision._take_permit(digest, os.environ)                # the agent used its one permit
+    assert hook_decision._take_permit(digest, os.environ, _row(hold)['asker'])                # the agent used its one permit
     _react(root, "r1", "✅")
     assert wa.apply_decisions([card], _ask_decide, base=root) == [("r1", "closed")]
-    assert not hook_decision._take_permit(digest, os.environ)            # no second effect
+    assert not hook_decision._take_permit(digest, os.environ, _row(hold)['asker'])            # no second effect
 
 
 def _permit(tool, arguments, cwd):

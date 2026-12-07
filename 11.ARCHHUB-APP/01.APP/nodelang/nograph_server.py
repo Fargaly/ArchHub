@@ -438,21 +438,42 @@ class NoGraphServer:
         return False
 
     def health_check(self):
+        # Boot confirmation: an agent or sync writing a settings file in the same second must not read as a
+        # broken install (20261206-2232 stayed unconfirmed on one such read). Retried within the join budget.
+        from .library_engines import LIBRARY_ITEM_ENGINES
+        limits = LIBRARY_ITEM_ENGINES['tool_workshop']['params']
+        deadline = time.monotonic() + limits['worker_join_ms'] / 1000
+        while time.monotonic() < deadline:
+            try:
+                return self._health_once()
+            except Exception:  # noqa: BLE001 - retried; the last attempt below raises the real error
+                time.sleep(limits['mutation_poll_ms'] / 1000)
+        return self._health_once()
+
+    def _health_once(self):
         import sqlite3
         from urllib.request import urlopen
         from .session_files import sessions_directory
         from .library_engines import LIBRARY_ITEM_ENGINES
         limits = LIBRARY_ITEM_ENGINES['tool_workshop']['params']
         for path in self.settings_dir.glob('*.json'):
-            json.loads(path.read_text(encoding='utf-8'))
+            text = path.read_text(encoding='utf-8')
+            try:
+                json.loads(text)
+            except ValueError as error:
+                raise ValueError('settings/%s (%d bytes): %s' % (path.name, len(text), error)) from None
         sessions_directory()
         database = self.state_dir / 'workshop' / 'messages.sqlite3'
         if database.exists():
             with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=limits['preflight_database_ms'] / 1000) as connection:
-                if connection.execute('PRAGMA quick_check').fetchone() != ('ok',):
-                    return False
+                verdict = connection.execute('PRAGMA quick_check').fetchone()
+                if verdict != ('ok',):
+                    raise RuntimeError('workshop database quick_check: %r' % (verdict,))
         with urlopen(self.public_url + '/api/alive', timeout=limits['worker_join_ms'] / 1000) as response:
-            return response.status == 204 and self.thread.is_alive()
+            if response.status != 204 or not self.thread.is_alive():
+                raise RuntimeError('/api/alive answered %s (%r), server thread alive=%s'
+                                   % (response.status, response.read(200), self.thread.is_alive()))
+            return True
 
     def ensure_cloud_relay(self, *, restart=False):
         """Remote agents reach this PC's brokers through the existing cloud relay (cloud_relay.py).

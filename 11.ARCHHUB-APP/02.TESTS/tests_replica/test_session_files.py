@@ -343,8 +343,13 @@ def test_file_health_uses_http_and_real_workshop_database(tmp_path, monkeypatch)
         assert server.health_check()
         server.files['settings'].write({'sessionsFolder':str(tmp_path/'Documents/ArchHub')})
         assert server.health_check()
+        # A settings file caught empty mid-write at boot (20261206-2232) clears on retry: the install confirms.
+        held=server.files['settings'].path.read_text(encoding='utf-8')
+        server.files['settings'].path.write_text('',encoding='utf-8')
+        threading.Timer(0.3,lambda:server.files['settings'].path.write_text(held,encoding='utf-8')).start()
+        assert server.health_check()
         server.files['settings'].path.write_text('invalid json',encoding='utf-8')
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError,match='settings/settings.json'):
             server.health_check()
     finally:
         server.httpd.shutdown()

@@ -15,5 +15,10 @@ export function pressVerdict(before, after, {wasCurrent = false, forbidden = () 
   return 'did-its-action';
 }
 
+// Page-side, given the gate log array: a file input's click opens the OS file chooser, which the page never sees
+// (Settings > Account > Photo > Change read as DEAD). The chooser is an outside effect, so it is recorded and not opened.
+export const FILE_CHOOSER_STUB = `log=>{const P=HTMLInputElement.prototype;for(const m of ['click','showPicker']){const own=P[m];if(typeof own!=='function')continue;
+ P[m]=function(...a){if(String(this.type).toLowerCase()==='file'){log.push('file-chooser:'+(this.getAttribute('accept')||'*'));return;}return own.apply(this,a);};}}`;
+
 // Page-side: true when the element shows it is the current place or the chosen option.
 export const IS_CURRENT = `e=>{const c=e.getAttribute('aria-current');return (c&&c!=='false')||e.getAttribute('aria-selected')==='true'||e.getAttribute('aria-pressed')==='true'||e.getAttribute('aria-checked')==='true';}`;

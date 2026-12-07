@@ -1957,6 +1957,9 @@ def _open_task_graph(task, path=None):
             return open_session(history, task, path)
     except ValueError as refused:
         return {'ok': False, 'error': str(refused)}
+    except FileNotFoundError as missing:
+        # The row still names a file that was moved or deleted: a plain refusal, never an HTTP 400 with its path.
+        return {'ok': False, 'error': "This task's session file is no longer on this PC (%s). Move it back, or open another session." % Path(missing.filename or '').stem}
 
 
 def _move_legacy_child(task, canvas=None, as_subtask=False, *, restore=False):

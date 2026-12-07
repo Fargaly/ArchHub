@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {english} from './english.mjs';
-import {pressVerdict, IS_CURRENT} from './press_verdict.mjs';
+import {pressVerdict, IS_CURRENT, FILE_CHOOSER_STUB} from './press_verdict.mjs';
 
 const widths = [[1920,1032],[1440,900],[944,968]];
 const AREAS=['Account','Projects','Agents','Connections','This PC'];
@@ -25,7 +25,7 @@ export const SKIP = /quit|sign ?out|log ?out|minimi|maximi|restore down|close (t
 
 // Page-side: no effect stubbing (api is frozen); only window.open/links and error counters.
 const INSTALL = `(()=>{ if(window.__gate)return true; const log=[];
- window.open=(...a)=>{log.push('window.open:'+a[0]);return null;};
+ window.open=(...a)=>{log.push('window.open:'+a[0]);return null;}; (${FILE_CHOOSER_STUB})(log);
  try{ if(typeof window.ARCHHUB_WINDOW_ACTION==='function') window.ARCHHUB_WINDOW_ACTION=async a=>{log.push('window:'+a);return {visible:true};}; }catch{}
  document.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(a&&(/^https?:|^mailto:/.test(a.getAttribute('href'))||a.target==='_blank')){e.preventDefault();log.push('link:'+a.getAttribute('href'));}},true);
  const errs=[]; window.addEventListener('error',e=>errs.push(String(e.message)));window.addEventListener('unhandledrejection',e=>errs.push(String(e.reason?.message||e.reason)));

@@ -69,7 +69,9 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   if (!reply || !reply.quoted || reply.chat !== row.chat || now - reply.ts > triggerWindowS) return false;
   // Anyone else's reply: talk only (D-070), a text answer to that very reply; the owner composed it with no tools.
   if (!reply.from_me && !founderIds.has(bare(reply.sender)) && row.ref !== trigger) return false;
-  const ours = db.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent'").get(reply.quoted, reply.chat);
+  // Only a text this bridge sent is "ours": history and read rows record someone else's message id as their anchor.
+  const ours = db.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent' AND COALESCE(kind, 'text') = 'text'")
+    .get(reply.quoted, reply.chat);
   const used = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent')")
     .get(trigger, row.seq);
   return Boolean(ours && !used);

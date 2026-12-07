@@ -720,6 +720,31 @@ console.log(JSON.stringify([shape, real]));
 """
 
 
+def test_a_history_anchor_is_never_an_agent_message():
+    """2026-12-07: a backfill 'history' row recorded a friend's message id as its anchor; a reply to that friend was
+    then treated as a reply to an agent message (D-070 followups). Only a text the bridge sent counts as ours."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { authorize } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+                              error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
+const now = 1000000, G = 'g@g.us', ME = 'me@s.whatsapp.net';
+db.prepare("INSERT INTO messages VALUES ('F1', ?, 'friend@lid', 0, ?, 'their words', '')").run(G, now - 60);
+db.prepare("INSERT INTO messages VALUES ('R1', ?, ?, 1, ?, 'my reply', 'F1')").run(G, ME, now - 30);
+db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind, ref) VALUES (?, '999', 'sent', 'F1', ?, 'history', 'F1')").run(G, now - 40);
+const ask = (seq) => authorize({ db, channelDb: db, row: { seq, chat: G, kind: 'text', text: 'x', trigger: 'R1', created: now },
+  founderIds: new Set([ME]), channel: '', now, triggerWindowS: 1800, cardWindowS: 60, followups: true });
+const before = ask(99);
+db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, 'agent text', 'sent', 'A1', ?, 'text')").run(G, now - 50);
+db.prepare("UPDATE messages SET quoted = 'A1' WHERE id = 'R1'").run();
+console.log(JSON.stringify([before, ask(98)]));
+""")
+    assert out[0] == [False, True]  # a reply quoting a history anchor is refused; quoting the agent's own text passes
+
+
 def test_an_approved_card_send_carries_its_time_and_expires():
     """Release review: dispatch reads `created`, so an approved card goes out within cardWindowS and not after."""
     out = _bridge_node("""

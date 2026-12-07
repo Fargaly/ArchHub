@@ -14178,6 +14178,17 @@
         "01.APP/nodelang/nograph_launcher.py",
         "02.TESTS/tests_replica/test_update_release_path.py"
       ]
+    },
+    "INPLACERESUME": {
+      "source": "Founder 2026-12-07 via the Workshop: an update reloads in place and keeps his open work, like Chrome or VS Code. The running Python server cannot be swapped under a live window, so the update restart carries the view: the closing desktop keeps the window geometry and the page's own view (screen, session, file, selection, composer draft, scroll), and the relaunched desktop restores the window before it shows and hands the view back to the same account's page before any Studio script runs.",
+      "scope": [
+        "01.APP/nodelang/nograph_launcher.py",
+        "01.APP/nodelang/quiet_update.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/app.jsx",
+        "02.TESTS/tests_js/desktop_access.test.cjs",
+        "02.TESTS/tests_replica/test_update_resume_view.py"
+      ]
     }
   }
 }

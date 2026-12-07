@@ -338,10 +338,10 @@ test('P2-A1: Account popover, clamping above composer, inline profile/role/statu
     const nav = page.getByRole('navigation', {name: 'Main navigation'});
     assert.deepEqual(
       await nav.getByRole('button').evaluateAll(btns => btns.map(b => b.getAttribute('aria-label'))),
-      ['Home', 'Canvas', 'Docs', 'Settings', 'Your account']
+      ['Home', 'Canvas', 'Docs', 'Settings', 'Your profile and photo']
     );
 
-    await nav.getByRole('button', {name: 'Your account', exact: true}).click();
+    await nav.getByRole('button', {name: 'Your profile and photo', exact: true}).click();
     const card = page.locator('[data-design="profile.card"]');
     await card.waitFor();
     assert.equal(await page.getByText(/0 people/).count(), 0, 'retired Account modal is never shown');
@@ -366,7 +366,7 @@ test('P2-A1: Account popover, clamping above composer, inline profile/role/statu
     await page.locator('[data-toast]').getByText('Role saved. Agents read it on the You node.').waitFor();
 
     await card.getByLabel('Presence status').selectOption('Busy');
-    await page.waitForFunction(() => document.querySelector('[aria-label="Your account"] [data-presence="Busy"]') !== null);
+    await page.waitForFunction(() => document.querySelector('[aria-label="Your profile and photo"] [data-presence="Busy"]') !== null);
 
     await card.getByRole('button', {name: /Language/}).click();
     await card.getByRole('button', {name: /العربية · Arabic/}).click();
@@ -382,7 +382,7 @@ test('P2-A1: Account popover, clamping above composer, inline profile/role/statu
     await fbDialog.getByRole('button', {name: 'Send', exact: true}).click();
     await page.locator('[data-toast]').getByText('Feedback sent.').waitFor();
 
-    await nav.getByRole('button', {name: 'Your account', exact: true}).click();
+    await nav.getByRole('button', {name: 'Your profile and photo', exact: true}).click();
     await card.waitFor();
     await card.getByRole('button', {name: 'Usage', exact: true}).click();
     const usageDlg = page.getByRole('dialog', {name: 'Usage today'});
@@ -391,8 +391,8 @@ test('P2-A1: Account popover, clamping above composer, inline profile/role/statu
     await usageDlg.getByRole('button', {name: 'Settings › Agents', exact: true}).click();
     assert.equal(await page.locator('[data-screen="settings"]').getAttribute('data-settings-page'), 'Agents');
 
-    await nav.getByRole('button', {name: 'Your account', exact: true}).click();
-    await card.getByRole('button', {name: "What's new", exact: true}).click();
+    await nav.getByRole('button', {name: 'Your profile and photo', exact: true}).click();
+    await card.getByRole('button', {name: /^What's new/}).click();
     const wnDlg = page.getByRole('dialog', {name: "What's new"});
     await wnDlg.waitFor();
     await wnDlg.getByText('2026.11.25').waitFor();
@@ -407,7 +407,7 @@ test('P2-A1: Account popover, clamping above composer, inline profile/role/statu
     await page.locator('[data-toast]').getByText('Photo updated.').waitFor();
     assert.ok(await page.evaluate(() => Boolean(window.getFixtureState().profile.photo)));
 
-    await nav.getByRole('button', {name: 'Your account', exact: true}).click();
+    await nav.getByRole('button', {name: 'Your profile and photo', exact: true}).click();
     await card.getByRole('button', {name: 'Remove photo', exact: true}).click();
     const undoToast = page.locator('[data-toast]');
     await undoToast.getByText('Photo removed.').waitFor();
@@ -576,6 +576,48 @@ test('P2-A5: Header mark/workspace/bell popovers, Add node filters+keys+value, C
   }
 });
 
+test('design audit 001 B1: page ground, base size, rail avatar, one header status, mark/bell/profile menus as the design draws them', async () => {
+  const browser = await chromium.launch({headless: true, executablePath: chromiumExecutable()});
+  try {
+    const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+    const errors = await mountAppShell(page);
+    // G1 + G2: design body{background:var(--bg) #0e0e11; font 13px}.
+    assert.deepEqual(await page.evaluate(() => { const c = window.getComputedStyle(document.body); return [c.backgroundColor, c.fontSize]; }), ['rgb(14, 14, 17)', '13px']);
+    // G4: the rail avatar is "Your profile and photo".
+    const nav = page.getByRole('navigation', {name: 'Main navigation'});
+    await nav.getByRole('button', {name: 'Your profile and photo', exact: true}).waitFor();
+    // Hd1: Settings keeps the same header status as every route.
+    await nav.getByRole('button', {name: 'Settings', exact: true}).click();
+    await page.locator('[data-screen="settings"]').waitFor();
+    assert.match(await page.locator('[data-design="header.agents"]').textContent(), /^1 running · 1 need you$/);
+    assert.equal(await page.locator('[data-design="header.status"]').getByText(/wait for you/).count(), 0);
+    // M1: the mark menu has Community; it opens the Library's Community section.
+    await page.locator('[data-design="header.mark"]').click();
+    const markMenu = page.locator('[data-design="mark.menu"]');
+    await markMenu.getByRole('menuitem', {name: 'Community', exact: true}).click();
+    assert.equal(await page.evaluate(() => window.UI.openLibraryCommunity), true);
+    // M5 + M6: a title and the session line per notice; "Mark all read" is a quiet link; no close ×.
+    await page.locator('[data-design="header.bell"]').click();
+    const bell = page.locator('[data-design="notifications.popover"]');
+    await bell.waitFor();
+    assert.deepEqual(await bell.locator('.note').evaluateAll(rows => rows.map(r => [r.querySelector('b').textContent, r.querySelector('em')?.textContent])),
+      [['Write curtain wall mullions needs your approval', 'Core facade grid'], ['Completed level 3 check', 'Core facade grid']]);
+    assert.equal(await bell.locator('.nh2 .link').textContent(), 'Mark all read');
+    assert.equal(await bell.getByRole('button', {name: 'Close dialog'}).count(), 0);
+    await page.locator('[data-design="header.bell"]').click();
+    await bell.waitFor({state: 'hidden'});
+    // M7: What's new carries the update owner's state; no › chevrons.
+    await nav.getByRole('button', {name: 'Your profile and photo', exact: true}).click();
+    const card = page.locator('[data-design="profile.card"]');
+    await card.waitFor();
+    assert.equal(await card.getByRole('button', {name: /^What's new/}).locator('em').textContent(), 'Update ready · 2026.11.25');
+    assert.doesNotMatch(await card.innerText(), /›(?! You)/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('design gap 2+3: Home, Canvas and Library on the rail move, leave with Undo and come back by right-click', async () => {
   const browser = await chromium.launch({headless: true, executablePath: chromiumExecutable()});
   try {
@@ -606,7 +648,9 @@ test('design gap 2+3: Home, Canvas and Library on the rail move, leave with Undo
     await page.waitForFunction(() => window.appCtx.railOrder.join() === 'rail-canvas,rail-home,rail-library,task-alpha');
 
     await page.evaluate(async () => { await window.appCtx.setPinnedRail([]); });
-    assert.deepEqual(await order(), ['rail-canvas', 'rail-home', 'rail-library'], 'unpinning a task keeps the fixed items in their order');
+    // The rail re-renders after the write; wait for it as the Undo step above does, then read the order.
+    await page.waitForFunction(() => !window.appCtx.railOrder.includes('task-alpha'), null, {timeout: 5000}).catch(() => {});
+    assert.deepEqual(await order(),['rail-canvas', 'rail-home', 'rail-library'], 'unpinning a task keeps the fixed items in their order');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

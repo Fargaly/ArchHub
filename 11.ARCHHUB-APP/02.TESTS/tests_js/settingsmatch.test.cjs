@@ -188,8 +188,8 @@ test('SETTINGSMATCH review: header keeps what waits for you, the account check e
     const nav = page.getByRole('navigation', {name: 'Main navigation'});
     await nav.getByRole('button', {name: 'Settings', exact: true}).click();
     await page.locator('[data-screen="settings/Account"] .sheet-columns:not([hidden])').waitFor();
-    // 1. Something waiting for him is never hidden on Settings.
-    assert.equal((await page.locator('.header-status').innerText()).trim(), '2 wait for you');
+    // 1. Something waiting for him is never hidden on Settings: the design's one header status (audit 001 Hd1).
+    assert.match(await page.locator('[data-design="header.agents"]').innerText(), /2 need you$/);
     // 6. The account check shows, then ends in a real state, and the row acts.
     const account = page.locator('[data-row=account]');
     assert.equal(await account.locator('.sheet-account-state').innerText(),'Checking…');
@@ -262,7 +262,7 @@ test('SETTINGSMATCH name: the Name row shows the real profile name or asks for o
       const page = await browser.newPage({viewport: {width: 1009, height: 940}});
       await mount(page, {name, email: 'person@example.test', signedIn: true, checking: false});
       const nav = page.getByRole('navigation', {name: 'Main navigation'});
-      assert.equal((await nav.getByRole('button', {name: 'Your account', exact: true}).innerText()).trim(), initial);
+      assert.equal((await nav.getByRole('button', {name: 'Your profile and photo', exact: true}).innerText()).trim(), initial);
       await nav.getByRole('button', {name: 'Settings', exact: true}).click();
       await page.locator('[data-screen="settings/Account"] .sheet-columns:not([hidden])').waitFor();
       const input=page.getByRole('textbox',{name:'Name',exact:true});

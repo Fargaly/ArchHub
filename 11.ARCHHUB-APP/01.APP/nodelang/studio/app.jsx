@@ -772,19 +772,16 @@
             show
           }, event)}><span>{s.workspaces.find(w => w.id === s.activeWorkspace)?.name || s.workspaces.find(w => w.builtIn)?.name || 'Add workspace'}</span><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M3 4.5l3 3 3-3" /></svg></button><i className="header-divider" /><span className="muted">/</span>{/* Design crumb: inside a canvas "Home › name" with Home as the way up (Esc); elsewhere the page name, as plain text. */}{route === "task-file" || route === "canvas" ? <><button data-design="header.crumb-up" className="button-reset header-page" title="Up to Home (Esc)" onClick={event => executeAction("appShell.ArchHub.2", {
             go
-          }, event)}>{navLabel("Home")}</button><span className="muted">›</span><span data-design="header.crumb-here" className="header-page header-here" title="This session">{(route === "task-file" && s.tasks.find(t => t.id === task)?.title) || s.graph.name || navLabel("Canvas")}</span></> : <span data-design="header.crumb-here" className="header-page header-here">{navLabel((route.startsWith("settings/") ? "Settings" : routeNames[route]) || route.split('/').at(-1))}</span>}<span className="fill" /><div data-design="header.status" className="header-status" aria-label="Session status">{route.startsWith("settings/") ? <span className="header-phrase">{(pending => agentLoad.status === 'error' ? <span role="alert" className="header-error"><span className="header-error-text" title={agentLoad.message}>{agentLoad.message}</span><Btn aria-label="Retry Workshop connection" onClick={event => executeAction("appShell.RetryWorkshop", {reloadWorkshop}, event)}>Retry</Btn></span>
-            : s.connectionNotice && s.connectionNotice !== 'Checking for updates…' ? <button className="button-reset muted" title={s.connectionNotice} onClick={event => executeAction("appShell.Receipts.16", {show}, event)}>1 notice</button>
-            : pending ? <button className="button-reset muted" onClick={event => executeAction("appShell.RunningWaitForYou.14", {act, api, go}, event)}>{pending + ' wait for you'}</button>
-            : <span>{s.profile.signedIn ? 'Signed in' : 'Local session'}</span>)(window.UI.homeRows(s, s.homeLayout).needsYou)}</span> : <>{s.connectionNotice && s.connectionNotice !== 'Checking for updates…' ? <button className="button-reset muted" onClick={event => executeAction("appShell.Receipts.16", {show}, event)}>1 notice · see Receipts</button> : s.connectionNotice ? <span>{s.connectionNotice}</span> : null}
+          }, event)}>{navLabel("Home")}</button><span className="muted">›</span><span data-design="header.crumb-here" className="header-page header-here" title="This session">{(route === "task-file" && s.tasks.find(t => t.id === task)?.title) || s.graph.name || navLabel("Canvas")}</span></> : <span data-design="header.crumb-here" className="header-page header-here">{navLabel((route.startsWith("settings/") ? "Settings" : routeNames[route]) || route.split('/').at(-1))}</span>}<span className="fill" /><div data-design="header.status" className="header-status" aria-label="Session status">{/* Design renderShell: one status on every route, Settings included. */}<>{s.connectionNotice && s.connectionNotice !== 'Checking for updates…' ? <button className="button-reset muted" onClick={event => executeAction("appShell.Receipts.16", {show}, event)}>1 notice · see Receipts</button> : s.connectionNotice ? <span>{s.connectionNotice}</span> : null}
           {agentLoad.status === 'waiting' && <span role="status">Loading Workshop settings…</span>}
-          {agentLoad.status === 'error' && <span role="alert">{agentLoad.message}<Btn aria-label="Retry Workshop connection" onClick={event => executeAction("appShell.RetryWorkshop", {reloadWorkshop}, event)}>Retry</Btn></span>}
+          {agentLoad.status === 'error' && <span role="alert" className="header-error"><span className="header-error-text" title={agentLoad.message}>{agentLoad.message}</span><Btn aria-label="Retry Workshop connection" onClick={event => executeAction("appShell.RetryWorkshop", {reloadWorkshop}, event)}>Retry</Btn></span>}
           {agentLoad.status === 'empty' && <span role="status">Select a workflow for Workshop settings.</span>}
           {agentLoad.status === 'loaded' && <span className="sr-only" aria-label="Workshop settings ready" title="Workshop settings ready">✓</span>}
           {/* Design status (archhub-directions index.html footer.status moved into the header): On this PC · programs ready · N running · N need you. */}
           {(() => { const ready = (s.hosts||[]).filter(h=>h.state==='connected'||h.state==='listening'), rows = window.UI.homeRows(s, s.homeLayout);
             return <><button data-design="header.pc" className="button-reset muted header-pc" title="This PC and its programs: Settings › Connections" onClick={event => executeAction("appShell.Control.13", {go}, event)}><span data-design="status.on-this-pc">On this PC</span></button>
               {ready.length > 0 && <button data-design="header.programs" className="button-reset muted" title="Programs ArchHub works in: Settings › Connections" onClick={event => executeAction("appShell.Control.13", {go}, event)}>{ready.map(h => h.name + ' ready').join(' · ')}</button>}
-              <span data-design="header.agents" className="header-agents">{[['Running', rows.running, 'running', 'Nothing running', 'Sessions an agent works on now'], ['Needs you', rows.needsYou, 'need you', 'Nothing needs you', 'Sessions that wait for you']].map(([filter, count, word, none, title], i) => <React.Fragment key={filter}>{i ? <span className="muted" aria-hidden="true"> · </span> : null}<button data-design={'header.' + word.replace(' ', '-')} className="button-reset muted" title={title + ' · show them on Home'} onClick={event => executeAction("appShell.RunningWaitForYou.14", {act, api, go, filter}, event)}>{count ? count + ' ' + word : none}</button></React.Fragment>)}</span></>; })()}</>}</div>{/* Design: no search box in the header; the composer, "/" and the search key open Search. */}{/* One update state at a time: while the status read is being retried the header says so; "Update failed" is the updater's own answer. */}{(s.update.available || s.update.state==='failed' && s.connectionNotice !== 'Checking for updates…') && <button className="button-reset header-update" title={s.update.state==='failed' ? (s.update.detail || 'Update failed') : `${s.update.installed} → ${s.update.next}. Unsent text is lost; your saved graphs and settings stay with you.`} aria-label={s.update.state==='failed' ? (s.update.detail || 'Update failed') : 'Update available'} onClick={event => executeAction("appShell.Control.3", {
+              <span data-design="header.agents" className="header-agents">{[['Running', rows.running, 'running', 'Nothing running', 'Sessions an agent works on now'], ['Needs you', rows.needsYou, 'need you', 'Nothing needs you', 'Sessions that wait for you']].map(([filter, count, word, none, title], i) => <React.Fragment key={filter}>{i ? <span className="muted" aria-hidden="true"> · </span> : null}<button data-design={'header.' + word.replace(' ', '-')} className="button-reset muted" title={title + ' · show them on Home'} onClick={event => executeAction("appShell.RunningWaitForYou.14", {act, api, go, filter}, event)}>{count ? count + ' ' + word : none}</button></React.Fragment>)}</span></>; })()}</></div>{/* Design: no search box in the header; the composer, "/" and the search key open Search. */}{/* One update state at a time: while the status read is being retried the header says so; "Update failed" is the updater's own answer. */}{(s.update.available || s.update.state==='failed' && s.connectionNotice !== 'Checking for updates…') && <button className="button-reset header-update" title={s.update.state==='failed' ? (s.update.detail || 'Update failed') : `${s.update.installed} → ${s.update.next}. Unsent text is lost; your saved graphs and settings stay with you.`} aria-label={s.update.state==='failed' ? (s.update.detail || 'Update failed') : 'Update available'} onClick={event => executeAction("appShell.Control.3", {
             act,
             api,
             go,
@@ -837,7 +834,7 @@
               go
             }, event)} style={{
               flex: 'none', width: 64, height: 58
-            }} /><button className="button-reset" aria-label="Your account" aria-haspopup="dialog" aria-expanded={modal?.kind === 'Profile card'} title="Your account" onClick={event => executeAction("appShell.YourAccount.12", {
+            }} /><button className="button-reset" aria-label="Your profile and photo" aria-haspopup="dialog" aria-expanded={modal?.kind === 'Profile card'} title="Your profile and photo"onClick={event => executeAction("appShell.YourAccount.12", {
               close,
               modal,
               show
@@ -1112,21 +1109,22 @@
           <span className="badge" data-design="profile.plan">{planPill}</span>
         </div>
         <nav aria-label="Account" style={{display: 'grid', gap: 2, borderTop: '1px solid var(--color-line-soft, #1e1e24)', paddingTop: 6}}>
-          <button type="button" className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => { close(); u.go('settings/Appearance'); }}, event)}>Personalisation and look</button>
-          <button type="button" className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => u.show('Usage today')}, event)}>Usage</button>
-          <button type="button" aria-expanded={langOpen} className="listbutton spread" onClick={event => executeAction('projects.controls.activate', {handler: () => setLangOpen(v => !v)}, event)}><span>Language</span><span className="muted">{currentLang === 'Arabic' ? 'العربية' : 'English'} ›</span></button>
+          <button type="button" className="listbutton pfrow" onClick={event => executeAction('projects.controls.activate', {handler: () => { close(); u.go('settings/Appearance'); }}, event)}><window.AHIcon name="palette" size={14} /><span>Personalisation and look</span><em /><window.AHIcon name="arrow" size={11} /></button>
+          <button type="button" className="listbutton pfrow" onClick={event => executeAction('projects.controls.activate', {handler: () => u.show('Usage today')}, event)}><window.AHIcon name="clock" size={14} /><span>Usage</span><em /><window.AHIcon name="arrow" size={11} /></button>
+          <button type="button" aria-expanded={langOpen} className="listbutton pfrow" onClick={event => executeAction('projects.controls.activate', {handler: () => setLangOpen(v => !v)}, event)}><window.AHIcon name="docs" size={14} /><span>Language</span><em>{currentLang === 'Arabic' ? 'العربية' : 'English'}</em><window.AHIcon name="arrow" size={11} /></button>
           {langOpen && <div role="group" aria-label="Language choices" style={{paddingLeft: 10, display: 'grid', gap: 2}}>
             {[['English', 'English'], ['Arabic', 'العربية · Arabic']].map(([val, label]) => <button type="button" key={val} aria-pressed={currentLang === val} className="listbutton spread" onClick={event => executeAction('projects.controls.activate', {handler: () => u.act(() => api.setSetting('Account.App language', val, s.settingsDestination))}, event)}><span>{label}</span><span>{currentLang === val ? '✓' : ''}</span></button>)}
           </div>}
-          <button type="button" aria-expanded={helpOpen} className="listbutton spread" onClick={event => executeAction('projects.controls.activate', {handler: () => setHelpOpen(v => !v)}, event)}><span>Help and feedback</span><span className="muted">›</span></button>
+          <button type="button" aria-expanded={helpOpen} className="listbutton pfrow" onClick={event => executeAction('projects.controls.activate', {handler: () => setHelpOpen(v => !v)}, event)}><window.AHIcon name="eye" size={14} /><span>Help and feedback</span><em /><window.AHIcon name="arrow" size={11} /></button>
           {helpOpen && <div role="group" aria-label="Help and feedback" style={{paddingLeft: 10, display: 'grid', gap: 2}}>
             <button type="button" className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => { close(); u.go('docs'); }}, event)}>Docs</button>
             <button type="button" className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => u.show('Send feedback')}, event)}>Send feedback…</button>
             <button type="button" className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => { close(); u.go('settings/System graph'); }}, event)}>How everything connects</button>
           </div>}
-          <button type="button" className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => u.show("What's new")}, event)}>What&apos;s new</button>
-          <button type="button" className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => { close(); u.go('library'); }}, event)}>Get apps and extensions</button>
-          <button type="button" className="listbutton" onClick={event => executeAction('projects.controls.activate', {handler: () => { close(); window.open?.('https://archhub.io/account/', '_blank', 'noopener,noreferrer'); }}, event)}>Your account on archhub.io</button>
+          {/* State from the update owner (updateWord, ds_home2.jsx): the header, About and Home's New features say the same. */}
+          <button type="button" className="listbutton pfrow" onClick={event => executeAction('projects.controls.activate', {handler: () => u.show("What's new")}, event)}><window.AHIcon name="update" size={14} /><span>What&apos;s new</span><em>{window.UI.updateWord(s.update) + (s.update?.installed ? ' · ' + s.update.installed : '')}</em><window.AHIcon name="arrow" size={11} /></button>
+          <button type="button" className="listbutton pfrow" onClick={event => executeAction('projects.controls.activate', {handler: () => { close(); u.go('library'); }}, event)}><window.AHIcon name="export" size={14} /><span>Get apps and extensions</span><em /><window.AHIcon name="arrow" size={11} /></button>
+          <button type="button" className="listbutton pfrow" onClick={event => executeAction('projects.controls.activate', {handler: () => { close(); window.open?.('https://archhub.io/account/', '_blank', 'noopener,noreferrer'); }}, event)}><window.AHIcon name="link" size={14} /><span>Your account on archhub.io</span><em /><window.AHIcon name="arrow" size={11} /></button>
         </nav>
         <footer className="spread" style={{borderTop: '1px solid var(--color-line-soft, #1e1e24)', paddingTop: 8, fontSize: 12, gap: 8, flexWrap: 'wrap'}}>
           {u.userPhoto && <button type="button" className="button-reset muted" onClick={event => executeAction('projects.controls.activate', {handler: () => {
@@ -1217,6 +1215,8 @@
         ['All pages…', () => u.show('Search')],
         ['How everything connects', () => u.go('settings/System graph')],
         ['App health', () => u.show('App health')],
+        // Community lives in the Library (ds_library.jsx), opened the way Home's "Browse Community" opens it.
+        ['Community', () => { window.UI.openLibraryCommunity = true; window.dispatchEvent(new Event('archhub:library-community')); u.go('canvas'); }],
         ['Social media', () => u.go('settings/Social')],
         ['Docs', () => u.go('docs')],
         ['Settings', () => u.go('settings/Account')]
@@ -1284,20 +1284,19 @@
           return last;
         }
       });
-      return <section ref={ref} role="dialog" aria-modal="false" aria-label="Notifications" data-design="notifications.popover" style={{
-          position: 'fixed', top: 52, right: 16, width: 'min(380px, calc(100vw - 32px))', maxHeight: 'min(480px, calc(100vh - 80px))', overflowY: 'auto', zIndex: 1050,
-          background: 'var(--color-bg-panel, #15151a)', border: '1px solid var(--color-line, #26262e)',
-          borderRadius: 12, padding: 14, boxShadow: '0 16px 40px rgba(0,0,0,0.55)', display: 'grid', gap: 10
-        }}>
-          <header className="spread">
-            <h2 style={{fontSize: 15, margin: 0}}>Notifications</h2>
-            <div className="flex" style={{gap: 6}}>
-              <Btn sm ghost disabled={!unreadIds.length} onClick={event => executeAction('projects.controls.activate', {handler: markAllRead}, event)}>Mark all read</Btn>
-              <Btn sm ghost aria-label="Close dialog" onClick={event => executeAction('appShell.CloseDialog.98', {close}, event)}>×</Btn>
-            </div>
+      // Design #bell (app.js:3863): a title and the session line per notice; "Mark all read" is a quiet link; Esc or a click away closes.
+      const noteLines = n => {
+        const session = (s.tasks || []).find(t => t.id === n.taskId)?.title || '';
+        const own = session && n.text.startsWith(session + ': ') ? n.text.slice(session.length + 2) : n.text;
+        return [n.approvalId ? n.text + ' needs your approval' : own.charAt(0).toUpperCase() + own.slice(1), session];
+      };
+      return <section ref={ref} role="dialog" aria-modal="false" aria-label="Notifications" data-design="notifications.popover" className="notes-pop">
+          <header className="nh2">
+            <b>Notifications</b>
+            <button type="button" className="button-reset link" disabled={!unreadIds.length} onClick={event => executeAction('projects.controls.activate', {handler: markAllRead}, event)}>Mark all read</button>
           </header>
-          <div className="grid" style={{gap: 4}}>
-            {(s.notifications || []).map(n => (api.supportsAction?.('readNotification') !== false && <button type="button" className="listbutton" key={n.id} onClick={event => executeAction("appShell.Control.49", {api, n, u}, event)}>{n.read ? '✓' : '●'} {n.text}</button>))}
+          <div className="grid" style={{gap: 0}}>
+            {(s.notifications || []).map(n => (api.supportsAction?.('readNotification') !== false && (([title, session]) => <button type="button" className={'button-reset note' + (n.read ? '' : ' unread')} key={n.id} onClick={event => executeAction("appShell.Control.49", {api, n, u}, event)}><i aria-hidden="true" /><span><b>{title}</b>{session ? <em>{session}</em> : null}</span></button>)(noteLines(n))))}
             {!(s.notifications || []).length && <Empty>You are all caught up.</Empty>}
           </div>
         </section>;

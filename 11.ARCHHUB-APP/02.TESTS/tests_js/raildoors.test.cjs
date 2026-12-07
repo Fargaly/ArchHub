@@ -155,7 +155,7 @@ test('RAILDOORS: rendered doors, geometry, task faces, fallback and automation c
       await filter.waitFor();
       assert.deepEqual(await filter.getByRole('button').allTextContents(), ['All', 'Workflows']);
       assert.equal(await filter.getByRole('button', {name:'All',exact:true}).getAttribute('aria-pressed'), 'true');
-      const labels = ['Home', 'Canvas', 'Docs', 'Settings', 'Your account'];
+      const labels = ['Home', 'Canvas', 'Docs', 'Settings', 'Your profile and photo'];
       assert.deepEqual(await nav.getByRole('button').evaluateAll(buttons => buttons.map(b => b.getAttribute('aria-label'))), labels);
       assert.equal(await page.locator('[data-home-face]').count(), 0, 'Home starts with the task list');
       assert.deepEqual(await page.evaluate(() => window.openedTasks), []);

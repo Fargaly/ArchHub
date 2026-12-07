@@ -95,7 +95,7 @@ const {chromium} = require('playwright');
     await home();
     await row('Tray', 'the tray menu', () => header.getByRole('button', {name: 'Tray menu', exact: true}).click(), s => s.pop.length > 0);
     await home();
-    await row('Avatar', 'your profile card', () => rail.getByRole('button', {name: 'Your account', exact: true}).click(), s => s.pop.includes('Your profile'));
+    await row('Avatar', 'your profile card', () => rail.getByRole('button', {name: 'Your profile and photo', exact: true}).click(), s => s.pop.includes('Your profile'));
     await home();
 
     // Home block menus: "<block> options" opens the block's menu; Esc closes it so Home is reachable again.

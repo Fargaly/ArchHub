@@ -13422,6 +13422,14 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "ISO19650ALIASES": {
+      "source": "R&D res iso19650rev-001 (2026-12-07), founder reel on the ISO 19650 revision: keep ISO 19650:2018 binding, add the ISO/DIS draft terms (information production plan, requirements, schedule, team) as search aliases now, rename only at publication.",
+      "scope": [
+        "01.APP/nodelang/baboom_standard.py",
+        "02.TESTS/tests_replica/test_baboom_iso19650_aliases.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "CONNECTIONS": {
       "source": "Founder 2026-12-06 (D-075): \"يعني ايه الواتساب يحل محل الميتاكلاود\" (WhatsApp replaces Meta Cloud), \"كل السوشيال ميديا\" (all social media), \"يبقى متاح ربط اكتر من حساب\" (more than one account), \"وكله من جوة اركهب\" (all from inside ArchHub): one connections owner, several accounts per network, the linked device for WhatsApp, the Meta Cloud API path deleted.",
       "scope": [

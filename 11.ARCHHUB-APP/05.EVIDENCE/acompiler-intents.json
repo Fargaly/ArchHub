@@ -14093,6 +14093,17 @@
         "03.TOOLS/tools/real_app_check/scenarios/press_verdict.mjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "WABACKFILL": {
+      "source": "Founder 2026-12-07, angry that a WhatsApp ask was never answered: messages sent while the WhatsApp bridge was down never reached its store. When the WhatsApp or Telegram link reconnects it backfills every message it missed into the same store, deduplicated by message id, through each library's own history path (WhatsApp on-demand history, TDLib getChatHistory); missed asks and reactions are then processed as normal and no effect is replayed.",
+      "scope": [
+        "01.APP/bridges/whatsapp/authorize.mjs",
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/bridges/telegram/authorize.mjs",
+        "01.APP/bridges/telegram/link.mjs",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "02.TESTS/tests_replica/test_telegram_link.py"
+      ]
     }
   }
 }

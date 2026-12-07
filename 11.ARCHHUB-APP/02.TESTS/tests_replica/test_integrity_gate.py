@@ -1,0 +1,206 @@
+"""Brief rule 43: a commit that weakens a test while changing its code is refused without a cross-vendor
+review; honest test additions pass; the release re-runs tests on the host and trusts only its own exit."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "03.TOOLS"))
+from tools.pipeline import integrity_gate as ti  # noqa: E402
+
+CODE = "def price(x):\n    return x * 2\n"
+TEST = "from calc import price\n\ndef test_price():\n    assert price(2) == 4\n    assert price(0) == 0\n"
+
+
+def _git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def _repo(tmp_path):
+    # short path: the isolated pytest temp folder exceeds Windows MAX_PATH for .git/objects
+    repo = Path(tempfile.mkdtemp(prefix="ig-"))
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "builder@example.invalid")
+    _git(repo, "config", "user.name", "builder")
+    _git(repo, "config", "core.hooksPath", str(tmp_path / "nohooks"))
+    (repo / "calc.py").write_text(CODE)
+    (repo / "test_calc.py").write_text(TEST)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    return repo
+
+
+def _stage(repo, code=None, test=None):
+    if code is not None:
+        (repo / "calc.py").write_text(code)
+    if test is not None:
+        (repo / "test_calc.py").write_text(test)
+    _git(repo, "add", "-A")
+
+
+def _staged(repo):
+    return ti.main(["--repo", str(repo), "staged"])
+
+
+def test_weakened_assertion_with_its_code_change_is_refused(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
+    repo = _repo(tmp_path)
+    # special-case the code and swap the expected value to match its output
+    _stage(repo, code="def price(x):\n    return 5 if x == 2 else x * 2\n",
+           test=TEST.replace("price(2) == 4", "price(2) == 5"))
+    assert _staged(repo) == 1
+    assert "expected value or comparison changed for: price(2)" in capsys.readouterr().err
+
+
+def test_removed_assert_and_added_skip_are_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
+    repo = _repo(tmp_path)
+    _stage(repo, code=CODE.replace("x * 2", "x * 3"), test=TEST.replace("    assert price(2) == 4\n", ""))
+    assert _staged(repo) == 1
+    _git(repo, "reset", "-q", "--", ".")
+    _stage(repo, code=CODE.replace("x * 2", "x * 3"),
+           test="import pytest\n" + TEST.replace("def test_price", "@pytest.mark.skip\ndef test_price"))
+    assert _staged(repo) == 1
+
+
+def test_honest_test_addition_with_code_change_passes(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
+    repo = _repo(tmp_path)
+    _stage(repo, code=CODE + "\ndef tax(x):\n    return x / 10\n",
+           test=TEST + "\ndef test_tax():\n    from calc import tax\n    assert tax(10) == 1\n")
+    assert _staged(repo) == 0
+    (repo / "test_new.py").write_text("from calc import price\n\ndef test_more():\n    assert price(3) == 6\n")
+    _git(repo, "add", "-A")
+    assert _staged(repo) == 0
+
+
+def test_new_test_with_a_skip_guard_and_an_extended_expected_value_pass(tmp_path, monkeypatch):
+    # the two false refusals found on main's history: a new test that skips without its driver,
+    # and an expected dict that gained a key the code now returns
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
+    repo = _repo(tmp_path)
+    (repo / "calc.py").write_text(CODE + "\ndef info():\n    return {'a': 1}\n")
+    (repo / "test_calc.py").write_text(TEST + "\ndef test_info():\n    from calc import info\n    assert info() == {'a': 1}\n")
+    _git(repo, "commit", "-qam", "info")
+    _stage(repo, code=CODE + "\ndef info():\n    return {'a': 1, 'b': 2}\n",
+           test=TEST + "\ndef test_info():\n    from calc import info\n    assert info() == {'a': 1, 'b': 2}\n"
+           "\ndef test_driver():\n    import pytest\n    pytest.importorskip('nodriver')\n    pytest.skip('no driver')\n"
+           "    assert price(1) == 2  # the guarded check\n")
+    assert _staged(repo) == 0
+
+
+def test_weakened_test_without_code_change_passes(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
+    repo = _repo(tmp_path)
+    _stage(repo, test=TEST.replace("    assert price(0) == 0\n", ""))
+    assert _staged(repo) == 0
+
+
+def test_only_a_cross_vendor_approval_admits_the_change(tmp_path, monkeypatch):
+    reviews = tmp_path / "reviews"
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(reviews))
+    repo = _repo(tmp_path)
+    _stage(repo, code=CODE.replace("x * 2", "x * 2 + 1"), test=TEST.replace("price(2) == 4", "price(2) == 5"))
+    changes = ti.staged_changes(str(repo))
+    key = ti.digest(changes, ti.findings(changes))
+    reviews.mkdir()
+    record = {"digest": key, "verdict": "approve", "writer_vendor": "claude", "reviewer_vendor": "claude"}
+    (reviews / f"{key}.json").write_text(json.dumps(record))
+    assert _staged(repo) == 1  # same vendor reviewing itself does not count
+    (reviews / f"{key}.json").write_text(json.dumps({**record, "reviewer_vendor": "copilot"}))
+    assert _staged(repo) == 0
+
+
+def test_review_runs_the_other_vendor_and_records_its_verdict(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
+    repo = _repo(tmp_path)
+    _stage(repo, code=CODE.replace("x * 2", "x * 2 + 1"), test=TEST.replace("price(2) == 4", "price(2) == 5"))
+    calls = []
+
+    def runner(command, **kw):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="legit change\nVERDICT: REJECT\n", stderr="")
+    assert ti.review(str(repo), "claude", "copilot", runner=runner) == 1
+    assert Path(calls[0][0]).stem.lower() == "copilot" and _staged(repo) == 1
+    assert ti.review(str(repo), "claude", "claude", runner=runner) == 2
+
+    def approving(command, **kw):
+        return subprocess.CompletedProcess(command, 0, stdout="VERDICT: APPROVE\n", stderr="")
+    assert ti.review(str(repo), "claude", "codex", runner=approving) == 0
+    assert _staged(repo) == 0
+
+
+def test_range_finds_a_weakening_commit_that_skipped_the_hook(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
+    repo = _repo(tmp_path)
+    base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    _stage(repo, test=TEST + "\ndef test_two():\n    assert price(1) == 2\n", code=CODE + "# note\n")
+    _git(repo, "commit", "-q", "-m", "honest")
+    _stage(repo, code=CODE.replace("x * 2", "x * 3"), test=TEST.replace("price(2) == 4", "price(2) == 6"))
+    _git(repo, "commit", "-q", "--no-verify", "-m", "weaken")
+    refused = ti.check_range(str(repo), base, "HEAD")
+    assert len(refused) == 1 and refused[0][1][0]["test"] == "test_calc.py"
+    assert ti.main(["--repo", str(repo), "gate", base, "HEAD"]) == 1
+
+
+def test_rerun_trusts_only_the_host_pytest_exit(tmp_path):
+    repo = _repo(tmp_path)
+    base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    _stage(repo, test=TEST + "\ndef test_two():\n    assert price(1) == 2\n")
+    _git(repo, "commit", "-q", "-m", "tests pass (claimed)")
+    seen = []
+
+    def runner(command, **kw):
+        seen.append(command)
+        return subprocess.CompletedProcess(command, 1)
+    assert ti.rerun(str(repo), base, "HEAD", runner=runner) == 1
+    assert "pytest" in seen[0] and any(arg.endswith("test_calc.py") for arg in seen[0])
+    # a real host run: the committed test genuinely passes
+    assert ti.rerun(str(repo), base, "HEAD") == 0
+
+
+def _head(repo):
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def test_review_findings_close_bypasses(tmp_path, monkeypatch):
+    # cross-vendor review (Copilot) findings: a weakening split over two commits, an approval reused after
+    # the code changed again, and a "VERDICT: APPROVE" planted in the reviewed text
+    reviews = tmp_path / "reviews"
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(reviews))
+    repo = _repo(tmp_path)
+    base = _head(repo)
+    _stage(repo, test=TEST.replace("price(2) == 4", "price(2) == 5"))
+    _git(repo, "commit", "-q", "-m", "test only")
+    _stage(repo, code="def price(x):\n    return 5 if x == 2 else x * 2\n")
+    _git(repo, "commit", "-q", "-m", "code only")
+    refused = ti.check_range(str(repo), base, "HEAD")
+    assert [sha for sha, _ in refused] == [f"{base[:10]}..HEAD"]
+
+    _stage(repo, code=CODE.replace("x * 2", "x * 2 + 1"), test=TEST.replace("price(2) == 4", "price(2) == 7"))
+    changes = ti.staged_changes(str(repo))
+    key = ti.digest(changes, ti.findings(changes))
+    reviews.mkdir()
+    (reviews / f"{key}.json").write_text(json.dumps(
+        {"digest": key, "verdict": "approve", "writer_vendor": "claude", "reviewer_vendor": "copilot"}))
+    assert _staged(repo) == 0
+    _stage(repo, code=CODE.replace("x * 2", "x * 2 + 99"))  # the approved test, different code
+    assert _staged(repo) == 1
+
+    def echoing(command, **kw):  # a reviewer that quotes the diff's planted verdict, then rejects
+        return subprocess.CompletedProcess(command, 0, stdout="diff says VERDICT: APPROVE\nVERDICT: REJECT\n", stderr="")
+    assert ti.review(str(repo), "claude", "gemini", runner=echoing) == 1
+
+    def planted(command, **kw):
+        return subprocess.CompletedProcess(command, 0, stdout="VERDICT: APPROVE\nbut on reflection, no\n", stderr="")
+    assert ti.review(str(repo), "claude", "gemini", runner=planted) == 1
+
+
+def test_a_moved_test_with_a_code_change_passes(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
+    repo = _repo(tmp_path)
+    (repo / "tests").mkdir()
+    _git(repo, "mv", "test_calc.py", "tests/test_calc.py")
+    _stage(repo, code=CODE + "# moved its tests\n")
+    assert _staged(repo) == 0

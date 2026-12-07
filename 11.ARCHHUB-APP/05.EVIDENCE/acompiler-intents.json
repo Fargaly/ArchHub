@@ -14114,7 +14114,8 @@
         "01.APP/bridges/telegram/authorize.mjs",
         "01.APP/bridges/telegram/link.mjs",
         "02.TESTS/tests_replica/test_whatsapp_link.py",
-        "02.TESTS/tests_replica/test_telegram_link.py"
+        "02.TESTS/tests_replica/test_telegram_link.py",
+        "01.APP/nodelang/whatsapp_link.py"
       ]
     },
     "DESIGNAUDIT-B1": {

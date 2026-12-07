@@ -2970,24 +2970,28 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
 
 # Programs that only read or measure. Anything else, a redirect or a substitution makes the line not a measurement.
 _MEASURE_PROGRAMS = frozenset({
-    "tasklist", "free", "systeminfo", "whoami", "hostname", "nvidia-smi", "df", "du", "ls", "dir", "pwd", "uptime",
-    "nproc", "get-ciminstance", "get-counter", "get-process", "get-psdrive", "get-volume", "get-childitem",
+    "tasklist", "free", "systeminfo", "whoami", "df", "du", "ls", "dir", "pwd", "uptime", "nproc",
+    "get-ciminstance", "get-counter", "get-process", "get-psdrive", "get-volume", "get-childitem",
     "select-object", "select", "sort-object", "format-table", "format-list", "ft", "fl", "measure-object"})
 _MEASURE_GIT = frozenset({"status", "log", "diff", "show", "rev-parse"})
-_INNER_SHELLS = re.compile(r"^(?:bash|sh|cmd|pwsh|powershell)(?:\.exe)?\s.*(?:-c|/c|-command)\b", re.I)
+# A shell running exactly one quoted body (_commands lists the body as its own parts): nothing else on its line.
+_QUOTED_SHELL = re.compile(r"^(?:bash|sh|pwsh|powershell)(?:\.exe)?(?:\s+-(?:noprofile|noninteractive|nologo))*"
+                           r"\s+(?:-c|-command)\s+''$", re.I)
 
 
 def _measuring(command: str) -> bool:
-    if not command.strip() or re.search(r"[>`]|\$\(", command):
+    # No redirect, substitution, script block or splat: each could write or run code inside a reading program.
+    if not command.strip() or re.search(r"[>`{}@]|\$\(", command):
         return False
     parts = _commands(command)
     for part in parts:
-        if _INNER_SHELLS.match(part):
+        if _QUOTED_SHELL.match(part):
             continue  # its quoted body is listed among the parts and judged there
         words = _split(_program(part))
         name = _program_name(words[0]) if words else ""
         low = [w.lower() for w in words[1:]]
-        if name == "git" and low[:1] and low[0] in _MEASURE_GIT:
+        if (name == "git" and low[:1] and low[0] in _MEASURE_GIT
+                and not any(w.startswith(("--output", "--ext-diff", "-o")) for w in low)):
             continue
         if name == "wmic" and "get" in low and not {"call", "delete", "set", "create"} & set(low):
             continue

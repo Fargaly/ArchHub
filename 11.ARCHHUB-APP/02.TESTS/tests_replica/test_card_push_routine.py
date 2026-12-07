@@ -81,7 +81,10 @@ def test_a_command_that_changes_something_still_asks_in_ask_me_outside_his_folde
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     for command in ("git status > out.txt", "git branch -D main", "wmic process call create calc",
-                    "tasklist && python build.py"):
+                    "tasklist && python build.py", "bash deploy.sh -c x", "sh -c build", "nvidia-smi -pl 100",
+                    "git diff --output=notes.txt", "git log --output=notes.txt",
+                    "powershell -Command \"Get-Process | Select-Object @{n='x';e={Stop-Process -Id 1}}\"",
+                    "powershell -Command \"Get-ChildItem | Sort-Object { Remove-Item $_ }\""):
         assert _bash(command, elsewhere).get("hold"), command
 
 

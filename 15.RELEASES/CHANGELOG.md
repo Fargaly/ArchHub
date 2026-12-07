@@ -16,6 +16,14 @@
 - archhub.io and api.archhub.io send security headers.
 - Docs, website and Cockpit now describe Approved up front, Approve all, phone approvals, account portability and BABOOM's own window as the app behaves.
 
+## 20261207-1836-0b5c1c3
+
+- Published build 20261207-1836-0b5c1c3 (source 0b5c1c3).
+- Installer SHA-256: `718c9e090da5d91c1d7d006c8b937133a56dc7cf00b85f5e25e92271916fae8d`.
+- Built at 2026-12-07T14:36:32Z.
+
+Source: 0b5c1c3d.
+
 ## 20261206-2232-b0fad45
 
 - Published build 20261206-2232-b0fad45 (source b0fad45).

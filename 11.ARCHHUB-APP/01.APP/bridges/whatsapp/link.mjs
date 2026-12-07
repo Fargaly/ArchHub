@@ -11,7 +11,7 @@ import QRCode from 'qrcode';
 import { askAnchors, authorize, bare, DECISION_EMOJI, gapAnchors, isEdit, nextRow, queueBackfill, textContent } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
-import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, initAuthCreds, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
+import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, fetchLatestWaWebVersion, initAuthCreds, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
 
 // Credentials at rest: Baileys' multi-file layout, each file sealed with AES-256-GCM under the key the app
 // hands over in ARCHHUB_WA_KEY (kept DPAPI-protected by nodelang/whatsapp_link). A plain file left by an
@@ -296,7 +296,12 @@ async function drainMedia() {
 async function connect() {
   const { state, saveCreds } = await useSealedAuthState(join(dir, 'auth'));
   // A desktop profile with syncFullHistory receives the whole chat archive at link time (Baileys docs).
+  // The current WhatsApp Web version (Baileys' own lookup), so the client never lags WhatsApp; on failure Baileys'
+  // built-in version is used.
+  const web = await fetchLatestWaWebVersion({}).catch(() => ({}));
+  if (web?.version) warn('whatsapp web version', web.version.join('.'));
   const sock = makeWASocket({ auth: state, browser: Browsers.windows('Desktop'), markOnlineOnConnect: false,
+    ...(web?.version ? { version: web.version } : {}),
     syncFullHistory: true, logger: (await import('pino')).default({ level: 'silent' }) });
   sock.ev.on('creds.update', saveCreds);
   // 'append' carries messages that arrived while this bridge was down: they are heard and seen like new ones.

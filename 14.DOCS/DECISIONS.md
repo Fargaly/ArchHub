@@ -972,3 +972,18 @@ Builder: the WhatsApp-approve lane (wt-waapprove), landing with this record.
 ETA: on main with this record (2026-12-06). The installed-app proof (one card posted to his channel and decided by him) follows the next release, on the coordinator's word.
 
 Implemented: pending that installed-app proof.
+
+
+## D-079 — The WhatsApp bridge runs Baileys 7.1.1 with the live WhatsApp Web version
+
+Request: F426 and the founder (2026-12-07): "شغل ميتين ام الاسيستانت حالا" (turn the assistant on right now). The linked bridge stopped receiving messages at 12:51 while staying logged in.
+
+Prior art: Baileys (MIT) -> 7.0.2 security advisories (unchecked noise certificates, retry receipts re-sending received messages as the account's own, remote crashes, sender-chosen media hosts) and 7.1.1, which serves the current WhatsApp Web version to older releases again; WhatsApp Web itself -> every client announces the current web build, and an outdated build is refused or degraded by the server.
+
+Replaces: the Baileys 7.0.0 pin (D-064) with 7.1.1, an exact pin with integrity in the shipped lockfile. The socket also announces the current WhatsApp Web version from Baileys' own lookup, falling back to the built-in one.
+
+Builder: the connections session that owns the linked-device bridge.
+
+ETA: on main now; installed with the next release.
+
+Budgets: install shrinks (p-queue and protobufjs dropped; 98 lockfile entries). The 12:51 receive stop was not cured by this change alone (no message events in 10 minutes after it); that stop stays open on its own.

@@ -14036,6 +14036,14 @@
         "02.TESTS/tests_replica/test_whatsapp_approvals.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "BRIDGESHIP": {
+      "source": "Founder principle: nothing breaks on an update; the updater is the delivery. Release bug: installed build b0fad45 has no bridges/whatsapp, so the WhatsApp link failed to resume after the update. Ship every bridges folder the app opens at runtime (whatsapp, telegram) whole, and fail the build when one is missing from the payload.",
+      "scope": [
+        "01.APP/nodelang/host_addin_retarget.py",
+        "02.TESTS/tests_replica/test_install_prune.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

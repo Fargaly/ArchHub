@@ -140,3 +140,46 @@ def test_setup_pins_the_environment_to_the_packed_versions(tmp_path, monkeypatch
     assert colleague_setup.install_requirements(tmp_path, requirements).returncode == 0
     assert '--no-index' in calls[-1][0]
     assert calls[-1][1] == 'mcp==1.30.0\npydantic_core==2.46.5\n'
+
+
+BROWSE_PROBE = r'''
+import functools, http.server, sys, threading
+sys.path[0:0] = [sys.argv[1], sys.argv[2]]
+from nodelang import agent_parity_tools
+from nodelang.computer_tools import browse_page
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[3])
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+agent_parity_tools._public_address = lambda host: '127.0.0.1' if host == 'fixture.test' else ''
+out, _ = browse_page({'url': 'http://fixture.test:%d/page.html' % server.server_address[1]})
+assert out['out']['ok'] is True, out['out']
+assert 'Door schedule' in out['text'], out
+print('browsed')
+'''
+
+
+def test_a_connector_browses_a_local_page_with_the_packed_runtime(tmp_path):
+    """Installed b0fad45: browse_read failed 'This installation of Playwright does not include Node.js', because
+    site.zip carried playwright/driver/node.exe and cli.js, which no process can run from inside a zip."""
+    playwright = pytest.importorskip('playwright')
+    real = Path(playwright.__file__).parent
+    if not (real / 'driver' / 'node.exe').is_file():
+        pytest.skip('this interpreter has no Playwright driver')
+    site_dir = tmp_path / 'site'
+    shutil.copytree(real, site_dir / 'playwright', ignore=shutil.ignore_patterns('__pycache__', 'node.exe'))
+    (site_dir / 'playwright' / 'driver' / 'node.exe').write_bytes(b'MZ')  # stands in for the 100 MB driver
+    packed = tmp_path / 'site.zip'
+    pack_runtime.pack_site(site_dir, packed)
+    pages = tmp_path / 'pages'
+    pages.mkdir()
+    (pages / 'page.html').write_text('<!doctype html><title>Fixture</title><h1>Door schedule</h1>', encoding='utf-8')
+    import tempfile
+    # A short temp profile: Chromium's mkdtemp fails ENAMETOOLONG under the deep test-isolation folder.
+    with tempfile.TemporaryDirectory(prefix='ahb-browse-', dir=os.path.join(os.environ['SystemRoot'], 'Temp'),
+                                     ignore_cleanup_errors=True) as profile:
+        env = {**os.environ, 'LOCALAPPDATA': profile, 'USERPROFILE': profile, 'TEMP': profile, 'TMP': profile}
+        env.pop('PLAYWRIGHT_NODEJS_PATH', None)
+        run = subprocess.run([sys.executable, '-I', '-B', '-c', BROWSE_PROBE, str(packed), str(ROOT / '01.APP'),
+                              str(pages)], env=env, capture_output=True, text=True, timeout=180,
+                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    assert run.returncode == 0 and 'browsed' in run.stdout, run.stdout[-1500:] + run.stderr[-1500:]

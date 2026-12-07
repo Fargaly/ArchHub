@@ -28,7 +28,8 @@ PACK_NODE = {'id': 'runtime.pack', 'params': {'stdlib_skip': ['site-packages', '
 
 
 def _native(folder):
-    return any(folder.rglob('*.pyd')) or any(folder.rglob('*.so'))
+    # A package carrying a program (Playwright's driver/node.exe + cli.js) must stay files: no process runs from a zip.
+    return any(any(folder.rglob(pattern)) for pattern in ('*.pyd', '*.so', '*.exe', '*.dll'))
 
 
 def pack_site(site_packages, out):

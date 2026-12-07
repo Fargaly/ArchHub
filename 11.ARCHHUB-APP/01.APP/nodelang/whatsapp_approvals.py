@@ -32,7 +32,9 @@ from . import whatsapp_link
 
 # The node's typed parameters (seconds, counts).
 WHATSAPP_APPROVALS_NODE = {"id": "whatsapp.approvals", "params": {
-    "tick": 3, "decision_window": 1800, "clock_skew": 120, "store_timeout": 10, "posts_per_tick": 5, "field_limit": 300}}
+    "tick": 3, "decision_window": 1800, "clock_skew": 120, "store_timeout": 10, "posts_per_tick": 5, "field_limit": 300,
+    # Local time when a card waits for the morning instead of pinging; the card titles that still go at once.
+    "quiet_hours": "23:00-08:00", "urgent": ["Send"]}}
 _P = WHATSAPP_APPROVALS_NODE["params"]
 # hostskills is decided in the app only: its owner admits only the founder's Studio session (host_skill_owner.apply).
 KINDS = ("ask", "canvas", "social", "watcher")
@@ -68,14 +70,25 @@ def _field(value) -> str:
 
 
 def card_text(card: dict) -> str:
-    """The note in his channel: what, who asks, the effect in plain words (no ids, no raw data)."""
-    effect = card.get("summary") or card.get("description") or card.get("title")
+    """The note in his channel: what happens, the exact target, who asks and why, in plain words (no ids)."""
+    payload = card.get("payload") if isinstance(card.get("payload"), dict) else {}
+    what = payload.get("what") or card.get("title") or "Approval needed"
+    target = payload.get("target") or payload.get("to") or card.get("where") or ""
+    who = " · ".join(dict.fromkeys(str(x) for x in (card.get("who") or "ArchHub", card.get("session")) if x))
+    effect = card.get("summary") or card.get("description") or ""
     detail = card.get("text") if card.get("text") and card.get("text") != effect else ""
-    return "\n".join([
-        "🤖 موافقة مطلوبة: " + _field(card.get("title") or "Approval needed"),
-        "مين بيطلب: " + _field(card.get("who") or "ArchHub"),
-        "الأثر: " + _field(effect)] + (["النص: " + _field(detail)] if detail else []) + [
+    return "\n".join(["🤖 موافقة مطلوبة: " + _field(what)] + (["فين: " + _field(target)] if target else []) + [
+        "مين بيطلب: " + _field(who)] + (["ليه: " + _field(effect)] if effect else []) + (
+        ["النص: " + _field(detail)] if detail else []) + [
         "✅ أو ❌ على الرسالة دي، أو رد عليها بـ أيوة / لأ"])
+
+
+def _quiet(moment: float) -> bool:
+    """Inside the quiet_hours window (local time, may cross midnight)."""
+    start, end = ((int(h) * 60 + int(m)) for h, m in (part.split(":") for part in _P["quiet_hours"].split("-")))
+    clock = time.localtime(moment)
+    minute = clock.tm_hour * 60 + clock.tm_min
+    return start <= minute < end if start < end else minute >= start or minute < end
 
 
 def _trigger(card_id: str, digest: str, text: str) -> str:
@@ -107,11 +120,14 @@ def _db(store: Path) -> sqlite3.Connection:
 
 
 def post_cards(cards: list, needs_founder: Callable[[str], bool], *, base: Optional[Path] = None,
-               skip: frozenset = frozenset()) -> list:
-    """Post each pending card of a listed kind once to his channel; returns the card ids queued."""
+               skip: frozenset = frozenset(), now: Optional[float] = None) -> list:
+    """Post each pending card of a listed kind once to his channel; returns the card ids queued. In quiet hours
+    only urgent cards go; the rest go after them, behind one morning line."""
     chat = whatsapp_link.channel(base)
     if not chat:
         return []
+    now = time.time() if now is None else now
+    quiet, told = _quiet(now), False
     store, queued = _store(base), []
     with _db(store) as db:
         posted = {(_parse(t) or ("",))[0] for (t,) in db.execute(
@@ -123,6 +139,13 @@ def post_cards(cards: list, needs_founder: Callable[[str], bool], *, base: Optio
             continue
         if card.get("approvalKind") in ("ask", "canvas") and not needs_founder(identity):
             continue  # F4: routine agent work and self-releasing drafts never reach his phone
+        if quiet and card.get("title") not in _P["urgent"]:
+            continue  # the night: it waits for the morning
+        made = card.get("at")
+        if not quiet and not told and isinstance(made, (int, float)) and _quiet(made) and now - made < 86400:
+            day = time.strftime("%Y-%m-%d", time.localtime(now))
+            whatsapp_link.tell_founder("🤖 صباح الخير: دي الطلبات اللي استنت من بالليل (%s)" % day, base)
+            told = True
         text = card_text(card)
         whatsapp_link.queue(store, chat, text, trigger=_trigger(identity, digest, text))
         queued.append(identity)

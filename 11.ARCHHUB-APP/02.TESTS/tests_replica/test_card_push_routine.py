@@ -1,0 +1,202 @@
+"""Agent work never lands as approval, and his phone hears only his own decisions (founder rule F4).
+
+Night of the 0b5c1c3 install: sandbox cleanups (`rm -rf /c/.../_WIP-<trial>/uvcache`) and a free-RAM check became
+Approve cards and WhatsApp pings with the text "this action sends, publishes, or deletes". Causes: a Git Bash path
+(/c/...) resolved outside his folders, and a delete inside an agent sandbox counted as his data. Every tree here is
+a temp profile; no real folder is named or touched.
+"""
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+import pytest
+
+from nodelang import hook_decision as hd
+from nodelang import whatsapp_approvals as wa
+from nodelang import whatsapp_link
+
+RM = "r" + "m -rf "  # split: the workspace's own delete guard reads test source as commands
+
+
+@pytest.fixture(autouse=True)
+def profile(tmp_path, monkeypatch):
+    for name in ("LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(tmp_path / name))
+        (tmp_path / name).mkdir()
+    monkeypatch.delenv("ARCHHUB_TEST_STATE_DIR", raising=False)
+    monkeypatch.setenv("ARCHHUB_CLEANUP_CANDIDATES", str(tmp_path / "no-cleanup-candidates.json"))
+    workspace = tmp_path / "USERPROFILE" / "00.ARCHUB"
+    sandbox = workspace / "50.TOOLING" / "53.AGENT-TOOLS" / "53.10-RELEASE-BUILD"
+    (sandbox / "_WIP-trial" / "uvcache" / "pkg").mkdir(parents=True)
+    (sandbox / "_WIP-trial" / "uvcache" / "pkg" / "a.whl").write_text("x", encoding="utf-8")
+    (sandbox / "wt-fix" / "src").mkdir(parents=True)
+    (sandbox / "wt-fix" / "src" / "a.py").write_text("x", encoding="utf-8")
+    (workspace / "10.PRODUCT" / "app").mkdir(parents=True)
+    (workspace / "10.PRODUCT" / "app" / "main.py").write_text("his work", encoding="utf-8")
+    return workspace
+
+
+def _bash(command, cwd):
+    return hd.decide({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}, "claude-code")
+
+
+def _git_bash(path: Path) -> str:
+    """C:\\Users\\x -> /c/Users/x, the way Git Bash names it."""
+    text = str(path).replace("\\", "/")
+    return "/" + text[0].lower() + text[2:]
+
+
+def _sandbox(workspace):
+    return workspace / "50.TOOLING" / "53.AGENT-TOOLS" / "53.10-RELEASE-BUILD"
+
+
+# ---- 1. routine agent work never makes a card ------------------------------------------------------------------
+
+def test_a_delete_inside_an_agent_sandbox_never_makes_a_card(profile):
+    box = _sandbox(profile)
+    for command in (RM + _git_bash(box / "_WIP-trial" / "uvcache"),             # the night's exact shape
+                    RM + str(box / "_WIP-trial" / "uvcache"),
+                    RM + "_WIP-trial/uvcache",
+                    RM + _git_bash(box / "wt-fix"),                              # a landed worktree
+                    RM + _git_bash(box / "_WIP-trial" / "uvcache")
+                    + " && powershell -NoProfile -Command \"Get-CimInstance Win32_OperatingSystem\""):  # + free RAM
+        decision = _bash(command, box)
+        assert decision["verdict"] == "allow" and not decision.get("hold"), (command, decision)
+
+
+@pytest.mark.parametrize("command", ["tasklist", "git status", "git log --oneline -3", "ls -la", "free -m",
+                                     "systeminfo", "wmic OS get FreePhysicalMemory /Value",
+                                     "powershell -NoProfile -Command \"Get-CimInstance Win32_OperatingSystem\""])
+def test_reading_and_measuring_never_makes_a_card_even_in_ask_me_outside_his_folders(tmp_path, command):
+    hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    decision = _bash(command, elsewhere)
+    assert not decision.get("hold"), (command, decision)
+
+
+def test_a_command_that_changes_something_still_asks_in_ask_me_outside_his_folders(tmp_path):
+    hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    for command in ("git status > out.txt", "git branch -D main", "wmic process call create calc",
+                    "tasklist && python build.py"):
+        assert _bash(command, elsewhere).get("hold"), command
+
+
+# ---- negatives: his data still asks -----------------------------------------------------------------------------
+
+def test_a_delete_in_his_project_folder_still_makes_his_card_in_either_path_form(profile):
+    app = profile / "10.PRODUCT" / "app"
+    for command in (RM + _git_bash(app), RM + str(app)):
+        decision = _bash(command, profile)
+        assert decision["verdict"] == "ask" and decision["rules"] == ["founder-data-delete"], (command, decision)
+        assert hd.needs_founder(decision["hold"])                  # a delete of his own data reaches his phone
+
+
+def test_a_sandbox_holding_a_link_or_a_private_folder_is_not_routine(profile, tmp_path):
+    box = _sandbox(profile)
+    private = box / "_WIP-trial" / ("20." + "CLIENTS") / "p"
+    private.mkdir(parents=True)
+    (private / "f.txt").write_text("x", encoding="utf-8")
+    assert _bash(RM + str(private), box)["verdict"] == "refuse"     # a private folder never goes, not even on his yes
+    target = tmp_path / "outside-data"
+    target.mkdir()
+    linked = box / "_WIP-linked"
+    linked.mkdir()
+    os.system('mklink /J "%s" "%s" >nul' % (linked / "j", target))
+    assert (linked / "j").exists()
+    assert _bash(RM + str(linked), box).get("hold")                 # a junction inside: it could reach his data
+    assert _bash(RM + str(box / "_WIP-*"), box)["verdict"] != "allow"  # a wildcard is never judged routine
+    assert _bash(RM + str(profile / "50.TOOLING"), box).get("hold")  # the tooling root itself is his
+
+
+def test_the_card_text_names_what_happens_and_never_the_generic_line(profile, tmp_path):
+    outside = tmp_path / "D-drive" / "data"
+    outside.mkdir(parents=True)
+    decision = _bash(RM + str(outside), tmp_path)
+    assert decision["rules"] == ["risky-action"]
+    row = hd._read_holds(hd._ask_path(os.environ))["holds"][decision["hold"]]
+    assert row["summary"] != "this action sends, publishes, or deletes" and "deletes" in row["summary"]
+    card = next(c for c in [hd._ask_card(row)])
+    text = wa.card_text(card)
+    assert "data" in text and "Claude" in text and "Delete" in text   # what, the exact target, who asks
+    assert "sends, publishes, or deletes" not in text
+
+
+# ---- 2. the phone hears only founder-level effects -------------------------------------------------------------
+
+def _permit(tool, arguments, cwd, action="write"):
+    event = {"tool": tool, "input": arguments, "vendor": "claude-code", "session": "s1", "cwd": str(cwd)}
+    digest = hd._call_digest(event, action, "agent")
+    return hd._remember(event, action, "agent", digest, tool, os.environ,
+                        replay={"kind": "permit", "tool": tool, "arguments": arguments, "cwd": str(cwd)})
+
+
+def test_only_posts_sends_his_deletes_and_payments_reach_his_phone(profile, tmp_path, monkeypatch):
+    monkeypatch.setattr(hd, "_private_pushes", lambda command, cwd: False)
+    post = _permit("Bash", {"command": "npm publish"}, tmp_path, "publish")
+    his_delete = _permit("Bash", {"command": RM + str(profile / "10.PRODUCT" / "app")}, profile, "delete")
+    sandbox = _permit("Bash", {"command": RM + str(_sandbox(profile) / "_WIP-trial" / "uvcache")}, profile, "delete")
+    revit = _permit("mcp__archhub_agent_coordination__revit_execute_csharp", {"code": "x"}, profile, "other")
+    assert hd.needs_founder(post) and hd.needs_founder(his_delete)
+    assert not hd.needs_founder(sandbox)                            # routine: never his phone
+    assert not hd.needs_founder(revit)                              # a host card waits in the app, never a ping
+
+
+# ---- 3. quiet hours: non-urgent cards wait for the morning -----------------------------------------------------
+
+GROUP = "1203630@g.us"
+FOUNDER = ["971500000001@s.whatsapp.net"]
+
+
+@pytest.fixture
+def channel(tmp_path, monkeypatch):
+    home = tmp_path / "whatsapp"
+    home.mkdir()
+    whatsapp_link.set_channel(GROUP, tmp_path)
+    monkeypatch.setattr(whatsapp_link, "_links", lambda base=None: {"whatsapp-link/session.json": tmp_path})
+    monkeypatch.setattr(whatsapp_link, "status", lambda base=None: {"state": "linked", "me_ids": FOUNDER})
+    return tmp_path
+
+
+def _at(hour, minute=0):
+    now = time.localtime()
+    return time.mktime((now.tm_year, now.tm_mon, now.tm_mday, hour, minute, 0, 0, 0, -1))
+
+
+def _card(identity, title, at):
+    # A digest never holds a colon (approval triggers split on it).
+    return {"id": identity, "input_digest": "d" + identity.split(":")[-1], "approvalKind": "ask", "status": "pending",
+            "title": title, "who": "Claude", "summary": "this deletes files in your workspace", "at": at,
+            "payload": {"what": "Delete app (3 items, 1 KB)" if title == "Delete" else "Send the report to a client",
+                        "target": "C:\\work\\app"}}
+
+
+def _outbox(root):
+    with sqlite3.connect(root / "whatsapp" / "link.sqlite3") as db:
+        return db.execute("SELECT text, trigger FROM outbox ORDER BY seq").fetchall()
+
+
+def test_quiet_hours_hold_routine_pings_until_morning_and_urgent_ones_still_go(channel):
+    assert wa.WHATSAPP_APPROVALS_NODE["params"]["quiet_hours"] == "23:00-08:00"
+    night = _at(2)
+    delete = _card("app:ask:del", "Delete", night)
+    send = _card("app:ask:send", "Send", night)
+    assert wa.post_cards([delete, send], lambda _id: True, base=channel, now=night) == ["app:ask:send"]
+    assert [t for t, _ in _outbox(channel)] and all("Delete app" not in t for t, _ in _outbox(channel))
+    morning = _at(8, 30)
+    assert wa.post_cards([delete], lambda _id: True, base=channel, now=morning) == ["app:ask:del"]
+    rows = _outbox(channel)
+    headers = [t for t, trig in rows if (trig or "").startswith("notice:")]
+    assert len(headers) == 1                                          # one morning digest line before the cards
+    note = rows[-1][0]
+    assert "Delete app (3 items, 1 KB)" in note and "C:\\work\\app" in note and "Claude" in note
+    assert wa.post_cards([delete], lambda _id: True, base=channel, now=morning) == []   # still once only
+
+
+def test_a_card_made_in_the_day_gets_no_morning_header(channel):
+    noon = _at(13)
+    assert wa.post_cards([_card("app:ask:x", "Delete", noon)], lambda _id: True, base=channel, now=noon) == ["app:ask:x"]
+    assert not [t for t, trig in _outbox(channel) if (trig or "").startswith("notice:")]

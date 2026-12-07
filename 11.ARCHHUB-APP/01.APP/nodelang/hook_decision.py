@@ -1162,6 +1162,8 @@ def _resolve_target(raw: str, cwd: str, environment) -> Path:
     if text == "~" or text.startswith(("~/", "~\\")):
         home = environment.get("USERPROFILE") or environment.get("HOME") or str(Path.home())
         text = str(home) + text[1:]
+    if os.name == "nt":  # a Git Bash or WSL path (/c/Users/..., /mnt/c/...) is the Windows drive path it names
+        text = re.sub(r"^/(?:mnt/)?([a-zA-Z])(?:/|$)", lambda m: m.group(1) + ":/", text)
     path = Path(text)
     if not path.is_absolute():
         path = Path(cwd) / path
@@ -1437,6 +1439,50 @@ def _own_scratch_target(path: Path, cwd: str, environment, session: str) -> bool
     return False
 
 
+_SANDBOX_DIR = re.compile(r"^(?:_WIP|wt-)", re.I)
+_SANDBOX_WALK = (100000, 2.0)  # entries, seconds: past either the sandbox is not judged routine
+
+
+def _agent_sandbox(path: Path, environment) -> bool:
+    """An agent's own sandbox under a workspace's 50.TOOLING: a _WIP* trial folder or a wt-* worktree, or inside one
+    (founder 2026-12-08: "agent work never lands as approval"). The lexical and the real path both lie there; no
+    wildcard, link or client/personal folder on the way or inside (a link could reach his data)."""
+    if not _delete_path_safe(path, environment):
+        return False
+    try:
+        real = path.resolve()
+    except (OSError, RuntimeError):
+        return False
+    home = Path(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
+
+    def inside(candidate):
+        for root in [home / "00.ARCHUB", *_registered_workspaces(environment)]:
+            tooling = root / "50.TOOLING"
+            if _same_tree(candidate, tooling) and _norm(candidate) != _norm(tooling):
+                parts = Path(_norm(candidate)).relative_to(Path(_norm(tooling))).parts
+                if any(_SANDBOX_DIR.match(part) for part in parts):
+                    return True
+        return False
+
+    if _PRIVATE_PATH.search(str(real)) or not (inside(path) and inside(real)):
+        return False
+    limit, seconds = _SANDBOX_WALK
+    deadline, seen, folders = time.monotonic() + seconds, 0, [real] if real.is_dir() else []
+    try:
+        while folders:
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    seen += 1
+                    if (seen > limit or time.monotonic() > deadline or entry.is_symlink() or entry.is_junction()
+                            or _PRIVATE_PATH.search(entry.name)):
+                        return False
+                    if entry.is_dir(follow_symlinks=False):
+                        folders.append(entry.path)
+    except OSError:
+        return False
+    return True
+
+
 def founder_data_targeted(command: str, cwd: str, environment, cleanup_candidates=None, *, session='') -> bool:
     """A delete aimed at the founder's data (see _founder_targets)."""
     return bool(_founder_targets(command, cwd, environment, cleanup_candidates, session=session))
@@ -1569,7 +1615,8 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
         if (any(char in raw for char in '*?[]') and
                 any(_same_tree(path, Path(environment[key])) for key in ('TEMP', 'TMP') if environment.get(key))):
             return [None]
-        if _own_scratch_target(path, cwd, environment, session):
+        if _own_scratch_target(path, cwd, environment, session) or (
+                path == _resolve_target(raw, cwd, environment) and _agent_sandbox(path, environment)):
             continue
         inside = any(_same_tree(path, root) for root in roots)
         contains = any(_same_tree(root, path) for root in roots)
@@ -2916,7 +2963,37 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         return None
     if action in _ROUTINE and own_folder(event, environment):
         return None  # F1/A14: his own agents' routine work in his folders never prompts
+    if action == "shell" and _measuring(str(data.get("command") or "") if isinstance(data, dict) else ""):
+        return None  # reading and measuring the machine changes nothing (founder 2026-12-08)
     return "ask", "ask-first"
+
+
+# Programs that only read or measure. Anything else, a redirect or a substitution makes the line not a measurement.
+_MEASURE_PROGRAMS = frozenset({
+    "tasklist", "free", "systeminfo", "whoami", "hostname", "nvidia-smi", "df", "du", "ls", "dir", "pwd", "uptime",
+    "nproc", "get-ciminstance", "get-counter", "get-process", "get-psdrive", "get-volume", "get-childitem",
+    "select-object", "select", "sort-object", "format-table", "format-list", "ft", "fl", "measure-object"})
+_MEASURE_GIT = frozenset({"status", "log", "diff", "show", "rev-parse"})
+_INNER_SHELLS = re.compile(r"^(?:bash|sh|cmd|pwsh|powershell)(?:\.exe)?\s.*(?:-c|/c|-command)\b", re.I)
+
+
+def _measuring(command: str) -> bool:
+    if not command.strip() or re.search(r"[>`]|\$\(", command):
+        return False
+    parts = _commands(command)
+    for part in parts:
+        if _INNER_SHELLS.match(part):
+            continue  # its quoted body is listed among the parts and judged there
+        words = _split(_program(part))
+        name = _program_name(words[0]) if words else ""
+        low = [w.lower() for w in words[1:]]
+        if name == "git" and low[:1] and low[0] in _MEASURE_GIT:
+            continue
+        if name == "wmic" and "get" in low and not {"call", "delete", "set", "create"} & set(low):
+            continue
+        if name not in _MEASURE_PROGRAMS:
+            return False
+    return bool(parts)
 
 
 def _rememberable(scope, rule: str, event: dict):
@@ -3251,7 +3328,7 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
             if _take_permit(digest, environment, _asker(event, scope)):
                 mode = None
             else:
-                summary = _REASONS.get(mode[1], mode[1])
+                summary = _RISKY.get(action, _REASONS[mode[1]]) if mode[1] == "risky-action" else _REASONS.get(mode[1], mode[1])
                 hold_id = _remember(event, action, mode[1], digest, summary, environment, replay=replay,
                                     scope=_rememberable(scope, mode[1], event))
                 notes.append(summary + "; confirm to run it.")
@@ -3398,6 +3475,9 @@ _REASONS = {"risky-action": "this action sends, publishes, or deletes",
             "mandate-approval": "a mandate in the Brain binds every agent, so it always waits for your Approve",
             "approval-store": "agents may not change ArchHub's approval or permission files; ArchHub writes them itself",
             "decision-unavailable": "ArchHub could not decide this change, so it is held"}
+# risky-action in plain words for the one action it holds (never the generic line on his card or phone).
+_RISKY = {"delete": "this deletes files outside your folders", "publish": "this posts outside your account",
+          "send": "this sends a message outside your account"}
 
 
 # Ask cards live beside permissions.json: the same settings store decide() already reads.
@@ -3870,7 +3950,7 @@ def _ask_card(row: dict) -> dict:
             "who": re.sub(r"\s*/\s*session-[0-9a-f]{6,}\b", "", str(row.get("who") or "")) or "This run",
             "text": row.get("text") or "", "textLabel": row.get("textLabel") or "", "summary": row.get("summary") or "",
             "description": row.get("summary") or "", "status": row.get("status") or "pending",
-            "error": row.get("error") or "", "rows": [], "rubric": {}, "events": [],
+            "error": row.get("error") or "", "rows": [], "rubric": {}, "events": [], "at": row.get("at"),
             "remember": list((row.get("scope") or {}).get("remember") or []),
             "rememberNames": {"Project": (row.get("scope") or {}).get("projectName") or "",
                               "Session": (row.get("scope") or {}).get("sessionName") or ""},
@@ -3969,9 +4049,21 @@ def _draft_card(row, permissions) -> bool:
 
 def _routine_card(row, environment, permissions) -> bool:
     """An agent permit card that today's classification and run mode would not ask for (F1/A14)."""
+    return _permit_rule(row, environment, permissions) == ""
+
+
+# The holds his phone hears (founder 2026-12-08): a post or send to other people, a delete of his own data, money.
+# Everything else (host writes, tool modes, Ask me) waits in the app, where he decides it when he is there.
+FOUNDER_RULES = frozenset({"review-before-sharing", "risky-action", "founder-data-delete", "money-or-deploy"})
+_RULE_OF = {**{text: rule for rule, text in _REASONS.items()}, **{text: "risky-action" for text in _RISKY.values()}}
+
+
+def _permit_rule(row, environment, permissions):
+    """The rule today's classification and run mode hold this agent permit card for: "" when it would not ask
+    (routine), None when it is not a permit card or cannot be judged."""
     replay = row.get("replay") or {}
     if replay.get("kind") != "permit" or not replay.get("tool"):
-        return False
+        return None
     arguments = replay.get("arguments") if isinstance(replay.get("arguments"), dict) else {}
     # A card made before the folder was recorded is judged in a folder that does not exist: a push with no cd
     # of its own names no repository, so it keeps asking rather than being judged against some other repository.
@@ -3980,15 +4072,18 @@ def _routine_card(row, environment, permissions) -> bool:
              "_session_document": (None, "")}
     try:
         action, facts = classify(event, environment)
-        return not (action != "read" and (facts["others"] or facts["private"]
-                                          or mode_verdict(event, action, permissions, environment, None)))
+        if action == "read":
+            return ""
+        held = mode_verdict(event, action, permissions, environment, None)
+        return held[1] if held else "private-path" if facts["others"] or facts["private"] else ""
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-        return False
+        return str(row.get("rule") or "unjudged")  # cannot be judged now: it keeps asking, for the rule it was held for
 
 
 def needs_founder(hold_id, environment=None) -> bool:
-    """True when this pending Ask card is truly his decision: not routine agent work and not a draft that is
-    released on its own (F4, "agent work never lands as approval"). Only such cards reach his phone channel."""
+    """True when this pending Ask card is truly his decision and worth his phone: not routine agent work, not a
+    draft that is released on its own (F4, "agent work never lands as approval"), and held for a founder-level
+    effect (FOUNDER_RULES). Only such cards reach his phone channel; the rest wait in the app."""
     environment = os.environ if environment is None else environment
     try:
         row = _read_holds(_ask_path(environment))["holds"].get(hold_id)
@@ -3997,7 +4092,12 @@ def needs_founder(hold_id, environment=None) -> bool:
         return False
     if not row or row.get("status") != "pending" or permissions["runMode"] == "Plan only":
         return False
-    return not _draft_card(row, permissions) and not _routine_card(row, environment, permissions)
+    if _draft_card(row, permissions):
+        return False
+    rule = _permit_rule(row, environment, permissions)
+    if rule is None:  # not an agent permit card: the rule it was held for
+        rule = row.get("rule") or _RULE_OF.get(row.get("summary") or "", "")
+    return rule in FOUNDER_RULES
 
 
 _ROUTINE_RELEASE = "routine work never asks"
@@ -4147,7 +4247,7 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
             "id": identity, "input_digest": digest, "status": "pending", "at": time.time(), "asker": asked_by,
             "title": _ASK_TITLES.get(action, "Run"), "who": asker,
             "taskTitle": str(session[1].get("title") or ""), "project": str(session[1].get("project") or ""),
-            "text": text, "textLabel": label, "summary": summary, "permit_open": False, "payload": payload,
+            "text": text, "textLabel": label, "summary": summary, "rule": rule, "permit_open": False, "payload": payload,
             "replay": replay if replay is not None else _ask_replay(event, action),
             "scope": scope or {},  # the asking session/project and what "Always allow in this ..." may offer (D-056)
             "record": {"asked": {"who": asker, "when": _approval_now(), "what": summary or text or ""},

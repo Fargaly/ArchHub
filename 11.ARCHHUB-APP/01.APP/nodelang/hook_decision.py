@@ -2973,7 +2973,7 @@ _MEASURE_PROGRAMS = frozenset({
     "tasklist", "free", "systeminfo", "whoami", "df", "du", "ls", "dir", "pwd", "uptime", "nproc",
     "get-ciminstance", "get-counter", "get-process", "get-psdrive", "get-volume", "get-childitem",
     "select-object", "select", "sort-object", "format-table", "format-list", "ft", "fl", "measure-object"})
-_MEASURE_GIT = frozenset({"status", "log", "diff", "show", "rev-parse"})
+_MEASURE_GIT = frozenset({"status", "log", "rev-parse"})
 # The whole line is one shell running one quoted body: the body is judged instead.
 _QUOTED_SHELL = re.compile(r"^\s*(?:bash|sh|pwsh|powershell)(?:\.exe)?(?:\s+-(?:noprofile|noninteractive|nologo))*"
                            r"\s+(?:-c|-command)\s+(?:\"([^\"]*)\"|'([^']*)')\s*$", re.I)
@@ -2988,11 +2988,14 @@ def _measuring(command: str) -> bool:
         return _measuring(inner.group(1) if inner.group(1) is not None else inner.group(2))
     parts = _commands(command)
     for part in parts:
-        words = _split(_program(part))
-        name = _program_name(words[0]) if words else ""
+        words = part.split()
+        if not re.fullmatch(r"[A-Za-z][\w-]*", words[0]):
+            return False  # a path or an extension (./df, tasklist.cmd) may run an agent's own script
+        name = words[0].lower()  # the bare name as typed: a wrapper (cmd /c tasklist) is not a measuring program
         low = [w.lower() for w in words[1:]]
+        # No patch output: the repository's own config can name an external diff or textconv program for it.
         if (name == "git" and low[:1] and low[0] in _MEASURE_GIT
-                and not any(w.startswith(("--output", "--ext-diff", "-o")) for w in low)):
+                and not any(w.startswith(("--output", "--ext", "-o", "-p", "--patch", "-u", "--text")) for w in low)):
             continue
         if name not in _MEASURE_PROGRAMS:  # wmic stays out: /format runs a remote script, /output writes a file
             return False

@@ -14273,6 +14273,18 @@
         "02.TESTS/tests_replica/test_baboom_native_companion.py",
         "02.TESTS/tests_replica/test_baboom_persona_standard_reactions.py"
       ]
+    },
+    "PERMITBIND": {
+      "source": "Coordinator brief 2026-12-08 (cross-vendor approvals review, security hole): \"The founder's approval must bind to the exact card it was given on.\" A permit binds to the card id, the asker (session/agent identity), the input digest and the scope it was approved for, and is consumed once, atomically (brief rule 41). Expired or withdrawn cards never release; the asker's own retry and WhatsApp-decided cards keep working.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/acp_client.py",
+        "02.TESTS/tests/test_approve_payload.py",
+        "02.TESTS/tests/test_host_exec.py",
+        "02.TESTS/tests_replica/test_approval_store.py",
+        "02.TESTS/tests_replica/test_chat_acp.py",
+        "02.TESTS/tests_replica/test_whatsapp_approvals.py"
+      ]
     }
   }
 }

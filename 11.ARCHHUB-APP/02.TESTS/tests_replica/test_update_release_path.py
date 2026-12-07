@@ -2766,3 +2766,90 @@ def test_a_refusal_by_a_process_that_already_ended_never_holds_the_build(tmp_pat
     assert qu.auto_install_held(state) == ""        # the next start installs
     assert qu.hold_auto_install(state, _LIVE_REFUSAL)
     assert qu.auto_install_held(state) == _LIVE_REFUSAL
+
+
+# --- 2026-12-07: a pending boot confirmation never hides newer releases forever --------------------------------------
+
+
+def _awaiting_boot(tmp_path):
+    """The founder's state on b0fad45: Setup installed it, it booted (boot_started), it never confirmed."""
+    first = _build_output(tmp_path / "r1", "20261206-2232-b0fad45", "2026-12-06T18:32:18Z")
+    app = _installed_app(tmp_path / "LOCAL" / "ArchHub", "20261205-1421-28687bb", "2026-12-05T10:21:53Z")
+    state = tmp_path / "state"
+    assert qu.stage_if_newer(state, app, opener=_local_github(first))["staged"]
+    applied = qu.apply_staged(state, app, runner=_fake_installer([]), stop_runtime=None, drain=lambda _d, _a: None)
+    assert applied["status"] == "awaiting_boot", applied
+    return app, state
+
+
+@pytest.mark.parametrize("age_minutes, booted, sees_newer", [(5, True, False), (31, True, True), (31, False, False)])
+def test_an_unconfirmed_boot_stops_hiding_newer_releases_after_the_timeout(tmp_path, age_minutes, booted, sees_newer):
+    """b0fad45 sat in awaiting_boot after one failed health check; every check answered "nothing offered" and the
+    published 0b5c1c3 was never seen. A booted, unconfirmed build stops hiding newer releases after the timeout."""
+    app, state = _awaiting_boot(tmp_path)
+    if booted:
+        assert qu.begin_update_boot(state, app)["boot_started"] is True
+    marker = state / "updates" / "staged.json"
+    old = time.time() - age_minutes * 60
+    os.utime(marker, (old, old))
+    newer = _build_output(tmp_path / "r2", "20261207-1836-0b5c1c3", "2026-12-07T14:36:00Z")
+    result = qu.stage_if_newer(state, app, opener=_local_github(newer))
+    if sees_newer:
+        assert result["staged"] and result["status"] == "staged" and result["build_id"] == "20261207-1836-0b5c1c3"
+    else:
+        assert result["status"] == "awaiting_boot" and result["build_id"] == "20261206-2232-b0fad45"
+    assert qu.UPDATE_INSTALL_NODE["params"]["boot_confirm_timeout_minutes"] == 30
+
+
+def test_a_failed_boot_health_check_is_asked_again_by_the_update_pulse(tmp_path, monkeypatch):
+    """The running app confirms its own boot as soon as it is healthy: a health check that met a settings file
+    mid-write no longer ends confirmation for the life of the process."""
+    import threading
+    from nodelang import nograph_launcher as launcher
+
+    app, state = _awaiting_boot(tmp_path)
+    assert qu.begin_update_boot(state, app)["status"] == "awaiting_boot"
+    answers = [ValueError("Expecting value: line 1 column 1 (char 0)"), True]
+
+    def health_check():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(qu, "finish_app_folder", lambda *_a, **_k: None)
+    server = SimpleNamespace(health_check=health_check)
+    boot_check = {"done": False, "running": threading.Lock()}
+    launcher._confirm_boot_once(server, state, app, boot_check)          # at loadFinished: not healthy yet
+    assert boot_check["done"] is False and qu.staged_update(state, app)["status"] == "awaiting_boot"
+    launcher._confirm_boot_once(server, state, app, boot_check)          # the next update pulse
+    assert boot_check["done"] is True and qu.staged_update(state, app)["status"] == "confirmed"
+    launcher._confirm_boot_once(server, state, app, boot_check)          # answered: no further health checks
+    assert answers == []
+
+
+def test_a_running_app_stuck_on_an_unconfirmed_boot_installs_the_newer_release_when_idle(tmp_path, monkeypatch):
+    """The founder's case end to end with no user step: the running desktop's pulse finds the newer release once the
+    pending boot times out, installs it at an idle moment, and BUILD_ID flips."""
+    from nodelang.application_update import ApplicationUpdate
+
+    app, state = _awaiting_boot(tmp_path)
+    assert qu.begin_update_boot(state, app)["boot_started"] is True
+    old = time.time() - 31 * 60
+    os.utime(state / "updates" / "staged.json", (old, old))
+    newer = _build_output(tmp_path / "r2", "20261207-1836-0b5c1c3", "2026-12-07T14:36:00Z")
+    monkeypatch.setattr(qu, "stage_if_newer", lambda s, a, opener=None, **k: qu._stage_if_newer(
+        s, a, _local_github(newer), None, "stable", {}))
+    installed = []
+
+    def restart():   # the desktop closes; the hidden helper installs (nograph_launcher._apply_staged_after_quit)
+        installed.append(qu.apply_staged(state, app, runner=_fake_installer([]), stop_runtime=None,
+                                         drain=lambda _d, _a: None))
+    update = ApplicationUpdate(state, app, request_restart=restart, restart_refusal=lambda: None,
+                               policy=lambda: {"check_interval_minutes": 30, "idle_minutes": 15, "channel": "stable",
+                                               "auto_apply_on_quit": True, "install_when_idle": True})
+    update.check()
+    update._worker.join(30)
+    assert update.status()["state"] == "ready" and update.status()["available_build"] == "20261207-1836-0b5c1c3"
+    assert update.install_if_safe(closing=False, canvas_running=False, user_idle=True) is True
+    assert installed and installed[0]["applied"] is True
+    assert qu.installed_build_id(app) == "20261207-1836-0b5c1c3"

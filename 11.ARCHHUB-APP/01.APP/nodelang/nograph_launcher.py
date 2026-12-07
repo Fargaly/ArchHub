@@ -188,21 +188,10 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
     except Exception as refusal:  # noqa: BLE001 - updates say unavailable, the app still opens
         print('  update     : unavailable (%s: %s)' % (type(refusal).__name__, refusal), flush=True)
 
+    boot_check = {'done': False, 'running': threading.Lock()}
+
     def confirm_boot():
-        # A build installed by the updater must acknowledge this boot, or the next start restores the old code.
-        from .quiet_update import confirm_when_free
-        try:
-            healthy = server.health_check()
-        except Exception as error:
-            healthy = False
-            print('  cleanup    : health check failed (%s)' % error, flush=True)
-        finish_app_folder(state_dir, healthy=healthy)
-        if not healthy:
-            print('  cleanup    : staged entries restored', flush=True)
-            return
-        result = confirm_when_free(Path(state_dir), app_root)
-        if result.get('confirmed'):
-            print('  update     : build %s confirmed after boot' % result.get('build_id'), flush=True)
+        _confirm_boot_once(server, state_dir, app_root, boot_check)
     def start_baboom():
         try:
             import psutil
@@ -457,6 +446,8 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
         try:
             if window.isVisible():
                 seen_open["value"] = True
+            if not boot_check['done']:
+                threading.Thread(target=confirm_boot, name='archhub-update-confirm', daemon=True).start()
             update.check_if_due()
             # Each pulse starts at the long cadence; only an answered page probe whose install met nothing but agent
             # requests shortens it. A held build or a renderer that never answers cannot keep 2 s probes going.
@@ -521,6 +512,34 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
     _arm_staged_update(server.application_update, Path(state_dir), app_root, instance_lock, relaunch=restart['requested'],
                        tray=restart['tray'])
     return code
+
+
+def _confirm_boot_once(server, state_dir, app_root, boot_check):
+    """Acknowledge the booted build once it is healthy; the update pulse calls again until it is answered.
+
+    A build installed by the updater must acknowledge this boot, or the next start restores the old code.
+    Build b0fad45 (2026-12-07): its one health check met a settings file mid-write, confirmation never ran again,
+    and awaiting_boot hid every newer release from the running app.
+    """
+    from .quiet_update import confirm_when_free, finish_app_folder
+    if boot_check['done'] or not boot_check['running'].acquire(blocking=False):
+        return
+    try:
+        try:
+            healthy = server.health_check()
+        except Exception as error:  # noqa: BLE001 - any failure is "not yet healthy", asked again next pulse
+            healthy = False
+            print('  cleanup    : health check failed (%s)' % error, flush=True)
+        finish_app_folder(state_dir, healthy=healthy)
+        if not healthy:
+            print('  cleanup    : staged entries restored; boot confirmation is asked again', flush=True)
+            return
+        result = confirm_when_free(Path(state_dir), app_root)
+        if result.get('confirmed'):
+            print('  update     : build %s confirmed after boot' % result.get('build_id'), flush=True)
+        boot_check['done'] = bool(result.get('confirmed')) or result.get('status') not in ('applying', 'awaiting_boot')
+    finally:
+        boot_check['running'].release()
 
 
 def _update_refusal(server, state_dir=None, app_root=None, *, preflight=None, desktop_pids=None):

@@ -33,7 +33,9 @@ UPDATE_FEED_NODE = {'id': 'update.feed', 'params': {'request_seconds': 15, 'gh_s
 # host_write_wait_seconds: a Revit/AutoCAD/Max/Blender/Rhino write in flight in an agent's connector is let finish this
 # long before Setup goes ahead; any other agent call gets connector_wait_seconds.
 UPDATE_INSTALL_NODE = {'id': 'update.install', 'params': {'agent_run_wait_seconds': 60, 'deferred_retry_seconds': 60,
-                                                          'host_write_wait_seconds': 120, 'connector_wait_seconds': 10}}
+                                                          'host_write_wait_seconds': 120, 'connector_wait_seconds': 10,
+                                                          'boot_confirm_timeout_minutes': 30}}
+# boot_confirm_timeout_minutes: an installed build that booted but never confirmed stops hiding newer releases after this.
 ASSET_NAME = "ArchHub-Setup-0.exe"
 _BUILD_RE = re.compile(r"(?m)^BUILD_ID:[ \t]*([A-Za-z0-9._-]{1,128})[ \t]*\r?$")
 _SHA_RE = re.compile(r"(?m)^SHA256 " + re.escape(ASSET_NAME)
@@ -931,6 +933,24 @@ def stage_if_newer(state_dir: Path, app_dir: Path, opener=urllib.request.urlopen
     return {**result, **seen}
 
 
+def _boot_wait_over(updates, app_dir, held) -> bool:
+    """True when the installed build booted (it is running now) but never confirmed within the timeout.
+
+    Build b0fad45 sat in awaiting_boot after one failed health check: every check returned the held marker
+    and 0b5c1c3 was never seen. Past the timeout the feed is read again; a newer release replaces the marker.
+    An install still in progress (BUILD_ID not yet the target) or a boot not yet started is never skipped.
+    """
+    if held.get("status") != "awaiting_boot" or installed_build_id(app_dir) != held.get("build_id"):
+        return False
+    try:
+        if not _read_stage_marker(updates).get("boot_started"):
+            return False
+        age = time.time() - (updates / "staged.json").stat().st_mtime
+    except (OSError, ValueError):
+        return False
+    return age >= UPDATE_INSTALL_NODE["params"]["boot_confirm_timeout_minutes"] * 60
+
+
 def _stage_if_newer(state_dir, app_dir, opener, cancellation_event, channel, seen):
     partial = None
     def check_cancelled():
@@ -943,7 +963,7 @@ def _stage_if_newer(state_dir, app_dir, opener, cancellation_event, channel, see
             held = _status(updates, app_dir)
             # A build waiting to prove boot, or an install in progress, is not
             # replaced and is not a reason to call the release feed.
-            if held["staged"] and held["status"] in ("applying", "awaiting_boot"):
+            if held["staged"] and held["status"] in ("applying", "awaiting_boot") and not _boot_wait_over(updates, app_dir, held):
                 return held
             wait = cancellation_event.wait if cancellation_event is not None else time.sleep
             options = {} if channel == "stable" else {"channel": channel}

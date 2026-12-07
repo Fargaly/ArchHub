@@ -15,11 +15,17 @@ from . import account_sync, model_router, social_custody
 
 NETWORKS = {
     "instagram": "Instagram", "facebook": "Facebook", "linkedin": "LinkedIn",
-    "whatsapp": "WhatsApp", "x": "X", "tiktok": "TikTok",
+    "whatsapp": "WhatsApp", "telegram": "Telegram", "x": "X", "tiktok": "TikTok",
 }
 # How each network connects (D-075). oauth: the cloud broker plus custody, account-bound under connections/.
 # linked: a device link on this PC (a QR scanned in the phone's own app) whose session follows the ArchHub account.
-KINDS = {**{provider: "oauth" for provider in NETWORKS}, "whatsapp": "linked"}
+KINDS = {**{provider: "oauth" for provider in NETWORKS}, "whatsapp": "linked", "telegram": "linked"}
+
+
+def _owner(provider):
+    """The owner module of a linked network: whatsapp_link or telegram_link (one interface)."""
+    from importlib import import_module
+    return import_module("%s.%s_link" % (__package__, provider))
 
 
 def _provider(provider):
@@ -104,22 +110,22 @@ _LINKED = {"linked": ("connected", ""), "reconnecting": ("connected", ""), "star
            "logged_out": ("blocked", "Unlinked on the phone; link it again"), "failed": ("blocked", "")}
 
 
-def _linked(provider):
-    """WhatsApp as a linked device (D-058): one entry per number on this PC. A QR waiting to be scanned is
-    carried as an image, so the phone links from inside ArchHub."""
-    from . import whatsapp_link
+def _linked(provider, failure=""):
+    """A linked network (WhatsApp D-058, Telegram D-075): one entry per account on this PC. A QR waiting to be
+    scanned is carried as an image, so the phone links from inside ArchHub."""
+    owner = _owner(provider)
     row = {"provider": provider, "name": NETWORKS[provider], "kind": "linked", "state": "not_connected",
            "display_name": "", "blocker": "", "accounts": [], "can_connect": True, "review_state": "",
            "publish_blocker": ""}
-    for name, root in whatsapp_link.numbers():
-        current = whatsapp_link.status(root)
+    for name, root in owner.numbers():
+        current = owner.status(root)
         state, blocker = _LINKED.get(current.get("state"), ("not_connected", ""))
         if state == "not_connected":
             continue
         entry = {"account_id": name, "state": state, "display_name": current.get("me") or name,
                  "blocker": blocker or (current.get("error") or "")[:200]}
         if current.get("state") == "scan":
-            entry["qr"] = _qr(whatsapp_link.link_directory(root))
+            entry["qr"] = _qr(owner.link_directory(root))
         row["accounts"].append(entry)
     connected = [entry for entry in row["accounts"] if entry["state"] == "connected"]
     waiting = [entry for entry in row["accounts"] if entry["state"] == "connecting"]
@@ -129,9 +135,11 @@ def _linked(provider):
         row.update(state="connecting")
     elif row["accounts"]:
         row.update(state="blocked", blocker=row["accounts"][0]["blocker"] or "Link it again")
+    if failure and not connected:  # a link that could not start (Telegram before ArchHub's app id exists)
+        row.update(state="blocked", blocker=failure[:200])
     if waiting and waiting[0].get("qr"):
         row["qr"] = waiting[0]["qr"]
-        row["refresh_s"] = whatsapp_link.WHATSAPP_LINK_NODE["params"]["qr_refresh"]  # WhatsApp rotates the code
+        row["refresh_s"] = owner.__dict__[provider.upper() + "_LINK_NODE"]["params"]["qr_refresh"]  # the code rotates
     row["status"] = ("Scan the code with your phone" if row.get("qr") else None) or _STATUS.get(row["state"]) \
         or row["blocker"] or _shown(row) or row["state"]
     return row
@@ -145,12 +153,12 @@ def _qr(home):
         return ""
 
 
-def _link_slot(add):
-    """The number slot a link goes to: the first number until it is linked (its root is None, the default state
-    root), then a new whatsapp-accounts/<name>; False when nothing should start."""
-    from . import whatsapp_link
-    taken = {name: root for name, root in whatsapp_link.numbers()}
-    held = lambda root: (whatsapp_link.link_directory(root) / "auth" / "creds.json").is_file()
+def _link_slot(provider, add):
+    """The account slot a link goes to: the first until it is linked (its root is None, the default state root),
+    then a new <provider>-accounts/<name>; False when nothing should start."""
+    owner = _owner(provider)
+    taken = {name: root for name, root in owner.numbers()}
+    held = lambda root: owner.status(root).get("state") != "not_linked"
     if not held(taken["main"]):
         return taken["main"]
     if not add:
@@ -161,7 +169,7 @@ def _link_slot(add):
     number = 2
     while "number%d" % number in taken:
         number += 1
-    return whatsapp_link.account_root("number%d" % number)
+    return owner.account_root("number%d" % number)
 
 
 UNREACHABLE = {"state": "unreachable", "blocker": "Couldn't reach ArchHub's servers"}
@@ -211,11 +219,9 @@ def start(provider, *, add=False):
     """Begin connecting. add=True connects another account beside those already held (D-075)."""
     provider = _provider(provider)
     if KINDS[provider] == "linked":
-        from . import whatsapp_link
-        slot = _link_slot(add)
-        if slot is not False:  # starts the bridge; its QR shows in the row until the phone scans it
-            whatsapp_link.link(slot)
-        return connection(provider)
+        slot = _link_slot(provider, add)
+        started = _owner(provider).link(slot) if slot is not False else {}  # its QR shows until the phone scans it
+        return _linked(provider, started.get("error", "") if started.get("state") == "failed" else "")
     # The broker refuses missing configuration before opening any browser.
     return connection(provider, attempt=broker.start(provider))
 
@@ -225,21 +231,21 @@ def disconnect(provider, account_id):
     provider = _provider(provider)
     if KINDS[provider] != "linked":
         raise ValueError("This account disconnects through its saved credential")
-    from . import whatsapp_link
-    roots = dict(whatsapp_link.numbers())
+    owner = _owner(provider)
+    roots = dict(owner.numbers())
     if account_id not in roots:
         raise ValueError("Choose an account this PC holds")
-    whatsapp_link.unlink(roots[account_id])
+    owner.unlink(roots[account_id])
     return connection(provider)
 
 
 def cancel(provider):
     provider = _provider(provider)
     if KINDS[provider] == "linked":
-        from . import whatsapp_link
-        for _, root in whatsapp_link.numbers():
-            if whatsapp_link.status(root).get("state") == "scan":
-                whatsapp_link.stop(root)
+        owner = _owner(provider)
+        for _, root in owner.numbers():
+            if owner.status(root).get("state") == "scan":
+                owner.stop(root)
         return connection(provider)
     attempt = broker._CURRENT.get(provider)
     if attempt is not None:

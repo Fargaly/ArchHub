@@ -322,10 +322,22 @@ def resume_in_background() -> None:
 
     def work():
         time.sleep(_P["resume_delay"])  # let the account restore bring the credentials first
+        import logging
+        log = logging.getLogger(__name__)
         for link_root in _links().values():
             if (link_directory(link_root) / "auth" / "creds.json").is_file():
-                link(link_root)
-        keep_on_account()
+                try:  # a missing bridge source or a failed install must never fail silently (13 h outage, 2026-12-06)
+                    started = link(link_root)
+                except Exception as failed:  # noqa: BLE001 - one number's failure must not stop the others
+                    started = {"state": "failed", "error": "%s: %s" % (type(failed).__name__, str(failed)[:200])}
+                if started.get("state") == "failed":
+                    log.error("WhatsApp link did not restart: %s", started.get("error", ""))
+                    (link_directory(link_root) / "status.json").write_text(
+                        json.dumps({"state": "failed", "pid": 0, "error": started.get("error", "")[:300]}), encoding="utf-8")
+        try:
+            keep_on_account()
+        except Exception as failed:  # noqa: BLE001
+            log.warning("WhatsApp link not kept on the account: %s", type(failed).__name__)
     threading.Thread(target=work, name="whatsapp-link-resume", daemon=True).start()
 
 

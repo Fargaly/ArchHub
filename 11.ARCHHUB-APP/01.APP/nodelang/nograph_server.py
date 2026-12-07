@@ -394,11 +394,13 @@ class NoGraphServer:
     def _warm_after_listen(self):
         """Finish non-admission work after HTTP is already answering Home."""
         try:  # D-051/D-055: an account already signed in at boot gets its items and Brain here, as at sign-in
-            from . import account_sync, brain_files, whatsapp_link
+            from . import account_sync, brain_files, telegram_link, whatsapp_link
             whatsapp_link.register_with_account()
+            telegram_link.register_with_account()
             account_sync.restore_in_background()
             brain_files.sync_in_background(force=True)
             whatsapp_link.resume_in_background()  # a WhatsApp the user linked keeps receiving after a restart
+            telegram_link.resume_in_background()  # and a Telegram account the user signed in
             from . import whatsapp_approvals
             from .hook_decision import needs_founder
             whatsapp_approvals.watch_in_background(_list_approvals, _decide_from_whatsapp, needs_founder)

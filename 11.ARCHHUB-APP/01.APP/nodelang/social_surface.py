@@ -643,29 +643,39 @@ class SocialSurface:
 
     def prepare_whatsapp_reply(self, chat_id, text, label=""):
         """Hold one reply for the user's linked WhatsApp on the Approve card; nothing is sent before Approve."""
-        text = str(text or "").strip()
-        if not text or not isinstance(chat_id, str) or "@" not in chat_id or len(text) > 4000:
+        if not isinstance(chat_id, str) or "@" not in chat_id:
             raise ValueError("A WhatsApp reply needs a chat_id from social.whatsapp_messages and text.")
+        return self._prepare_reply("WhatsApp", chat_id, text, label or chat_id.split("@")[0])
+
+    def prepare_telegram_reply(self, chat_id, text, label=""):
+        """Hold one message for the user's Telegram on the Approve card (D-075); nothing is sent before Approve."""
+        if not isinstance(chat_id, str) or not chat_id.lstrip("-").isdigit():
+            raise ValueError("A Telegram reply needs a chat_id from telegram messages and text.")
+        return self._prepare_reply("Telegram", chat_id, text, label or chat_id)
+
+    def _prepare_reply(self, platform, chat_id, text, label):
+        text = str(text or "").strip()
+        if not text or len(text) > 4000:
+            raise ValueError("A %s reply needs text of at most 4000 characters." % platform)
         inputs = {"chat": chat_id, "text": text}
         digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
-        root = "social-post:" + hashlib.sha256(("whatsapp\n" + digest).encode()).hexdigest()[:32]
+        root = "social-post:" + hashlib.sha256((platform.lower() + "\n" + digest).encode()).hexdigest()[:32]
         with self.lock:
             posts = self._posts()
             if not any(row.get("id") == root for row in posts):
-                posts.append({"id": root, "draft": "", "platform": "WhatsApp",
-                              "account": (label or chat_id.split("@")[0])[:80], "inputs": inputs,
-                              "input_digest": digest, "operation": "whatsapp.reply", "text": text,
+                posts.append({"id": root, "draft": "", "platform": platform, "account": label[:80], "inputs": inputs,
+                              "input_digest": digest, "operation": platform.lower() + ".reply", "text": text,
                               "status": "pending", "created": time.time()})
                 self.store.update({"posts": _retained(posts)})
             return self.card(root)
 
     def card(self, root):
         row = self._post(root)
-        reply = row.get("operation") == "whatsapp.reply"
+        reply = row.get("operation") in ("whatsapp.reply", "telegram.reply")
         return {"id": root, "delegation": root, "work": row["draft"], "input_digest": row["input_digest"],
                 "approvalKind": "social", "kind": "social", "who": "Social media",
-                "title": ("Reply on WhatsApp to " + row["account"]) if reply else "Post to " + row["platform"],
-                "summary": ("Sends from your linked WhatsApp when you approve." if reply else
+                "title": ("Reply on %s to %s" % (row["platform"], row["account"])) if reply else "Post to " + row["platform"],
+                "summary": ("Sends from your linked %s when you approve." % row["platform"] if reply else
                             "Sends from your %s account %s when you approve." % (row["platform"], row["account"])),
                 "operation": row["operation"], "text": row["text"], "status": row["status"],
                 "rows": [{"element": "Account", "before": "", "after": row["platform"] + " · " + row["account"]},
@@ -691,16 +701,17 @@ class SocialSurface:
             if decision == "deny":
                 self._set_post(root, status="denied")
                 return self.card(root)
-            if row.get("operation") == "whatsapp.reply":
-                from .whatsapp_link import card_trigger, send
+            if row.get("operation") in ("whatsapp.reply", "telegram.reply"):
+                from importlib import import_module  # whatsapp_link or telegram_link: one interface
+                owner = import_module("%s.%s_link" % (__package__, row["operation"].split(".")[0]))
                 self._set_post(root, status="dispatching", dispatched_at=time.time())
                 text = row["inputs"]["text"]
-                sent = send(row["inputs"]["chat"], text, trigger=card_trigger(root, text))
+                sent = owner.send(row["inputs"]["chat"], text, trigger=owner.card_trigger(root, text))
                 if sent.get("ok"):
                     self._set_post(root, status="posted", receipt={"message_id": sent["id"]})
                 else:
                     self._set_post(root, status="uncertain" if sent.get("state") == "timeout" else "failed",
-                                   error=sent.get("reason", "WhatsApp did not confirm the reply."))
+                                   error=sent.get("reason", row["platform"] + " did not confirm the reply."))
                 return self.card(root)
             try:
                 prepared, raw = social_material_from_values(row["inputs"])

@@ -1,0 +1,13 @@
+{
+  "name": "archhub-telegram-link",
+  "private": true,
+  "type": "module",
+  "description": "Telegram link through TDLib: stores the user's messages in an ArchHub file and sends only for the user's own request: his message in his Saved Messages, or his Approve on a card.",
+  "main": "link.mjs",
+  "engines": { "node": ">=22.5" },
+  "dependencies": {
+    "tdl": "8.1.0",
+    "prebuilt-tdlib": "0.1008071.0",
+    "qrcode": "1.5.4"
+  }
+}

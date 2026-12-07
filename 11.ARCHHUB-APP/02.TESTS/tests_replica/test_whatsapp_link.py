@@ -867,6 +867,23 @@ def test_whatsapp_connection_is_the_linked_device_with_every_number(tmp_path, mo
     assert "WhatsApp Business" not in social_connections.NETWORKS.values()
 
 
+def test_a_restart_that_cannot_start_the_bridge_is_visible(tmp_path, monkeypatch):
+    """2026-12-06: the install shipped no bridges/whatsapp; the app's resume failed inside a daemon thread with no
+    trace for 13 h. Now the failure is logged and written to status.json, so the Connections row shows it."""
+    import threading
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path))
+    _number(tmp_path / "whatsapp", "linked")
+    monkeypatch.setitem(whatsapp_link._P, "resume_delay", 0)
+    monkeypatch.setattr(whatsapp_link, "keep_on_account", lambda: True)
+    def missing(root=None):
+        raise FileNotFoundError("bridges/whatsapp/link.mjs")
+    monkeypatch.setattr(whatsapp_link, "link", missing)
+    monkeypatch.setattr(threading, "Thread", lambda target, **kw: type("T", (), {"start": lambda self: target()})())
+    whatsapp_link.resume_in_background()
+    record = json.loads((tmp_path / "whatsapp" / "status.json").read_text(encoding="utf-8"))
+    assert record["state"] == "failed" and "FileNotFoundError" in record["error"]
+
+
 def test_every_verified_oauth_account_is_listed():
     """D-075: several accounts per network; the row keeps the first account's fields and lists them all."""
     from nodelang import social_connections

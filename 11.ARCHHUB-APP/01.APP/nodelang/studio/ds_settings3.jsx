@@ -242,7 +242,7 @@
       ["acct.X", "X", "Posts and messages wait for your Approve", "conn", ""],
       ["acct.TikTok", "TikTok", "Posts and messages wait for your Approve", "conn", ""],
       ["acct.WhatsApp", "WhatsApp", "Linked to your phone, one or more numbers. Replies wait for your Approve", "conn", ""],
-      ["acct.Telegram", "Telegram", "Talk to BABOOM from Telegram, same threads", "conn", ""],
+      ["acct.Telegram", "Telegram", "Linked to your phone, one or more accounts. Replies wait for your Approve", "conn", ""],
       ["acct.Google", "Google", "Posts and messages wait for your Approve", "conn", ""],
       ["acct.Notion", "Notion", "Posts and messages wait for your Approve", "conn", ""],
     ]},
@@ -607,7 +607,7 @@
     live.revitPaths=found('Revit');live.acadPaths=found('AutoCAD');
     const openrouter=s.router?.providers?.openrouter;
     live.openrouter=openrouter?<D.Toggle variant="settings" label="OpenRouter free models" checked={openrouter.enabled} onCheckedChange={value=>u.act(()=>api.setRouterSettings({providers:{openrouter:{...openrouter,enabled:value}}}))}/>:open('Read the model router',()=>u.act(()=>api.refreshRouter()));
-    const socialProviders={LinkedIn:'linkedin',Instagram:'instagram',Facebook:'facebook',WhatsApp:'whatsapp',X:'x',TikTok:'tiktok',YouTube:'youtube'};
+    const socialProviders={LinkedIn:'linkedin',Instagram:'instagram',Facebook:'facebook',WhatsApp:'whatsapp',Telegram:'telegram',X:'x',TikTok:'tiktok',YouTube:'youtube'};
     function tiles(cardId,records,program) {
       const specs=areaCardSpecs.find(card=>card.id===cardId).rows;
       const byName=new Map(records.filter(row=>row.name).map(row=>[row.name,row]));
@@ -1155,7 +1155,7 @@
     const connections = [...(s.hosts||[]).map(c=>({...c,id:'host:'+c.id,host:true,connected:['connected','listening'].includes(c.state)})), ...s.connections,
       ...s.secrets.filter(c=>!s.connections.some(row=>row.vault_entry===c.vault_entry&&c.vault_entry)).map(c=>({...c,id:'credential:'+c.id,credential:true}))];
     const status=load.status==='loaded'&&!connections.length?'empty':load.status;
-    const group = c => c.host || ['Revit', 'AutoCAD', 'Rhino', '3ds Max', 'Office'].includes(c.name) ? 'Programs' : ['Instagram', 'Facebook', 'WhatsApp', 'LinkedIn', 'X', 'TikTok', 'YouTube'].includes(c.name) ? 'Social' : 'Work apps';
+    const group = c => c.host || ['Revit', 'AutoCAD', 'Rhino', '3ds Max', 'Office'].includes(c.name) ? 'Programs' : ['Instagram', 'Facebook', 'WhatsApp', 'Telegram', 'LinkedIn', 'X', 'TikTok', 'YouTube'].includes(c.name) ? 'Social' : 'Work apps';
     const {runAction, actionState, retryAction} = window.UI.useRegisteredActions(WIRE_DS_SETTINGS3_JSX_ACTIONS, {ConnectionsAction0: (g, event) => (() => setFilter(g))(event),
 ConnectionsAction1: (c, event) => (() => c.host ? u.go(c.connected?'watcher':'settings/Dependencies') : c.credential ? u.show('My secrets') : c.connected ? u.show('Connection', {
               id: c.id

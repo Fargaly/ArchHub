@@ -940,6 +940,21 @@ Verdicts: WhatsApp adopt (the linked device; both his numbers list as two accoun
 
 Budgets: on this PC both linked WhatsApp numbers read into one row ("2 accounts") from their local status files. Settings > Connections keeps its 3 s budget for every row whatever the account count, because linked rows make no cloud call. Telegram: one TDLib process at 150 MB or less while linked (target, measured before done).
 
+## D-077 — Telegram connects as a linked account on this PC, beside WhatsApp
+
+Request: F426 and the founder (2026-12-06): "تليجرام وواتساب وتيكتوك ولينكد ان" (Telegram, WhatsApp, TikTok, LinkedIn), "وكذا اكونت" (several accounts), "وكله من جوة اركهب" (all from inside ArchHub). D-075 chose TDLib for Telegram.
+
+Prior art: Telegram Desktop -> the official client signs a new device in by a QR scanned in the phone's Telegram app, the same flow used here through TDLib; Beeper's Telegram connection -> one local connector per account, holding its own session (adopted without a Matrix server); tdl (MIT) -> the maintained Node binding of TDLib, with prebuilt-tdlib shipping the official library for win-x64.
+
+Builder: the connections session that owns the linked-device pattern (D-075).
+
+ETA: on main with the D-075 work. The real QR sign-in follows once TELEGRAM-API-ID exists.
+
+Replaces: the Settings row "Talk to BABOOM from Telegram", which had no working route. A connected account's Saved Messages become his channel, as the WhatsApp group already is.
+
+Decision: nodelang/telegram_link.py and bridges/telegram follow whatsapp_link exactly: the same interface, one pinned Node, a sealed session in account-sync telegram-link/, and sends only for his own request. The bridge uses tdl 8.1.0 with prebuilt-tdlib 0.1008071.0 (MIT, the official TDLib built for win-x64; pinned with integrity). ArchHub's own Telegram app id (api_id/api_hash) is created once by the company at my.telegram.org, never by him: held item TELEGRAM-API-ID. Until it exists, a connect starts nothing and the row says "Telegram linking waits for ArchHub's Telegram app id". Measured without it: the bridge exits in 1.6 s at a 59 MB peak, with no window.
+
+
 ## D-078 — Approve cards are decided from his WhatsApp channel; FOUNDER-NOW notes reach that channel at once
 
 Request: F426 and the founder (2026-12-06), verbatim: "أنا لازم اقدر اعمل ابروفال من الواتساب" (I must be able to approve from WhatsApp); "اي حاجة محتاج أعرفها فورا" (anything I need to know, immediately).

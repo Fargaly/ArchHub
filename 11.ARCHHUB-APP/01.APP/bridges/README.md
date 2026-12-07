@@ -36,6 +36,18 @@ user sends himself are seen (`media.mjs`, D-073). An image is kept as a file, an
 plus its speech, under `<state>/whatsapp/media/<message id>`, so agents can open them. ffmpeg and yt-dlp are the
 app's pinned runtimes (`daily_work_nodes`).
 
+## Telegram
+
+`telegram/link.mjs` signs in to the user's Telegram through TDLib, Telegram's own client library (`tdl` and
+`prebuilt-tdlib`, MIT; TDLib Boost), with a QR code shown inside ArchHub (Telegram > Settings > Devices). It
+follows the WhatsApp link exactly (D-075): owner `nodelang/telegram_link.py`, state `<state>/telegram`, further
+accounts under `<state>/telegram-accounts/<name>`, messages in `link.sqlite3`, pinned lockfile, `npm ci`, no window.
+It sends only for his own message in his Saved Messages or his Approve on a card, checked by the owner and again
+by `telegram/authorize.mjs`. TDLib's database is encrypted with a DPAPI-held key; the session follows the
+ArchHub account (account-sync `telegram-link/`). Message content never goes to the Brain, memory or embeddings
+(Telegram API terms). Sign-in needs ArchHub's own Telegram app id (held item TELEGRAM-API-ID); until it exists,
+linking answers "Telegram linking waits for ArchHub's Telegram app id" and starts nothing.
+
 Provenance of the .NET and Max sources: `sources/PROVENANCE.md`, licence
 `sources/NOTICE.txt`, remaining build work `sources/BUILD-PROPOSAL.md`.
 

@@ -10,7 +10,6 @@ from typing import Callable
 import contextvars
 import inspect
 
-from .custom_mcp_gateway import register_tools as register_mcp_tools
 from .host_brokers import BROKER_ACTIONS, ENGINES, EXEC_WAIT_LIMIT, launch_effect_host
 
 # Reads must answer inside the founder <2s budget; never sit on a hung signed /info.
@@ -113,8 +112,6 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
 
     if read_only:
         return
-
-    register_mcp_tools(server)  # the person's own MCP servers: mcp_tools, mcp_call (one definition)
 
     @server.tool(name="revit_ping")
     def revit_ping() -> dict:
@@ -226,8 +223,6 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
         return read(lambda: _engine("dropbox.list", path=path))
 
     _register_restored(server, read, effect)
-    from .computer_tools import register_computer_tools
-    register_computer_tools(server)  # Browse, Desktop and skills: ArchHub's own, the same for every agent and model
 
 
 def _revit_info(params, feeds=None):
@@ -292,58 +287,58 @@ TOOL_ENGINES = {
 from .computer_tools import ENGINES as _COMPUTER_ENGINES, TOOL_ROWS as _COMPUTER_ROWS  # noqa: E402
 TOOL_ENGINES.update(_COMPUTER_ENGINES)
 
-# One registry: the Library node for each tool register_host_tools already exposes.
+# One registry: the Library node for each tool register_host_tools already exposes; kind is its class (D-076).
 HOST_TOOLS = (
-    {"id": "hosts_state", "title": "Hosts", "engine": "hosts.state", "sub": "Every host connector's live state",
+    {"id": "hosts_state", "kind": "read", "title": "Hosts", "engine": "hosts.state", "sub": "Every host connector's live state",
      "params": dict(HOST_STATE_NODE["params"]),
      "types": {}},
-    {"id": "revit_ping", "title": "Revit ping", "engine": "revit.sessions", "sub": "Live Revit sessions",
+    {"id": "revit_ping", "kind": "read", "title": "Revit ping", "engine": "revit.sessions", "sub": "Live Revit sessions",
      "params": {}, "types": {}},
-    {"id": "revit_info", "title": "Revit info", "engine": "revit.info", "sub": "Active Revit document",
+    {"id": "revit_info", "kind": "read", "title": "Revit info", "engine": "revit.info", "sub": "Active Revit document",
      "params": {"port": None}, "types": {"port": "integer"}},
-    {"id": "revit_open_document", "title": "Open Revit document", "engine": "revit.open_document",
+    {"id": "revit_open_document", "kind": "write", "title": "Open Revit document", "engine": "revit.open_document",
      "sub": "Open a model in Revit",
      "params": {"path": "", "activate": True, "view": "", "port": None},
      "types": {"path": "text", "activate": "bool", "view": "text", "port": "integer"}},
-    {"id": "revit_execute_csharp", "title": "Revit C#", "engine": "revit.execute_csharp",
+    {"id": "revit_execute_csharp", "kind": "write", "title": "Revit C#", "engine": "revit.execute_csharp",
      "sub": "Run C# in the open Revit",
      "params": {"code": "", "transaction_name": "ArchHub", "port": None, "transaction": True},
      "types": {"code": "text", "transaction_name": "text", "port": "integer", "transaction": "bool"}},
-    {"id": "revit_screenshot", "title": "Revit screenshot", "engine": "revit.screenshot",
+    {"id": "revit_screenshot", "kind": "write", "title": "Revit screenshot", "engine": "revit.screenshot",
      "sub": "Export the active view as PNG",
      "params": {"output_path": SCREENSHOT_PATH, "width_px": 1920, "port": None},
      "types": {"output_path": "text", "width_px": "integer", "port": "integer"}},
-    {"id": "acad_ping", "title": "AutoCAD ping", "engine": "acad.ping", "sub": "Live AutoCAD sessions",
+    {"id": "acad_ping", "kind": "read", "title": "AutoCAD ping", "engine": "acad.ping", "sub": "Live AutoCAD sessions",
      "params": {}, "types": {}},
-    {"id": "acad_info", "title": "AutoCAD info", "engine": "acad.info", "sub": "Active AutoCAD document",
+    {"id": "acad_info", "kind": "read", "title": "AutoCAD info", "engine": "acad.info", "sub": "Active AutoCAD document",
      "params": {"port": None}, "types": {"port": "integer"}},
-    {"id": "acad_execute_csharp", "title": "AutoCAD C#", "engine": "acad.execute_csharp",
+    {"id": "acad_execute_csharp", "kind": "write", "title": "AutoCAD C#", "engine": "acad.execute_csharp",
      "sub": "Run C# in the open AutoCAD",
      "params": {"code": "", "transaction_name": "ArchHub", "port": None},
      "types": {"code": "text", "transaction_name": "text", "port": "integer"}},
-    {"id": "max_ping", "title": "3ds Max ping", "engine": "max.exec", "sub": "Is 3ds Max answering",
+    {"id": "max_ping", "kind": "read", "title": "3ds Max ping", "engine": "max.exec", "sub": "Is 3ds Max answering",
      "params": {"code": ""}, "types": {"code": "text"}},
-    {"id": "max_info", "title": "3ds Max info", "engine": "max.info", "sub": "3ds Max scene info",
+    {"id": "max_info", "kind": "read", "title": "3ds Max info", "engine": "max.info", "sub": "3ds Max scene info",
      "params": {}, "types": {}},
-    {"id": "max_execute_python", "title": "3ds Max Python", "engine": "max.python", "sub": "Run Python in 3ds Max",
+    {"id": "max_execute_python", "kind": "write", "title": "3ds Max Python", "engine": "max.python", "sub": "Run Python in 3ds Max",
      "params": {"code": ""}, "types": {"code": "text"}},
-    {"id": "max_execute_maxscript", "title": "3ds Max MAXScript", "engine": "max.exec", "sub": "Run MAXScript in 3ds Max",
+    {"id": "max_execute_maxscript", "kind": "write", "title": "3ds Max MAXScript", "engine": "max.exec", "sub": "Run MAXScript in 3ds Max",
      "params": {"code": ""}, "types": {"code": "text"}},
-    {"id": "blender_ping", "title": "Blender ping", "engine": "blender.exec", "sub": "Is Blender answering",
+    {"id": "blender_ping", "kind": "read", "title": "Blender ping", "engine": "blender.exec", "sub": "Is Blender answering",
      "params": {"code": ""}, "types": {"code": "text"}},
-    {"id": "blender_execute_python", "title": "Blender Python", "engine": "blender.exec", "sub": "Run Python in Blender",
+    {"id": "blender_execute_python", "kind": "write", "title": "Blender Python", "engine": "blender.exec", "sub": "Run Python in Blender",
      "params": {"code": ""}, "types": {"code": "text"}},
-    {"id": "rhino_ping", "title": "Rhino ping", "engine": "rhino.exec", "sub": "Is Rhino answering",
+    {"id": "rhino_ping", "kind": "read", "title": "Rhino ping", "engine": "rhino.exec", "sub": "Is Rhino answering",
      "params": {"code": ""}, "types": {"code": "text"}},
-    {"id": "rhino_execute_python", "title": "Rhino Python", "engine": "rhino.exec", "sub": "Run Python in Rhino",
+    {"id": "rhino_execute_python", "kind": "write", "title": "Rhino Python", "engine": "rhino.exec", "sub": "Run Python in Rhino",
      "params": {"code": ""}, "types": {"code": "text"}},
-    {"id": "office_read", "title": "Office read", "engine": "office.read", "sub": "Read open Excel, Word or PowerPoint",
+    {"id": "office_read", "kind": "read", "title": "Office read", "engine": "office.read", "sub": "Read open Excel, Word or PowerPoint",
      "params": {"operation": "", "name": ""}, "types": {"operation": "text", "name": "text"}},
-    {"id": "outlook_inbox", "title": "Outlook inbox", "engine": "outlook.inbox", "sub": "Newest inbox items",
+    {"id": "outlook_inbox", "kind": "read", "title": "Outlook inbox", "engine": "outlook.inbox", "sub": "Newest inbox items",
      "params": {"count": 20}, "types": {"count": "integer"}},
-    {"id": "notion_search", "title": "Notion search", "engine": "notion.search", "sub": "Search the Notion workspace",
+    {"id": "notion_search", "kind": "read", "title": "Notion search", "engine": "notion.search", "sub": "Search the Notion workspace",
      "params": {"query": ""}, "types": {"query": "text"}},
-    {"id": "dropbox_list", "title": "Dropbox list", "engine": "dropbox.list", "sub": "Files in Dropbox",
+    {"id": "dropbox_list", "kind": "read", "title": "Dropbox list", "engine": "dropbox.list", "sub": "Files in Dropbox",
      "params": {"path": ""}, "types": {"path": "text"}},
 )
 

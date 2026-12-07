@@ -238,10 +238,10 @@ def test_every_tool_is_on_the_mcp_connector_with_typed_arguments(tmp_path, monke
     _isolate(monkeypatch, tmp_path)
     from nodelang.native_agent_mcp import build_server
     from nodelang.command_registry import describe_agent_tools
-    from nodelang.agent_parity_tools import TOOLS
+    from nodelang import integrations
     server = build_server(_registry_catalogue=True)
     names = {tool.name for tool in server._tool_manager.list_tools()}
-    assert set(TOOLS) <= names
+    assert {spec["name"] for row in integrations.rows("capability") for spec in row["tools"]} <= names
     rows = {row["action"]["tool"]: row for row in describe_agent_tools(server._tool_manager.list_tools())}
     for read in ("file.read", "web.search", "web.fetch", "memory.search", "memory.list", "read_image", "watch_video"):
         assert rows[read]["read_only"] is True
@@ -275,8 +275,10 @@ def test_two_providers_call_the_same_tool_with_identical_results(tmp_path, monke
     """Mocked provider adapters (no free second provider is reachable from a test): an OpenAI-shaped native
     tool_calls answer and a text-JSON answer (models without native tools) drive the universal loop."""
     _isolate(monkeypatch, tmp_path)
-    from nodelang.agent_parity_tools import native_tool_specs
-    from nodelang.native_agentic_loop import run_agentic_tool_loop
+    from nodelang.native_agent_mcp import build_server
+    from nodelang.native_agentic_loop import archhub_tools, run_agentic_tool_loop
+    server = build_server(_registry_catalogue=True)
+    specs = archhub_tools(server)  # the universal agent's tools: the same connector every vendor's agent sees
     target = tmp_path / "same.txt"
     target.write_bytes(b"shared line\n")
     args = {"path": str(target)}
@@ -284,25 +286,23 @@ def test_two_providers_call_the_same_tool_with_identical_results(tmp_path, monke
     def openai_style(transcript, schemas):
         if transcript[-1].get("role") == "tool":
             return {"content": "done"}
-        return {"content": "", "tool_calls": [{"id": "c1", "name": "file.read", "arguments": json.dumps(args)}]}
+        return {"content": "", "tool_calls": [{"id": "c1", "name": "file_read", "arguments": json.dumps(args)}]}
 
     def text_json_style(transcript, schemas):
         if transcript[-1].get("role") == "tool":
             return {"content": "done"}
-        return {"content": json.dumps({"tool": "file.read", "arguments": args})}
+        return {"content": json.dumps({"tool": "file_read", "arguments": args})}
 
     results = []
     for provider in (openai_style, text_json_style):
-        run = run_agentic_tool_loop(provider, native_tool_specs(), [{"role": "user", "content": "read it"}])
+        run = run_agentic_tool_loop(provider, specs, [{"role": "user", "content": "read it"}])
         assert run["steps"][0]["ok"] is True
         results.append((run["steps"][0]["args"], run["steps"][0]["summary"]))
     assert results[0][0] == results[1][0], results
     assert results[0][1] == results[1][1], results
 
-    from nodelang.native_agent_mcp import build_server
-    server = build_server(_registry_catalogue=True)
     via_mcp = asyncio.run(server._tool_manager.call_tool("file.read", args))
-    assert via_mcp == native_tool_specs()["file.read"].run("file.read", args)
+    assert via_mcp == specs["file_read"].run("file_read", args)
     assert via_mcp["text"] == "shared line\n"
 
 

@@ -265,47 +265,40 @@ def _given(**values):
     return {key: value for key, value in values.items() if value is not None}
 
 
-def register_computer_tools(server) -> None:
-    """The MCP face of the same engines: every installed agent and the universal agent call these."""
-    @server.tool(name='browse_read')
-    def browse_read(url: str, selector: str = '', timeout_s: int | None = None, max_chars: int | None = None) -> dict:
-        """Open a web page headless and read its text and accessibility snapshot; with a selector, also its items."""
-        out, _label = browse_page({**BROWSE_PARAMS, 'url': url, 'action': 'extract' if selector else 'read',
-                                   'selector': selector, **_given(timeout_s=timeout_s, max_chars=max_chars)})
-        return out['out']
+# The agent face of the same engines (integrations.py rows): every installed agent and the universal agent call these.
+def browse_read(url: str, selector: str = '', timeout_s: int | None = None, max_chars: int | None = None) -> dict:
+    """Open a web page headless and read its text and accessibility snapshot; with a selector, also its items."""
+    out, _label = browse_page({**BROWSE_PARAMS, 'url': url, 'action': 'extract' if selector else 'read',
+                               'selector': selector, **_given(timeout_s=timeout_s, max_chars=max_chars)})
+    return out['out']
 
-    @server.tool(name='browse_act')
-    def browse_act(url: str, action: str, selector: str, text: str = '', timeout_s: int | None = None) -> dict:
-        """Click or fill one element on a page (action click or fill). Waits for the Approve card."""
-        out, _label = browse_page({**BROWSE_PARAMS, 'url': url, 'action': action, 'selector': selector, 'text': text,
-                                   **_given(timeout_s=timeout_s)})
-        return out['out']
 
-    @server.tool(name='desktop_read')
-    def desktop_read(window: str = '', max_items: int | None = None) -> dict:
-        """List open windows, or read one window's controls (names, types, ids) through UI Automation."""
-        out, _label = desktop_control({**DESKTOP_PARAMS, 'action': 'read' if window else 'windows', 'window': window,
-                                       **_given(max_items=max_items)})
-        return out['out']
+def browse_act(url: str, action: str, selector: str, text: str = '', timeout_s: int | None = None) -> dict:
+    """Click or fill one element on a page (action click or fill). Waits for the Approve card."""
+    out, _label = browse_page({**BROWSE_PARAMS, 'url': url, 'action': action, 'selector': selector, 'text': text,
+                               **_given(timeout_s=timeout_s)})
+    return out['out']
 
-    @server.tool(name='desktop_act')
-    def desktop_act(window: str, element: str, action: str, text: str = '', idle_seconds: int | None = None) -> dict:
-        """Invoke or set the text of one control (action invoke or set_text). Waits for the Approve card; never while the person works."""
-        quiet = max(AGENT_IDLE_FLOOR, int(idle_seconds or 0))  # an agent never shortens the person's quiet time
-        out, _label = desktop_control({**DESKTOP_PARAMS, 'action': action, 'window': window, 'element': element,
-                                       'text': text, 'idle_seconds': quiet})
-        return out['out']
 
-    @server.tool(name='skill_adopt')
-    def skill_adopt(text: str = '', path: str = '', name: str = '') -> dict:
-        """Adopt a skill from any agent into the ArchHub Library: SKILL.md, Goose recipe, Gemini extension or AGENTS.md."""
-        opened = adopt_skill(text=text, path=path, name=name)
-        return {'ok': True, 'kind': opened['kind'], 'title': opened['document']['title'], 'path': opened['path']}
+def desktop_read(window: str = '', max_items: int | None = None) -> dict:
+    """List open windows, or read one window's controls (names, types, ids) through UI Automation."""
+    out, _label = desktop_control({**DESKTOP_PARAMS, 'action': 'read' if window else 'windows', 'window': window,
+                                   **_given(max_items=max_items)})
+    return out['out']
 
-    @server.tool(name='skill_teach')
-    def skill_teach(skill: str) -> dict:
-        """Give one Library skill as a SKILL.md another agent can install."""
-        return teach_skill(skill)
+
+def desktop_act(window: str, element: str, action: str, text: str = '', idle_seconds: int | None = None) -> dict:
+    """Invoke or set the text of one control (action invoke or set_text). Waits for the Approve card; never while the person works."""
+    quiet = max(AGENT_IDLE_FLOOR, int(idle_seconds or 0))  # an agent never shortens the person's quiet time
+    out, _label = desktop_control({**DESKTOP_PARAMS, 'action': action, 'window': window, 'element': element,
+                                   'text': text, 'idle_seconds': quiet})
+    return out['out']
+
+
+def skill_adopt(text: str = '', path: str = '', name: str = '') -> dict:
+    """Adopt a skill from any agent into the ArchHub Library: SKILL.md, Goose recipe, Gemini extension or AGENTS.md."""
+    opened = adopt_skill(text=text, path=path, name=name)
+    return {'ok': True, 'kind': opened['kind'], 'title': opened['document']['title'], 'path': opened['path']}
 
 
 ENGINES = {'browse.page': browse_page, 'desktop.control': desktop_control, 'agent.universal': universal_agent}
@@ -339,5 +332,6 @@ for _tool_row in TOOL_ROWS:  # each socket's type follows its parameter's own de
     _tool_row['types'] = {key: 'integer' if type(value) is int else 'text' for key, value in _tool_row['params'].items()}
 BROWSE_PARAMS, DESKTOP_PARAMS, AGENT_PARAMS = (TOOL_ROWS[0]['params'], TOOL_ROWS[2]['params'], TOOL_ROWS[4]['params'])
 
-__all__ = ['ACTING', 'ENGINES', 'TOOL_ROWS', 'adopt_skill', 'browse_page', 'desktop_control', 'idle_seconds',
-           'needs_approval', 'register_computer_tools', 'teach_skill', 'universal_agent']
+__all__ = ['ACTING', 'ENGINES', 'TOOL_ROWS', 'adopt_skill', 'browse_act', 'browse_page', 'browse_read', 'desktop_act',
+           'desktop_control', 'desktop_read', 'idle_seconds', 'needs_approval', 'skill_adopt', 'teach_skill',
+           'universal_agent']

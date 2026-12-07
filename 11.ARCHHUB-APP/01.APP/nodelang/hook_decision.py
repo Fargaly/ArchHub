@@ -127,7 +127,9 @@ _LEAVES = re.compile(r"^(host\.exec|connector\.call|canvas\.run)$", re.I)
 _WRITE = re.compile(r"^(write|edit|multiedit|notebookedit|apply_patch|write_file|replace|patch)$", re.I)
 _SHELL = re.compile(r"^(bash|powershell|shell|exec_command|run_shell_command|local_shell)$", re.I)
 _UNTRUSTED = re.compile(r"(webfetch|websearch|web_fetch|web_search|fetch|browse|navigate|get_page_text|"
-                        r"read_page|watch_video|read_image|inbox|get_message|get_thread|slack_read|search_threads)", re.I)
+                        r"read_page|inbox|get_message|get_thread|slack_read|search_threads)", re.I)
+# ArchHub's own tools carry their class and untrusted mark in integrations.py (D-076); these patterns are for
+# other vendors' tools only.
 _SEND_TOOL = re.compile(r"(send|post_message|publish|upload|share|create_draft|deploy|create_comment|"
                         r"reply|notion-create|notion-update|create_pages|tweet|categorize|forward(?![._]draft)|"
                         r"schedule_?message|scheduled_message|invite)", re.I)
@@ -639,7 +641,8 @@ def _untrusted_content(tool: str) -> bool:
     name = tool.casefold()
     if "notion" in name and re.search(r"fetch|read|get|search|query", name):
         return False
-    return bool(_UNTRUSTED.search(tool))
+    from .integrations import untrusted
+    return bool(_UNTRUSTED.search(tool)) or untrusted(tool)
 
 
 def _leaves_his_account(action: str, tool: str, data, cwd: str = "") -> bool:
@@ -737,7 +740,8 @@ def classify(event: dict, environment) -> tuple[str, dict]:
     if any(_EMAIL_ADDR.search(value) for part in _call_parts(data) for key in _RECIPIENT_KEYS
            for value in _strings(part.get(key))):
         return "send", facts  # create_event with attendees, any call that names an outside address: a send
-    return "other", facts
+    from .integrations import decision_action
+    return decision_action(tool) or "other", facts  # a declared ArchHub tool: its class; unclassified = a send
 
 
 # Machine cleanup allowlist. Paths live in the file; this is only where to read them.

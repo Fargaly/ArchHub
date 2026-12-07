@@ -346,6 +346,8 @@ from .agent_parity_tools import AGENT_TOOL_ENGINES, agent_tool_items  # noqa: E4
 THING_ENGINES.update(AGENT_TOOL_ENGINES)
 from .quiet_update import RELEASE_ENGINES, release_items  # noqa: E402 - release status node (one owner: quiet_update)
 THING_ENGINES.update(RELEASE_ENGINES)
+from . import integrations as _integrations  # noqa: E402 - D-076: one node per declared tool without its own node
+THING_ENGINES.update(_integrations.node_engines())
 # (engine, param) -> function(new value) writing the owner file the Settings screen reads.
 WRITE_THROUGH = {
     ('thing.model', 'default_model'): lambda value: _set_router({'default_model': str(value)}),
@@ -431,6 +433,8 @@ def thing_items():
     items.extend(daily_items())
     items.extend(agent_tool_items())
     items.extend(release_items())
+    THING_ENGINES.update(_integrations.node_engines())  # integrations declared since start (his MCP servers, skills)
+    items.extend(_integrations.library_items())
     return items
 
 

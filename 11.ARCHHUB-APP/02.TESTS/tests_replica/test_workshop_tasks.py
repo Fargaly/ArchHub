@@ -111,29 +111,20 @@ def test_two_agents_both_join_as_members_every_time(tmp_path, monkeypatch):
 
 
 def test_explicit_legacy_child_migration(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from nodelang.canvas_tools import register_canvas_tools
+    from nodelang.integrations import call
     from nodelang import nograph_server as server
     from pathlib import Path
     monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path))
-    tools = {}
-    class Server:
-        def tool(self, *, name, **unused):
-            def bind(fn):
-                tools[name] = fn
-                return fn
-            return bind
-    register_canvas_tools(Server())
-    actor = SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(clientInfo=SimpleNamespace(name='Codex QA'))))
+    actor = 'agent:Codex QA'  # the layer names the calling agent (integrations injects the session)
     with application_history() as h:
         p,c,i = [workshop_tasks.create(h,title,'founder') for title in ('Project','Child','Independent')]
         h._db.execute('UPDATE workshop_tasks SET parent_id=? WHERE id=?',(p['id'],c['id']))
         h._db.commit()
         assert workshop_tasks.claim(h,c['id'],'Codex QA','Codex QA')
         source = c['session_path']
-        listing = tools['canvas.add_node'](source,'n_list',actor,params={'value':'[8,9]'},task=c['id'])['node']
-        count = tools['canvas.add_node'](source,'s_count',actor,task=c['id'])['node']
-        tools['canvas.wire'](source,listing+'.value',count+'.items',actor)
+        listing = call('canvas.add_node',{'path':source,'type':'n_list','params':{'value':'[8,9]'},'task':c['id']},actor)['node']
+        count = call('canvas.add_node',{'path':source,'type':'s_count','task':c['id']},actor)['node']
+        call('canvas.wire',{'path':source,'source':listing+'.value','target':count+'.items'},actor)
     from nodelang import canvas_documents
     def legacy_note(doc):
         doc['notes'].append({'text':'Preserve this child message','role':'task'})
@@ -198,19 +189,10 @@ def test_explicit_legacy_child_migration(tmp_path, monkeypatch):
 
 
 def test_native_canvas_tools_attribute_solved_count_to_selected_task(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from nodelang.canvas_tools import register_canvas_tools
+    from nodelang.integrations import call
     monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path))
-    tools = {}
-    class Server:
-        def tool(self, *, name, **unused):
-            def bind(fn):
-                tools[name] = fn
-                return fn
-            return bind
-    register_canvas_tools(Server())
     def actor(name):
-        return SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(clientInfo=SimpleNamespace(name=name))))
+        return "agent:" + name  # the layer names the calling agent (integrations injects the session)
     with application_history() as history:
         a = workshop_tasks.create(history, "Lists", "founder")
         b = workshop_tasks.create(history, "Quantities", "founder", canvas_task=a["id"])
@@ -218,21 +200,21 @@ def test_native_canvas_tools_attribute_solved_count_to_selected_task(tmp_path, m
         first, second = actor("Claude QA"), actor("Codex QA")
         for row,owner in [(a,"Claude QA"),(b,"Codex QA")]:
             assert workshop_tasks.claim(history,row["id"],owner,owner)
-        listing = tools["canvas.add_node"](path,"n_list",first,params={"value":"[1,2,3]"},task=a["id"])["node"]
-        count = tools["canvas.add_node"](path,"s_count",second,task=b["id"])["node"]
+        listing = call("canvas.add_node",{"path":path,"type":"n_list","params":{"value":"[1,2,3]"},"task":a["id"]},first)["node"]
+        count = call("canvas.add_node",{"path":path,"type":"s_count","task":b["id"]},second)["node"]
         with pytest.raises(ValueError, match="Choose the task"):
-            tools["canvas.add_node"](path,"s_count",second)
-        tools["canvas.wire"](path,listing+".value",count+".items",second)
+            call("canvas.add_node",{"path":path,"type":"s_count"},second)
+        call("canvas.wire",{"path":path,"source":listing+".value","target":count+".items"},second)
         def read_count():
             view=workshop_tasks.open_session(history,b["id"],select=False)
             return next(n["output"]["count"] for n in view["activity"] if n["id"]==count)
         assert read_count()==3
-        tools["canvas.set_param"](path,listing,"value","[1,2,3,4]",first)
+        call("canvas.set_param",{"path":path,"node":listing,"key":"value","value":"[1,2,3,4]"},first)
         assert read_count()==4
         first_view=workshop_tasks.open_session(history,a["id"],select=False)
         assert listing in {n["id"] for n in first_view["workflow"]}
         assert count not in {n["id"] for n in first_view["workflow"]}
-        assert any(h["by"]=="agent:Codex QA" for h in tools["canvas.read"](path)["last_edits"])
+        assert any(h["by"]=="agent:Codex QA" for h in call("canvas.read",{"path":path})["last_edits"])
 
 
 def test_shared_canvas_keeps_two_tasks_subtasks_and_agent_results_separate(tmp_path, monkeypatch):

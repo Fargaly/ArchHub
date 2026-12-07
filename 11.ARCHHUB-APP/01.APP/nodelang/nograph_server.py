@@ -1273,6 +1273,12 @@ def r_commands(s, req):
     return payload()
 
 
+def r_integrations(s, req):
+    """D-076: every integration with its health, accounts and tools, from the one registry."""
+    from .integrations import payload
+    return payload()
+
+
 def r_documentation(s, req):
     from .site_export import project_documentation
     import re
@@ -3505,6 +3511,7 @@ ROUTES = {
     '/api/session-model': ('session_files (.archhub + runs beside it) + workshop_tasks + canvas_triggers', r_session_model),
 
     '/api/commands': ('command_registry', r_commands),
+    '/api/universal/integrations': ('integrations (D-076; accounts from the connections owner)', r_integrations),
     '/api/router/settings': ('settings/router.json + router.sqlite', r_router_settings),
     '/api/router/chat-agents': ('acp_client.AGENTS + PATH (read only)', r_chat_agents),
     '/api/documentation': ('site_export + SPEC.md terms', r_documentation),

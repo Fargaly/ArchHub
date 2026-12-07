@@ -181,15 +181,10 @@ def test_a_private_target_never_receives_a_request_from_browse(monkeypatch, rele
 
 
 def test_an_agent_cannot_set_desktop_quiet_time_below_the_default(monkeypatch):
-    seen, tools = [], {}
-
-    class Server:
-        def tool(self, name):
-            return lambda fn: tools.setdefault(name, fn)
+    seen = []
     monkeypatch.setattr(computer_tools, 'desktop_control', lambda params: seen.append(params) or ({'out': {}}, ''))
-    computer_tools.register_computer_tools(Server())
-    tools['desktop_act']('w', 'e', 'invoke', idle_seconds=30)
-    tools['desktop_act']('w', 'e', 'invoke', idle_seconds=600)
+    computer_tools.desktop_act('w', 'e', 'invoke', idle_seconds=30)
+    computer_tools.desktop_act('w', 'e', 'invoke', idle_seconds=600)
     assert [p['idle_seconds'] for p in seen] == [120, 600]
 
 

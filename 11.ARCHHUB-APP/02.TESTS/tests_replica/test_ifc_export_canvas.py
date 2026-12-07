@@ -516,25 +516,17 @@ def test_registered_dwg_export_review_and_file_set(project, monkeypatch, mode):
     path = root/'dwg.archhub'
     if mode == 'wired':
         from nodelang import canvas_tools
-        api = {}
-        class Registry:
-            def tool(self, name):
-                def register(fn):
-                    api[name] = fn
-                    return fn
-                return register
-        canvas_tools.register_canvas_tools(Registry())
         document['nodes'] = []
         files.write_document(path, document)
-        held = api['canvas.add_node'](str(path), item['id'], None, params={'project_id':'court',
+        held = canvas_tools.canvas_add_node(str(path), item['id'], params={'project_id':'court',
                                    'session':'48884', 'document':str(source), 'views':['41', '52']})
         node = held['node']
         defs = next(n['param_types'] for n in held['nodes'] if n['id'] == node)
         assert defs['path'] == defs['setup_name'] == 'text'
         for key, value in [('path', str(destination)), ('setup_source', 'Named setup'), ('setup_name', 'Literal setup')]:
-            api['canvas.set_param'](str(path), node, key, value, None)
-        upstream = api['canvas.add_node'](str(path), 'thing.setting', None, params={'value':'Office DWG export'})
-        api['canvas.wire'](str(path), upstream['node']+'.value', node+'.setup_name', None)
+            canvas_tools.canvas_set_param(str(path), node, key, value)
+        upstream = canvas_tools.canvas_add_node(str(path), 'thing.setting', params={'value':'Office DWG export'})
+        canvas_tools.canvas_wire(str(path), upstream['node']+'.value', node+'.setup_name')
     else:
         files.write_document(path, document)
     owner = files.SessionFiles(root/'sessions')

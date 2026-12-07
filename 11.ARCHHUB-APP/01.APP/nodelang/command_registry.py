@@ -13,42 +13,23 @@ CONTEXTS = ('node', 'embed', 'wire', 'group', 'session', 'project', 'run', 'step
             'automation', 'canvas', 'socket', 'selection', 'message', 'tray',
             'navigation', 'palette', 'host', 'workshop', 'home', 'library', 'settings', 'docs')
 
-# Missing classifications fail closed: an unclassified tool is never read-only.
-READ_TOOLS = frozenset(('read', 'task.list', 'hosts.status', 'hosts_state', 'release.status',
-    'canvas.list_open', 'canvas.open', 'canvas.read', 'library.search', 'native.hook_stop',
-    'revit_ping', 'revit_info', 'acad_ping', 'acad_info', 'max_ping', 'max_info',
-    'blender_ping', 'rhino_ping', 'office_read', 'outlook_inbox', 'notion_search', 'dropbox_list',
-    'revit_search', 'autocad_search', 'mcp_tools',
-    'file.read', 'web.search', 'web.fetch', 'memory.search', 'memory.list', 'read_image', 'watch_video',
-    'meeting.minutes', 'browse_read', 'desktop_read', 'skill_teach'))
-
 
 def describe_agent_tools(tools):
-    """The registered callables are bindings, not a second hand-maintained tool catalogue."""
-    from .host_brokers import BROKER_ACTIONS
-    from .native_host_tools import HOST_TOOLS, FOLDED_PROGRAMS
-    specs = {row['id']: row for row in BROKER_ACTIONS}
+    """The registered callables are bindings; their class, operation and context come from the one integration
+    registry (D-076). A tool the registry does not declare fails closed: an effect that waits for Approve."""
+    from . import integrations
+    from .native_host_tools import HOST_TOOLS
     hosts = {row['id']: row for row in HOST_TOOLS}
-    folded_runs = {p + '_run' for p in FOLDED_PROGRAMS}
     rows = []
     for index, tool in enumerate(tools):
-        spec = specs.get(tool.name, {})
-        is_folded_run = tool.name in folded_runs
-        read_only = False if is_folded_run else (tool.name in READ_TOOLS or spec.get('kind') == 'read')
-        context = ('host' if is_folded_run
-                   else 'node' if tool.name.startswith('canvas.') else 'library-card' if tool.name == 'library.search'
-                   else 'session' if tool.name.startswith('task.') else 'host' if tool.name in hosts or tool.name == 'hosts.status'
-                   else 'agent' if tool.name.startswith('native.') else 'project' if tool.name.startswith('social.') else 'workshop')
-        effect = True if is_folded_run else (not read_only and (context == 'host' or tool.name in ('canvas.run', 'social.work_execute')))
-        approve = True if is_folded_run else effect
-        operation = 'search' if tool.name in ('library.search', 'notion_search') else 'read' if read_only else 'delete' if tool.name in ('canvas.remove', 'task.archive') else 'write'
-        rows.append({'id': 'agent.' + tool.name, 'label': (tool.description or tool.name).split('\n')[0],
-            'group': 'host' if context == 'host' else 'ai' if context == 'agent' else 'office',
-            'contexts': [context, *(['run', 'step', 'automation'] if tool.name == 'canvas.run' else [])],
-            'action': {'tool': tool.name, **({'node': hosts[tool.name]['id'], 'engine': hosts[tool.name]['engine']} if tool.name in hosts else {})},
-            'agent_callable': True,
-            'read_only': read_only, 'effect': effect, 'approve': approve, 'operation': operation,
-            'enabled_when': {}, 'order': index})
+        label = (tool.description or tool.name).split('\n')[0]
+        row = integrations.command(tool.name, index, label) or {
+            'id': 'agent.' + tool.name, 'label': label, 'group': 'office', 'contexts': ['workshop'],
+            'action': {'tool': tool.name}, 'agent_callable': True, 'read_only': False, 'effect': True,
+            'approve': True, 'operation': 'write', 'class': None, 'type': None, 'enabled_when': {}, 'order': index}
+        if tool.name in hosts:
+            row['action'] = {**row['action'], 'node': hosts[tool.name]['id'], 'engine': hosts[tool.name]['engine']}
+        rows.append(row)
     return rows
 
 

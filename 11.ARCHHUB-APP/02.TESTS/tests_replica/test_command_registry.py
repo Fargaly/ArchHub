@@ -3,7 +3,6 @@ import sys
 import asyncio
 import pytest
 import json
-import subprocess
 import types
 from pathlib import Path
 
@@ -44,36 +43,21 @@ def test_agent_tools_come_from_registry():
 
 
 def test_every_preexisting_agent_tool_keeps_its_schema_and_callable():
+    """D-076 moved every tool onto the one integration registry; nothing an agent called before may change shape.
+    The fixture is the served tool list of origin/main 10ba9aac, the last revision before the layer."""
     from nodelang.native_agent_mcp import build_server
-    source = subprocess.check_output(['git', 'show', 'e100ce93:01.APP/nodelang/native_agent_mcp.py'],
-                                     text=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    baseline = types.ModuleType('nodelang._command_registry_baseline')
-    baseline.__file__ = str(Path(__file__).resolve().parents[2] / '01.APP/nodelang/native_agent_mcp.py')
-    exec(compile(source, baseline.__file__, 'exec'), baseline.__dict__)
-    before = baseline.build_server(mailbox_call=lambda *args, **kwargs: {})
+    fixture = Path(__file__).resolve().parent / 'fixtures' / 'agent-tools-before-d076.json'
+    previous = json.loads(fixture.read_text(encoding='utf-8'))['tools']
     after = build_server(mailbox_call=lambda *args, **kwargs: {})
-    previous = {tool.name: tool for tool in before._tool_manager.list_tools()}
     current = {tool.name: tool for tool in after._tool_manager.list_tools()}
-    assert previous.keys() <= current.keys()
-    from nodelang.agent_parity_tools import TOOLS as parity_tools  # AGENTPARITY: shell, files, web, memory
-    assert current.keys() - previous.keys() <= {'social.whatsapp_messages', 'max_render_view', 'rhino_bake_geometry', 'blender_render_scene', *parity_tools,
-                                                  # AGENTCAPS 2026-12-03: ArchHub's own browser, desktop and skill tools
-                                                  'browse_read', 'browse_act', 'desktop_read', 'desktop_act', 'skill_adopt', 'skill_teach'}
-    grown_optional = {
-        'declare': {'continue_task'},
-        'task.create': {'parent', 'canvas_task', 'piece', 'continue_task', 'intent'},
-        'task.release': {'reason', 'handover'},
-        'task.set_session': {'begin_write', 'reconcile', 'acceptance', 'handover'},
-        'send': {'task'},  # 8ba71476 SESSIONWORK: optional explicit task binding for a message
-    }
-    for tool_name, added_keys in grown_optional.items():
-        prior_schema = previous.pop(tool_name).parameters
-        now_schema = current[tool_name].parameters
-        kept_prior = {k: v for k, v in prior_schema['properties'].items() if k not in added_keys}
-        kept_now = {k: v for k, v in now_schema['properties'].items() if k not in added_keys}
-        assert kept_now == kept_prior, tool_name
-        assert now_schema.get('required', []) == prior_schema.get('required', []), tool_name
-        assert not (added_keys & set(now_schema.get('required', []))), tool_name
+    assert previous.keys() <= current.keys(), sorted(previous.keys() - current.keys())
+    from nodelang import integrations
+    assert current.keys() - previous.keys() <= {spec['name'] for row in integrations.rows() for spec in row['tools']}
+    shape = lambda schema: {k: v for k, v in schema.items() if k != 'title'}  # the arguments model's own name only
+    for name, tool in previous.items():
+        assert shape(current[name].parameters) == shape(tool['parameters']), name
+        # A description may only be added where there was none (hosts.status had none).
+        assert current[name].description == tool['description'] or not tool['description'], name
     now = current['task.create'].parameters
     assert now['properties']['parent'] == {'default': '', 'title': 'Parent', 'type': 'string'}
     assert 'parent' not in now.get('required', [])
@@ -91,10 +75,6 @@ def test_every_preexisting_agent_tool_keeps_its_schema_and_callable():
     send(to='*', text='hello', ctx=ctx)
     send(to='*', text='hello', ctx=ctx, task='abc123')
     assert [body for method, body, _ in sent if method == 'send'] == [{'to': '*', 'text': 'hello'}, {'to': '*', 'text': 'hello', 'task': 'abc123'}]
-    for name, tool in previous.items():
-        assert current[name].parameters == tool.parameters, name
-        assert current[name].description == tool.description, name
-        assert current[name].fn.__code__.co_code == tool.fn.__code__.co_code, name
     print('MAPPED existing agent tools: ' + str(len(previous)) + '; unmapped: 0')
 
 

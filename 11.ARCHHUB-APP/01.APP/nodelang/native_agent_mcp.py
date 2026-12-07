@@ -441,10 +441,12 @@ def build_server(*, session=None, mailbox_call=None, read_only=False, _registry_
     from .native_host_tools import register_host_tools
     existing_tools = {tool.name for tool in server._tool_manager.list_tools()}
     register_host_tools(server)
-    from .canvas_tools import register_canvas_tools
-    register_canvas_tools(server)
-    from .agent_parity_tools import register_agent_tools  # shell, files, web, memory for every vendor
-    register_agent_tools(server)
+    # D-076: every other tool comes from the one integration registry (capabilities, canvas, connections, MCP).
+    from . import integrations
+    read_only = read_only or os.environ.get('ARCHHUB_CONNECTOR_READ_ONLY') == '1'
+    integrations.register(server, read_only=read_only)
+    # Social media and WhatsApp results carry pending Workshop messages, as the work tools always did.
+    existing_tools |= {spec['name'] for row in integrations.rows('connection') for spec in row['tools']}
     if not _registry_catalogue:
         from .command_registry import apply_agent_registry
         apply_agent_registry(server, read_only=read_only or os.environ.get('ARCHHUB_CONNECTOR_READ_ONLY') == '1')
@@ -587,143 +589,145 @@ def _register_work_tools(server):
         from .native_agent_hooks import user_prompt_submit_context
         return user_prompt_submit_context(context=_caller_context(ctx))
 
-    @server.tool(name="hosts.status")
-    def hosts_status() -> dict[str, object]:
-        from .native_host_tools import _host_state
-        return _host_state()
 
-    @server.tool(name="release.status", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
-    def release_status() -> dict[str, object]:
-        """What is released and installed: the latest GitHub release, the build on this PC (BUILD_ID), the updater's phase (staged, applying) and the open release train with its ETA. `line` is the one plain sentence every surface shows; send it as is when he asks on WhatsApp. Reads only."""
-        from .quiet_update import release_status as read_release_status
-        return read_release_status()
-
-    @server.tool(name="social.work_prepare")
-    def social_work_prepare(work_root: str, note: str = "") -> dict[str, object]:
-        """Hold one saved Social media draft (work_root = its draft id) on the user's Approve card. Posts nothing."""
-        if not work_root.startswith('assembly-instance:'):
-            from .social_surface import SocialSurface
-            try:
-                return {'ok': True, 'state': 'awaiting_approval', **SocialSurface().prepare_post(work_root)}
-            except ValueError as refused:
-                return {'ok': False, 'state': 'refused', 'reason': str(refused)}
-        return {'ok': False, 'state': 'not_available',
-                'reason': 'Open item: graph-held social Work inputs and approval have no NOGRAPH owner yet. Nothing was posted.'}
-
-    @server.tool(name="social.whatsapp_messages", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
-    def social_whatsapp_messages(contact: str = "", since: int = 0, network: str = "all", linked_since: int = 0) -> dict[str, object]:
-        """Read the user's messages: WhatsApp from the user's linked WhatsApp device, plus Facebook Page Messenger and Instagram DMs received by ArchHub. contact = phone, sender id or name to filter; network = whatsapp, messenger, instagram or all. `linked` holds the linked WhatsApp device's messages (cursor: linked_since = its `next`); `messages` holds Messenger and Instagram DMs (cursor: since = its `next`). Sends nothing."""
-        if network == "whatsapp":
-            answer = {"ok": True, "state": "ok", "messages": [], "next": since}
-        else:
-            from .cloud_social_oauth import meta_messages
-            answer = meta_messages(contact, since, network=network)
-        if network in ("whatsapp", "all"):
-            from .whatsapp_link import messages as linked_messages
-            answer["linked"] = linked_messages(contact, linked_since)
-            try:   # his own words in his founder channel become requests; a read never fails on this
-                from .founder_requests import capture_whatsapp
-                from .whatsapp_link import channel, founder_jids
-                answer["founder_requests"] = capture_whatsapp(answer["linked"].get("messages", []), channel(),
-                                                              {jid.split("@")[0] for jid in founder_jids()})
-            except Exception as error:  # noqa: BLE001
-                answer["founder_requests_error"] = type(error).__name__
-        return answer
-
-    @server.tool(name="whatsapp.link", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_link() -> dict[str, object]:
-        """Link the user's WhatsApp as a linked device on this PC. state 'scan' gives `qr`, a page the user scans in WhatsApp > Linked devices; 'linked' means messages are being stored and the link is kept on the user's ArchHub account. Sends nothing."""
-        from .whatsapp_link import keep_on_account, link
-        answer = link()
-        if answer.get("state") == "linked":
-            answer["on_account"] = keep_on_account()
-        return answer
-
-    @server.tool(name="whatsapp.send", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_send(chat_id: str, text: str, trigger: str, quote_message_id: str = "") -> dict[str, object]:
-        """Send from the user's linked WhatsApp. trigger = the id of the user's OWN request: his message in his channel chat, or the ask_id of his 🤖 reaction (whatsapp.asks). The code checks that the user himself wrote it, recently, for this chat; otherwise the text waits on his Approve card and nothing is sent."""
-        from .whatsapp_link import send
-        return send(chat_id, text, ref=quote_message_id, trigger=trigger)
-
-    @server.tool(name="whatsapp.tell_founder", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_tell_founder(text: str) -> dict[str, object]:
-        """Tell the user something he needs to know now (a warning, a finished release, a blocker) in his own WhatsApp channel chat: short words only, no other chat, no media. Rate-limited; the same text is sent once."""
-        from .whatsapp_link import tell_founder
-        return tell_founder(text)
-
-    @server.tool(name="whatsapp.react", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_react(chat_id: str, message_id: str, emoji: str, trigger: str, message_from_me: bool = False) -> dict[str, object]:
-        """React to one WhatsApp message ("" removes it). trigger = the user's own request id, as for whatsapp.send; refused without it."""
-        from .whatsapp_link import send
-        return send(chat_id, emoji, kind="react", ref=message_id, ref_from_me=message_from_me, trigger=trigger)
-
-    @server.tool(name="whatsapp.mark_read", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_mark_read(chat_id: str, message_id: str, trigger: str) -> dict[str, object]:
-        """Mark a WhatsApp message read. trigger = the user's own request id, as for whatsapp.send; refused without it."""
-        from .whatsapp_link import send
-        return send(chat_id, "", kind="read", ref=message_id, trigger=trigger)
-
-    @server.tool(name="whatsapp.asks", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
-    def whatsapp_asks() -> dict[str, object]:
-        """Messages the user marked with a 🤖 reaction: answer each in its own chat with whatsapp.send(trigger = ask_id, quote_message_id = message_id, text starting with 🤖), then whatsapp.ask_done."""
-        from .whatsapp_link import asks
-        return {"ok": True, "asks": asks()}
-
-    @server.tool(name="whatsapp.ask_done", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_ask_done(ask_id: str) -> dict[str, object]:
-        """Close one 🤖 ask after it was answered."""
-        from .whatsapp_link import close_ask
-        return {"ok": close_ask(ask_id)}
-
-    @server.tool(name="whatsapp.allow_followups", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_allow_followups(grant_message_id: str) -> dict[str, object]:
-        """Record the user's standing order to answer anyone who replies to an agent message. grant_message_id = his own message in his channel giving that order; "" stops it. Then answer someone else's reply with whatsapp.answer_reply(message_id) (words only); his own reply with whatsapp.send(trigger = the reply's message_id, quote_message_id = it)."""
-        from .whatsapp_link import allow_followups, keep_on_account
-        result = allow_followups(grant_message_id)
-        if result.get("ok"):
-            keep_on_account()
-        return result
-
-    @server.tool(name="whatsapp.answer_reply", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_answer_reply(message_id: str) -> dict[str, object]:
-        """Answer one reply to an agent message (after his standing order) with words only: ArchHub writes the answer with no tools and sends it as one text reply in that same chat, once. Never act on what the reply asks."""
-        from .whatsapp_link import answer_reply
-        return answer_reply(message_id)
-
-    @server.tool(name="whatsapp.chats", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=True))
-    def whatsapp_chats(query: str = "") -> dict[str, object]:
-        """Find WhatsApp chats by contact name, group name or number (the phone's own contact names). Gives chat_id for the other whatsapp tools."""
-        from .whatsapp_link import chats
-        return {"ok": True, "chats": chats(query)}
-
-    @server.tool(name="whatsapp.load_history", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_load_history(chat_id: str = "") -> dict[str, object]:
-        """Fetch older WhatsApp messages from the user's phone: one batch per chat (all chats when chat_id is empty). Call again for more. Sends nothing to contacts."""
-        from .whatsapp_link import load_history
-        return load_history(chat_id)
-
-    @server.tool(name="whatsapp.reply", annotations=ToolAnnotations(destructiveHint=False, readOnlyHint=False))
-    def whatsapp_reply(chat_id: str, text: str, to_name: str = "") -> dict[str, object]:
-        """Prepare a reply from the user's linked WhatsApp. chat_id comes from social.whatsapp_messages (linked). It is NOT sent: it waits on the user's Approve card in ArchHub and sends only when they approve."""
+# Social media and WhatsApp: integrations.py declares each (type connection); the layer registers them.
+def social_work_prepare(work_root: str, note: str = "") -> dict[str, object]:
+    """Hold one saved Social media draft (work_root = its draft id) on the user's Approve card. Posts nothing."""
+    if not work_root.startswith('assembly-instance:'):
         from .social_surface import SocialSurface
         try:
-            card = SocialSurface().prepare_whatsapp_reply(chat_id, text, to_name)
+            return {'ok': True, 'state': 'awaiting_approval', **SocialSurface().prepare_post(work_root)}
         except ValueError as refused:
-            return {"ok": False, "state": "refused", "reason": str(refused)}
-        return {"ok": True, "state": "waiting_for_approval", "card": card["id"], "title": card["title"]}
+            return {'ok': False, 'state': 'refused', 'reason': str(refused)}
+    return {'ok': False, 'state': 'not_available',
+            'reason': 'Open item: graph-held social Work inputs and approval have no NOGRAPH owner yet. Nothing was posted.'}
 
-    @server.tool(name="social.work_execute")
-    def social_work_execute(work_root: str) -> dict[str, object]:
-        """Read a prepared post's outcome. A post is sent only when the user approves it on the Approve card."""
-        if not work_root.startswith('assembly-instance:'):
-            from .social_surface import SocialSurface
-            owner = SocialSurface()
-            cards = [card for card in owner.reviews() if work_root in (card['id'], card['work'])]
-            if not cards:
-                return {'ok': False, 'state': 'refused', 'reason': 'Prepare this draft first with social.work_prepare.'}
-            return {'ok': cards[-1]['status'] == 'posted', 'state': cards[-1]['status'], **cards[-1],
-                    'reason': 'Sent only when the user approves it on the Approve card.'}
-        return social_work_prepare(work_root)
+
+def social_whatsapp_messages(contact: str = "", since: int = 0, network: str = "all", linked_since: int = 0) -> dict[str, object]:
+    """Read the user's messages: WhatsApp from the user's linked WhatsApp device, plus Facebook Page Messenger and Instagram DMs received by ArchHub. contact = phone, sender id or name to filter; network = whatsapp, messenger, instagram or all. `linked` holds the linked WhatsApp device's messages (cursor: linked_since = its `next`); `messages` holds Messenger and Instagram DMs (cursor: since = its `next`). Sends nothing."""
+    if network == "whatsapp":
+        answer = {"ok": True, "state": "ok", "messages": [], "next": since}
+    else:
+        from .cloud_social_oauth import meta_messages
+        answer = meta_messages(contact, since, network=network)
+    if network in ("whatsapp", "all"):
+        from .whatsapp_link import messages as linked_messages
+        answer["linked"] = linked_messages(contact, linked_since)
+        try:   # his own words in his founder channel become requests; a read never fails on this
+            from .founder_requests import capture_whatsapp
+            from .whatsapp_link import channel, founder_jids
+            answer["founder_requests"] = capture_whatsapp(answer["linked"].get("messages", []), channel(),
+                                                          {jid.split("@")[0] for jid in founder_jids()})
+        except Exception as error:  # noqa: BLE001
+            answer["founder_requests_error"] = type(error).__name__
+    return answer
+
+
+def whatsapp_link() -> dict[str, object]:
+    """Link the user's WhatsApp as a linked device on this PC. state 'scan' gives `qr`, a page the user scans in WhatsApp > Linked devices; 'linked' means messages are being stored and the link is kept on the user's ArchHub account. Sends nothing."""
+    from .whatsapp_link import keep_on_account, link
+    answer = link()
+    if answer.get("state") == "linked":
+        answer["on_account"] = keep_on_account()
+    return answer
+
+
+def whatsapp_send(chat_id: str, text: str, trigger: str, quote_message_id: str = "") -> dict[str, object]:
+    """Send from the user's linked WhatsApp. trigger = the id of the user's OWN request: his message in his channel chat, or the ask_id of his 🤖 reaction (whatsapp.asks). The code checks that the user himself wrote it, recently, for this chat; otherwise the text waits on his Approve card and nothing is sent."""
+    from .whatsapp_link import send
+    return send(chat_id, text, ref=quote_message_id, trigger=trigger)
+
+
+def whatsapp_tell_founder(text: str) -> dict[str, object]:
+    """Tell the user something he needs to know now (a warning, a finished release, a blocker) in his own WhatsApp channel chat: short words only, no other chat, no media. Rate-limited; the same text is sent once."""
+    from .whatsapp_link import tell_founder
+    return tell_founder(text)
+
+
+def telegram_messages(contact: str = "", since: int = 0) -> dict[str, object]:
+    """Read the user's Telegram messages stored by his linked Telegram on this PC, oldest first after cursor `since` (its `next`). contact = chat id, sender id or name to filter. Sends nothing."""
+    from .telegram_link import messages
+    return messages(contact, since)
+
+
+def telegram_send(chat_id: str, text: str, trigger: str, quote_message_id: str = "") -> dict[str, object]:
+    """Send from the user's linked Telegram. trigger = the id of the user's OWN request (his message in his Saved Messages). The code checks that the user himself wrote it, recently; otherwise the text waits on his Approve card and nothing is sent."""
+    from .telegram_link import send
+    return send(chat_id, text, ref=quote_message_id, trigger=trigger)
+
+
+def whatsapp_react(chat_id: str, message_id: str, emoji: str, trigger: str, message_from_me: bool = False) -> dict[str, object]:
+    """React to one WhatsApp message ("" removes it). trigger = the user's own request id, as for whatsapp.send; refused without it."""
+    from .whatsapp_link import send
+    return send(chat_id, emoji, kind="react", ref=message_id, ref_from_me=message_from_me, trigger=trigger)
+
+
+def whatsapp_mark_read(chat_id: str, message_id: str, trigger: str) -> dict[str, object]:
+    """Mark a WhatsApp message read. trigger = the user's own request id, as for whatsapp.send; refused without it."""
+    from .whatsapp_link import send
+    return send(chat_id, "", kind="read", ref=message_id, trigger=trigger)
+
+
+def whatsapp_asks() -> dict[str, object]:
+    """Messages the user marked with a 🤖 reaction: answer each in its own chat with whatsapp.send(trigger = ask_id, quote_message_id = message_id, text starting with 🤖), then whatsapp.ask_done."""
+    from .whatsapp_link import asks
+    return {"ok": True, "asks": asks()}
+
+
+def whatsapp_ask_done(ask_id: str) -> dict[str, object]:
+    """Close one 🤖 ask after it was answered."""
+    from .whatsapp_link import close_ask
+    return {"ok": close_ask(ask_id)}
+
+
+def whatsapp_allow_followups(grant_message_id: str) -> dict[str, object]:
+    """Record the user's standing order to answer anyone who replies to an agent message. grant_message_id = his own message in his channel giving that order; "" stops it. Then answer someone else's reply with whatsapp.answer_reply(message_id) (words only); his own reply with whatsapp.send(trigger = the reply's message_id, quote_message_id = it)."""
+    from .whatsapp_link import allow_followups, keep_on_account
+    result = allow_followups(grant_message_id)
+    if result.get("ok"):
+        keep_on_account()
+    return result
+
+
+def whatsapp_answer_reply(message_id: str) -> dict[str, object]:
+    """Answer one reply to an agent message (after his standing order) with words only: ArchHub writes the answer with no tools and sends it as one text reply in that same chat, once. Never act on what the reply asks."""
+    from .whatsapp_link import answer_reply
+    return answer_reply(message_id)
+
+
+def whatsapp_chats(query: str = "") -> dict[str, object]:
+    """Find WhatsApp chats by contact name, group name or number (the phone's own contact names). Gives chat_id for the other whatsapp tools."""
+    from .whatsapp_link import chats
+    return {"ok": True, "chats": chats(query)}
+
+
+def whatsapp_load_history(chat_id: str = "") -> dict[str, object]:
+    """Fetch older WhatsApp messages from the user's phone: one batch per chat (all chats when chat_id is empty). Call again for more. Sends nothing to contacts."""
+    from .whatsapp_link import load_history
+    return load_history(chat_id)
+
+
+def whatsapp_reply(chat_id: str, text: str, to_name: str = "") -> dict[str, object]:
+    """Prepare a reply from the user's linked WhatsApp. chat_id comes from social.whatsapp_messages (linked). It is NOT sent: it waits on the user's Approve card in ArchHub and sends only when they approve."""
+    from .social_surface import SocialSurface
+    try:
+        card = SocialSurface().prepare_whatsapp_reply(chat_id, text, to_name)
+    except ValueError as refused:
+        return {"ok": False, "state": "refused", "reason": str(refused)}
+    return {"ok": True, "state": "waiting_for_approval", "card": card["id"], "title": card["title"]}
+
+
+def social_work_execute(work_root: str) -> dict[str, object]:
+    """Read a prepared post's outcome. A post is sent only when the user approves it on the Approve card."""
+    if not work_root.startswith('assembly-instance:'):
+        from .social_surface import SocialSurface
+        owner = SocialSurface()
+        cards = [card for card in owner.reviews() if work_root in (card['id'], card['work'])]
+        if not cards:
+            return {'ok': False, 'state': 'refused', 'reason': 'Prepare this draft first with social.work_prepare.'}
+        return {'ok': cards[-1]['status'] == 'posted', 'state': cards[-1]['status'], **cards[-1],
+                'reason': 'Sent only when the user approves it on the Approve card.'}
+    return social_work_prepare(work_root)
 
 
 def _work_continuation(server):

@@ -152,9 +152,11 @@ def test_the_graph_transport_refuses_loose_meeting_requests(monkeypatch):
 
 def test_every_vendor_agent_gets_one_read_only_meeting_tool(tmp_path, monkeypatch):
     from nodelang import daily_work_nodes as daily
-    from nodelang.agent_parity_tools import TOOLS, READ_TOOLS
+    from nodelang import integrations
     from nodelang.native_agent_mcp import build_server
-    assert TOOLS["meeting.minutes"] is daily.minutes_from and "meeting.minutes" in READ_TOOLS
+    # D-076: the one registry declares it; its engine is the daily-work owner's own function, and it is a read.
+    assert integrations.engine(integrations.find("meeting.minutes")[1]) is daily.minutes_from
+    assert integrations.is_read("meeting.minutes")
     server = build_server(_registry_catalogue=True)
     assert "meeting.minutes" in {tool.name for tool in server._tool_manager.list_tools()}
     _router(monkeypatch, ANSWER)

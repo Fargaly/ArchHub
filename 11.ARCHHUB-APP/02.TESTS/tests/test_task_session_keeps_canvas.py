@@ -97,7 +97,7 @@ def test_context_edit_keeps_canvas_edit_and_the_open_file(tmp_path, monkeypatch)
 
 def test_canvas_open_leaves_the_founders_file_selected(tmp_path, monkeypatch):
     _isolate(monkeypatch, tmp_path)
-    from nodelang.canvas_tools import register_canvas_tools
+    from nodelang.canvas_tools import canvas_open
     from nodelang.session_files import SessionFiles, read_document
     from nodelang.workshop_tasks import _current_session
 
@@ -109,19 +109,7 @@ def test_canvas_open_leaves_the_founders_file_selected(tmp_path, monkeypatch):
     SessionFiles()._current(held["id"], path_a)
     before = _current(tmp_path)
 
-    class Tools:
-        def __init__(self):
-            self.tools = {}
-
-        def tool(self, name=None):
-            def wrap(fn):
-                self.tools[name] = fn
-                return fn
-            return wrap
-
-    tools = Tools()
-    register_canvas_tools(tools)
-    opened = tools.tools["canvas.open"](path_b)
+    opened = canvas_open(path_b)
     assert opened["title"] == "Beta"
     assert _current(tmp_path) == before
     assert Path(_current_session()) == Path(path_a)

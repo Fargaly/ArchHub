@@ -940,6 +940,145 @@ Verdicts: WhatsApp adopt (the linked device; both his numbers list as two accoun
 
 Budgets: on this PC both linked WhatsApp numbers read into one row ("2 accounts") from their local status files. Settings > Connections keeps its 3 s budget for every row whatever the account count, because linked rows make no cloud call. Telegram: one TDLib process at 150 MB or less while linked (target, measured before done).
 
+## D-076 — ArchHub is one integration layer at its foundation; every capability, connection, host program, model route and recurring request is an integration on it, usable by any model through the one ArchHub MCP and placeable as a node
+
+Request: the founder, 2026-12-06, verbatim:
+- "اركهب ميتين ام انتجريشن لاير في الاساس كفاونديشن ومبني فوقيها كل حاجة ... انتم ... بتختذلوا ... كلامي ليه وتمسكوا في ... الامثلة اللي بضربها" (ArchHub is an integration layer at its foundation, and everything is built on top of it; why do you reduce my words and cling to the examples I give?)
+- "كل الصلاحيات والامكانيات بتاعت اي موديل تبقى متاحة لأي موديل" (every permission and capability of any model is available to any model)
+- "ولا اتكلمت على ... كل الكابابيليتيز الابجنتك وطلباتي اللي متكررة اللي بتحتاج انتجريشن معينة؟" (didn't I speak about all the agentic capabilities, and my recurring requests that need a specific integration?)
+- "المفروض اكون قادر اكونكت اشتراكاتي كلها" (I should be able to connect all my subscriptions)
+- "وكذا اكونت" (and several accounts)
+- "وكله من جوة اركهب" (all of it from inside ArchHub)
+
+Builder: the integration-layer core builder (worktree wt-integrations); connections rows with the D-075 builder; capability rows with the capability builder.
+ETA: 2026-12-06 23:59 for the core (steps 1, 2, 5, 6 and host classification); steps 3 (host registration), 4 (live MCP tools behind integrations.search), 7 (skills and recurring rows) and the Settings screen in the same release train.
+Implemented: partial (core registry, derivation to MCP, commands, nodes and Settings route, the one guard, lists A/B/C deleted; host registration, host_exec's connector registry, skills/recurring rows and the Settings screen are open).
+
+### Principle (first; his examples are test cases, never the scope)
+ArchHub is **one integration layer**. Everything ArchHub can do is an **integration** on that layer, declared in **one shape**. From that one declaration ArchHub derives, with no second hand-written copy:
+- the ArchHub MCP tools that every installed agent of every vendor sees;
+- the canvas node and its Library card (spec §1: everything is a node);
+- the permission class that the one decision (`hook_decision.decide`) and the one Approve card apply;
+- the row in Settings, with its account picker and plain health.
+
+The examples he gave (browser, desktop, skills, image generation, shell, multi-agent, voice, video, WhatsApp, Gmail, GitHub, Revit, AutoCAD, 3ds Max, subscriptions) are acceptance cases. A new kind of thing joins by adding one declaration, never a new tool layer.
+
+### What exists today (measured on 2026-12-06)
+
+ArchHub already has most of the pieces. They are scattered across **six registration mechanisms** and **three classification lists**.
+
+| # | Mechanism today | Where (file:line) | What it covers | Problem |
+|---|---|---|---|---|
+| 1 | Hand-written `@server.tool` per tool | `native_agent_mcp.py:312–428` (Workshop), `:569–697` (work, social, 11 WhatsApp tools); `canvas_tools.py:96–297` (17); `agent_parity_tools.py:447–490` (9); `computer_tools.py:268–303` (6); `custom_mcp_gateway.py:14–24` (2) | 83 named tools in source | Each file invents its own call, admit and result path |
+| 2 | Host table plus hand decorators for the same tools | `native_host_tools.py:119+` (decorators) **and** `:296–349` `HOST_TOOLS` (a second definition of the same 21 tools); `:351` `RESTORED_BROKERS`; `:450` `FOLDED_PROGRAMS` | Revit, AutoCAD, Max, Rhino, Blender, Office, Outlook, Notion, Dropbox | Two definitions of every host tool |
+| 3 | Broker action table | `host_brokers.py:1324` `ENGINES`, `:1560` `BROKER_ACTIONS` (107 actions), `:618` `_CATALOGUE` (13 programs), `:635` `_CONNECTORS_NOT_BUILT` (11), `:1711` `HOST_EFFECT_PROGRAMS` (13) | Host verbs and probes | A good table; it is the model the layer generalises |
+| 4 | Connector registry for the canvas "Connector action" node | `host_exec.py:762` `LISTERS`/`INVOKERS`, `:829` `register_connector`, `:843` `_ensure_registry`, `:927` `connector_call`; filled by `custom_mcp.py:404` and `command_registry` | The canvas side of hosts, Notion and his MCP servers | A third registry beside 1 and 2 |
+| 5 | Connections and accounts | `social_connections.py:16` `NETWORKS` (6), `:48` keeps only `verified[0]`; `whatsapp_link.py`; `notion_mcp.py`; `host_brokers.py:1238` `notion_connect`; routes `nograph_server.py:3475` `/hosts`, `:3488–3501` (14 `social-*` routes), `:3502` `/provider-key`, `:3503` `/notion-connect` | Accounts | Four lists (coherence audit row 21); D-075 makes one owner |
+| 6 | Model routes and subscriptions | `model_router.py:249` `_FAMILY_PREFIXES` (9 families), `:274` `LOCAL_CLI_ASSISTANTS` (7), `:1015` `CLI_SIGN_IN` (7), `:1099` `provider_rows`; `agent_runtime_registry.py` `RUNTIMES` (4 runtime definitions) | Models and vendor CLIs | Not offered as tools or nodes in the same shape |
+| — | Catalogue derived from 1–3 | `command_registry.py:26` `describe_agent_tools`, `:144` `apply_agent_registry`, `:162` `_guard_agent_effects` | One command list for palette, menus and MCP | Classifies tools **by name prefix** (`:37–44`) and by hand lists |
+| — | Classification list A | `command_registry.py:17` `READ_TOOLS` | Which tools are reads | Hand list |
+| — | Classification list B | `agent_parity_tools.py:433` `READ_TOOLS` | The same for parity tools | Duplicate of A |
+| — | Classification list C | `hook_decision.py:128` read-tool regex | The decision's read test | Third copy |
+| — | Importers | `flow_import.py:202` Node-RED, `:254` Langflow, `:339` SKILL.md, `:373` Goose recipe, `:388` plain instructions; `computer_tools.py:235` `adopt_skill` | Skills and flows become `.archhub` files | Right shape (the file is the skill); not yet exposed as tools |
+
+What this costs every new capability: in `wt-captools` (item 3), adding two tools (`read_image`, `watch_video`) touches `agent_parity_tools.py` (the tool and list B), `command_registry.py` (list A), `hook_decision.py` (regex C) and `library_engines.py` (the node). One capability, four files.
+
+Counts at his real scale, from generated output on 2026-12-06:
+- Source (28687bb7): 83 named MCP tools plus 107 broker actions (190 callables). The Revit and AutoCAD verbs fold into `revit_run` / `autocad_run`.
+- Installed build 81342e1: the baked catalogue holds **88 agent commands** (21 effects, 42 reads); the profile cache holds 92.
+- 166 Library item engines (`LIBRARY_ITEM_ENGINES`) and 36 thing engines (`THING_ENGINES`).
+- 13 host programs with an effect switch, and 11 named host connectors not built yet.
+- 9 model route families, 7 subscription CLIs with a sign-in, 4 agent runtime definitions, 6 social networks. D-075 widens connections to Telegram, Gmail, GitHub, Google Cloud and the AI subscriptions.
+- His own MCP servers in ArchHub: 0 (`settings/mcp_servers.json` does not exist in his profile).
+
+### Prior art (sources read on 2026-12-06)
+- **Pipedream Connect** (pipedream.com/connect, /docs/connect/mcp, /docs/apps/connected-accounts) calls itself "the integration layer for AI agents": 3,000+ APIs behind one MCP endpoint, with the account named per call (`accountId`). It allows several accounts per app and puts OAuth and key-based integrations in one model. **Adopt:** one MCP endpoint, and an `account` argument on every tool of an account-bound integration.
+- **Composio** (docs.composio.dev authentication, auth-configs, connected-accounts) splits an *auth config* (one blueprint per toolkit: method, scopes, credentials) from a *connected account* (one per user, several per toolkit, for example work and personal Gmail). When a tool needs an account, a session meta-tool returns a Connect Link. **Adopt:** the integration declares *how* it authenticates, and the D-075 owner holds the *accounts*. When an agent's call needs an account that is not connected, it gets a plain "Connect in ArchHub" answer, not an error.
+- **Zapier** (docs.zapier.com how-zapier-works, build/auth, mcp/how-tools-work, how-connections-work) defines every integration as Authentication + Triggers + Actions (create, search). Once an account is connected, every action reuses the connection, and a second account is a second connection. Zapier MCP's agentic mode exposes 16 fixed meta-tools (discover, enable, `execute_zapier_read_action`, `execute_zapier_write_action`) instead of one tool per action. **Adopt:** triggers and actions in the contract, read and write separated at execution, and meta-tools above a tool budget (Budgets).
+- **n8n** (docs.n8n.io node base file, credentials files, node types) declares a node with a description object that names its credential type. Credentials live in their own encrypted store, and only node types with access rights can read them. **Adopt:** the integration names an account kind and never holds a token.
+- **Home Assistant** (developers.home-assistant.io manifest, config flow, file structure) gives each integration one folder with a `manifest.json` (domain, `integration_type` hub/device/service/helper/virtual, `config_flow`, `single_config_entry`, `quality_scale`). Features appear by file name: `diagnostics.py`, `system_health.py`, `repairs.py`, `application_credentials.py`. **Adopt:** one manifest per integration, with a type, a declared health and repair, and a quality level that maps to our courts.
+- **Smithery** (per scalekit.com's comparison of 2026-10-07, now part of Arcade.dev) is a public catalogue of community MCP servers with a Connect API. **Adopt:** his own MCP servers come in as integrations from a pasted `mcpServers` entry (already `custom_mcp.py`). We do not host servers.
+- **Refused:** third-party custody of his tokens (Pipedream, Composio and Zapier hold them on their servers). It conflicts with D-051 (account-bound custody) and with the vendor terms in D-075. Make was not read for this record.
+
+### Decision
+
+1. **One registry, `nodelang/integrations.py`.** It is the only place an integration is declared. Each existing owner module keeps its engine and data, and adds its declaration beside the code. This generalises the existing `HOST_TOOLS` / `BROKER_ACTIONS` pattern.
+2. **The contract** (one shape for every integration):
+
+   | Field | Meaning | Source today |
+   |---|---|---|
+   | `id`, `title`, `icon` | Stable id (never reused) and plain name | `BROKER_ACTIONS` id/title |
+   | `type` | `capability` (shell, files, web, memory, browse, desktop, vision, video, voice, image, multi-agent), `connection` (a social, mail, developer or cloud service), `host` (a program on this PC), `model` (a route family or subscription CLI), `mcp` (his own MCP server), `skill` (a saved `.archhub` skill), `recurring` (a saved workflow with a trigger), `core` (canvas, Workshop, tasks) | HA `integration_type` |
+   | `owner` | The module that runs it and holds its data (spec §3.1) | existing modules |
+   | `account` | `none`, or one D-075 kind by name: `oauth`, `linked`, `vendor_cli`, `mcp_oauth`, `local_host`. Several accounts per integration. Never a token. | `social_connections`, `custom_mcp`, `model_router` |
+   | `tools` | Each tool has a `name`, an `op` (`search`/`read`/`write`/`delete`), typed `params` with defaults (these are the node sockets), an `engine` (the callable), a `class` (below) and `untrusted_output` | `BROKER_ACTIONS` params/types |
+   | `triggers` | Optional events a workflow can start from: a message arrives, a file changes, a schedule, a host event. Only triggers he set run (spec §1.5). | `whatsapp_link` inbox, automations |
+   | `node` | Derived: one node per tool, with sockets from `params` and the Library category from `type`. A hand override is allowed only for layout. | `library_engines` |
+   | `class` | Permission class per tool: `read`, `write-own`, `host-write`, `send-others`, `public`, `delete-his-data`, `spend`, `run-code`. **A missing class means an effect** (fail closed, as `command_registry.py:16` already says). | lists A, B and C |
+   | `health()` | Live and bounded (3 s or less for all rows together). The state is one of `Ready`, `Needs sign-in`, `Not installed`, `Off`, `Coming soon`, `Held: paid` or `No lawful route`, each with one plain reason and one fix action. No background process runs for an integration nobody uses. | `probe_catalogue_rows`, `provider_rows`, `social_connections.rows` |
+   | `quality` | `bronze`: tool + node + health + one court. `silver`: bronze plus the two-vendor parity court. `gold`: silver plus the installed-app court on the real path. | HA quality scale |
+
+3. **Automatic derivation.**
+   - **MCP:** `native_agent_mcp.build_server` registers every manifest tool with `FastMCP.add_tool(engine, name, description, annotations)`, and `readOnlyHint` comes from `class`. Nothing that has a manifest keeps a hand-written `@server.tool`.
+   - **Commands:** `command_registry.describe_agent_tools` reads `op`, `class` and `type` from the manifest. The name-prefix guesses (`:37–44`) and lists A, B and C are deleted.
+   - **Canvas:** each tool is a node type through the existing engine tables (`canvas_documents.THING_ENGINES`, `library_engines`). The connector-action node lists integrations from the registry, not from `host_exec.LISTERS`.
+   - **Approve:** one guard. `_guard_agent_effects` is generalised, so every tool call goes `class` → `hook_decision.decide` → the one Approve card, or the project permission mode (D-074) where it applies. `agent_parity_tools._admit` and the host guard become this one path.
+   - **Settings:** one route, `/api/universal/integrations`, returns every integration with its health and accounts. The D-075 connections owner supplies the account rows inside it.
+   - **Scale:** when the tool count passes the tool-list budget (Budgets), the long tail is reached through the existing meta-tool pair, generalised from `mcp_tools`/`mcp_call` to `integrations.search` / `integrations.call` (Zapier's agentic mode). Read and write calls stay separate tools, so a client's own approval prompt keeps its meaning.
+4. **Every model gets every capability (parity).** A `capability` integration is an ArchHub engine, never a vendor feature. All three paths call the same engine:
+   - every installed agent reaches it through the MCP;
+   - ArchHub's universal agent reaches it through `native_tool_specs`;
+   - the canvas reaches it through the node.
+
+   Court 7 (two vendors) is part of `silver`.
+5. **Recurring requests become integrations.** A request he repeats is saved as an `.archhub` workflow (spec §2) with `type: recurring` and its trigger. It appears as one MCP tool, one node and one Library card. Opening it never runs it (spec §3.1.3). It runs on Run, on the trigger he set, or on an agent request, through the same Approve path.
+
+### What it replaces (deleted or folded in the same patches; re-grep origin/main before each)
+- The duplicate host definitions: the `HOST_TOOLS` literal table (`native_host_tools.py:296–349`) and its decorators (`:119+`). One survives, as manifest rows.
+- `host_exec.py:762–857` `LISTERS`, `INVOKERS`, `register_connector` and `_ensure_registry` fold into the registry. `connector_call` (`:927`) calls `integrations.call`.
+- The classification lists `command_registry.py:17` and `agent_parity_tools.py:433`, and the ArchHub tool names in `hook_decision.py:128`. Foreign tool names (other vendors' MCPs) stay in the decision's own rules.
+- The name-prefix classification `command_registry.py:37–44`.
+- Per-feature tool registration in `native_agent_mcp.py:569–697`, `canvas_tools.py`, `agent_parity_tools.py:440–490`, `computer_tools.py:268–303` and `custom_mcp_gateway.py` is replaced by manifest rows. The engines stay where they are.
+- The per-feature status routes `nograph_server.py:3475` `/hosts`, `:3476` `/providers` (status part), `:3488–3490` `social-connections` / `social-credentials` and `:3503` `/notion-connect` are replaced by `/api/universal/integrations` and its `connect`, `disconnect` and `add-account` actions. The sign-in finish routes (OAuth callbacks) stay as the D-075 owner's routes.
+- `host_brokers.py:635` `_CONNECTORS_NOT_BUILT`: each entry becomes a manifest row with health `Coming soon`, shown inert (standing founder rule 2026-11-18), never a hidden list.
+- `social_connections.py:16` `NETWORKS` and the `verified[0]` rule (`:48`) become manifest rows plus D-075's multi-account rows.
+- `agent-commands.json` (the baked catalogue, `command_registry.py:70`) stays as disposable acceleration, rebuilt from the registry.
+
+### One owner and one file (spec §3.1)
+- **Owner:** `nodelang/integrations.py`. The declarations are code, versioned with the release. The layer itself has **no data file**.
+- Per-user state stays with the owners that already hold it, never copied:
+  - accounts: the D-075 connections owner (`social_connections`, account-sync `connections/`, `whatsapp-link/`, `telegram-link/`, `subscriptions/manifest.json`);
+  - his MCP servers: `custom_mcp` (`settings/mcp_servers.json` plus Credential Manager);
+  - permission overrides per tool or program: the permissions settings file read by `hook_decision.read_permissions`;
+  - model choice: `settings/router.json` (`model_router`);
+  - skills and recurring workflows: `.archhub` files (`session_files`).
+- It shows in these places, each reading the registry live (brief rule 31): the MCP tool list, the command palette and right-click menus, the Library, Settings (Connections, Agents › Programs, Models), the project canvas (D-074), the System graph, the website and docs integration list, the Cockpit count per type (never tokens), and one Notion documentation row.
+
+### Budgets (measured where stated; the targets are measured on the installed app before "done")
+- Measured today: a cold catalogue build takes 3–7 s (`command_registry.py:101` docstring). The installed build 81342e1 bakes 88 commands. Source holds 190 callables.
+- Registry load (import plus derivation, baked): 100 ms or less at app start, with zero network and zero probes at boot (spec §3.1.4).
+- MCP tools offered to a client: 128 or fewer directly; the rest sit behind `integrations.search`/`integrations.call`. The tool-list payload stays at 64 KB or less.
+- Layer overhead per tool call (lookup, class, decide): 20 ms or less before the engine starts. The Approve card appears within 100 ms of an effect request (D-075 budget).
+- `/api/universal/integrations` with every health row: 3 s or less in total. Each probe is bounded and cached for up to 10 s (the existing `hosts.state` `fresh_seconds`).
+- Idle cost: 0 processes and 0 % CPU for any integration with no account linked and no trigger set. No polling shells.
+- Adding an integration means one manifest row plus its engine. Proof: a court adds a test integration and asserts it appears as an MCP tool, a node, a command and a Settings row, with **no other file changed**.
+
+### Security (real edges stay at the edges)
+- `class` decides, through `hook_decision.decide`, never the agent. Routine reads and `write-own` in a registered workspace run with no prompt (spec §9.6, D-064).
+- `send-others`, `public`, `host-write` to his models, `delete-his-data`, `spend` and `run-code` wait for the one Approve card, unless the project permission mode (D-074) or his own explicit instruction (D-064) covers them. Deny rules and the edges no mode reaches (D-074) win in every mode.
+- A manifest cannot lower a class at run time, and agent output cannot renew its own permission (D-066). A foreign MCP server's `readOnlyHint` is only a hint: its tools default to effects until he marks them as reads in Settings.
+- Tokens and keys never enter the registry, `.archhub` files, logs, prompts, URLs or command lines (spec §9.3). Accounts are referenced by label, and custody stays with D-051, D-063 and D-075.
+- Every network or foreign-tool output is marked untrusted (`untrusted_output`), redacted (`agent_work.redact`) and never executed.
+- Every effect leaves a receipt, and its result is re-read from the real target (spec §3.2).
+
+### Risk and open items
+- Moving 190 callables is a large diff. Mitigation: the strangler order in Part 2, one type at a time, each step with the "no other file changed" court and the standing regression set.
+- Foreign MCP tools carry no types beyond their JSON schema. They get nodes with generic sockets until he types them.
+- The items D-075 holds (X per-post cost, Google CASA, TikTok audit) show `Held: paid` or the platform's plain blocker.
+- Landed on main with the core: rows for meetings (`meeting.minutes`), Telegram (D-077: `telegram.messages`, `telegram.send`, linked-account health) and `whatsapp.tell_founder` (D-078). Still open in the same train: the 21 host tools keep their `native_host_tools` decorators (the registry declares their class, op and node from `HOST_TOOLS`; deleting the decorators is step 3), and the Settings screen does not read `/api/universal/integrations` yet.
+
+Implemented: pending the installed-app proof (Settings rows from the one route, and one capability called from two vendors' agents on the installed build).
+
 ## D-077 — Telegram connects as a linked account on this PC, beside WhatsApp
 
 Request: F426 and the founder (2026-12-06): "تليجرام وواتساب وتيكتوك ولينكد ان" (Telegram, WhatsApp, TikTok, LinkedIn), "وكذا اكونت" (several accounts), "وكله من جوة اركهب" (all from inside ArchHub). D-075 chose TDLib for Telegram.

@@ -72,7 +72,7 @@ def test_workshop_rows_map_to_baboom_states(tmp_path, monkeypatch):
         assert thinking.state == "thinking"
         assert thinking.task_name == "Quiet index"
         assert thinking.motion == "think"
-        assert thinking.bubble == "Quiet index"
+        assert thinking.bubble == ""  # running work is a pose, never a line
 
         monkeypatch.setenv("ARCHHUB_BABOOM_READ_WORKSHOP", "1")
         read_back = read_workshop_task_rows()
@@ -183,7 +183,7 @@ def test_compact_result_keeps_its_full_report_and_task_reference():
     now = datetime.now(timezone.utc)
     report = "Checked each drawing. " * 20
     shown = baboom_work_presence([{
-        "id": "task-123", "status": "DONE", "title": "Check the drawings",
+        "id": "task-123", "status": "DONE", "title": "Check the drawings", "created_by": "founder",
         "result": report, "updated_at": now.isoformat(),
     }], now=now)
     assert len(shown.bubble) <= 72
@@ -201,7 +201,7 @@ def test_far_future_completion_is_not_a_current_success():
 def test_structured_failure_keeps_the_reason_and_safe_outcome():
     now = datetime.now(timezone.utc)
     shown = baboom_work_presence([{
-        "id": "publish-pdf", "status": "DONE", "title": "Publish PDF", "updated_at": now.isoformat(),
+        "id": "publish-pdf", "status": "DONE", "title": "Publish PDF", "updated_at": now.isoformat(), "created_by": "founder",
         "result": {"ok": False, "status": "failed", "error": "Destination is read-only", "details": "No files written"},
     }], now=now)
     assert shown.state == "error"

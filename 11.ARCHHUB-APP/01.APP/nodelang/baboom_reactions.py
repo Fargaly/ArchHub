@@ -12,10 +12,10 @@ import time
 from .baboom_persona import speech
 from .user_paths import state_directory
 
-# Each line says who is doing what, from the agent's own event; the log keeps no agent name, so it is "an agent".
-REACTIONS = {'thinking': ('think', 'An agent is working on a request.'), 'editing': ('cast', 'An agent is editing a file.'),
-             'testing': ('ponder', 'An agent is running tests.'), 'waiting': ('ponder', 'An agent is waiting for your decision.'),
-             'success': ('cast', 'An agent finished its turn.'), 'error': ('ponder', 'An agent reported a failure.')}
+# He moves with every agent event but speaks only when the founder must act (founder 2026-12-08: a companion, not a
+# notifier). The log keeps no agent name, so the one line says "an agent".
+REACTIONS = {'thinking': ('think', ''), 'editing': ('cast', ''), 'testing': ('ponder', ''),
+             'waiting': ('ponder', 'An agent is waiting for your decision.'), 'success': ('cast', ''), 'error': ('ponder', '')}
 _EVENTS = {'UserPromptSubmit': 'thinking', 'beforeSubmitPrompt': 'thinking', 'task_started': 'thinking',
            'PermissionRequest': 'waiting', 'Stop': 'success', 'stop': 'success', 'task_complete': 'success',
            'StopFailure': 'error', 'PostToolUseFailure': 'error', 'failure': 'error', 'turn_aborted': 'error'}
@@ -124,7 +124,7 @@ def latest(*, environment=None, now=None):
         if kind not in REACTIONS or not -5 <= age <= REACTION_NODE['params']['active_seconds']:
             return None
         motion, text = REACTIONS[kind]
-        return BaboomWorkPresence(kind, '', motion, kind == 'waiting', speech(text))
+        return BaboomWorkPresence(kind, '', motion, kind == 'waiting', speech(text) if text else '')
     except (OSError, ValueError, KeyError, sqlite3.Error):
         _LOG.warning('BABOOM reaction read unavailable; open Workshop to inspect its activity')
         return None
@@ -149,7 +149,7 @@ def _latest_kept(watch, presence_type, now):
         if kind not in REACTIONS or not -5 <= age <= REACTION_NODE['params']['active_seconds']:
             return None
         motion, text = REACTIONS[kind]
-        return presence_type(kind, '', motion, kind == 'waiting', speech(text))
+        return presence_type(kind, '', motion, kind == 'waiting', speech(text) if text else '')
     except (OSError, ValueError, KeyError, sqlite3.Error):
         _LOG.warning('BABOOM reaction read unavailable; open Workshop to inspect its activity')
         return None

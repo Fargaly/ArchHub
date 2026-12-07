@@ -1353,12 +1353,14 @@ def create_baboom_native_companion_window(
             from .baboom_reactions import latest_soon
             from .baboom_persona import speech
             reaction = latest_soon()
-            if reaction is not None:
+            # A silent agent pose never covers a spoken moment (blocked work, his finished task).
+            if reaction is not None and (reaction.bubble or not presence.bubble):
                 presence = reaction
             snapshot = controller.latest_snapshot
             work = snapshot.context.get("work", {}) if snapshot is not None else {}
             active = work.get("active_turns", 0) if isinstance(work, Mapping) else 0
-            if presence.state in {"idle", "done"} and (self._busy or (type(active) is int and active > 0)):
+            # His own request outranks any silent agent pose; only a spoken moment (blocked work) stays over it.
+            if (presence.state in {"idle", "done"} or not presence.bubble) and (self._busy or (type(active) is int and active > 0)):
                 name = self._submitted_utterance or "Working on your request"
                 presence = BaboomWorkPresence("thinking", name, "think", False, name)
             if presence.state == "idle" and self._greeting_due() and not self._dnd and self._moments:

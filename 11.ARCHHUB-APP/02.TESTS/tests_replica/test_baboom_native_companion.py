@@ -981,8 +981,7 @@ def test_reduced_motion_keeps_a_static_think_frame(tmp_path, monkeypatch):
         app.processEvents()
         assert window._frame.motion == "think"
         assert window._frame.source.x == 0
-        assert window._state_bubble.isVisible()
-        assert window._state_bubble.text() == "Index the sheets"
+        assert not window._state_bubble.isVisible()  # running work is a pose, never a line
         before = window._frame.source
         window._advance_animation()
         assert window._frame.source == before
@@ -1027,13 +1026,33 @@ def test_state_notice_opens_its_existing_task_without_a_model_call(tmp_path, mon
     opened = []
     app, window, _app_opened = _screen_companion(tmp_path, monkeypatch, "task-open.png", on_open_task=opened.append)
     try:
-        window._work_rows = lambda: [{"id": "task-123", "status": "WIP", "title": "Index the sheets"}]
+        window._work_rows = lambda: [{"id": "task-123", "status": "IN REVIEW", "title": "Index the sheets"}]
         window.refresh()
-        assert window._state_bubble.isVisible()
+        assert window._state_bubble.isVisible()  # blocked work is the notice he still gets
         assert "Index the sheets" in window._state_bubble.text()
         QTest.mouseClick(window._state_bubble, Qt.MouseButton.LeftButton, pos=window._state_bubble.rect().center())
         app.processEvents()
         assert opened == ["task-123"]
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()
+
+
+def test_a_silent_agent_pose_never_covers_blocked_work(tmp_path, monkeypatch):
+    """Agents emit events all the time: a routine one (no words) must not hide the blocked task he must see."""
+    from nodelang import baboom_reactions
+    from nodelang.baboom_work_presence import BaboomWorkPresence
+    app, window, _opened = _screen_companion(tmp_path, monkeypatch, "silent-pose.png")
+    try:
+        monkeypatch.setattr(baboom_reactions, "latest_soon", lambda: BaboomWorkPresence("editing", "", "cast", False, ""))
+        window._work_rows = lambda: [{"id": "t1", "status": "IN REVIEW", "title": "Approve the sheet names"}]
+        window.refresh()
+        assert window._work_presence.state == "needs-you"
+        assert window._work_presence.bubble == "Approve the sheet names"
+        window._work_rows = lambda: []
+        window.refresh()
+        assert window._work_presence.state == "editing" and window._work_presence.bubble == ""
     finally:
         window.close()
         window.deleteLater()

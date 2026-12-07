@@ -272,7 +272,7 @@ def test_native_task_changes_the_actual_offscreen_qt_pose_within_one_second(tmp_
             assert window._work_presence.state == expected
             assert time.monotonic() - start < 1
             assert window._frame.motion == ('think' if expected == 'thinking' else 'cast')
-            assert safe_speech(window._state_bubble.text())
+            assert window._work_presence.bubble == ''  # routine agent work: a pose, no words
             assert not window.grab().isNull()
         window._details_open = True  # his report is open, as after a line of his menu
         for status, label in [('running', 'A tool is running.'), ('completed', 'A tool completed.'),

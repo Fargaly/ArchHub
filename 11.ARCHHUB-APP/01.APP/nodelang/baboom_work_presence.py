@@ -137,9 +137,14 @@ def _kind(row: Mapping[str, object], now: datetime, done_seconds: int) -> str | 
         return "needs-you"
     if status == "WIP" or (status == "claimed" and not row.get("lease_expired")):
         return "thinking"
-    if status in ("DONE", "done") and _recent(row, now, done_seconds):
+    if status in ("DONE", "done") and _recent(row, now, done_seconds) and _asked_by_founder(row):
         return "error" if _failed(row) else "done"
     return None
+
+
+def _asked_by_founder(row: Mapping[str, object]) -> bool:
+    """He made it (Home, task_create), or it serves one of his requests (purpose). An agent's own task is silent."""
+    return row.get("created_by") in ("founder", "You") or bool(str(row.get("purpose") or "").strip())
 
 
 def _name(row: Mapping[str, object]) -> str:
@@ -168,6 +173,8 @@ def _bubble(kind: str, name: str, row: Mapping[str, object]) -> str:
         shown = text or name
     elif kind == "done":
         shown = text or ("Done: " + name)
+    elif kind == "thinking":
+        return ""  # running work is a pose, never a line
     else:
         shown = name
     return shown if len(shown) <= 72 else shown[:71].rstrip() + "…"
@@ -178,7 +185,8 @@ def baboom_work_presence(rows: object, *, now: datetime | None = None, done_seco
 
     ``rows`` is what ``workshop_tasks.rows`` or ``workshop_tasks.column`` returns.
     Open or planned work is not a running task. A finish or a failure only
-    stays up for ``done_seconds``.
+    stays up for ``done_seconds``, and only for a task the founder asked for.
+    Words only for blocked work and his finished task; running work is silent.
     """
     if now is None:
         now = datetime.now(timezone.utc)

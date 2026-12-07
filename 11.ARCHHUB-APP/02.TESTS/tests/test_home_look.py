@@ -8,12 +8,12 @@ from test_task_session_roundtrip import _isolate, _Studio, _post
 
 
 def test_baboom_reaction_lines_are_whole_sentences():
-    """A bubble says who is doing what; one word ("Testing.") reads as a debug label."""
+    """Only a decision he must make is spoken, as a whole sentence; every other agent event is a silent pose."""
     from nodelang.baboom_persona import safe_speech
     from nodelang.baboom_reactions import REACTIONS
-    for kind, (_motion, text) in REACTIONS.items():
-        assert safe_speech(text), kind
-        assert text.startswith('An agent ') and text.endswith('.') and len(text.split()) >= 4, (kind, text)
+    assert {kind for kind, (_motion, text) in REACTIONS.items() if text} == {'waiting'}
+    text = REACTIONS['waiting'][1]
+    assert safe_speech(text) and text.startswith('An agent ') and text.endswith('.') and len(text.split()) >= 4
 
 
 def test_the_companion_never_waits_for_the_reaction_read(monkeypatch):

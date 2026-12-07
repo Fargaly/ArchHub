@@ -14200,6 +14200,15 @@
         "02.TESTS/tests_replica/test_local_openai_route_base_url.py"
       ]
     },
+    "CARDPUSH": {
+      "source": "Founder rule F4 (\"agent work never lands as approval\"), 2026-12-08: after build 0b5c1c3 routine agent holds (a sandbox cleanup of a _WIP trial cache, a free-RAM check) became Approve cards and night WhatsApp pings with the generic text \"this action sends, publishes, or deletes\". Sandbox deletes and measuring commands are routine; a Git Bash path resolves to its drive path; the phone hears only posts and sends to other people, deletes of his own data and payments, with readable text; non-urgent cards wait for the morning (quiet hours parameter).",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/whatsapp_approvals.py",
+        "02.TESTS/tests_replica/test_card_push_routine.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "ANTIHACK": {
       "source": "Founder 2026-12-07 (\"اتأكد من الكلام ده هل كلود فعلا بيعمل كده وازاي نعالج ده\", check whether Claude really does this and how we fix it; brief rules 42 and 43): a builder's own \"tests pass\" is never the evidence. A commit that weakens a test while changing the code it covers needs a cross-vendor review record; the release re-checks every commit since the last build and re-runs the changed tests on the host.",
       "scope": [

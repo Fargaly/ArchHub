@@ -412,6 +412,8 @@ class NoGraphServer:
             from . import whatsapp_approvals
             from .hook_decision import needs_founder
             whatsapp_approvals.watch_in_background(_list_approvals, _decide_from_whatsapp, needs_founder)
+            from . import whatsapp_responder  # D-080: ArchHub answers WhatsApp/Telegram through any installed agent
+            whatsapp_responder.watch_in_background()
         except Exception as refused:  # noqa: BLE001 - Home stays up; the next sign-in or change retries
             print('  account    : restore skipped -- %s' % refused, flush=True)
         try:

@@ -1,0 +1,134 @@
+"""D-080: ArchHub's own WhatsApp responder. One reply per event under concurrency, failover to the next agent,
+other people's text never reaches a file-reading agent, no replay after a restart."""
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from nodelang import telegram_link, whatsapp_link
+from nodelang import whatsapp_responder as wr
+
+GROUP = "100@g.us"
+OTHER = "200@s.whatsapp.net"
+FOUNDER = ["999@s.whatsapp.net"]
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    home = tmp_path / "whatsapp"
+    home.mkdir()
+    with sqlite3.connect(home / "link.sqlite3") as db:
+        db.execute("CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, chat TEXT,"
+                   " sender TEXT, name TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT)")
+        db.execute("CREATE TABLE asks (id TEXT PRIMARY KEY, chat TEXT, target TEXT, ts INTEGER, state TEXT)")
+        db.execute(whatsapp_link._OUTBOX)
+    whatsapp_link.set_channel(GROUP, tmp_path)
+    monkeypatch.setattr(whatsapp_link, "_links", lambda base=None: {"whatsapp-link/session.json": tmp_path})
+    monkeypatch.setattr(whatsapp_link, "numbers", lambda base=None: [("main", tmp_path)])
+    monkeypatch.setattr(whatsapp_link, "status", lambda base=None: {"state": "linked", "me_ids": FOUNDER})
+    monkeypatch.setattr(whatsapp_link, "tell_founder", lambda text, root=None: {"ok": True})
+    monkeypatch.setattr(telegram_link, "numbers", lambda base=None: [])
+    monkeypatch.setattr(wr, "_P", {**wr._P, "tick": 0})
+    stop = threading.Event()
+
+    def bridge():  # the bridge takes approved rows and WhatsApp accepts them
+        while not stop.is_set():
+            with sqlite3.connect(home / "link.sqlite3", timeout=10) as db:
+                db.execute("UPDATE outbox SET state = 'sent', message_id = 'out' || seq WHERE state = 'approved'")
+            time.sleep(0.05)
+    threading.Thread(target=bridge, daemon=True).start()
+    yield tmp_path
+    stop.set()
+
+
+def _store(root: Path) -> Path:
+    return root / "whatsapp" / "link.sqlite3"
+
+
+def _say(root, mid, text, *, chat=GROUP, from_me=1, quoted=None):
+    with sqlite3.connect(_store(root)) as db:
+        db.execute("INSERT INTO messages (id, chat, sender, name, from_me, ts, text, quoted) VALUES (?,?,?,?,?,?,?,?)",
+                   (mid, chat, FOUNDER[0] if from_me else OTHER, "x", from_me, int(time.time()), text, quoted))
+
+
+def _outbox(root):
+    with sqlite3.connect(_store(root)) as db:
+        return db.execute("SELECT chat, text, ref FROM outbox ORDER BY seq").fetchall()
+
+
+def test_first_pass_replays_nothing_then_answers_his_channel_message_once(root):
+    _say(root, "old", "قديمة")
+    seen = {}
+    assert wr.tick(seen, composer=lambda p, untrusted: ("a", "رد")) == []
+    _say(root, "m1", "ازيك؟")
+    done = wr.tick({}, composer=lambda p, untrusted: ("local-cli/opencode", "تمام 😄\nWORKSHOP: "))
+    assert [d[0] for d in done] == ["channel:whatsapp_link:main:m1"]
+    assert _outbox(root) == [(GROUP, "🤖 تمام 😅", "m1")]
+    assert wr.tick({}, composer=lambda p, untrusted: ("a", "تاني")) == []  # restart: cursor and claim survive
+    assert len(_outbox(root)) == 1
+
+
+def test_n_parallel_passes_send_exactly_one_reply(root):
+    wr.tick({}, composer=lambda p, untrusted: ("a", "x"))  # first pass sets the cursor
+    _say(root, "m2", "رد عليا")
+    event = wr.events(whatsapp_link, "whatsapp_link:main", root, _store(root))[0]
+    start = threading.Barrier(12)
+    results = []
+
+    def one():
+        start.wait()
+        results.append(wr.handle(dict(event), _store(root), composer=lambda p, untrusted: ("a", "حاضر")))
+    threads = [threading.Thread(target=one) for _ in range(12)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(_outbox(root)) == 1
+    assert sum(r.get("state") == "sent" for r in results) == 1
+
+
+class _Broker:
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+
+    def local_cli_executable(self, assistant):
+        return "x" if assistant in self.answers else None
+
+    def chat(self, assistant, model, rows, timeout_seconds=None):
+        self.asked.append(assistant)
+        return self.answers[assistant]
+
+
+def test_failover_goes_to_the_next_installed_agent():
+    broker = _Broker({"opencode": {"ok": False, "error_code": "provider_timeout"}, "copilot": {"ok": True, "text": "اهلا"}})
+    agent, text = wr.compose("hi", untrusted=False, broker=broker,
+                             agents=["local-cli/codex", "local-cli/opencode/opencode/big-pickle", "local-cli/copilot"])
+    assert (agent, text, broker.asked) == ("local-cli/copilot", "اهلا", ["opencode", "copilot"])
+
+
+def test_other_peoples_text_never_reaches_a_file_reading_agent():
+    broker = _Broker({"opencode": {"ok": True, "text": "no"}, "gemini": {"ok": True, "text": "no"},
+                      "claude": {"ok": True, "text": "ok"}})
+    agent, _ = wr.compose("ask", untrusted=True, broker=broker,
+                          agents=["local-cli/opencode", "local-cli/gemini", "local-cli/claude"])
+    assert agent == "local-cli/claude" and broker.asked == ["claude"]
+
+
+def test_an_ask_is_answered_in_its_chat_and_closed(root):
+    wr.tick({}, composer=lambda p, untrusted: ("a", "x"))
+    _say(root, "t1", "هتيجي بكرة؟", chat=OTHER, from_me=0)
+    with sqlite3.connect(_store(root)) as db:
+        db.execute("INSERT INTO asks VALUES ('k1', ?, 't1', ?, 'open')", (OTHER, int(time.time())))
+    asked = []
+    wr.tick({}, composer=lambda p, untrusted: (asked.append(untrusted), ("a", "ان شاء الله"))[1])
+    assert asked == [True] and _outbox(root) == [(OTHER, "🤖 ان شاء الله", "t1")]
+    assert whatsapp_link.asks(root) == []
+
+
+def test_no_agent_still_tells_him_in_his_channel(root):
+    wr.tick({}, composer=lambda p, untrusted: ("a", "x"))
+    _say(root, "m3", "فينك")
+    wr.tick({}, composer=lambda p, untrusted: ("", ""))
+    assert _outbox(root)[0][0] == GROUP and _outbox(root)[0][1].startswith("🤖")

@@ -164,7 +164,12 @@ def launch_environment(command):
     name = Path(str(command[0])).stem.casefold() if command else ""
     for prefix, build in _LAUNCH_ENVIRONMENTS.items():
         if name.startswith(prefix):
-            return build(os.environ)
+            env = build(os.environ)
+            if prefix == "opencode" and "--dir" not in command and not env.get("OPENCODE_CONFIG_CONTENT"):
+                # A one-turn chat (no --dir) never needs compaction; on small-context models OpenCode's automatic
+                # compaction re-prompts itself in a loop and fills the 64 KB output cap (measured 2026-12-07).
+                env["OPENCODE_CONFIG_CONTENT"] = '{"compaction":{"auto":false}}'
+            return env
     return None
 
 class LocalModelExecutionHost:
@@ -568,8 +573,9 @@ def local_cli_chat_command(assistant: str, executable: str, model: str = "") -> 
         return (executable, "--prompt", "", "--silent", "--no-ask-user",
                 "--available-tools", "", "--reasoning-effort", "medium") + (("--model", model) if model else ())
     if assistant == "opencode":
+        # The same free/subscription rule as a session stand-in (OpenCode Zen free models answer with no key).
         return (executable, "run", "--pure", "--agent", "plan", "--format", "json",
-                "--model", opencode_free_cli_model(model))
+                "--model", opencode_session_model(model))
     with_model = ("--model", model) if model else ()
     return {
         "claude": (executable, "-p", "--output-format", "json", "--tools", "",

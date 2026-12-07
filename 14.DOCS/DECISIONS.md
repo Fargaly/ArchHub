@@ -987,3 +987,37 @@ Builder: the connections session that owns the linked-device bridge.
 ETA: on main now; installed with the next release.
 
 Budgets: install shrinks (p-queue and protobufjs dropped; 98 lockfile entries). The 12:51 receive stop was not cured by this change alone (no message events in 10 minutes after it); that stop stays open on its own.
+
+
+## D-080 — ArchHub runs the WhatsApp and Telegram responder; any installed agent answers it
+
+Request: F426 and the founder (2026-12-07), verbatim: "أنا عاوز دلوقتي الاسيستانت ده يبقى اوبيريتيد باي اركهب واي ايجنت موجود يسد مكانه مش لازم كلود... كوديكس جيميناي اوبن كود...الخ" (I want this assistant operated by ArchHub now, and any available agent fills its place, not necessarily Claude: Codex, Gemini, OpenCode, etc.).
+
+Principle: the responder is one integration on the D-076 layer, owned by the app, not a vendor's chat session. Provider agnostic with capability parity.
+
+Prior art: n8n chat-trigger workflows -> a WhatsApp or Telegram trigger node feeds an AI Agent node whose model has a fallback model; LiteLLM Router -> an ordered model list where a timeout or error moves the same request to the next model; Stripe idempotency keys -> one key per effect, so a retried request never charges twice. Adopted: trigger node, ordered agents with failover, one claim per event. Refused: a hosted bot service or a second store.
+
+Replaces: the Claude Code responder session and its scratchpad watcher script (a Monitor polling the bridge store every 2 s from one vendor's session). It is retired once this is installed: the coordinator stops that session at the install, so only one responder runs.
+
+Decision: nodelang/whatsapp_responder.py, node whatsapp.responder, one thread in the app server beside whatsapp_approvals (D-078):
+- Events: his own messages in his channel chat (WhatsApp channel.json; Telegram Saved Messages), his robot-reaction asks, and replies to agent messages (followups, answered by whatsapp_link.answer_reply, D-072 words only).
+- Trigger: each tick stats the linked stores; a store is read only when it changed. No process and no shell while idle.
+- Once only (brief rule 41): each event is claimed by one INSERT into responder_events in the bridge's own link.sqlite3 (primary key), with a cursor table beside it. A claim left by a crash is taken again only by compare-and-set on its old time, at most 3 times. Proven: 12 parallel handlers give exactly 1 outbox row.
+- Dispatch: the node parameter agents (default OpenCode free model, Copilot, Claude, Codex, Gemini) is tried in order through the existing connectors: ModelExecutionBroker.chat (the tools-off local-cli chat turn) or a model_router API route with no tools. An agent that fails or passes answer_budget (120 s) is stopped and the next one is asked.
+- Only the service acts, through the owner functions the MCP tools wrap (whatsapp_link.send with the event as trigger, close_ask, tell_founder; telegram_link.send). An agent cannot send, so a late agent never makes a second reply. A WORKSHOP line in the answer becomes a Workshop note to the coordinator.
+- Other people's text (asks) never reaches an agent that can read files on this PC (Gemini, OpenCode, Antigravity, Cursor).
+- The responder brief ships as the node's instructions parameter (robot first, Egyptian Arabic, his laugh only, no personal details, work to the Workshop). No names or numbers in it.
+- Broker fix found on the way: an OpenCode one-turn chat runs with automatic compaction off; on small-context models it re-prompted itself in a loop until the 64 KB cap (165 s, no answer). Its chat model follows the session stand-in rule (free Zen models or his Copilot subscription, never a paid key).
+
+Builder: the responder-service lane (wt-waservice).
+
+ETA: on main with this record (2026-12-07); installed with the next release.
+
+Budgets, measured on this PC (2026-12-07, temp state root, real agents, test chat ids, simulated bridge, no real send):
+- Idle: 0.24 ms per tick (1000 ticks over two unchanged stores), 0 process probes.
+- OpenCode (opencode/big-pickle) answered his channel message end to end in 30.8 s.
+- Failover: OpenCode's process tree was killed 4 s into its turn; Copilot answered, 14.9 s from the event. One reply.
+- An ask (another person's message): OpenCode skipped, Copilot answered in its chat and the ask closed.
+- Not available on this PC: Codex CLI is not signed in (401), and Google refuses Gemini CLI (IneligibleTierError). Both are skipped and the next agent answers.
+
+Implemented: pending the installed-app proof (one channel message answered by a non-Claude agent on the installed build).

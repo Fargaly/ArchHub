@@ -2622,7 +2622,18 @@ def _runs(argv: list, cwd: str, depth: int, leaf) -> bool:
 
 # Programs whose --dry-run is documented to change nothing (npm-family only for publish: npm run ignores it).
 _DRY_RUN_PUBLISH = frozenset({"npm", "pnpm", "bun", "cargo", "poetry"})
-_DRY_RUN_ANY = frozenset({"kubectl", "helm", "wrangler"})
+# kubectl, helm and wrangler: only subcommands whose --dry-run is documented; a plugin may ignore the flag.
+_DRY_RUN_ANY = {
+    "kubectl": frozenset({"apply", "create", "delete", "patch", "replace", "run", "expose", "annotate", "label",
+                          "autoscale", "set", "taint", "drain", "cordon", "uncordon"}),
+    "helm": frozenset({"install", "upgrade", "uninstall", "rollback"}),
+    "wrangler": frozenset({"deploy", "publish"}),
+}
+_DRY_RUN_GLOBALS = {
+    "kubectl": frozenset({"--context", "--namespace", "-n", "--kubeconfig", "--cluster", "--user", "--server", "-s"}),
+    "helm": frozenset({"--kube-context", "--namespace", "-n", "--kubeconfig"}),
+    "wrangler": frozenset({"--config", "-c", "--env", "-e"}),
+}
 _DRY_RUN_MODES = frozenset({"client", "server"})  # kubectl and helm only; anything else (none, false) really runs
 
 
@@ -2632,6 +2643,7 @@ def _dry_run(name: str, low: list) -> bool:
     abbreviation or negation (--dry, --no-dry-run) last, or a bare flag before a plain word (npm --dry-run false),
     is not trusted. npm-family publish must be the first plain word (npm run publish is a script). A script's own
     -DryRun is never trusted: only the governed release script's is, through _standing_release."""
+    low = low[:low.index("--")] if "--" in low else low  # after a bare --, words belong to the launched program
     words = [(index, arg) for index, arg in enumerate(low)
              if len(stem := re.sub(r"^--?(no-?)?", "", arg).split("=")[0]) >= 2
              and ("dry-run".startswith(stem) or stem in ("dryrun", "dry_run"))]
@@ -2646,9 +2658,22 @@ def _dry_run(name: str, low: list) -> bool:
     if equals and value != "true" and not (value in _DRY_RUN_MODES and name in ("kubectl", "helm")):
         return False
     if name in _DRY_RUN_ANY:
-        return True
+        return _dry_run_verb(name, low) in _DRY_RUN_ANY[name]
     plain = [arg for arg in low if not arg.startswith("-")]
     return name in _DRY_RUN_PUBLISH and plain[:1] == ["publish"]
+
+
+def _dry_run_verb(name: str, low: list) -> str:
+    """The subcommand: the first plain word, skipping only the known global flags that take a separate value
+    (kubectl --context prod apply). Any other word first (a plugin, an unknown flag's value) is the verb, so an
+    unknown verb or plugin fails closed."""
+    takes_value, index = _DRY_RUN_GLOBALS.get(name, frozenset()), 0
+    while index < len(low):
+        arg = low[index]
+        if not arg.startswith("-"):
+            return arg
+        index += 2 if arg in takes_value else 1
+    return ""
 
 
 def _deploy_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
@@ -3051,7 +3076,23 @@ def _measuring(command: str) -> bool:
         # folders through own_folder) and wmic (/format runs a remote script, /output writes a file).
         if name not in _MEASURE_PROGRAMS:
             return False
+        if any(_remote_word(name, word) for word in words[1:]):
+            return False
     return bool(parts)
+
+
+def _remote_word(name: str, word: str) -> bool:
+    """A word that makes a reading program reach another machine: a UNC or // path (the PC authenticates to that
+    server and can leak his NTLM hash), a cmdlet's -ComputerName/-CimSession/-Session (any abbreviation, -cn), or
+    tasklist/systeminfo /S."""
+    low = word.strip("\"'").lower()
+    if "\\\\" in low or "//" in low:
+        return True
+    key = low.split(":")[0].lstrip("-")
+    if low.startswith("-") and (key == "cn" or (len(key) >= 2 and any(
+            full.startswith(key) for full in ("computername", "cimsession", "session")))):
+        return True
+    return name in ("tasklist", "systeminfo") and low in ("/s", "-s")
 
 
 def _rememberable(scope, rule: str, event: dict):

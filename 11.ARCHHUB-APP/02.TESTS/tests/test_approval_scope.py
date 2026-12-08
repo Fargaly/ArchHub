@@ -330,6 +330,7 @@ def test_the_standing_yes_needs_the_committed_script_in_his_real_checkout(tmp_pa
                                      "kubectl apply --dry-run=false -f k8s/",
                                      "kubectl apply --dry-run --dry-run=none -f k8s/",
                                      "wrangler deploy --dry-run=server",
+                                     "kubectl apply -f k8s/ -- --dry-run", "helm install site ./chart -- --dry-run",
                                      "stripe charges create --amount 100 --dry-run",
                                      "pwsh -NoProfile -File ops/deploy-site.ps1 -DryRun"])
 def test_a_dry_run_the_program_does_not_honour_still_cards(tmp_path, monkeypatch, command):

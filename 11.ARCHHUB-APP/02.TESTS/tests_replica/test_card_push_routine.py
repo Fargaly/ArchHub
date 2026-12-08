@@ -94,7 +94,9 @@ def test_a_command_that_changes_something_still_asks_in_ask_me_outside_his_folde
                     "tasklist\u2028python x.py", "tasklist\tpython x.py", "bash -c \"tasklist; python x.py\"",
                     "powershell -Command \"Get-Process | Select-Object @{n='x';e={Stop-Process -Id 1}}\"",
                     "powershell -Command \"Get-ChildItem | Sort-Object { Remove-Item $_ }\"",
-                    "ls (Remove-Item C:\\x -Recurse)", "Get-ChildItem (Set-Content f v)", "dir (rm x)"):
+                    "ls (Remove-Item C:\\x -Recurse)", "Get-ChildItem (Set-Content f v)", "dir (rm x)",
+                    "ls \\\\host\\share", "dir //host/x", "Get-CimInstance -ComputerName h Win32_OperatingSystem",
+                    "Get-Process -cn h", "Get-Counter -Comp:h", "tasklist /S h"):  # another machine: NTLM leak
         assert _bash(command, elsewhere).get("hold"), command
 
 

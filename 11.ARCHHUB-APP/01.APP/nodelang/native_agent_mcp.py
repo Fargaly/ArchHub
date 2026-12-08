@@ -710,6 +710,9 @@ def whatsapp_load_history(chat_id: str = "") -> dict[str, object]:
 def whatsapp_reply(chat_id: str, text: str, to_name: str = "") -> dict[str, object]:
     """Prepare a reply from the user's linked WhatsApp. chat_id comes from social.whatsapp_messages (linked). It is NOT sent: it waits on the user's Approve card in ArchHub and sends only when they approve."""
     from .social_surface import SocialSurface
+    from . import whatsapp_link
+    if chat_id == whatsapp_link.channel():  # his own channel: tell_founder, never an Approve card
+        return {"ok": False, "state": "refused", "reason": whatsapp_link.OWN_CHANNEL_REFUSAL}
     try:
         card = SocialSurface().prepare_whatsapp_reply(chat_id, text, to_name)
     except ValueError as refused:

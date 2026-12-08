@@ -2279,6 +2279,8 @@ def _answer_approval(request_id, kind, root, digest, decision, remember=""):
 
 
 def _seen_group_notice(group):
+    if group.startswith('social-post:'):  # a withdrawn social card's notice (same OK button on Home)
+        return _social().notice_seen(group)
     from .hook_decision import group_notice_seen
     return group_notice_seen(group)
 

@@ -228,7 +228,7 @@ def test_send_never_accepts_an_approval_trigger(root, monkeypatch):
                         lambda self, chat, text, label="": held.append(text) or {"id": "card-1"})
     text = "anything"
     answer = whatsapp_link.send(GROUP, text, root=root, trigger=wa._trigger("app:ask:abc", "d1", text))
-    assert answer["state"] == "held_for_approval" and held == [text]
+    assert answer["state"] == "refused" and held == []  # his own channel: refused, never a card (2026-12-01)
 
 
 # ---- first decision wins, on the real approval store (hook_decision) ----
@@ -484,8 +484,8 @@ def test_send_never_accepts_a_notice_trigger_for_any_chat(root, monkeypatch):
     monkeypatch.setattr(surface.SocialSurface, "prepare_whatsapp_reply", lambda self, chat, text, label="": {"id": "c"})
     text = "🤖 hi"
     notice = "notice:" + hashlib.sha256(text.encode()).hexdigest()
-    for chat in ("201000000001@s.whatsapp.net", GROUP):
-        assert whatsapp_link.send(chat, text, root=root, trigger=notice)["state"] == "held_for_approval"
+    assert whatsapp_link.send("201000000001@s.whatsapp.net", text, root=root, trigger=notice)["state"] == "held_for_approval"
+    assert whatsapp_link.send(GROUP, text, root=root, trigger=notice)["state"] == "refused"  # his channel: no card
     assert _outbox(root) == []
 
 
@@ -545,3 +545,78 @@ def test_an_agent_telling_the_founder_never_becomes_an_approve_card(tmp_path):
     assert run.returncode == 0, run.stderr[-800:]
     decision = json.loads(run.stdout.strip().splitlines()[-1])
     assert decision["verdict"] == "allow" and not decision["hold"], decision
+
+
+# ---- his own channel never gets an Approve card; an agent can withdraw the reply card it made ----
+
+def _card_recorder(monkeypatch):
+    import nodelang.social_surface as surface
+    held = []
+    monkeypatch.setattr(surface.SocialSurface, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(surface.SocialSurface, "prepare_whatsapp_reply",
+                        lambda self, chat, text, label="": held.append(chat) or {"id": "card-x"})
+    return held
+
+
+def test_a_send_to_his_own_channel_without_a_live_trigger_is_refused_with_no_card(root, monkeypatch):
+    """Founder rule 2026-12-01: agent work never lands as an Approve card. A text to his own channel goes through
+    whatsapp.tell_founder; a stale or reused trigger is refused, nothing is sent and no card is made."""
+    held = _card_recorder(monkeypatch)
+    answer = whatsapp_link.send(GROUP, "🤖 status", root=root, trigger="AC0D5405")
+    assert answer["state"] == "refused" and "card" not in answer
+    assert answer["reason"] == "Use whatsapp.tell_founder for messages to him; nothing was sent."
+    assert held == [] and _outbox(root) == []
+
+
+def test_a_send_to_another_person_without_a_trigger_is_still_held_for_his_approve(root, monkeypatch):
+    held = _card_recorder(monkeypatch)
+    answer = whatsapp_link.send(STRANGER, "drawings attached", root=root, trigger="AC0D5405")
+    assert answer["state"] == "held_for_approval" and held == [STRANGER] and _outbox(root) == []
+
+
+def test_a_reply_prepared_for_his_own_channel_is_refused_with_no_card(root, monkeypatch):
+    from nodelang import native_agent_mcp
+    held = _card_recorder(monkeypatch)
+    monkeypatch.setattr(whatsapp_link, "channel", lambda base=None: GROUP)
+    answer = native_agent_mcp.whatsapp_reply(GROUP, "🤖 status")
+    assert answer["state"] == "refused" and held == []
+
+
+def _surface(tmp_path, monkeypatch):
+    from nodelang import session_files
+    from nodelang.social_surface import SocialSurface
+    monkeypatch.setattr(session_files, "profile_directory", lambda *a, **k: tmp_path)
+    (tmp_path / "settings").mkdir(exist_ok=True)
+    sent = []
+    monkeypatch.setattr(whatsapp_link, "send", lambda chat, text, **_: sent.append(chat) or {"ok": True, "id": "WA1"})
+    return SocialSurface, sent
+
+
+def test_withdrawing_a_social_reply_card_is_not_a_deny_and_runs_nothing(tmp_path, monkeypatch):
+    from nodelang import hook_decision
+    SocialSurface, sent = _surface(tmp_path, monkeypatch)
+    card = SocialSurface().prepare_whatsapp_reply(GROUP, "🤖 duplicate note", "Channel")
+    with pytest.raises(ValueError):  # a withdraw needs a reason
+        hook_decision.withdraw_approval(os.environ, card["id"], "Claude")
+    closed = hook_decision.withdraw_approval(os.environ, card["id"], "Claude", "duplicate of tell_founder delivery")
+    assert closed["status"] == "withdrawn" and closed["status"] != "denied"
+    assert closed["notice"]["text"] == "Withdrawn by Claude, nothing ran: duplicate of tell_founder delivery"
+    assert closed["notice"]["seen"] is False
+    again = SocialSurface().card(card["id"])
+    assert again["status"] == "withdrawn" and "denied" not in json.dumps(again).lower()
+    with pytest.raises(ValueError):  # a withdrawn card can never be approved after
+        SocialSurface().apply(card["id"], card["input_digest"], "approve")
+    assert sent == []
+    assert SocialSurface().notice_seen(card["id"])["notice"]["seen"] is True
+
+
+def test_a_post_from_his_own_draft_cannot_be_withdrawn_by_an_agent(tmp_path, monkeypatch):
+    SocialSurface, _sent = _surface(tmp_path, monkeypatch)
+    owner = SocialSurface()
+    with owner.lock:
+        owner.store.update({"posts": [{"id": "social-post:mine", "draft": "d1", "platform": "LinkedIn", "account": "me",
+                                       "inputs": {}, "input_digest": "x", "operation": "linkedin.post", "text": "hi",
+                                       "status": "pending", "created": time.time()}]})
+    with pytest.raises(ValueError):
+        owner.withdraw("social-post:mine", "Claude", "not needed")
+    assert owner.card("social-post:mine")["status"] == "pending"

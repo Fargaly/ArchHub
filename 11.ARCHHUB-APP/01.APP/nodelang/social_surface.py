@@ -680,7 +680,39 @@ class SocialSurface:
                 "operation": row["operation"], "text": row["text"], "status": row["status"],
                 "rows": [{"element": "Account", "before": "", "after": row["platform"] + " · " + row["account"]},
                          {"element": "Post", "before": "", "after": row["text"]}],
-                "rubric": {}, "events": [], "receipt": row.get("receipt"), "error": row.get("error", "")}
+                "rubric": {}, "events": [], "receipt": row.get("receipt"), "error": row.get("error", ""),
+                **({"notice": row["notice"]} if row.get("notice") else {})}
+
+    def withdraw(self, root, who, reason):
+        """The asking agent takes back a reply card it made: closed as withdrawn (never denied), nothing runs, and
+        Home shows "Withdrawn by <who>, nothing ran" until he has seen it (approvalsTriage §4.3 point 10)."""
+        who, reason = str(who or "").strip(), str(reason or "").strip()
+        if not who or not reason:
+            raise ValueError("Withdrawing a card needs who withdraws it and a reason.")
+        with self.lock:
+            row = self._post(root)
+            # shortcut: rows record no asking agent, so "the creating path" = an agent-prepared reply card; a post
+            # from his own saved draft is his to decide. Record the asker on the row if cards ever need finer control.
+            if row.get("operation") not in ("whatsapp.reply", "telegram.reply") or row.get("draft"):
+                raise ValueError("Only an agent's own reply card can be withdrawn; this one waits for the user.")
+            if row["status"] == "withdrawn":
+                return self.card(root)
+            if row["status"] != "pending":
+                raise ValueError("This card is closed.")
+            text = "Withdrawn by %s, nothing ran: %s" % (who, reason[:200])
+            self._set_post(root, status="withdrawn", withdrawn={"who": who, "reason": reason[:200], "at": time.time()},
+                           notice={"text": text, "who": who, "at": time.time(), "seen": False})
+            return self.card(root)
+
+    def notice_seen(self, root):
+        """He has seen a withdrawn card's notice: it leaves Home. The row and its record stay."""
+        with self.lock:
+            if not self._post(root).get("notice"):
+                raise ValueError("This notice is no longer listed.")
+            posts = self._posts()
+            next(row for row in posts if row["id"] == root)["notice"]["seen"] = True
+            self.store.update({"posts": _retained(posts)})
+            return self.card(root)
 
     def reviews(self):
         return [self.card(row["id"]) for row in self._posts()]
@@ -743,7 +775,8 @@ class SocialSurface:
 def _retained(posts):
     """Open and uncertain posts are never evicted; closed ones keep the newest closed_posts_limit."""
     keep = SOCIAL_NODE["params"]["closed_posts_limit"]
-    closed = [row for row in posts if row.get("status") in ("denied", "posted", "failed")]
+    closed = [row for row in posts if row.get("status") in ("denied", "posted", "failed")
+              or row.get("status") == "withdrawn" and (row.get("notice") or {}).get("seen")]  # unseen notice stays
     dropped = {id(row) for row in closed[:-keep]} if len(closed) > keep else set()
     return [row for row in posts if id(row) not in dropped]
 

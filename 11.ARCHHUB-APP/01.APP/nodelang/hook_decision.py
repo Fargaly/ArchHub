@@ -4011,8 +4011,11 @@ def expire_approval(environment, hold_id, who="clock"):
     return _close_approval(environment, hold_id, "expired", who)
 
 
-def withdraw_approval(environment, hold_id, who):
-    """The asker takes the approval back. Nothing runs."""
+def withdraw_approval(environment, hold_id, who, reason=""):
+    """The asker takes the approval back. Nothing runs. A social-post card is withdrawn by its owner, with a reason."""
+    if type(hold_id) is str and hold_id.startswith("social-post:"):
+        from .social_surface import SocialSurface
+        return SocialSurface().withdraw(hold_id, who, reason)
     return _close_approval(environment, hold_id, "withdrawn", who)
 
 

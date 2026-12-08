@@ -199,7 +199,7 @@
         sessionRows.unshift({id:'approval:'+card.id,title:card.payload?.what||card.title||'A run waits for your approval',kind:'agent-session',approval:card.id,who:card.who||'',project:card.project||'',
           ...(card.taskTitle?{description:card.taskTitle}:{})});
     // A group he denied whole stays on Home as a notice until he has seen it ("nothing ran"), never a silent close.
-    for(const card of (s.approvals||[]).filter(c=>c.approvalKind==='group'&&c.status!=='pending'&&c.notice&&!c.notice.seen))
+    for(const card of (s.approvals||[]).filter(c=>['group','social'].includes(c.approvalKind)&&c.status!=='pending'&&c.notice&&!c.notice.seen))
       sessionRows.unshift({id:'approval:'+card.id,title:card.title,kind:'agent-session',approval:card.id,notice:card.notice,who:card.who||''});
     // A piece of work (F337) that lost its agent stays an open row; old per-agent-run rows go under Older.
     const isLiveMember=m=>m&&(typeof m==='object'?(m.live===true||(m.live!==false&&!m.left&&!m.stale)):Boolean(m));

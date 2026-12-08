@@ -543,6 +543,9 @@ def tell_founder(text: str, root: Optional[Path] = None) -> dict:
     return {"ok": True, "state": "queued"}
 
 
+OWN_CHANNEL_REFUSAL = "Use whatsapp.tell_founder for messages to him; nothing was sent."
+
+
 def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = None, *,
          kind: str = "text", ref: str = "", ref_from_me: bool = False, trigger: str = "", _talk: bool = False) -> dict:
     """Act from the user's linked WhatsApp: kind text (ref = message to quote), react (text = emoji), read.
@@ -561,6 +564,8 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
     if kind != "history" and not authorized(trigger, chat_id, root, text=text, kind=kind, talk=_talk):
         if kind != "text":
             return {"ok": False, "state": "refused", "reason": "Only the user's own message or 🤖 reaction can ask for this."}
+        if chat_id == channel(root):  # founder rule 2026-12-01: agent work never lands as an Approve card
+            return {"ok": False, "state": "refused", "reason": OWN_CHANNEL_REFUSAL}
         from .social_surface import SocialSurface
         card = SocialSurface().prepare_whatsapp_reply(chat_id, text)
         return {"ok": False, "state": "held_for_approval", "card": card["id"],

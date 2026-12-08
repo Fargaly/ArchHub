@@ -2330,7 +2330,6 @@ def _lines(text: str) -> list:
 # the live release through the installed updater's parser after it; the decision log still records the call.
 _RELEASE_SCRIPT = "15.RELEASES/windows/publish_release.ps1"
 _RELEASE_REPO = "Fargaly/ArchHub"
-_RELEASE_MARKS = ("[string]$Repository = 'Fargaly/ArchHub'", "check_update_offer.py")
 _RELEASE_SWITCHES = frozenset({"-dryrun", "-createpreview", "-promotepreview", "-verbose", "-debug"})
 _RELEASE_VALUES = frozenset({"-releasedirectory", "-expectedsourcerevision", "-repository", "-pythonpath",
                              "-previewtag", "-previewnotesfile", "-stablereleaseid", "-previewreleaseid",
@@ -2338,18 +2337,53 @@ _RELEASE_VALUES = frozenset({"-releasedirectory", "-expectedsourcerevision", "-r
                              "-progressaction"})
 
 
+@functools.lru_cache(maxsize=1)
+def _release_blob_on_github() -> str:
+    """The git blob sha GitHub serves for the publish script on his repository's main; "" offline (fails closed)."""
+    try:
+        seen = subprocess.run(["gh", "api", f"repos/{_RELEASE_REPO}/contents/{_RELEASE_SCRIPT}?ref=main", "--jq", ".sha"],
+                              capture_output=True, text=True, creationflags=_NO_WINDOW)  # bounded by the hook entry's own timeout (line 60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    sha = seen.stdout.strip().lower() if seen.returncode == 0 else ""
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+
+
+def _governed_release_file(path: Path) -> bool:
+    """The publish script exactly as committed in a real checkout of his repository: reached by a resolved path (no
+    symlink or junction), at its own place in a checkout of a registered workspace whose origin is Fargaly/ArchHub,
+    its bytes (no filters) equal to HEAD's blob, and that blob the one GitHub serves on main."""
+    try:
+        if not path.is_file():
+            return False
+        real = os.path.realpath(path)
+        data = Path(real).read_bytes()
+    except OSError:
+        return False
+    if os.path.normcase(real) != os.path.normcase(os.path.abspath(path)):
+        return False
+    folder = os.path.dirname(real)
+    top = _git(folder, "rev-parse", "--show-toplevel")
+    if not top or os.path.normcase(os.path.realpath(os.path.join(top, _RELEASE_SCRIPT))) != os.path.normcase(real):
+        return False
+    origin = _GITHUB.search(_git(top, "remote", "get-url", "origin"))
+    if not origin or f"{origin.group(1)}/{origin.group(2)}".casefold() != _RELEASE_REPO.casefold():
+        return False
+    if not _registered_repo(top):
+        return False
+    head = _git(top, "-c", "core.longpaths=true", "rev-parse", "--verify", "-q", "HEAD:" + _RELEASE_SCRIPT)
+    blob = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # git hash-object --no-filters of the bytes run
+    return bool(head) and blob == head == _release_blob_on_github()
+
+
 def _standing_release(token: str, args: list, cwd: str) -> bool:
-    """The governed ArchHub publish script (by path and body) bound to Fargaly/ArchHub: every word a named parameter
-    PowerShell resolves to one known name, -Repository absent or exactly his repository. Anything else fails closed."""
+    """The governed ArchHub publish script (as committed, see _governed_release_file) bound to Fargaly/ArchHub: every
+    word a named parameter PowerShell resolves to one known name, -Repository absent or exactly his repository.
+    Anything else fails closed."""
     norm = token.replace("\\", "/")
     if norm != _RELEASE_SCRIPT and not norm.endswith("/" + _RELEASE_SCRIPT):
         return False
-    path = Path(token) if Path(token).is_absolute() else Path(cwd or ".") / token
-    try:
-        body = path.read_text(encoding="utf-8", errors="ignore") if path.is_file() else ""
-    except OSError:
-        return False
-    if not all(mark in body for mark in _RELEASE_MARKS):
+    if not _governed_release_file(Path(token) if Path(token).is_absolute() else Path(cwd or ".") / token):
         return False
     index = 0
     while index < len(args):
@@ -2588,13 +2622,32 @@ def _runs(argv: list, cwd: str, depth: int, leaf) -> bool:
 # Programs whose --dry-run is documented to change nothing (npm-family only for publish: npm run ignores it).
 _DRY_RUN_PUBLISH = frozenset({"npm", "pnpm", "bun", "cargo", "poetry"})
 _DRY_RUN_ANY = frozenset({"kubectl", "helm", "wrangler"})
+_DRY_RUN_MODES = frozenset({"client", "server"})  # kubectl and helm only; anything else (none, false) really runs
 
 
 def _dry_run(name: str, low: list) -> bool:
-    """Provably effect-free: a known CLI's dry run (kubectl --dry-run=none still applies). A script's own -DryRun is
-    never trusted: only the governed release script's is, through _standing_release."""
-    flagged = any(arg == "--dry-run" or (arg.startswith("--dry-run=") and arg != "--dry-run=none") for arg in low)
-    return flagged and (name in _DRY_RUN_ANY or (name in _DRY_RUN_PUBLISH and "publish" in low))
+    """Provably effect-free: a known CLI's dry run. Only the LAST dry-run word counts (--dry-run --dry-run=none
+    applies), and only a value the program honours: bare or =true, or =client/=server for kubectl and helm. An
+    abbreviation or negation (--dry, --no-dry-run) last, or a bare flag before a plain word (npm --dry-run false),
+    is not trusted. npm-family publish must be the first plain word (npm run publish is a script). A script's own
+    -DryRun is never trusted: only the governed release script's is, through _standing_release."""
+    words = [(index, arg) for index, arg in enumerate(low)
+             if len(stem := re.sub(r"^--?(no-?)?", "", arg).split("=")[0]) >= 2
+             and ("dry-run".startswith(stem) or stem in ("dryrun", "dry_run"))]
+    if not words:
+        return False
+    index, last = words[-1]
+    _, equals, value = last.partition("=")
+    if not last.startswith("--dry-run") or last not in ("--dry-run", "--dry-run=" + value):
+        return False
+    if not equals and index + 1 < len(low) and not low[index + 1].startswith("-"):
+        return False  # npm reads `--dry-run false` as dry-run=false; kubectl takes the word as an argument
+    if equals and value != "true" and not (value in _DRY_RUN_MODES and name in ("kubectl", "helm")):
+        return False
+    if name in _DRY_RUN_ANY:
+        return True
+    plain = [arg for arg in low if not arg.startswith("-")]
+    return name in _DRY_RUN_PUBLISH and plain[:1] == ["publish"]
 
 
 def _deploy_leaf(name: str, args: list, cwd: str, depth: int) -> bool:

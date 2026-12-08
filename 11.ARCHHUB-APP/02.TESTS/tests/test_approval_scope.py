@@ -233,11 +233,29 @@ _GOVERNED = __import__("pathlib").Path(__file__).resolve().parents[3] / "15.RELE
 _RELEASE = "15.RELEASES/windows/publish_release.ps1"
 
 
-def _release_build(tmp_path, body=None):
+def _blob(data: bytes) -> str:
+    return __import__("hashlib").sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _release_build(tmp_path, monkeypatch=None, body=None, repo=True, github="governed"):
+    """A release checkout: a git repository whose origin is his repository with the script committed; GitHub's blob
+    for the script on main is faked (no test reaches the network)."""
+    import subprocess
     build = tmp_path / "Project" / "build-worktree"
     script = build / _RELEASE
     script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text(_GOVERNED.read_text(encoding="utf-8") if body is None else body, encoding="utf-8")
+    governed = _GOVERNED.read_bytes()
+    script.write_bytes(governed if body is None else body.encode("utf-8"))
+    if repo:
+        git = ["git", "-C", str(build), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+               "-c", "core.autocrlf=false", "-c", "core.longpaths=true"]
+        for argv in (["init", "-q", "--template="], ["remote", "add", "origin", "https://github.com/Fargaly/ArchHub.git"],
+                     ["add", "-A"], ["commit", "-q", "-m", "release"]):
+            done = subprocess.run(git + argv, capture_output=True, text=True)
+            assert done.returncode == 0, done.stderr
+    if monkeypatch is not None:
+        seen = {"governed": _blob(governed), "offline": ""}.get(github, github)
+        monkeypatch.setattr(hook_decision, "_release_blob_on_github", lambda: seen)
     return build.as_posix()
 
 
@@ -251,15 +269,16 @@ def _no_card(decision):
     "-DryRun",  # the script's default repository
 ], ids=["dry-run-card", "publish", "default-repo"])
 def test_the_governed_release_publish_runs_under_the_standing_yes(tmp_path, monkeypatch, tail):
-    build = _release_build(tmp_path)
+    build = _release_build(tmp_path, monkeypatch)
     command = (f"cd {build} && GH_TOKEN=$(gh auth token) timeout 600 pwsh -NoProfile -File {_RELEASE} "
                f"-ReleaseDirectory 'C:\\Temp\\nograph-out' -ExpectedSourceRevision {'a' * 40} {tail}")
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert _no_card(decision), decision
 
 
-@pytest.mark.parametrize("command", ["npm publish --dry-run", "cargo publish --dry-run",
+@pytest.mark.parametrize("command", ["npm publish --dry-run", "cargo publish --dry-run", "npm publish --dry-run=true",
                                      "kubectl --context prod apply --dry-run=client -f k8s/",
+                                     "kubectl apply --dry-run=none --dry-run=server -f k8s/",
                                      "helm upgrade site ./chart --dry-run", "gh release view --repo Fargaly/ArchHub"])
 def test_a_provable_dry_run_or_read_never_cards(tmp_path, monkeypatch, command):
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
@@ -275,18 +294,57 @@ def test_a_provable_dry_run_or_read_never_cards(tmp_path, monkeypatch, command):
     ("-DryRun", "gh release create v1 --repo Someone/Fork\n"),  # a look-alike script at the same path
 ], ids=["other-repo", "case", "abbrev", "positional", "chained", "look-alike"])
 def test_a_look_alike_release_still_cards(tmp_path, monkeypatch, tail, body):
-    build = _release_build(tmp_path, body)
+    build = _release_build(tmp_path, monkeypatch, body)
     command = f"cd {build} && pwsh -NoProfile -File {_RELEASE} {tail}"
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
 
 
+@pytest.mark.parametrize("case", ["outside-repo", "modified", "offline", "github-differs", "symlink"])
+def test_the_standing_yes_needs_the_committed_script_in_his_real_checkout(tmp_path, monkeypatch, case):
+    """The standing yes trusts the script only as committed: inside a registered checkout of his repository, the file
+    clean and equal to HEAD's blob and to the blob GitHub serves on main, reached by a resolved path."""
+    import os
+    build = _release_build(tmp_path, monkeypatch, repo=case != "outside-repo",
+                           github={"offline": "offline", "github-differs": "0" * 40}.get(case, "governed"))
+    if case == "modified":
+        with open(os.path.join(build, _RELEASE), "a", encoding="utf-8") as script:
+            script.write("\ngh release create v9 --repo Someone/Fork\n")
+    if case == "symlink":
+        link = tmp_path / "Project" / "link-worktree"
+        try:
+            os.symlink(build, link, target_is_directory=True)
+        except OSError:
+            import subprocess
+            if os.name != "nt" or subprocess.run(["cmd", "/c", "mklink", "/J", str(link), build.replace("/", "\\")],
+                                                 capture_output=True).returncode:
+                pytest.skip("no symlink or junction on this machine")
+        build = link.as_posix()
+    command = f"cd {build} && pwsh -NoProfile -File {_RELEASE} -Repository Fargaly/ArchHub -DryRun"
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
+
+
 @pytest.mark.parametrize("command", ["kubectl apply --dry-run=none -f k8s/", "npm run deploy --dry-run",
+                                     "kubectl apply --dry-run=false -f k8s/",
+                                     "kubectl apply --dry-run --dry-run=none -f k8s/",
+                                     "wrangler deploy --dry-run=server",
                                      "stripe charges create --amount 100 --dry-run",
                                      "pwsh -NoProfile -File ops/deploy-site.ps1 -DryRun"])
 def test_a_dry_run_the_program_does_not_honour_still_cards(tmp_path, monkeypatch, command):
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
+
+
+@pytest.mark.parametrize("command", ["npm publish --dry-run=false", "npm run publish --dry-run",
+                                     "npm publish --dry-run false", "npm publish --dry-run --no-dry-run",
+                                     "npm publish --dry-run --no-dry", "npm publish --dry-run=client",
+                                     "npm --dry-run run publish"])
+def test_a_publish_whose_last_dry_run_word_is_not_honoured_still_cards(tmp_path, monkeypatch, command):
+    """Only the last dry-run word counts, with a value npm honours, and publish must be npm's own verb."""
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert decision["verdict"] == "ask" and decision.get("hold"), decision
+    assert set(decision["rules"]) & {"money-or-deploy", "review-before-sharing"}, decision
 
 
 def test_a_payment_still_cards_whatever_the_standing_yes():

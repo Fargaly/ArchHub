@@ -296,6 +296,8 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
     quantities_write = engine == 'daily.model_quantities_xlsx' and bool(str(params.get('path') or '').strip())
     if quantities_write:
         from .clean_revit_adapter import sheet_target as quantities_model_of
+        if _RELEASING.get(False):  # the node's budget starts before this release-time identity read
+            params = {**params, '_quantities_started': time.monotonic()}
         model = quantities_model_of(params.get('instance'))
         if _RELEASING.get(False) and params.get('_quantities_model') != model:
             raise ValueError('The Revit model changed after approval. Run again.')

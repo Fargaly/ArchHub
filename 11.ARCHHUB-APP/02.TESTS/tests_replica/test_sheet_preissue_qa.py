@@ -182,6 +182,27 @@ def test_a_late_model_identity_read_fails_the_run(model, monkeypatch):
     assert model == []
 
 
+def test_a_slow_release_time_identity_read_counts_against_the_budget(model, tmp_path, monkeypatch):
+    from nodelang.hook_decision import _RELEASING
+    from nodelang.session_files import _dispatch_node, catalogue, new_document
+    now = [100.0]
+    monkeypatch.setattr(daily.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(revit, 'sheet_target', lambda instance=None: now.__setitem__(0, 1000.0) or dict(REVIEWED))
+    card = next(row for row in catalogue() if row['id'] == 'daily:model_quantities_xlsx')
+    target = tmp_path / 'project' / 'quantities.xlsx'
+    params = {**card['params'], 'path': str(target), 'include_rooms': False, '_quantities_model': dict(REVIEWED)}
+    node = {'id': 'qty', 'item': card['id'], 'type': card['engine'], 'title': card['title'], 'params': params,
+            'position': {'x': 0, 'y': 0}}
+    token = _RELEASING.set(True)
+    try:
+        with pytest.raises(TimeoutError, match='budget'):
+            _dispatch_node(new_document('Quantities'), node, card['engine'], params, {'elements': []},
+                           invoke=None, stopped=None, depth=0)
+    finally:
+        _RELEASING.reset(token)
+    assert not target.exists()
+
+
 def test_the_element_limit_counts_each_element_once(model):
     daily.model_quantities_xlsx({'max_elements': 1, 'include_rooms': False}, {'elements': [12, '12', '012']})
     assert model[0][1]['elements'] == [12]

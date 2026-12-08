@@ -196,9 +196,17 @@ foreach (ViewSheet sheetView in new FilteredElementCollector(Doc).OfClass(typeof
     placedOn[sheetKey] = new List<long>{ sheetKey };
 }
 foreach (Viewport vp in new FilteredElementCollector(Doc).OfClass(typeof(Viewport))) {
-    long key = global::RevitMCPCore.RevitIds.Of(vp.ViewId), sheetKey = global::RevitMCPCore.RevitIds.Of(vp.SheetId);
-    if (!placedOn.ContainsKey(key)) placedOn[key] = new List<long>();
-    if (!placedOn[key].Contains(sheetKey)) placedOn[key].Add(sheetKey);
+    long sheetKey = global::RevitMCPCore.RevitIds.Of(vp.SheetId);
+    var keys = new List<long>{ global::RevitMCPCore.RevitIds.Of(vp.ViewId) };
+    // A dependent view shows the annotations its primary view owns: they count on the dependent's sheet too
+    // (whole primary view, not only inside the dependent's crop: QA over-reports rather than marks a sheet clean).
+    var placed = Doc.GetElement(vp.ViewId) as View;
+    if (placed != null && placed.GetPrimaryViewId() != ElementId.InvalidElementId)
+        keys.Add(global::RevitMCPCore.RevitIds.Of(placed.GetPrimaryViewId()));
+    foreach (long key in keys) {
+        if (!placedOn.ContainsKey(key)) placedOn[key] = new List<long>();
+        if (!placedOn[key].Contains(sheetKey)) placedOn[key].Add(sheetKey);
+    }
 }
 List<long> SheetsOf(long viewKey) {
     List<long> found;

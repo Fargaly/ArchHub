@@ -856,7 +856,10 @@ def _element_id(raw):
 
 def model_quantities_xlsx(params, feeds):
     spec = DAILY_ENGINES['daily.model_quantities_xlsx']
-    started, budget = time.monotonic(), _budget(params, spec)
+    budget = _budget(params, spec)
+    # an approved run's budget began at the release-time identity read (session_files)
+    started = params.get('_quantities_started')
+    started = started if isinstance(started, float) and started <= time.monotonic() else time.monotonic()
     params = _pinned(params)
     _within_budget('the model identity read', started, budget)
     category = str(params.get('category') or 'Walls')

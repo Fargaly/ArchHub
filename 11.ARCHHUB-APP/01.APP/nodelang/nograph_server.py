@@ -2267,6 +2267,8 @@ def _answer_approval(request_id, kind, root, digest, decision, remember=""):
     from .hook_decision import decide
     if kind in ('ask', 'canvas'):
         return decide({'approval': 'ask', 'id': root, 'digest': digest, 'decision': decision, 'remember': remember})
+    if kind == 'group' and not remember:
+        return decide({'approval': 'group', 'id': root, 'digest': digest, 'decision': decision})
     if remember:
         raise ValueError('This approval cannot be remembered.')
     owners = {'hostskills': _host_skills, 'watcher': _watcher}
@@ -2274,6 +2276,11 @@ def _answer_approval(request_id, kind, root, digest, decision, remember=""):
         raise ValueError('This approval kind is not served here.')
     return decide({'approval': kind, 'owner': owners[kind](request_id), 'id': root, 'digest': digest,
                    'decision': decision})
+
+
+def _seen_group_notice(group):
+    from .hook_decision import group_notice_seen
+    return group_notice_seen(group)
 
 
 def _workshop_item_exists(identity):
@@ -2297,6 +2304,8 @@ def _decide_from_whatsapp(kind, root, digest, decision, receipt):
     from .hook_decision import decide
     if kind in ('ask', 'canvas'):
         return decide({'approval': 'ask', 'id': root, 'digest': digest, 'decision': decision, 'receipt': receipt})
+    if kind == 'group':
+        return decide({'approval': 'group', 'id': root, 'digest': digest, 'decision': decision, 'receipt': receipt})
     owners = {'social': _social, 'watcher': _watcher}
     if kind not in owners:
         raise ValueError('This approval is decided in the app.')
@@ -2304,8 +2313,12 @@ def _decide_from_whatsapp(kind, root, digest, decision, receipt):
 
 
 def _list_approvals():
-    from .hook_decision import ask_reviews
-    return _watcher().reviews() + _host_skills().reviews() + ask_reviews() + _social().reviews()
+    from .hook_decision import ask_groups, ask_reviews
+    groups = ask_groups()
+    member_of = {m['id']: g for g in groups if g['status'] == 'pending' for m in g['members'] if m['status'] == 'pending'}
+    asks = [{**card, 'group': member_of[card['id']]['id'], 'groupBulk': member_of[card['id']]['bulkApprove']}
+            if card['id'] in member_of else card for card in ask_reviews()]
+    return _watcher().reviews() + _host_skills().reviews() + asks + groups + _social().reviews()
 
 
 # Studio action -> owner method; each owner keeps one plain file under settings/.
@@ -2326,6 +2339,7 @@ OWNER_ACTIONS = {
     'discardWatcherChanges': (_watcher, lambda o: o.discard()),
     # Every Approve/Deny card goes through the one decision (hook_decision.decide).
     'answerApproval': (str, _answer_approval),
+    'seenGroupNotice': (str, lambda _request, group: _seen_group_notice(group)),
 }
 
 
@@ -2345,7 +2359,7 @@ def _list_notifications():
     wanted = declared_values(_SERVER.files['settings'].read(), 'Connections')
     quiet = quiet_hours(wanted['Quiet hours from'], wanted['Quiet hours until'], time.strftime('%H:%M'))
     for card in _list_approvals():
-        if card.get('status') == 'pending':
+        if card.get('status') == 'pending' and not card.get('group'):  # a grouped card is told once, as its group
             add('approval', card['id'], card.get('title') or 'Approval needed', card.get('taskId') or card.get('work') or '', card['id'])
     for task in [] if quiet else _list_tasks():
         for activity in task.get('activity') or [] if wanted['Notify when something needs you'] else []:

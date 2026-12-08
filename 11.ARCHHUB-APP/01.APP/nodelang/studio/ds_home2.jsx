@@ -153,7 +153,8 @@
       return workspace?.register?.number ? workspace.register.number + ' · ' + name : name;
     };
     // A held run names its session by task id or by the session file it runs in.
-    const held = (s.approvals || []).filter(c => c.status === 'pending');
+    // A card held in a group shows once, inside its group card (one decision for cards of one kind).
+    const held = (s.approvals || []).filter(c => c.status === 'pending' && !c.group);
     const tasksAtPath = new Map();
     for (const row of s.tasks || []) {
       const path = api.sessionPathKey(row.sessionPath);
@@ -197,6 +198,9 @@
       if(!sessionRows.some(row=>!registration(row)&&owners.get(card).has(row.id)))
         sessionRows.unshift({id:'approval:'+card.id,title:card.payload?.what||card.title||'A run waits for your approval',kind:'agent-session',approval:card.id,who:card.who||'',project:card.project||'',
           ...(card.taskTitle?{description:card.taskTitle}:{})});
+    // A group he denied whole stays on Home as a notice until he has seen it ("nothing ran"), never a silent close.
+    for(const card of (s.approvals||[]).filter(c=>c.approvalKind==='group'&&c.status!=='pending'&&c.notice&&!c.notice.seen))
+      sessionRows.unshift({id:'approval:'+card.id,title:card.title,kind:'agent-session',approval:card.id,notice:card.notice,who:card.who||''});
     // A piece of work (F337) that lost its agent stays an open row; old per-agent-run rows go under Older.
     const isLiveMember=m=>m&&(typeof m==='object'?(m.live===true||(m.live!==false&&!m.left&&!m.stale)):Boolean(m));
     const pieceOfWork=row=>(row.members||[]).length>0&&!String(row.id).startsWith('declared-')&&row.status!=='DONE'&&row.status!=='ARCHIVED';
@@ -1098,6 +1102,9 @@
     const Row = ({r, b, kid}) => { const st = stateOf(r), held = rows.heldOf(r), fl = failedOf(r), who = agentOf(r) || 'No agent', show = pv(b, 'show'), on = sel === r.id, steps = stepsOf(r), nk = kidsOf(r).length;
       const sub = held ? <><b>{held.who || who}</b>{held.session && held.session !== titleOf(r) ? <> ({held.session})</> : null} asks to <b>{String(held.payload?.what || held.title || 'run a step').toLowerCase()}</b>{held.where ? <> in <b>{held.where}</b></> : null}</> : fl ? <><b>{(failedStep(r) || {}).title || 'A step'}</b> failed</> :
         st === 'run' ? who + ': working' + (steps.length ? ', step ' + (steps.filter(k => k === 'done').length + 1) + ' of ' + steps.length : '') : st === 'done' ? who + ': all ' + steps.length + ' steps done' : who + ': ' + steps.length + ' step' + (steps.length === 1 ? '' : 's') + ' planned, not started';
+      const grp = held?.approvalKind === 'group' ? held : null;
+      if (grp) return GroupRow({r, b, grp, kid});
+      if (r.notice) return GroupRow({r, b, grp: null, kid});
       const why = held ? held.summary || held.why || '' : fl ? reasonOf(r) : '';
       const acts = held ? <span className="hbacts"><Btn p sm plain data-hbok={held.id} onClick={ev => executeAction('ui.select', () => approve(held.id), ev)}><Icon name="check" size={13} /> Approve</Btn><Btn sm plain data-hbno={held.id} onClick={ev => executeAction('ui.select', () => reject(held.id), ev)}>Reject</Btn></span>
         : fl ? <span className="hbacts"><Btn p sm plain onClick={ev => executeAction('ui.select', () => retry(r), ev)}><Icon name="refresh" size={13} /> Retry</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => open(r), ev)}>Open canvas</Btn></span> : null;
@@ -1113,6 +1120,21 @@
         {show.includes('Agent') ? <window.UI.Av id={who} size={kid ? 22 : 26} /> : null}
         <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{titleOf(r)}</b>{low ? null : <>{tag}{more}</>}{show.includes('Time') ? <span className="hbtime">{ago(r)}</span> : null}</div>
           <div className="hbr2">{sub}</div>{why ? <div className="hbr3">{describe(why)}</div> : null}{low ? <div className="hbr4">{acts}{bar}<span className="fill" />{tag}{more}</div> : null}{on ? Peek({r}) : null}</div></div>; };
+    // A group card: requests of one kind from one asker, frozen when shown. A real group is pick-only: each request is
+    // approved on its own line; Reject all is always there (a deny runs nothing); Approve all only when every one can be undone.
+    const GroupRow = ({r, b, grp, kid}) => { const show = pv(b, 'show'), who = grp ? grp.who : r.who || 'An agent';
+      const verb = String(grp ? grp.action : 'requests').toLowerCase(), place = grp && grp.pathClass === 'his files' ? ' in your files' : '';
+      const sub = grp ? <><b>{who}</b> asks to <b>{verb}</b> {grp.waiting} of {grp.members.length} items{place}</> : <>{r.notice.text}</>;
+      const acts = grp ? <span className="hbacts">{grp.bulkApprove ? <Btn p sm plain data-hbgroupok={grp.id} onClick={ev => executeAction('ui.select', () => u.act(() => api.decideGroup(grp.id, 'approve')), ev)}><Icon name="check" size={13} /> Approve all</Btn> : null}
+          <Btn sm plain data-hbgroupno={grp.id} onClick={ev => executeAction('ui.select', () => u.act(() => api.decideGroup(grp.id, 'deny')), ev)}>Reject all</Btn></span>
+        : <span className="hbacts"><Btn sm plain data-hbnoticeseen={r.approval} onClick={ev => executeAction('ui.select', () => u.act(() => api.seenGroupNotice(r.approval)), ev)}>OK</Btn></span>;
+      const items = grp ? grp.members.map((m, i) => <div key={m.id} className="hbr4" role="listitem" data-hbgroupitem={m.id}><span dir="auto">{i + 1}. {m.what || m.title}{m.where ? ' in ' + m.where : ''}</span><span className="fill" />
+        {m.status === 'pending' ? <span className="hbacts"><Btn p sm plain data-hbok={m.id} onClick={ev => executeAction('ui.select', () => approve(m.id), ev)}><Icon name="check" size={13} /> Approve</Btn><Btn sm plain data-hbno={m.id} onClick={ev => executeAction('ui.select', () => reject(m.id), ev)}>Reject</Btn></span> : <span className="hbtime">{m.status}</span>}</div>) : null;
+      return <div key={r.id} className={'hbrow s-need' + (kid ? ' kid' : '') + (show.includes('Agent') ? '' : ' noav')} data-hbrow={r.id} data-hbgroup={grp ? grp.id : undefined} data-home-state="Needs you" role="treeitem" aria-level={kid ? 2 : 1} tabIndex={0}>
+        {show.includes('Agent') ? <window.UI.Av id={who} size={kid ? 22 : 26} /> : null}
+        <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{titleOf(r)}</b></div>
+          <div className="hbr2">{sub}</div>{grp && grp.class === 'real' ? <div className="hbr3">Each one changes something that cannot be undone, so approve them one by one.</div> : null}
+          <div role="list" aria-label="Requests in this group">{items}</div><div className="hbr4">{acts}</div></div></div>; };
     const Peek = ({r}) => { const ms = taskMessages(r), m = [...ms].reverse().find(x => x.who !== 'You') || ms[ms.length - 1];
       return <div className="hbpeek">{preview && preview.nodes?.length ? Mini({g: preview, r}) : null}
         {m ? <div className="hbm"><window.UI.Av id={m.who || 'Agent'} size={26} /><div><div className="hbm1"><b>{m.who || 'Agent'}</b><span className="fill" /><em>{ms.length} message{ms.length === 1 ? '' : 's'} in its thread</em></div><p dir="auto">{describe(m.text)}</p></div></div> : <p className="hbr3">No messages yet.</p>}

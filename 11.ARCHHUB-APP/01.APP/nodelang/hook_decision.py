@@ -3960,6 +3960,8 @@ def _ask_card(row: dict) -> dict:
             # WHO asks (agent and its session), WHERE it lands: plain words, no ids (founder 2026-12-01).
             "session": row.get("taskTitle") or (row.get("scope") or {}).get("sessionName") or "",
             "where": _plain_where(row)}
+    triage = _triage(row)
+    card.update(triage={key: triage[key] for key in ("class", "priority", "kind", "key")}, cardKind=triage["kind"])
     replay = row.get('replay') or {}
     payload = row.get('payload')
     if not isinstance(payload, dict) and replay.get('kind') != 'canvas':  # a card held before payloads were kept
@@ -4231,6 +4233,7 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
     named = str(session[2].get("display_name") or session[2].get("agent") or "")
     saved = {"id": "", "new": False}
     asked_by = _asker(event, scope)  # the only identity that may later take this card's permit
+    triage = _triage_facts(event, action, rule, replay, environment)  # outside the lock: it may read folders
 
     def change(path):
         held = _read_holds(path)
@@ -4253,6 +4256,7 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
             "text": text, "textLabel": label, "summary": summary, "rule": rule, "permit_open": False, "payload": payload,
             "replay": replay if replay is not None else _ask_replay(event, action),
             "scope": scope or {},  # the asking session/project and what "Always allow in this ..." may offer (D-056)
+            **({"triage": triage} if triage else {}),  # no field = read as real/P1/approval (fail closed)
             "record": {"asked": {"who": asker, "when": _approval_now(), "what": summary or text or ""},
                        "decided": None}}
         _write_holds(path, held)
@@ -4311,9 +4315,13 @@ def _take_permit(digest, environment, asker, card=None) -> bool:
         held = _read_holds(file_path)
         rows = [held["holds"].get(card)] if card is not None else held["holds"].values()
         for row in rows:
+            frozen = row.get("permit_snapshot") if row else None
+            listed = ((held.get("groups") or {}).get(frozen.get("group")) or {}).get("members") or [] if frozen else []
             if (row and row.get("permit_open") is True and row.get("input_digest") == digest
                     and row.get("status") == "approved" and row.get("asker") == asker
-                    and (row.get("at") or 0) > expires_before):
+                    and (row.get("at") or 0) > expires_before
+                    and (frozen is None or (frozen.get("id") == row.get("id") and frozen.get("digest") == digest
+                                            and {"id": row.get("id"), "input_digest": digest} in listed))):
                 row["permit_open"] = False   # checked and marked in one locked write (brief rule 41)
                 _write_holds(file_path, held)
                 found["ok"] = True
@@ -4325,6 +4333,217 @@ def _take_permit(digest, environment, asker, card=None) -> bool:
     except OSError:
         return False
     return found["ok"]
+
+
+# Approvals triage (design approvaltriage rev 11, group-card part). The class and kind are written on the card row
+# when it is made; a card without them (made before, or the write failed) is read as real / P1 / approval.
+_UNSURE_RULES = frozenset({"tool-ask", "mcp-tool-approval", "agent"})
+_P0_RULES = frozenset({"founder-data-delete", "delete-founder-data", "money-or-deploy", "review-before-sharing"})
+CARD_KINDS = ("permission", "approval", "question")
+_EFFECT_ACTIONS = frozenset({"send", "publish", "delete"})
+
+
+def _triage_facts(event, action, rule, replay, environment) -> dict:
+    """Class, kind and the grouping facts of a new hold, from its own recorded facts. {} when they cannot be
+    worked out: the card then reads as real / P1 / approval."""
+    try:
+        data = event["input"] if isinstance(event["input"], dict) else {}
+        command = data.get("command") if isinstance(data.get("command"), str) else ""
+        founder, path_class = action == "delete", "unknown"
+        if action == "delete" and command:
+            founder = founder_data_targeted(command, str(event.get("cwd") or ""), environment,
+                                            session=str(event.get("session") or ""))
+            path_class = "his files" if founder else "workspace"
+        effect = action in _EFFECT_ACTIONS or (replay or {}).get("kind") in ("connector", "host", "canvas", "remote")
+        return {"class": "unsure" if rule in _UNSURE_RULES else "real",
+                "priority": "P0" if rule in _P0_RULES else "P1",
+                "kind": "approval" if effect else "permission", "reason": str(rule or ""),
+                "pathClass": path_class, "founderData": bool(founder),
+                "recoverable": False}  # shortcut: no git-clean fact is recorded yet, so no bulk approve; add it with dispatch
+    except Exception as unknown:  # noqa: BLE001 - fail closed: no field, read as real
+        logging.getLogger(__name__).warning("Card triage not worked out: %s", unknown)
+        return {}
+
+
+def _triage(row: dict) -> dict:
+    """The card's triage, failing closed: no field, an unknown class or reason -> real / P1; no kind -> approval."""
+    held = row.get("triage") if isinstance(row.get("triage"), dict) else {}
+    klass = held.get("class") if held.get("class") in ("real", "unsure") else "real"
+    if klass == "unsure" and held.get("reason") not in _UNSURE_RULES:
+        klass = "real"
+    asker = row.get("asker") if isinstance(row.get("asker"), dict) else {}
+    p0 = held.get("priority") == "P0" and held.get("reason") in _P0_RULES
+    triage = {"class": klass, "priority": "P0" if p0 else "P1",
+              "kind": held.get("kind") if held.get("kind") in CARD_KINDS else "approval",
+              "reason": str(held.get("reason") or row.get("rule") or ""),
+              "pathClass": str(held.get("pathClass") or "unknown"),
+              "recoverable": held.get("recoverable") is True, "founderData": held.get("founderData") is not False,
+              "action": str(row.get("title") or ""),
+              # a card made before cards recorded their asker groups only with cards of the same asker label
+              "session": str(asker.get("session") or "") if asker else "legacy:" + str(row.get("who") or "")}
+    material = [triage[key] for key in ("session", "reason", "action", "pathClass", "class", "kind")]
+    triage["key"] = hashlib.sha256(json.dumps(material).encode("utf-8")).hexdigest()[:32]
+    return triage
+
+
+def _members_sha(members) -> str:
+    return hashlib.sha256(json.dumps([[m["id"], m["input_digest"]] for m in members]).encode("utf-8")).hexdigest()
+
+
+def _group_open(group, rows) -> bool:
+    return any((rows.get(m["id"]) or {}).get("status") == "pending"
+               and rows[m["id"]].get("input_digest") == m["input_digest"] for m in group["members"])
+
+
+def _bulk_approvable(group, rows) -> bool:
+    """Approve all only for an unsure group whose every frozen member is recoverable and not his data."""
+    if group.get("class") != "unsure":
+        return False
+    for member in group["members"]:
+        row = rows.get(member["id"])
+        if not row or row.get("input_digest") != member["input_digest"]:
+            return False
+        triage = _triage(row)
+        if triage["class"] != "unsure" or not triage["recoverable"] or triage["founderData"]:
+            return False
+    return True
+
+
+def _group_card(group, rows) -> dict:
+    members = []
+    for member in group["members"]:
+        row = rows.get(member["id"]) or {}
+        same = row.get("input_digest") == member["input_digest"]
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        members.append({"id": member["id"], "input_digest": member["input_digest"],
+                        "status": (row.get("status") or "closed") if same else "closed",
+                        "title": row.get("title") or "Run", "what": payload.get("what") or row.get("summary") or "",
+                        "where": _plain_where(row) if row else "", "class": _triage(row)["class"] if row else "real",
+                        "at": row.get("at")})
+    pending = [m for m in members if m["status"] == "pending"]
+    return {"id": group["id"], "approvalKind": "group", "kind": "group", "input_digest": _members_sha(group["members"]),
+            "status": "pending" if pending else "closed", "title": "%s · %d requests" % (group["action"], len(members)),
+            "who": re.sub(r"\s*/\s*session-[0-9a-f]{6,}\b", "", str(group.get("who") or "")) or "An agent",
+            "class": group["class"], "cardKind": group["kind"], "priority": group.get("priority") or "P1",
+            "pathClass": group.get("pathClass") or "unknown", "action": group["action"], "at": group["at"],
+            "members": members, "waiting": len(pending), "bulkApprove": _bulk_approvable(group, rows),
+            "notice": group.get("notice")}
+
+
+def ask_groups(environment=None) -> list:
+    """Group cards for the Home approvals area and his phone: pending cards that share the triage key and kind.
+    A group's (card id, input digest) pairs are frozen when it is first listed; later cards open a new group."""
+    environment = os.environ if environment is None else environment
+    path = _ask_path(environment)
+    if not path.is_file():
+        return []
+
+    def plan(held):
+        groups = held.get("groups") if isinstance(held.get("groups"), dict) else {}
+        rows = held["holds"]
+        grouped = {m["id"] for g in groups.values() if _group_open(g, rows) for m in g["members"]}
+        buckets = {}
+        for row in sorted(rows.values(), key=lambda r: r.get("at") or 0):
+            if row.get("status") == "pending" and row.get("id") not in grouped and row.get("input_digest"):
+                buckets.setdefault(_triage(row)["key"], []).append(row)
+        return groups, {key: members for key, members in buckets.items() if len(members) > 1}
+
+    def cards(held):
+        groups, rows = held.get("groups") if isinstance(held.get("groups"), dict) else {}, held["holds"]
+        return [_group_card(g, rows) for g in groups.values()
+                if _group_open(g, rows) or (g.get("notice") and not g["notice"].get("seen"))]
+
+    try:
+        held = _read_holds(path)
+    except OSError:
+        return []
+    if not plan(held)[1]:
+        return cards(held)
+
+    def freeze(file_path):
+        held = _read_holds(file_path)
+        groups, fresh = plan(held)
+        for key, members in fresh.items():
+            first = _triage(members[0])
+            frozen = [{"id": row["id"], "input_digest": row["input_digest"]} for row in members]
+            identity = "app:group:" + _members_sha(frozen)[:24]
+            groups[identity] = {"id": identity, "key": key, "at": time.time(), "class": first["class"],
+                                "kind": first["kind"], "priority": first["priority"], "reason": first["reason"],
+                                "pathClass": first["pathClass"], "action": first["action"],
+                                "who": members[0].get("who") or "", "members": frozen}
+        closed = sorted((g for g in groups.values() if not _group_open(g, held["holds"])
+                         and not (g.get("notice") and not g["notice"].get("seen"))
+                         and not any((held["holds"].get(m["id"]) or {}).get("permit_open") for m in g["members"])),
+                        key=lambda g: g["at"])
+        for group in closed[:max(0, len(closed) - 50)]:
+            groups.pop(group["id"], None)
+        held["groups"] = groups
+        _write_holds(file_path, held)
+        return cards(held)
+
+    try:
+        return _with_ask_file(environment, freeze)
+    except OSError:
+        return cards(held)
+
+
+def group_apply(group_id, decision, environment=None, decided_by="founder", receipt=None) -> dict:
+    """Decide a group card. "deny_all" denies every frozen member still pending (a deny runs nothing); "approve_all"
+    only when the group allows it (unsure, every member recoverable and not his data). Each member goes through
+    ask_apply on its own frozen (id, digest), with the snapshot copied into its permit; a member already closed is
+    skipped. Denying a real group leaves a notice on Home until he has seen it (never a silent close)."""
+    environment = os.environ if environment is None else environment
+    if decision not in ("approve_all", "deny_all") or type(group_id) is not str:
+        raise ValueError("Approve all or Deny all on the exact group shown.")
+    held = _read_holds(_ask_path(environment))
+    group = (held.get("groups") or {}).get(group_id)
+    if not group:
+        raise ValueError("This group is no longer listed.")
+    if decision == "approve_all" and not _bulk_approvable(group, held["holds"]):
+        raise ValueError("Approve each request on its own: this group holds requests that cannot be undone.")
+    if decision == "deny_all" and group.get("class") == "real":
+        # The notice is written BEFORE any member closes, so no failure in between can close the group silently;
+        # a repeated Deny all on a group already closed, or one that already has an unseen notice, writes none.
+        def note(file_path):
+            stored = _read_holds(file_path)
+            target = (stored.get("groups") or {}).get(group_id)
+            if not target or not _group_open(target, stored["holds"]) or (
+                    target.get("notice") and not target["notice"].get("seen")):
+                return
+            live = [stored["holds"].get(m["id"]) or {} for m in target["members"]]
+            decided = sum(1 for row in live if row.get("status") != "pending")
+            text = ("Denied by %s, nothing ran" % decided_by if not decided else
+                    "Denied %d by %s, nothing ran for them; %d were already decided on their own"
+                    % (len(live) - decided, decided_by, decided))
+            target["notice"] = {"text": text, "who": decided_by, "at": time.time(), "seen": False}
+            _write_holds(file_path, stored)
+        _with_ask_file(environment, note)
+    results = []
+    for member in group["members"]:
+        snapshot = {"group": group_id, "id": member["id"], "digest": member["input_digest"]}
+        try:
+            card = ask_apply(member["id"], member["input_digest"], "approve" if decision == "approve_all" else "deny",
+                             environment, decided_by=decided_by, receipt=receipt, snapshot=snapshot)
+            results.append({"id": member["id"], "outcome": card.get("status")})
+        except ValueError as refused:
+            results.append({"id": member["id"], "outcome": "skipped", "reason": str(refused)})
+    done = [r for r in results if r["outcome"] != "skipped"]
+    return {"group": group_id, "results": results, "decided": len(done), "skipped": len(results) - len(done)}
+
+
+def group_notice_seen(group_id, environment=None) -> dict:
+    """He has seen a group's close notice: it leaves Home. The group and its record stay in the file."""
+    environment = os.environ if environment is None else environment
+
+    def seen(file_path):
+        stored = _read_holds(file_path)
+        group = (stored.get("groups") or {}).get(group_id)
+        if not group or not group.get("notice"):
+            raise ValueError("This notice is no longer listed.")
+        group["notice"]["seen"] = True
+        _write_holds(file_path, stored)
+        return {"group": group_id, "seen": True}
+    return _with_ask_file(environment, seen)
 
 
 def ask_reviews(environment=None) -> list:
@@ -4381,9 +4600,12 @@ def _release_ask(replay: dict):
     return None
 
 
-def ask_apply(root, digest, decision, environment=None, decided_by="founder", receipt=None):
+def ask_apply(root, digest, decision, environment=None, decided_by="founder", receipt=None, snapshot=None):
     """Approve releases the held action once. Deny refuses it. A second Approve does not run it again.
-    receipt: where the decision came from (e.g. the WhatsApp message id), saved with the decision in the same write."""
+    receipt: where the decision came from (e.g. the WhatsApp message id), saved with the decision in the same write.
+    snapshot: the group card's frozen (id, digest) pair this approval was given on; copied into the permit."""
+    if snapshot is not None and (type(snapshot) is not dict or snapshot.get("id") != root or snapshot.get("digest") != digest):
+        raise ValueError("Decide the exact approval shown.")
     environment = os.environ if environment is None else environment
     if decision not in ("approve", "deny") or type(root) is not str or type(digest) is not str:
         raise ValueError("Decide Approve or Deny on the exact approval shown.")
@@ -4404,8 +4626,12 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder", re
             return None
         if row.get("status") != "pending":
             raise ValueError("This approval is closed.")
+        if decision == "approve" and _triage(row)["kind"] == "question":
+            raise ValueError("This is a question, not an approval: reply with your answer.")
         if receipt:
             row["receipt"] = dict(receipt)
+        if snapshot:
+            row["permit_snapshot"] = dict(snapshot)  # the permit copies the frozen pair; _take_permit checks it
         if decision == "deny":
             _stamp_decision(row, decided_by, "denied")
             row["status"] = "declined"
@@ -4550,6 +4776,19 @@ def _ask(request, decision):
 
 
 APPROVALS["ask"] = _ask
+
+
+def _group(request, decision):
+    """Approve all / Deny all on a group card, for exactly the frozen members shown (digest = their pairs' hash)."""
+    group = (_read_holds(_ask_path(os.environ)).get("groups") or {}).get(request.get("id"))
+    if not group or request.get("digest") != _members_sha(group["members"]):
+        raise ValueError("Decide the exact group shown.")
+    receipt = request.get("receipt")
+    return group_apply(request["id"], decision + "_all", decided_by="founder (WhatsApp)" if receipt else "founder",
+                       receipt=receipt)
+
+
+APPROVALS["group"] = _group
 
 
 def render(decision: dict, vendor: str, event_name: str = "PreToolUse") -> dict:

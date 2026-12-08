@@ -1347,8 +1347,18 @@ api.readApprovals=()=>settingsAction('readApprovals').then(withProjects);
 // "Approve up front": a project marked approved shows no card again, except money, deploys, public sends and host-model writes.
 api.setProjectApproved=(project,on)=>settingsAction('setProjectApproved',[project,on]).then(withProjects);
 // Approve all: every pending card, one at a time through the same Approve, then one list read.
+// A group card (approvalsTriage §4.3.1): Approve all only where the group allows it; Deny all always. Each member is decided by its own frozen card.
+api.decideGroup=async(id,decision)=>{
+ const card=state.approvals.find(c=>c.id===id&&c.approvalKind==='group');
+ if(!card)throw Error('This group is no longer listed.');
+ const result=await workshop('answerApproval',['group',id,card.input_digest,decision]);
+ if(!result||result.ok===false||!Array.isArray(result.results))throw Error(result?.error||'The group was not decided.');
+ await refreshApprovals();return result;
+};
+api.seenGroupNotice=async id=>{const result=await workshop('seenGroupNotice',[id]);if(result?.ok===false)throw Error(result.error);await refreshApprovals();return result;};
 api.approveAll=async()=>{
- const pending=state.approvals.filter(card=>card.status==='pending').filter((card,index,all)=>all.findIndex(row=>(row.input_digest||row.id)===(card.input_digest||card.id))===index);
+ // A card held in a group is approved only by picking it there, unless that group offers Approve all.
+ const pending=state.approvals.filter(card=>card.status==='pending'&&card.approvalKind!=='group'&&(!card.group||card.groupBulk)).filter((card,index,all)=>all.findIndex(row=>(row.input_digest||row.id)===(card.input_digest||card.id))===index);
  const failed=[];
  for(const card of pending){try{await api.approve(card.id);}catch(error){failed.push((card.payload?.what||card.title)+': '+error.message);}}
  if(failed.length)throw Error(failed.length+' of '+pending.length+' could not be approved. '+failed[0]);

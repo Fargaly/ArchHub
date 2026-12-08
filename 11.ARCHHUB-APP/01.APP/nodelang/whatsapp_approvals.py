@@ -96,11 +96,37 @@ def _trigger(card_id: str, digest: str, text: str) -> str:
 
 
 def _parse(trigger: str):
-    """(card id, input digest, text sha) of an approval trigger, else None."""
+    """(card id, input digest, text sha) of an approval trigger, else None. A group note's card id is its group id
+    and its digest the hash of its frozen (card id, digest) pairs."""
     if not str(trigger or "").startswith("approval:"):
         return None
     head, digest, text_sha = trigger.rsplit(":", 2)
     return head[len("approval:"):], digest, text_sha
+
+
+_VERBS = {"Delete": "يمسح", "Send": "يبعت", "Post": "ينشر", "Edit": "يعدّل", "Run a command": "يشغّل أمر"}
+_PLACES = {"his files": "في ملفاتك", "workspace": "في مساحة شغل", "unknown": ""}
+
+
+def group_text(group: dict) -> str:
+    """One note for a group card. No paths, file names or session names (design §4.3.7): the asker's generic label,
+    the verb, the path class and the count; each request by number. A numbered ✅ asks for that request's own note."""
+    who = re.split(r"\s*/\s*", str(group.get("who") or "an agent"))[0] or "an agent"
+    verb, place = _VERBS.get(group.get("action"), group.get("action") or ""), _PLACES.get(group.get("pathClass"), "")
+    lines = ["🤖 %d طلبات من %s: %s %s" % (len(group["members"]), _field(who), verb, place)]
+    for number, member in enumerate(group["members"], 1):
+        made = member.get("at")
+        lines.append("%d. %s%s" % (number, verb, time.strftime(" (%H:%M)", time.localtime(made)) if made else ""))
+    return "\n".join(lines + ["❌ ترفض الكل. رقم + ✅ يبعتلك الطلب ده لوحده تراجعه وتوافق عليه، ورقم + ❌ يرفضه."])
+
+
+def _numbered(text: str):
+    """(item number, decision) of "2 ✅" / "2 أيوة" / "2 ❌" / "2 لأ", else None."""
+    found = re.match(r"^\s*(\d{1,3})\s*[.:-]?\s*(\S+)\s*$", str(text or ""))
+    if not found:
+        return None
+    said = emoji_decision(found.group(2)) or word_decision(found.group(2))
+    return (int(found.group(1)), said) if said else None
 
 
 def _store(base: Optional[Path] = None) -> Path:
@@ -132,7 +158,20 @@ def post_cards(cards: list, needs_founder: Callable[[str], bool], *, base: Optio
     with _db(store) as db:
         posted = {(_parse(t) or ("",))[0] for (t,) in db.execute(
             "SELECT trigger FROM outbox WHERE trigger LIKE 'approval:%' AND ref IS NULL")}
+    grouped = set()
+    for group in [c for c in cards if c.get("approvalKind") == "group" and c.get("status") == "pending"]:
+        members = [m["id"] for m in group.get("members") or []]
+        grouped.update(members)  # a grouped card is never posted on its own: its group note carries it
+        if (len(queued) >= _P["posts_per_tick"] or group["id"] in posted or all(m in skip for m in members)
+                or not any(m.get("status") == "pending" and needs_founder(m["id"]) for m in group["members"])
+                or quiet and group.get("action") not in _P["urgent"]):
+            continue
+        text = group_text(group)
+        whatsapp_link.queue(store, chat, text, trigger=_trigger(group["id"], group["input_digest"], text))
+        queued.append(group["id"])
     for card in cards:
+        if str(card.get("id") or "") in grouped:
+            continue
         identity, digest = str(card.get("id") or ""), str(card.get("input_digest") or "")
         if (len(queued) >= _P["posts_per_tick"] or card.get("status") != "pending" or not identity or not digest
                 or identity in posted or identity in skip or (card.get("approvalKind") or card.get("kind")) not in KINDS):
@@ -160,7 +199,8 @@ def _bare(jid: str) -> str:
 def verdict(event: dict, *, chat: str, founders: set, store: Path, now: float):
     """(decision, card id, digest, card message id) for one candidate decision, or (None, reason)."""
     decision = emoji_decision(event["emoji"]) if event.get("emoji") is not None else word_decision(event.get("text"))
-    if decision is None:
+    pick = _numbered(event.get("text")) if event.get("emoji") is None else None
+    if decision is None and pick is None:
         return None, "not a yes or no"
     if not chat or event["chat"] != chat:
         return None, "not his channel"
@@ -177,6 +217,14 @@ def verdict(event: dict, *, chat: str, founders: set, store: Path, now: float):
     # A message can only quote a note that existed; clock_skew allows for this PC's clock against WhatsApp's.
     if int(event["ts"]) < int(note[3]) - _P["clock_skew"] or now - int(event["ts"]) > _P["decision_window"]:
         return None, "too old"
+    if parsed[0].startswith("app:group:"):
+        # A note listing several requests: ❌ denies all, a number picks one; a bare yes is never an approve-all.
+        if pick is not None:
+            return ("pick",) + pick, parsed[0], parsed[1], event["target"]
+        if decision != "deny":
+            return None, "a group note takes a number"
+    elif pick is not None:
+        return None, "not a yes or no"
     return decision, parsed[0], parsed[1], event["target"]
 
 
@@ -203,6 +251,43 @@ _RESULT = {"approve": "🤖 تمام، اتوافق: ", "deny": "🤖 اترفض
            "failed": "🤖 اتوافق بس التنفيذ فشل، شوفه في ArchHub: "}
 
 
+_GROUP_HOW = "🤖 الرسالة دي فيها كذا طلب: رد برقم الطلب + ✅ أو ❌ (مثلاً 2 ✅)، أو ❌ لرفض الكل."
+
+
+def _group_pick(found, listed: dict, decide: Callable, store: Path, chat: str, event: dict) -> str:
+    """A numbered answer on a group note. A deny decides that one frozen member. An approve never approves from the
+    group note: it posts that request's own note (its target in plain words), which he then quotes with ✅."""
+    (_, number, said), group_id, members_sha, note_id = found
+    group = listed.get(group_id) or {}
+    members = group.get("members") or []
+    if group.get("input_digest") != members_sha or not 1 <= number <= len(members):
+        return "refused: no such request"
+    member = members[number - 1]
+    card = listed.get(member["id"]) or {}
+    if member.get("status") != "pending" or card.get("input_digest") != member["input_digest"]:
+        reply = _RESULT["closed"] + str(number)
+        outcome = "closed"
+    elif said == "deny":
+        receipt = {"via": "whatsapp", "message": str(event["id"]), "card_message": str(note_id)}
+        try:
+            decide(card.get("approvalKind") or "ask", member["id"], member["input_digest"], "deny", receipt)
+            reply, outcome = _RESULT["deny"] + str(number), "deny"
+        except ValueError:
+            reply, outcome = _RESULT["closed"] + str(number), "closed"
+    else:
+        with _db(store) as db:  # one own note per request: asking twice never floods the chat
+            sent = db.execute("SELECT 1 FROM outbox WHERE trigger LIKE ? AND ref IS NULL",
+                              ("approval:%s:%s:%%" % (member["id"], member["input_digest"]),)).fetchone()
+        if sent:
+            return "own note already sent"
+        text = card_text(card)
+        whatsapp_link.queue(store, chat, text, trigger=_trigger(member["id"], member["input_digest"], text))
+        return "own note"
+    whatsapp_link.queue(store, chat, reply, ref=str(event["id"]), ref_from_me=True,
+                        trigger=_trigger(member["id"], member["input_digest"], reply))
+    return outcome
+
+
 def apply_decisions(cards: list, decide: Callable, *, base: Optional[Path] = None, now: Optional[float] = None) -> list:
     """Evaluate every new decision message once; apply the accepted ones through decide(kind, id, digest, decision,
     receipt) and post the outcome back. Returns [(message id, outcome)]."""
@@ -223,13 +308,18 @@ def apply_decisions(cards: list, decide: Callable, *, base: Optional[Path] = Non
                 continue
         if found[0] is None:
             outcome = "refused: " + found[1]
+            if found[1] == "a group note takes a number":
+                whatsapp_link.queue(store, chat, _GROUP_HOW, ref=str(event["id"]) if event["emoji"] is None
+                                    else str(event["target"]), ref_from_me=True, trigger="approvalhelp:" + str(event["id"]))
+        elif isinstance(found[0], tuple):
+            outcome = _group_pick(found, listed, decide, store, chat, event)
         else:
             decision, card_id, digest, note_id = found
             card = listed.get(card_id) or {}
             kind, title = card.get("approvalKind") or card.get("kind"), card.get("title") or ""
             receipt = {"via": "whatsapp", "message": str(event["id"]), "card_message": str(note_id)}
             said = "closed"  # decided in the app first, expired, withdrawn or no longer listed: nothing runs again
-            if kind in KINDS and card.get("status") == "pending":
+            if (kind in KINDS or kind == "group") and card.get("status") == "pending":
                 try:
                     answer = decide(kind, card_id, digest, decision, receipt)
                     mine = kind not in ("ask", "canvas") or (answer.get("receipt") or {}).get("message") == receipt["message"]

@@ -756,8 +756,14 @@
       await u.act(() => api.runNode(row.id));
     });
     return <div className="wsb" data-dock-workshop="">
-      <section className="wssec" aria-label="Waiting for you"><span className="eyebrow"><Icon name="shield" size={12} />Waiting for you · {homeNeeds.needsYou}{waiting.length > 0 && <Btn p sm data-ws-approve-all="" disabled={busy === 'all'} style={{marginLeft: 'auto'}} onClick={event => executeAction('ui.select', () => run('all', () => api.approveAll()), event)}>Approve all</Btn>}</span>
-        {waiting.map(card => { const task = taskOf(card), draft = card.draft || card.send;
+      <section className="wssec" aria-label="Waiting for you"><span className="eyebrow"><Icon name="shield" size={12} />Waiting for you · {homeNeeds.needsYou}{waiting.some(card => card.approvalKind !== 'group') && <Btn p sm data-ws-approve-all="" disabled={busy === 'all'} style={{marginLeft: 'auto'}} onClick={event => executeAction('ui.select', () => run('all', () => api.approveAll()), event)}>Approve all</Btn>}</span>
+        {waiting.map(card => { if (card.approvalKind === 'group') // a group card: its requests are picked on Home; Reject all is safe here
+            return <div className="wsc warn" key={card.id} data-ws-approval={card.id} data-ws-group=""><div className="wsch"><Av id={card.who || 'Agent'} size={22} /><b>{card.title}</b><em>{card.who}</em></div>
+              <p>{card.waiting} waiting{card.class === 'real' ? ', approve them one by one on Home' : ''}</p>
+              <div className="wsca">{card.bulkApprove ? <Btn p sm disabled={busy === card.id} onClick={event => executeAction('ui.select', () => run(card.id, () => api.decideGroup(card.id, 'approve')), event)}>Approve all</Btn> : null}
+                <Btn sm disabled={busy === card.id} onClick={event => executeAction('ui.select', () => run(card.id, () => api.decideGroup(card.id, 'deny')), event)}>Reject all</Btn>
+                <Btn sm ghost onClick={event => executeAction('ui.select', () => u.go('home'), event)}>Show</Btn></div></div>;
+          const task = taskOf(card), draft = card.draft || card.send;
           const whereLabel = task?.title || (card.path ? card.path.split(/[\\/]/).pop().replace(/\.archhub$/, '') : '');
           const step = card.nodeId && (task?.workflow || []).find(node => node.id === card.nodeId)?.title;
           const what = card.send ? 'Send email to ' + (card.send.to || 'no recipient') : draft ? (/reply/i.test(card.action || '') ? 'Draft a reply' : 'Draft a message') + (card.who ? ' in ' + card.who : '') : step ? 'Run ' + step : card.title;

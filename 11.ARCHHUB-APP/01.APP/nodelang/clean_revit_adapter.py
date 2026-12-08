@@ -966,10 +966,18 @@ foreach (Viewport vp in new FilteredElementCollector(Doc).OfClass(typeof(Viewpor
     var v = Doc.GetElement(vp.ViewId) as View;
     var sh = Doc.GetElement(vp.SheetId) as ViewSheet;
     if (v == null || sh == null || v.IsTemplate || v.ViewType != ViewType.FloorPlan) continue;
+    // The collector can return elements outside the crop; only what lies inside an active crop is on the sheet.
+    BoundingBoxXYZ crop = v.CropBoxActive ? v.CropBox : null;
+    Func<XYZ,bool> shown = p => {
+        if (crop == null) return true;
+        if (p == null) return false;
+        var q = crop.Transform.Inverse.OfPoint(p);
+        return q.X >= crop.Min.X && q.X <= crop.Max.X && q.Y >= crop.Min.Y && q.Y <= crop.Max.Y;
+    };
     var tagged = new HashSet<long>();
     foreach (Element e in new FilteredElementCollector(Doc, v.Id).OfClass(typeof(IndependentTag))) {
         var t = e as IndependentTag;
-        if (t == null || t.Category == null) continue;
+        if (t == null || t.Category == null || !shown(t.TagHeadPosition)) continue;
         var bic = (BuiltInCategory)global::RevitMCPCore.RevitIds.Of(t.Category.Id);
         if (bic != BuiltInCategory.OST_DoorTags && bic != BuiltInCategory.OST_MultiCategoryTags) continue;
         foreach (var id in t.GetTaggedLocalElementIds()) tagged.Add(global::RevitMCPCore.RevitIds.Of(id));
@@ -977,6 +985,8 @@ foreach (Viewport vp in new FilteredElementCollector(Doc).OfClass(typeof(Viewpor
     int doors = 0;
     var untagged = new List<long>();
     foreach (Element d in new FilteredElementCollector(Doc, v.Id).OfCategory(BuiltInCategory.OST_Doors).WhereElementIsNotElementType()) {
+        var at = d.Location as LocationPoint;
+        if (!shown(at != null ? at.Point : null)) continue;
         doors++;
         long id = global::RevitMCPCore.RevitIds.Of(d.Id);
         if (!tagged.Contains(id)) untagged.Add(id);

@@ -184,6 +184,26 @@ def _session_for(instance: object, sessions: list[dict]) -> dict:
 # JSON-serialisable value in ctx.result. Held here per declared operation
 # so that what ArchHub runs inside a live model is readable, in full,
 # without opening a DLL.
+# IndependentTag.GetTaggedLocalElementIds arrived in the Revit 2022 API; older hosts are refused before the broker.
+_NEEDS_REVIT_2022 = frozenset({"revit.list_double_tags", "revit.count_untagged_doors"})
+
+# Every sheet that shows a view: each viewport placement (a legend can sit on many sheets) and the sheet itself.
+_SHEETS_OF_VIEWS = """
+var placedOn = new Dictionary<long, List<string>>();
+foreach (ViewSheet sheetView in new FilteredElementCollector(Doc).OfClass(typeof(ViewSheet)))
+    placedOn[global::RevitMCPCore.RevitIds.Of(sheetView.Id)] = new List<string>{ sheetView.SheetNumber };
+foreach (Viewport vp in new FilteredElementCollector(Doc).OfClass(typeof(Viewport))) {
+    var sh = Doc.GetElement(vp.SheetId) as ViewSheet;
+    if (sh == null) continue;
+    long key = global::RevitMCPCore.RevitIds.Of(vp.ViewId);
+    if (!placedOn.ContainsKey(key)) placedOn[key] = new List<string>();
+    if (!placedOn[key].Contains(sh.SheetNumber)) placedOn[key].Add(sh.SheetNumber);
+}
+List<string> SheetsOf(long viewKey) {
+    List<string> found;
+    return placedOn.TryGetValue(viewKey, out found) ? new List<string>(found) : new List<string>();
+}
+"""
 _READS: dict[str, str] = {
     "revit.list_doors": """
 var col = new FilteredElementCollector(Doc)
@@ -865,18 +885,97 @@ foreach (var category in new[] { BuiltInCategory.OST_Furniture,
 }
 result = rows;
 """,
-    'revit.list_dimensions': """
+    'revit.list_dimensions': _SHEETS_OF_VIEWS + """
 var rows = new List<Dictionary<string,object>>();
 foreach (Dimension d in new FilteredElementCollector(Doc).OfClass(typeof(Dimension))) {
     string owner = "";
     try { var v = Doc.GetElement(d.OwnerViewId); if (v != null) owner = v.Name; } catch {}
     string over = "";
     try { over = d.ValueOverride ?? ""; } catch {}
+    // A multi-segment string keeps its overrides on the segments.
+    try { foreach (DimensionSegment s in d.Segments) if (!string.IsNullOrEmpty(s.ValueOverride)) over = s.ValueOverride; } catch {}
+    long viewId = global::RevitMCPCore.RevitIds.Of(d.OwnerViewId);
     rows.Add(new Dictionary<string,object>{
         {"id", global::RevitMCPCore.RevitIds.Of(d.Id)},
         {"view", owner},
+        {"view_id", viewId},
+        {"sheets", SheetsOf(viewId)},
         {"type", d.Name},
         {"overridden", over.Length > 0}
+    });
+}
+result = rows;
+""",
+    # Two or more tags of one tag category on one element of this model in one view, with every sheet showing that view.
+    'revit.list_double_tags': _SHEETS_OF_VIEWS + """
+var groups = new Dictionary<string, List<long>>();
+var heads = new Dictionary<string, Dictionary<string,object>>();
+void Add(ElementId viewId, ElementId hostId, Element tag) {
+    if (viewId == null || hostId == null || viewId == ElementId.InvalidElementId || hostId == ElementId.InvalidElementId) return;
+    long view = global::RevitMCPCore.RevitIds.Of(viewId), host = global::RevitMCPCore.RevitIds.Of(hostId);
+    string tagCategory = tag.Category != null ? tag.Category.Name : "";
+    string key = view + "|" + host + "|" + tagCategory;
+    if (!groups.ContainsKey(key)) {
+        groups[key] = new List<long>();
+        var v = Doc.GetElement(viewId) as View;
+        var h = Doc.GetElement(hostId);
+        heads[key] = new Dictionary<string,object>{
+            {"view_id", view}, {"view", v != null ? v.Name : ""}, {"sheets", SheetsOf(view)},
+            {"host_id", host}, {"host_category", (h != null && h.Category != null) ? h.Category.Name : ""},
+            {"tag_category", tagCategory}
+        };
+    }
+    groups[key].Add(global::RevitMCPCore.RevitIds.Of(tag.Id));
+}
+foreach (Element e in new FilteredElementCollector(Doc).OfClass(typeof(IndependentTag))) {
+    var t = e as IndependentTag;
+    if (t == null) continue;
+    foreach (var host in t.GetTaggedLocalElementIds()) Add(t.OwnerViewId, host, t);
+}
+foreach (Element e in new FilteredElementCollector(Doc).OfClass(typeof(SpatialElementTag))) {
+    var rt = e as Autodesk.Revit.DB.Architecture.RoomTag;
+    if (rt != null) { Add(rt.OwnerViewId, rt.TaggedLocalRoomId, rt); continue; }
+    var at = e as AreaTag;
+    if (at != null) { if (at.Area != null) Add(at.OwnerViewId, at.Area.Id, at); continue; }
+    var st = e as Autodesk.Revit.DB.Mechanical.SpaceTag;
+    if (st != null && st.Space != null) Add(st.OwnerViewId, st.Space.Id, st);
+}
+var rows = new List<Dictionary<string,object>>();
+foreach (var pair in groups) {
+    if (pair.Value.Count < 2) continue;
+    var row = heads[pair.Key];
+    row["tag_ids"] = pair.Value;
+    row["count"] = pair.Value.Count;
+    rows.Add(row);
+}
+result = rows;
+""",
+    # Floor plans placed on sheets: doors seen in the view that no door tag (or multi-category tag) in that view names.
+    'revit.count_untagged_doors': """
+var rows = new List<Dictionary<string,object>>();
+foreach (Viewport vp in new FilteredElementCollector(Doc).OfClass(typeof(Viewport))) {
+    var v = Doc.GetElement(vp.ViewId) as View;
+    var sh = Doc.GetElement(vp.SheetId) as ViewSheet;
+    if (v == null || sh == null || v.IsTemplate || v.ViewType != ViewType.FloorPlan) continue;
+    var tagged = new HashSet<long>();
+    foreach (Element e in new FilteredElementCollector(Doc, v.Id).OfClass(typeof(IndependentTag))) {
+        var t = e as IndependentTag;
+        if (t == null || t.Category == null) continue;
+        var bic = (BuiltInCategory)global::RevitMCPCore.RevitIds.Of(t.Category.Id);
+        if (bic != BuiltInCategory.OST_DoorTags && bic != BuiltInCategory.OST_MultiCategoryTags) continue;
+        foreach (var id in t.GetTaggedLocalElementIds()) tagged.Add(global::RevitMCPCore.RevitIds.Of(id));
+    }
+    int doors = 0;
+    var untagged = new List<long>();
+    foreach (Element d in new FilteredElementCollector(Doc, v.Id).OfCategory(BuiltInCategory.OST_Doors).WhereElementIsNotElementType()) {
+        doors++;
+        long id = global::RevitMCPCore.RevitIds.Of(d.Id);
+        if (!tagged.Contains(id)) untagged.Add(id);
+    }
+    rows.Add(new Dictionary<string,object>{
+        {"sheet_number", sh.SheetNumber}, {"sheet_name", sh.Name},
+        {"view_id", global::RevitMCPCore.RevitIds.Of(v.Id)}, {"view", v.Name},
+        {"doors", doors}, {"untagged", untagged.Count}, {"untagged_ids", untagged}
     });
 }
 result = rows;
@@ -2154,7 +2253,18 @@ def invoke(op_id: str, arguments: Mapping[str, object]) -> dict:
             target = arguments.get("model_target")
             if not isinstance(target, Mapping) or not target.get("project_id") or not target.get("pid"):
                 raise RevitUnreachable("The parameter write names no reviewed Revit model.")
+        elif op_id not in _REVIT_WRITE_OPS and isinstance(arguments.get("model_target"), Mapping):
+            # A read bound to one model (a run's reads, or what an approval reviewed) refuses any other document.
+            target = arguments["model_target"]
         session = _session_for(target["port"] if target else arguments.get("instance"), sessions)
+        if op_id in _NEEDS_REVIT_2022:
+            try:
+                year = int(str(session.get("revit_version") or "")[:4])
+            except ValueError:
+                year = 0
+            if year < 2022:
+                raise RevitUnreachable("%s needs Revit 2022 or later; this session is Revit %s."
+                                       % (op_id, session.get("revit_version") or "of unknown version"))
         if target:
             if target["pid"] != session["pid"]:
                 raise RevitUnreachable("The approved Revit session changed.")

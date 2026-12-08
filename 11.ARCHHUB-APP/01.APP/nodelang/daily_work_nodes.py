@@ -1,7 +1,8 @@
-"""The daily-work pack: six canvas nodes for an architect's ordinary day (S8).
+"""The daily-work pack: eight canvas nodes for an architect's ordinary day (S8).
 
 Founder 2026-10-29 DAILYPACK: title-block QA, revision compare, clash/IDS to
-BCF, Arabic OCR, area schedules and meeting minutes, each a node in a
+BCF, Arabic OCR, area schedules and meeting minutes; 2026-12-08 SHEETQA adds
+Sheet pre-issue QA and Model quantities to xlsx on the live Revit model. Each is a node in a
 .archhub file under contract C2: typed sockets, a pure / side-effect flag and
 a budget. They join canvas_documents.THING_ENGINES, so run_document, solve()
 and the Library already carry them; nothing here is a second runner.
@@ -770,6 +771,131 @@ def area_schedule(params, feeds):
     return {'schedule': schedule, 'totals': totals, 'total': total, 'csv': stream.getvalue(), 'summary': summary}, summary
 
 
+# ------------------------------------------------- sheet pre-issue QA (Revit) --
+def _pinned(params):
+    """One Revit model for every read of a run: the one the Approve card reviewed, else the one open now.
+    Each read then refuses a different session or document (clean_revit_adapter model_target)."""
+    from .clean_revit_adapter import sheet_target
+    approved = params.get('_quantities_model')
+    model = approved if isinstance(approved, dict) and approved.get('pid') else sheet_target(
+        str(params.get('instance') or '').strip())
+    return {**params, '_model': model}
+
+
+def _revit_rows(operation, params, started, budget, **arguments):
+    """One declared Revit read through the adapter, bound to the run's model."""
+    from .clean_revit_adapter import invoke
+    if time.monotonic() - started > budget:
+        raise TimeoutError('%s ran past its budget of %d s; raise budget_s' % (operation, budget))
+    model = params['_model']
+    answer = invoke(operation, {**arguments, 'instance': str(model['port']), 'model_target': model})
+    return answer.get('result') or []
+
+
+def sheet_preissue_qa(params, feeds):
+    spec = DAILY_ENGINES['daily.sheet_preissue_qa']
+    started, budget = time.monotonic(), _budget(params, spec)
+    params = _pinned(params)
+    sheets =_revit_rows('revit.list_sheets', params, started, budget)
+    dimensions = _revit_rows('revit.list_dimensions', params, started, budget)
+    doors = _revit_rows('revit.count_untagged_doors', params, started, budget)
+    doubles = _revit_rows('revit.list_double_tags', params, started, budget)
+    rows = {str(s.get('number') or ''): {'sheet_number': str(s.get('number') or ''), 'sheet_name': s.get('name') or '',
+                                         'overridden_dimensions': 0, 'untagged_doors': 0, 'double_tags': 0}
+            for s in sheets}
+    issues = []
+
+    def flag(found, issue, ids, field, count):
+        # Every sheet that shows the view (a legend can sit on many); a view on no sheet is not issued.
+        on = found.get('sheets') or ([found['sheet_number']] if found.get('sheet_number') else [])
+        for sheet in dict.fromkeys(str(s) for s in on):
+            if sheet in rows:
+                rows[sheet][field] += count
+                issues.append({'sheet_number': sheet, 'view': found.get('view') or '', 'issue': issue, 'ids': ids})
+
+    for d in dimensions:
+        if d.get('overridden'):
+            flag(d, 'overridden dimension value', [d.get('id')], 'overridden_dimensions', 1)
+    for v in doors:
+        if v.get('untagged'):
+            flag(v, '%d untagged door(s)' % v['untagged'], list(v.get('untagged_ids') or []), 'untagged_doors',
+                 int(v['untagged']))
+    for t in doubles:
+        flag(t,
+             '%s tagged %d times (%s)' % (t.get('host_category') or 'element', t.get('count', 0), t.get('tag_category') or 'tag'),
+             list(t.get('tag_ids') or []), 'double_tags', 1)
+    table = sorted(rows.values(), key=lambda r: r['sheet_number'])
+    for row in table:
+        row['ok'] = not (row['overridden_dimensions'] or row['untagged_doors'] or row['double_tags'])
+    failing = sum(not r['ok'] for r in table)
+    summary = '%d sheet(s), %d need attention: %d overridden dimension(s), %d untagged door(s), %d double tag(s)' % (
+        len(table), failing, sum(r['overridden_dimensions'] for r in table), sum(r['untagged_doors'] for r in table),
+        sum(r['double_tags'] for r in table))
+    return {'sheets': table, 'issues': issues, 'summary': summary}, summary
+
+
+# ----------------------------------------------- model quantities to xlsx (Revit) --
+_SQFT_TO_M2 = 0.09290304  # Revit reports room area in internal square feet
+
+
+def model_quantities_xlsx(params, feeds):
+    spec = DAILY_ENGINES['daily.model_quantities_xlsx']
+    started, budget = time.monotonic(), _budget(params, spec)
+    params = _pinned(params)
+    category = str(params.get('category') or 'Walls')
+    # A wired selection is used as given, even when empty; only an unwired socket reads the whole category.
+    wired = 'elements' in feeds
+    elements = (list(feeds.get('elements') or []) if wired
+                else _revit_rows('revit.elements_of_category', params, started, budget, category=category))
+    limit = int(float(params.get('max_elements') or spec['params']['max_elements']))
+    if len(elements) > limit:
+        raise ValueError('%d elements; raise max_elements to measure them all' % len(elements))
+    rows, missing = [], []
+    if elements:
+        ids = [e.get('id') if isinstance(e, dict) else e for e in elements]
+        named = {str(e.get('id')).strip(): e for e in elements if isinstance(e, dict)}  # "12" and 12 are one element
+        areas = _revit_rows('revit.compute_element_area', params, started, budget, elements=ids)
+        volumes = _revit_rows('revit.compute_element_volume', params, started, budget, elements=ids)
+        areas, volumes = (r if isinstance(r, dict) else {} for r in (areas, volumes))
+        missing = sorted(set(areas.get('missing') or []) | set(volumes.get('missing') or []))
+        volume_of = {r.get('id'): r.get('volume_m3') for r in volumes.get('elements') or []}
+        for r in areas.get('elements') or []:
+            source = named.get(str(r.get('id')), {})
+            rows.append({'id': r.get('id'), 'name': r.get('name') or source.get('name') or '',
+                         # a wired row names its own category; the node's category labels only what it read itself
+                         'category': source.get('category') or ('' if wired else category),
+                         'surface_area_m2': r.get('area_m2'), 'volume_m3': volume_of.get(r.get('id'))})
+    rooms = []
+    if params.get('include_rooms', True) not in (False, 'false', 'False', 0, '0'):
+        for r in _revit_rows('revit.list_rooms', params, started, budget):
+            rooms.append({'id': r.get('id'), 'number': r.get('number') or '', 'name': r.get('name') or '',
+                          'area_m2': round(float(r.get('area') or 0) * _SQFT_TO_M2, 3)})
+    total_area = round(sum(float(r['surface_area_m2'] or 0) for r in rows), 3)
+    total_volume = round(sum(float(r['volume_m3'] or 0) for r in rows), 3)
+    file = ''
+    path = str(params.get('path') or '').strip()  # the parameter the card and the C3 decision saw, never a second input
+    if path:
+        if time.monotonic() - started > budget:
+            raise TimeoutError('model quantities ran past their budget of %d s before the workbook; raise budget_s' % budget)
+        from .clean_office_adapter import coordination_arguments, invoke as office
+        sheets = [{'name': 'Quantities', 'columns': ['id', 'name', 'category', 'surface_area_m2', 'volume_m3'], 'rows': rows}]
+        if rooms:
+            sheets.append({'name': 'Rooms', 'columns': ['id', 'number', 'name', 'area_m2'], 'rows': rooms})
+        arguments = coordination_arguments('excel.build_workbook', {
+            'path': path, 'sheets': sheets, 'overwrite': params.get('overwrite', False),
+            'grant': feeds.get('grant') or params.get('grant') or {}}, {})
+        # The existing writer decides: a wired file grant, or the Approve card released this Run (session_files
+        # holds a quantities node with a workbook path at the card) into a private registered workspace.
+        from .hook_decision import _RELEASING
+        file = office('excel.build_workbook', arguments, owner_admitted=_RELEASING.get(False))['file']
+    summary = '%d %s: %s m2 surface, %s m3; %d room(s)%s%s' % (
+        len(rows), 'wired element(s)' if wired else category.lower(), total_area, total_volume, len(rooms),
+        '; %d element(s) not found' % len(missing) if missing else '',
+        (' written to ' + file) if file else '; no file (set path)')
+    return {'rows': rows, 'rooms': rooms, 'missing': missing, 'total_area_m2': total_area,
+            'total_volume_m3': total_volume, 'file': file, 'summary': summary}, summary
+
+
 # -------------------------------------------------------- 6 meeting minutes --
 def _clock(seconds):
     seconds = int(seconds)
@@ -976,6 +1102,26 @@ DAILY_ENGINES = {
                 _port('summary', 'string')],
         'title': 'Area schedule', 'sub': 'Space areas from an IFC model or wired room rows, totalled by level',
         'params': {'ifc': '', 'group_by': 'level', 'area_field': 'area', 'budget_s': 600}},
+    # Read-only, no Approve card; it reads the live model, so it runs on Run (a solve stays deterministic). Any fix
+    # (retag, delete a duplicate) is its own node behind the Approve card.
+    'daily.sheet_preissue_qa': {
+        'engine': 'daily.sheet_preissue_qa', 'pure': False, 'run': sheet_preissue_qa,
+        'in': [], 'out': [_port('sheets', 'list'), _port('issues', 'list'), _port('summary', 'string')],
+        'title': 'Sheet pre-issue QA', 'sub': 'Per sheet in the open Revit model: overridden dimensions, untagged doors, double tags',
+        'paramDefs': [{'id': 'instance', 'name': 'Revit session (blank = the one open model)', 'type': 'text'}],
+        'params': {'instance': '', 'budget_s': 120}},
+    'daily.model_quantities_xlsx': {
+        'engine': 'daily.model_quantities_xlsx', 'pure': False, 'run': model_quantities_xlsx,
+        'in': [_port('elements', 'list')],
+        'out': [_port('rows', 'list'), _port('rooms', 'list'), _port('missing', 'list'), _port('total_area_m2', 'number'),
+                _port('total_volume_m3', 'number'), _port('file', 'path'), _port('summary', 'string')],
+        'title': 'Model quantities to xlsx', 'sub': 'Surface areas and volumes of one category, and room areas, from Revit to Excel',
+        'paramDefs': [{'id': 'instance', 'name': 'Revit session (blank = the one open model)', 'type': 'text'},
+                      {'id': 'category', 'name': 'Category', 'type': 'text'},
+                      {'id': 'include_rooms', 'name': 'Room areas sheet', 'type': 'bool'},
+                      {'id': 'path', 'name': 'Workbook (.xlsx, blank = no file)', 'type': 'file'}],
+        'params': {'instance': '', 'category': 'Walls', 'include_rooms': True, 'path': '', 'overwrite': False,
+                   'max_elements': 5000, 'budget_s': 300}},
     'daily.meeting_minutes': {
         'engine': 'daily.meeting_minutes', 'pure': False, 'run': meeting_minutes,
         'in': [_port('audio', 'path'), _port('transcript', 'path')],

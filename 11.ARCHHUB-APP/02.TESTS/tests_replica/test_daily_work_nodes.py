@@ -1,4 +1,4 @@
-"""Daily-work pack (S8): six canvas nodes under contract C2, exercised on generated public samples."""
+"""Daily-work pack (S8): eight canvas nodes under contract C2, exercised on generated public samples."""
 import hashlib
 import zipfile
 from pathlib import Path
@@ -59,7 +59,7 @@ def test_every_daily_node_carries_the_node_contract():
     from nodelang.daily_work_nodes import DAILY_ENGINES
     from nodelang.session_files import catalogue
     cards = {row['engine']: row for row in catalogue() if row['id'].startswith('daily:')}
-    assert set(cards) == set(DAILY_ENGINES) and len(cards) == 6
+    assert set(cards) == set(DAILY_ENGINES) and len(cards) == 8
     for engine, spec in DAILY_ENGINES.items():
         assert THING_ENGINES[engine] is spec and is_pure(engine) is spec['pure']
         assert spec['budget']['seconds'] > 0 and all(p['type'] != 'any' for p in spec['in'] + spec['out'])

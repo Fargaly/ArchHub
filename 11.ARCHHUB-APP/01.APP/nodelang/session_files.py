@@ -291,7 +291,16 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
                 return run_thing(engine, params, feeds, document=document)
             finally:
                 _RELEASING.reset(token)
-    if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or param_write or engine in ('thing.file.write', 'script.python', 'account.share') or needs_approval(engine, params))):
+    # Model quantities read Revit without asking; writing their workbook is a file write and waits at the card,
+    # bound to the model it was asked on: a different model at release is refused.
+    quantities_write = engine == 'daily.model_quantities_xlsx' and bool(str(params.get('path') or '').strip())
+    if quantities_write:
+        from .clean_revit_adapter import sheet_target as quantities_model_of
+        model = quantities_model_of(params.get('instance'))
+        if _RELEASING.get(False) and params.get('_quantities_model') != model:
+            raise ValueError('The Revit model changed after approval. Run again.')
+        params = {**params, '_quantities_model': model}
+    if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or param_write or quantities_write or engine in ('thing.file.write', 'script.python', 'account.share') or needs_approval(engine, params))):
         from .agent_work import request_approval
         card = request_approval(node, params, feeds, continuation=continuation)
         return {'approvalId': card['id']}, 'Waiting for approval'

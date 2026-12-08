@@ -194,7 +194,11 @@ REVIT_OPERATIONS = [
     _read("revit.list_furniture", "revit", "Furniture and equipment",
           "Furniture, casework and speciality equipment."),
     _read("revit.list_dimensions", "revit", "Dimensions",
-          "Every dimension, its view, and whether its value was overridden."),
+          "Every dimension, its view and sheet, and whether its value was overridden."),
+    _read("revit.list_double_tags", "revit", "Double tags",
+          "Elements tagged twice or more by one tag category in the same view, with the sheet that view is on."),
+    _read("revit.count_untagged_doors", "revit", "Untagged doors on sheets",
+          "For every floor plan on a sheet: doors in the view and those no door tag names."),
     _read("revit.list_legends", "revit", "Legends",
           "Every legend view."),
     # Geometry toolset folded from bimwright rvt-mcp (Apache-2.0); metric in and out.

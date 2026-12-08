@@ -801,22 +801,25 @@ def sheet_preissue_qa(params, feeds):
     spec = DAILY_ENGINES['daily.sheet_preissue_qa']
     started, budget = time.monotonic(), _budget(params, spec)
     params = _pinned(params)
-    sheets =_revit_rows('revit.list_sheets', params, started, budget)
+    _within_budget('the model identity read', started, budget)
+    sheets = _revit_rows('revit.list_sheets', params, started, budget)
     dimensions = _revit_rows('revit.list_dimensions', params, started, budget)
     doors = _revit_rows('revit.count_untagged_doors', params, started, budget)
     doubles = _revit_rows('revit.list_double_tags', params, started, budget)
-    rows = {str(s.get('number') or ''): {'sheet_number': str(s.get('number') or ''), 'sheet_name': s.get('name') or '',
-                                         'overridden_dimensions': 0, 'untagged_doors': 0, 'double_tags': 0}
+    # Keyed by sheet element id: one sheet number can repeat across sheet collections.
+    rows = {s.get('id'): {'sheet_id': s.get('id'), 'sheet_number': str(s.get('number') or ''), 'sheet_name': s.get('name') or '',
+                          'overridden_dimensions': 0, 'untagged_doors': 0, 'double_tags': 0}
             for s in sheets}
     issues = []
 
     def flag(found, issue, ids, field, count):
         # Every sheet that shows the view (a legend can sit on many); a view on no sheet is not issued.
-        on = found.get('sheets') or ([found['sheet_number']] if found.get('sheet_number') else [])
-        for sheet in dict.fromkeys(str(s) for s in on):
+        on = found.get('sheet_ids') or ([found['sheet_id']] if found.get('sheet_id') is not None else [])
+        for sheet in dict.fromkeys(on):
             if sheet in rows:
                 rows[sheet][field] += count
-                issues.append({'sheet_number': sheet, 'view': found.get('view') or '', 'issue': issue, 'ids': ids})
+                issues.append({'sheet_id': sheet, 'sheet_number': rows[sheet]['sheet_number'],
+                               'view': found.get('view') or '', 'issue': issue, 'ids': ids})
 
     for d in dimensions:
         if d.get('overridden'):
@@ -829,7 +832,7 @@ def sheet_preissue_qa(params, feeds):
         flag(t,
              '%s tagged %d times (%s)' % (t.get('host_category') or 'element', t.get('count', 0), t.get('tag_category') or 'tag'),
              list(t.get('tag_ids') or []), 'double_tags', 1)
-    table = sorted(rows.values(), key=lambda r: r['sheet_number'])
+    table = sorted(rows.values(), key=lambda r: (r['sheet_number'], str(r['sheet_id'])))
     for row in table:
         row['ok'] = not (row['overridden_dimensions'] or row['untagged_doors'] or row['double_tags'])
     failing = sum(not r['ok'] for r in table)
@@ -855,18 +858,19 @@ def model_quantities_xlsx(params, feeds):
     spec = DAILY_ENGINES['daily.model_quantities_xlsx']
     started, budget = time.monotonic(), _budget(params, spec)
     params = _pinned(params)
+    _within_budget('the model identity read', started, budget)
     category = str(params.get('category') or 'Walls')
     # A wired selection is used as given, even when empty; only an unwired socket reads the whole category.
     wired = 'elements' in feeds
     elements = (list(feeds.get('elements') or []) if wired
                 else _revit_rows('revit.elements_of_category', params, started, budget, category=category))
+    # each element once, however it was spelled (12, "12", "012"), so it is never counted twice
+    ids = list(dict.fromkeys(_element_id(e.get('id') if isinstance(e, dict) else e) for e in elements))
     limit = int(float(params.get('max_elements') or spec['params']['max_elements']))
-    if len(elements) > limit:
-        raise ValueError('%d elements; raise max_elements to measure them all' % len(elements))
+    if len(ids) > limit:
+        raise ValueError('%d elements; raise max_elements to measure them all' % len(ids))
     rows, missing = [], []
-    if elements:
-        # each element once, however it was spelled (12, "12", "012"), so it is never counted twice
-        ids = list(dict.fromkeys(_element_id(e.get('id') if isinstance(e, dict) else e) for e in elements))
+    if ids:
         named = {_element_id(e.get('id')): e for e in elements if isinstance(e, dict)}
         areas = _revit_rows('revit.compute_element_area', params, started, budget, elements=ids)
         volumes = _revit_rows('revit.compute_element_volume', params, started, budget, elements=ids)

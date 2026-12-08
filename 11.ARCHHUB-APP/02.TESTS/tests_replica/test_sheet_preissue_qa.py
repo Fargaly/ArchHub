@@ -37,16 +37,16 @@ MODEL = {
                           {'id': 2, 'number': 'A-102', 'name': 'First plan'},
                           {'id': 3, 'number': 'A-201', 'name': 'Sections'}],
     'revit.list_dimensions': [
-        {'id': 50, 'view': 'Level 0', 'view_id': 10, 'sheets': ['A-101'], 'type': 'Linear', 'overridden': True},
-        {'id': 51, 'view': 'Level 0', 'view_id': 10, 'sheets': ['A-101'], 'type': 'Linear', 'overridden': False},
-        {'id': 52, 'view': 'Working', 'view_id': 99, 'sheets': [], 'type': 'Linear', 'overridden': True}],
+        {'id': 50, 'view': 'Level 0', 'view_id': 10, 'sheet_ids': [1], 'type': 'Linear', 'overridden': True},
+        {'id': 51, 'view': 'Level 0', 'view_id': 10, 'sheet_ids': [1], 'type': 'Linear', 'overridden': False},
+        {'id': 52, 'view': 'Working', 'view_id': 99, 'sheet_ids': [], 'type': 'Linear', 'overridden': True}],
     'revit.count_untagged_doors': [
-        {'sheet_number': 'A-101', 'sheet_name': 'Ground plan', 'view_id': 10, 'view': 'Level 0',
+        {'sheet_id': 1, 'sheet_number': 'A-101', 'sheet_name': 'Ground plan', 'view_id': 10, 'view': 'Level 0',
          'doors': 4, 'untagged': 0, 'untagged_ids': []},
-        {'sheet_number': 'A-102', 'sheet_name': 'First plan', 'view_id': 11, 'view': 'Level 1',
+        {'sheet_id': 2, 'sheet_number': 'A-102', 'sheet_name': 'First plan', 'view_id': 11, 'view': 'Level 1',
          'doors': 5, 'untagged': 2, 'untagged_ids': [701, 702]}],
     'revit.list_double_tags': [
-        {'view_id': 11, 'view': 'Level 1', 'sheets': ['A-102'], 'host_id': 703,
+        {'view_id': 11, 'view': 'Level 1', 'sheet_ids': [2], 'host_id': 703,
          'host_category': 'Doors', 'tag_category': 'Door Tags', 'tag_ids': [901, 902], 'count': 2}],
     'revit.elements_of_category': [{'id': 11, 'name': 'Basic Wall 200', 'category': 'Walls'},
                                    {'id': 12, 'name': 'Basic Wall 100', 'category': 'Walls'}],
@@ -139,7 +139,7 @@ def test_double_tags_reach_any_agent_through_revit_search_and_revit_run(monkeypa
 def test_sheet_qa_reports_each_issue_on_its_sheet_and_ignores_views_not_issued(model):
     out, summary = daily.sheet_preissue_qa({'instance': '48884', 'budget_s': 60}, {})
     by_sheet = {row['sheet_number']: row for row in out['sheets']}
-    assert by_sheet['A-101'] == {'sheet_number': 'A-101', 'sheet_name': 'Ground plan', 'overridden_dimensions': 1,
+    assert by_sheet['A-101'] == {'sheet_id': 1, 'sheet_number': 'A-101', 'sheet_name': 'Ground plan', 'overridden_dimensions': 1,
                                  'untagged_doors': 0, 'double_tags': 0, 'ok': False}
     assert by_sheet['A-102']['untagged_doors'] == 2 and by_sheet['A-102']['double_tags'] == 1
     assert by_sheet['A-201']['ok'] is True
@@ -153,13 +153,38 @@ def test_sheet_qa_reports_each_issue_on_its_sheet_and_ignores_views_not_issued(m
 
 def test_a_legend_on_two_sheets_and_a_dimension_drawn_on_a_sheet_flag_every_sheet(model, monkeypatch):
     monkeypatch.setitem(MODEL, 'revit.list_dimensions', [
-        {'id': 60, 'view': 'Door legend', 'view_id': 30, 'sheets': ['A-101', 'A-201'], 'overridden': True},
-        {'id': 61, 'view': 'A-102 - First plan', 'view_id': 2, 'sheets': ['A-102'], 'overridden': True}])
+        {'id': 60, 'view': 'Door legend', 'view_id': 30, 'sheet_ids': [1, 3], 'overridden': True},
+        {'id': 61, 'view': 'A-102 - First plan', 'view_id': 2, 'sheet_ids': [2], 'overridden': True}])
     monkeypatch.setitem(MODEL, 'revit.count_untagged_doors', [])
     monkeypatch.setitem(MODEL, 'revit.list_double_tags', [])
     out, _ = daily.sheet_preissue_qa({}, {})
     assert {r['sheet_number']: r['overridden_dimensions'] for r in out['sheets']} == {'A-101': 1, 'A-102': 1, 'A-201': 1}
     assert not any(r['ok'] for r in out['sheets'])
+
+
+def test_two_sheets_sharing_a_number_in_different_collections_stay_two_rows(model, monkeypatch):
+    monkeypatch.setitem(MODEL, 'revit.list_sheets', [{'id': 1, 'number': 'A-101', 'name': 'Tower'},
+                                                     {'id': 4, 'number': 'A-101', 'name': 'Podium'}])
+    monkeypatch.setitem(MODEL, 'revit.list_dimensions', [{'id': 70, 'view': 'Podium L0', 'sheet_ids': [4], 'overridden': True}])
+    monkeypatch.setitem(MODEL, 'revit.count_untagged_doors', [])
+    monkeypatch.setitem(MODEL, 'revit.list_double_tags', [])
+    out, _ = daily.sheet_preissue_qa({}, {})
+    assert [(r['sheet_name'], r['ok']) for r in out['sheets']] == [('Tower', True), ('Podium', False)]
+    assert out['issues'][0]['sheet_id'] == 4
+
+
+def test_a_late_model_identity_read_fails_the_run(model, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(daily.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(revit, 'sheet_target', lambda instance=None: now.__setitem__(0, 999.0) or dict(REVIEWED))
+    with pytest.raises(TimeoutError, match='identity read ran past'):
+        daily.model_quantities_xlsx({'include_rooms': False}, {'elements': []})
+    assert model == []
+
+
+def test_the_element_limit_counts_each_element_once(model):
+    daily.model_quantities_xlsx({'max_elements': 1, 'include_rooms': False}, {'elements': [12, '12', '012']})
+    assert model[0][1]['elements'] == [12]
 
 
 def test_an_edit_never_reads_the_live_model_and_run_reports_without_a_card(model):

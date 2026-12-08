@@ -187,21 +187,22 @@ def _session_for(instance: object, sessions: list[dict]) -> dict:
 # IndependentTag.GetTaggedLocalElementIds arrived in the Revit 2022 API; older hosts are refused before the broker.
 _NEEDS_REVIT_2022 = frozenset({"revit.list_double_tags", "revit.count_untagged_doors"})
 
-# Every sheet that shows a view: each viewport placement (a legend can sit on many sheets) and the sheet itself.
+# Every sheet (by element id: sheet numbers can repeat across sheet collections) that shows a view: each viewport
+# placement (a legend can sit on many sheets) and the sheet itself.
 _SHEETS_OF_VIEWS = """
-var placedOn = new Dictionary<long, List<string>>();
-foreach (ViewSheet sheetView in new FilteredElementCollector(Doc).OfClass(typeof(ViewSheet)))
-    placedOn[global::RevitMCPCore.RevitIds.Of(sheetView.Id)] = new List<string>{ sheetView.SheetNumber };
-foreach (Viewport vp in new FilteredElementCollector(Doc).OfClass(typeof(Viewport))) {
-    var sh = Doc.GetElement(vp.SheetId) as ViewSheet;
-    if (sh == null) continue;
-    long key = global::RevitMCPCore.RevitIds.Of(vp.ViewId);
-    if (!placedOn.ContainsKey(key)) placedOn[key] = new List<string>();
-    if (!placedOn[key].Contains(sh.SheetNumber)) placedOn[key].Add(sh.SheetNumber);
+var placedOn = new Dictionary<long, List<long>>();
+foreach (ViewSheet sheetView in new FilteredElementCollector(Doc).OfClass(typeof(ViewSheet))) {
+    long sheetKey = global::RevitMCPCore.RevitIds.Of(sheetView.Id);
+    placedOn[sheetKey] = new List<long>{ sheetKey };
 }
-List<string> SheetsOf(long viewKey) {
-    List<string> found;
-    return placedOn.TryGetValue(viewKey, out found) ? new List<string>(found) : new List<string>();
+foreach (Viewport vp in new FilteredElementCollector(Doc).OfClass(typeof(Viewport))) {
+    long key = global::RevitMCPCore.RevitIds.Of(vp.ViewId), sheetKey = global::RevitMCPCore.RevitIds.Of(vp.SheetId);
+    if (!placedOn.ContainsKey(key)) placedOn[key] = new List<long>();
+    if (!placedOn[key].Contains(sheetKey)) placedOn[key].Add(sheetKey);
+}
+List<long> SheetsOf(long viewKey) {
+    List<long> found;
+    return placedOn.TryGetValue(viewKey, out found) ? new List<long>(found) : new List<long>();
 }
 """
 _READS: dict[str, str] = {
@@ -899,7 +900,7 @@ foreach (Dimension d in new FilteredElementCollector(Doc).OfClass(typeof(Dimensi
         {"id", global::RevitMCPCore.RevitIds.Of(d.Id)},
         {"view", owner},
         {"view_id", viewId},
-        {"sheets", SheetsOf(viewId)},
+        {"sheet_ids", SheetsOf(viewId)},
         {"type", d.Name},
         {"overridden", over.Length > 0}
     });
@@ -920,7 +921,7 @@ void Add(ElementId viewId, ElementId hostId, Element tag) {
         var v = Doc.GetElement(viewId) as View;
         var h = Doc.GetElement(hostId);
         heads[key] = new Dictionary<string,object>{
-            {"view_id", view}, {"view", v != null ? v.Name : ""}, {"sheets", SheetsOf(view)},
+            {"view_id", view}, {"view", v != null ? v.Name : ""}, {"sheet_ids", SheetsOf(view)},
             {"host_id", host}, {"host_category", (h != null && h.Category != null) ? h.Category.Name : ""},
             {"tag_category", tagCategory}
         };
@@ -973,7 +974,7 @@ foreach (Viewport vp in new FilteredElementCollector(Doc).OfClass(typeof(Viewpor
         if (!tagged.Contains(id)) untagged.Add(id);
     }
     rows.Add(new Dictionary<string,object>{
-        {"sheet_number", sh.SheetNumber}, {"sheet_name", sh.Name},
+        {"sheet_id", global::RevitMCPCore.RevitIds.Of(sh.Id)}, {"sheet_number", sh.SheetNumber}, {"sheet_name", sh.Name},
         {"view_id", global::RevitMCPCore.RevitIds.Of(v.Id)}, {"view", v.Name},
         {"doors", doors}, {"untagged", untagged.Count}, {"untagged_ids", untagged}
     });

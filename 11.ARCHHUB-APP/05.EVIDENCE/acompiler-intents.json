@@ -14324,6 +14324,14 @@
         "02.TESTS/tests_replica/test_chat_acp.py",
         "02.TESTS/tests_replica/test_whatsapp_approvals.py"
       ]
+    },
+    "DRYRUNFIX": {
+      "source": "Coordinator brief 2026-12-08 (Copilot rule-42 effect review rejected build-20261207-1836-0b5c1c3..812b5f1c, record 6814ca3aa2e1): two fail-open holes in the approval path. A dry run counts only by its LAST dry-run flag with a value the tool honours (bare, true, or client/server for kubectl and helm), and npm-family publish must be the first plain word; anything unsure is not a dry run. The release publish script's standing yes trusts the script only as committed: a resolved path inside a registered checkout of Fargaly/ArchHub, its bytes equal to HEAD's blob and to the blob GitHub serves on main (offline fails closed).",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_approval_scope.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

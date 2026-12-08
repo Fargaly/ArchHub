@@ -844,6 +844,12 @@ def _norm(path: Path) -> str:
     return text
 
 
+def _junction(path) -> bool:
+    """path.is_junction(), or True where Python (before 3.12) cannot tell: an unknown link is never walked as data."""
+    check = getattr(path, "is_junction", None)
+    return True if check is None else check()
+
+
 def _same_tree(path: Path, root: Path) -> bool:
     left, right = _norm(path), _norm(root)
     return bool(left) and bool(right) and (left == right or left.startswith(right + os.sep))
@@ -1430,7 +1436,7 @@ def _own_scratch_target(path: Path, cwd: str, environment, session: str) -> bool
                 if not any(_same_tree(Path(wrote), resolved) for wrote in written):
                     return False
                 for child in resolved.rglob('*'):
-                    if (_PRIVATE_PATH.search(str(child)) or child.is_symlink() or child.is_junction()
+                    if (_PRIVATE_PATH.search(str(child)) or child.is_symlink() or _junction(child)
                             or child.is_file() and _norm(child.resolve()) not in written):
                         return False
                 return True
@@ -1473,7 +1479,7 @@ def _agent_sandbox(path: Path, environment) -> bool:
             with os.scandir(folders.pop()) as entries:
                 for entry in entries:
                     seen += 1
-                    if (seen > limit or time.monotonic() > deadline or entry.is_symlink() or entry.is_junction()
+                    if (seen > limit or time.monotonic() > deadline or entry.is_symlink() or _junction(entry)
                             or _PRIVATE_PATH.search(entry.name)):
                         return False
                     if entry.is_dir(follow_symlinks=False):
@@ -1501,14 +1507,14 @@ def _generated_shell(path: Path) -> bool:
     limit, seconds = _SHELL_WALK
     deadline, seen = time.monotonic() + seconds, 0
     try:
-        if path.is_symlink() or path.is_junction() or not path.is_dir():
+        if path.is_symlink() or _junction(path) or not path.is_dir():
             return False
         folders = [path]
         while folders:
             with os.scandir(folders.pop()) as entries:
                 for entry in entries:
                     seen += 1
-                    if seen > limit or time.monotonic() > deadline or entry.is_symlink() or entry.is_junction():
+                    if seen > limit or time.monotonic() > deadline or entry.is_symlink() or _junction(entry):
                         return False
                     if entry.is_dir(follow_symlinks=False):
                         folders.append(entry.path)
@@ -2372,7 +2378,10 @@ def _release_code_clean(top: str) -> bool:
     for entry in filter(None, seen.stdout.split("\0")):
         if not entry.startswith("?? ") or re.search(r"\.(py|pyc|pyw|pth|ps1|psm1|dll|pyd)$", entry, re.I):
             return False  # a tracked change (or a rename's second path), or untracked code
-    return True
+    # git status hides a tracked file marked assume-unchanged (lower-case tag) or skip-worktree (S): never clean.
+    # Ignored __pycache__ is not read: the script sends Python's bytecode cache to a fresh folder.
+    flags = _git(top, "-c", "core.longpaths=true", "ls-files", "-v", "--", *_RELEASE_CODE)
+    return bool(flags) and all(line[:1] in "HMRCK" and line[:1] != "" for line in flags.splitlines())
 
 
 def _governed_release_file(path: Path) -> bool:
@@ -3107,9 +3116,9 @@ def _measuring(command: str) -> bool:
 
 
 def _remote_word(name: str, word: str) -> bool:
-    """A word that makes a reading program reach another machine: a UNC or // path (the PC authenticates to that
-    server and can leak his NTLM hash), a cmdlet's -ComputerName/-CimSession/-Session (any abbreviation, -cn), or
-    tasklist/systeminfo /S."""
+    """A word that makes a reading program reach another machine or print secrets: a UNC or // path (the PC
+    authenticates to that server and can leak his NTLM hash), a cmdlet's -ComputerName/-CimSession/-Session (any
+    abbreviation, -cn), tasklist/systeminfo /S, a non-disk provider drive or process command lines."""
     low = word.strip("\"'").lower()
     if "\\\\" in low or "//" in low:
         return True
@@ -3117,7 +3126,13 @@ def _remote_word(name: str, word: str) -> bool:
     if low.startswith("-") and (key == "cn" or (len(key) >= 2 and any(
             full.startswith(key) for full in ("computername", "cimsession", "session")))):
         return True
-    return name in ("tasklist", "systeminfo") and low in ("/s", "-s")
+    if name in ("tasklist", "systeminfo") and low in ("/s", "-s"):
+        return True
+    # A PowerShell provider drive other than a disk (Env:, Variable:, HKLM:, Cert:) and process command lines
+    # (Win32_Process, CommandLine, fl * / select *) print secrets into the agent's context.
+    if re.match(r"[a-z]{2,}:", low.split(":", 1)[1] if low.startswith("-") and ":" in low else low):
+        return True  # Env:, or -Path:Env: in the colon form
+    return "commandline" in low or "win32_process" in low or low == "*"
 
 
 def _rememberable(scope, rule: str, event: dict):
@@ -3767,7 +3782,7 @@ def _delete_payload(command: str, cwd: str) -> dict:
     folders = []
     for path in paths:
         try:
-            if path.is_dir() and not path.is_symlink() and not path.is_junction():
+            if path.is_dir() and not path.is_symlink() and not _junction(path):
                 folders.append(path)
             elif path.exists():
                 items, size = items + 1, size + path.lstat().st_size
@@ -3781,7 +3796,7 @@ def _delete_payload(command: str, cwd: str) -> dict:
                     if items > limit or time.monotonic() > deadline:
                         whole = False
                         break
-                    if entry.is_dir(follow_symlinks=False) and not entry.is_junction():
+                    if entry.is_dir(follow_symlinks=False) and not _junction(entry):
                         folders.append(entry.path)
                     else:
                         size += entry.stat(follow_symlinks=False).st_size

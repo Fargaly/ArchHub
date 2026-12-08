@@ -28,6 +28,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $release = (Resolve-Path -LiteralPath $ReleaseDirectory).Path
+# Only the committed code runs (the hook's standing yes relies on it): cached bytecode is read and written in a
+# fresh folder, never the checkout's __pycache__; no user site, no module path or startup file from the caller.
+$env:PYTHONPYCACHEPREFIX = Join-Path ([IO.Path]::GetTempPath()) ('archhub-publish-pyc-' + [guid]::NewGuid().ToString('N'))
+$env:PYTHONNOUSERSITE = '1'
+foreach ($name in 'PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONINSPECT', 'PYTHONUSERBASE') {
+    [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+}
 if (-not $PythonPath) {
     $PythonPath = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 }

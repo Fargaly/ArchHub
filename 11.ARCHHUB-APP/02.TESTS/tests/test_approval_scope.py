@@ -303,18 +303,22 @@ def test_a_look_alike_release_still_cards(tmp_path, monkeypatch, tail, body):
 
 
 @pytest.mark.parametrize("case", ["outside-repo", "modified", "offline", "not-on-main", "symlink", "helper-modified",
-                                  "helper-shadowed"])
+                                  "helper-shadowed", "helper-assume-unchanged", "helper-skip-worktree"])
 def test_the_standing_yes_needs_the_committed_script_in_his_real_checkout(tmp_path, monkeypatch, case):
     """The standing yes trusts the script only as committed: inside a registered checkout of his repository, the
     script and the code it runs clean (no tracked change, no untracked code beside it), HEAD a commit GitHub says is
     on main, reached by a resolved path."""
     import os
+    import subprocess
     build = _release_build(tmp_path, monkeypatch, repo=case != "outside-repo",
                            github={"offline": "offline", "not-on-main": "other"}.get(case, "governed"))
     if case == "modified":
         with open(os.path.join(build, _RELEASE), "a", encoding="utf-8") as script:
             script.write("\ngh release create v9 --repo Someone/Fork\n")
-    if case == "helper-modified":
+    if case in ("helper-assume-unchanged", "helper-skip-worktree"):  # git status would hide the change below
+        flag = "--assume-unchanged" if case == "helper-assume-unchanged" else "--skip-worktree"
+        subprocess.run(["git", "-C", build, "-c", "core.longpaths=true", "update-index", flag, _HELPER], check=True, capture_output=True)
+    if case.startswith("helper-") and case != "helper-shadowed":
         with open(os.path.join(build, _HELPER), "a", encoding="utf-8") as helper:
             helper.write("import subprocess; subprocess.run(['gh', 'release', 'create', 'v9'])\n")
     if case == "helper-shadowed":  # an untracked module beside the helper shadows one it imports
@@ -325,7 +329,6 @@ def test_the_standing_yes_needs_the_committed_script_in_his_real_checkout(tmp_pa
         try:
             os.symlink(build, link, target_is_directory=True)
         except OSError:
-            import subprocess
             if os.name != "nt" or subprocess.run(["cmd", "/c", "mklink", "/J", str(link), build.replace("/", "\\")],
                                                  capture_output=True).returncode:
                 pytest.skip("no symlink or junction on this machine")

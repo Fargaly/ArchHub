@@ -96,7 +96,9 @@ def test_a_command_that_changes_something_still_asks_in_ask_me_outside_his_folde
                     "powershell -Command \"Get-ChildItem | Sort-Object { Remove-Item $_ }\"",
                     "ls (Remove-Item C:\\x -Recurse)", "Get-ChildItem (Set-Content f v)", "dir (rm x)",
                     "ls \\\\host\\share", "dir //host/x", "Get-CimInstance -ComputerName h Win32_OperatingSystem",
-                    "Get-Process -cn h", "Get-Counter -Comp:h", "tasklist /S h"):  # another machine: NTLM leak
+                    "Get-Process -cn h", "Get-Counter -Comp:h", "tasklist /S h",  # another machine: NTLM leak
+                    "ls Env:", "Get-ChildItem -Path:Env:", "dir variable:", "Get-CimInstance Win32_Process",
+                    "Get-Process | fl *", "Get-Process | select CommandLine"):  # secrets into the agent's context
         assert _bash(command, elsewhere).get("hold"), command
 
 

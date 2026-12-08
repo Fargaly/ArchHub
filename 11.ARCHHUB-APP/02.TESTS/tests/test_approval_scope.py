@@ -562,3 +562,9 @@ def test_a_tool_mode_saved_through_the_settings_route_counts(tmp_path, monkeypat
         assert "Allowed" not in hook_decision.read_permissions(path=path)["tools"].values()
     finally:
         server.httpd.server_close()
+
+
+@pytest.mark.parametrize("tool", ["archhub-agent-watch_video", "archhub-agent-read_image", "mcp__archhub__watch_video"])
+def test_video_and_image_reads_stay_untrusted_in_any_spelling(tool):
+    """A vendor's hyphenated name integrations.py cannot resolve still carries the untrusted-content mark."""
+    assert hook_decision._untrusted_content(tool)

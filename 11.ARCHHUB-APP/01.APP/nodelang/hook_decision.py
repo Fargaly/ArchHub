@@ -127,9 +127,9 @@ _LEAVES = re.compile(r"^(host\.exec|connector\.call|canvas\.run)$", re.I)
 _WRITE = re.compile(r"^(write|edit|multiedit|notebookedit|apply_patch|write_file|replace|patch)$", re.I)
 _SHELL = re.compile(r"^(bash|powershell|shell|exec_command|run_shell_command|local_shell)$", re.I)
 _UNTRUSTED = re.compile(r"(webfetch|websearch|web_fetch|web_search|fetch|browse|navigate|get_page_text|"
-                        r"read_page|inbox|get_message|get_thread|slack_read|search_threads)", re.I)
-# ArchHub's own tools carry their class and untrusted mark in integrations.py (D-076); these patterns are for
-# other vendors' tools only.
+                        r"read_page|watch_video|read_image|inbox|get_message|get_thread|slack_read|search_threads)", re.I)
+# ArchHub's own tools carry their class and untrusted mark in integrations.py (D-076); these patterns cover other
+# vendors' tools and any spelling of ours integrations.py cannot resolve (archhub-agent-watch_video).
 _SEND_TOOL = re.compile(r"(send|post_message|publish|upload|share|create_draft|deploy|create_comment|"
                         r"reply|notion-create|notion-update|create_pages|tweet|categorize|forward(?![._]draft)|"
                         r"schedule_?message|scheduled_message|invite)", re.I)

@@ -2384,43 +2384,47 @@ def _release_code_clean(top: str) -> bool:
     return bool(flags) and all(line[:1] in "HMRCK" and line[:1] != "" for line in flags.splitlines())
 
 
-def _governed_release_file(path: Path) -> bool:
+def _governed_release_file(path: Path) -> str:
     """The publish script and the code it runs exactly as committed in a real checkout of his repository: reached by a
     resolved path (no symlink or junction), at its own place in a checkout of a registered workspace whose origin
     is Fargaly/ArchHub, that code clean, and HEAD a commit GitHub says is on main. Boundary: the programs the script
     starts (pwsh, python, gh) come from this PC's own install, the same trust as this hook's own file; an agent that
-    can swap those can swap this check, so they are not judged here."""
+    can swap those can swap this check, so they are not judged here. Returns that HEAD commit, "" when not governed."""
     try:
         if not path.is_file():
-            return False
+            return ""
         real = os.path.realpath(path)
     except OSError:
-        return False
+        return ""
     if os.path.normcase(real) != os.path.normcase(os.path.abspath(path)):
-        return False
+        return ""
     top = _git(os.path.dirname(real), "rev-parse", "--show-toplevel")
     if not top or os.path.normcase(os.path.realpath(os.path.join(top, _RELEASE_SCRIPT))) != os.path.normcase(real):
-        return False
+        return ""
     origin = _GITHUB.search(_git(top, "remote", "get-url", "origin"))
     if not origin or f"{origin.group(1)}/{origin.group(2)}".casefold() != _RELEASE_REPO.casefold():
-        return False
+        return ""
     if not _registered_repo(top) or not _release_code_clean(top):
-        return False
+        return ""
     if not _git(top, "-c", "core.longpaths=true", "rev-parse", "--verify", "-q", "HEAD:" + _RELEASE_SCRIPT):
-        return False  # the script is not committed at all
-    return _on_github_main(_git(top, "rev-parse", "HEAD").lower())
+        return ""  # the script is not committed at all
+    head = _git(top, "rev-parse", "HEAD").lower()
+    return head if _on_github_main(head) else ""
 
 
 def _standing_release(token: str, args: list, cwd: str) -> bool:
     """The governed ArchHub publish script (as committed, see _governed_release_file) bound to Fargaly/ArchHub: every
-    word a named parameter PowerShell resolves to one known name, -Repository absent or exactly his repository.
-    Anything else fails closed."""
+    word a named parameter PowerShell resolves to one known name, -Repository absent or exactly his repository,
+    -ExpectedSourceRevision exactly the checkout's HEAD (a commit on main, so the script refuses bytes built from
+    anything else) and -ReleaseDirectory a build folder nograph-out-<id> directly in his temp folder (where the
+    release build writes). Anything else fails closed."""
     norm = token.replace("\\", "/")
     if norm != _RELEASE_SCRIPT and not norm.endswith("/" + _RELEASE_SCRIPT):
         return False
-    if not _governed_release_file(Path(token) if Path(token).is_absolute() else Path(cwd or ".") / token):
+    head = _governed_release_file(Path(token) if Path(token).is_absolute() else Path(cwd or ".") / token)
+    if not head:
         return False
-    index = 0
+    seen, index = {}, 0
     while index < len(args):
         arg = args[index]
         if not arg.startswith("-"):
@@ -2442,7 +2446,11 @@ def _standing_release(token: str, args: list, cwd: str) -> bool:
         index += 1 if colon else 2
         if name == "-repository" and value != _RELEASE_REPO:  # the script compares with -cne: case-sensitive
             return False
-    return True
+        seen[name] = value.strip("\"'")
+    folder = Path(seen.get("-releasedirectory", ""))
+    return (seen.get("-expectedsourcerevision", "").lower() == head and folder.is_absolute()
+            and re.fullmatch(r"nograph-out-[A-Za-z0-9._-]{1,128}", folder.name) is not None
+            and os.path.normcase(os.path.realpath(folder.parent)) == os.path.normcase(os.path.realpath(tempfile.gettempdir())))
 
 
 def _script_runs(token: str, cwd: str, depth: int, leaf, args=None) -> bool:
@@ -3092,10 +3100,10 @@ _QUOTED_SHELL = re.compile(r"^\s*(?:bash|sh|pwsh|powershell)(?:\.exe)?(?:\s+-(?:
 
 
 def _measuring(command: str) -> bool:
-    # No redirect, substitution, subexpression, script block or splat: each could write or run code inside a reading
-    # program (PowerShell runs the parenthesised command in `ls (Set-Content f v)` first).
+    # No redirect, substitution, variable ($env:X, %X% print secrets), subexpression, script block or splat: each
+    # could write, run code or leak inside a reading program (PowerShell runs `ls (Set-Content f v)`'s inner command).
     # Nor any control or line-break character (PowerShell breaks lines on \r, \x85,  ,   too).
-    if not command.strip() or re.search(r"[>`{}()@\x00-\x1f\x7f\x85  ]", command):
+    if not command.strip() or re.search(r"[>`{}()@$%\x00-\x1f\x7f\x85  ]", command):
         return False
     inner = _QUOTED_SHELL.match(command)
     if inner:

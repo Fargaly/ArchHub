@@ -271,9 +271,33 @@ def _no_card(decision):
 def test_the_governed_release_publish_runs_under_the_standing_yes(tmp_path, monkeypatch, tail):
     build = _release_build(tmp_path, monkeypatch)
     command = (f"cd {build} && GH_TOKEN=$(gh auth token) timeout 600 pwsh -NoProfile -File {_RELEASE} "
-               f"-ReleaseDirectory 'C:\\Temp\\nograph-out' -ExpectedSourceRevision {'a' * 40} {tail}")
+               f"-ReleaseDirectory '{_release_out()}' -ExpectedSourceRevision {_head(build)} {tail}")
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert _no_card(decision), decision
+
+
+def _head(build):
+    import subprocess
+    return subprocess.run(["git", "-C", build, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def _release_out(name="nograph-out-20261208-test"):
+    """Where the release build writes: nograph-out-<id> directly in his temp folder."""
+    import tempfile
+    return os.path.join(tempfile.gettempdir(), name)
+
+
+@pytest.mark.parametrize("case", ["no-revision", "other-revision", "folder-elsewhere", "folder-name", "folder-nested"])
+def test_the_standing_yes_binds_the_revision_and_the_build_folder(tmp_path, monkeypatch, case):
+    """The published bytes come from the build folder of exactly the checkout's commit on main."""
+    build = _release_build(tmp_path, monkeypatch)
+    revision = {"no-revision": "", "other-revision": "-ExpectedSourceRevision " + "b" * 40}.get(
+        case, "-ExpectedSourceRevision " + _head(build))
+    folder = {"folder-elsewhere": str(tmp_path / "nograph-out-x"), "folder-name": _release_out("secrets"),
+              "folder-nested": os.path.join(_release_out(), "nograph-out-x")}.get(case, _release_out())
+    command = f"cd {build} && pwsh -NoProfile -File {_RELEASE} -ReleaseDirectory '{folder}' {revision}"
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
 
 
 @pytest.mark.parametrize("command", ["npm publish --dry-run", "cargo publish --dry-run", "npm publish --dry-run=true",
@@ -297,7 +321,8 @@ def test_a_provable_dry_run_or_read_never_cards(tmp_path, monkeypatch, command):
 ], ids=["other-repo", "case", "abbrev", "positional", "chained", "look-alike", "python-path", "notes-file"])
 def test_a_look_alike_release_still_cards(tmp_path, monkeypatch, tail, body):
     build = _release_build(tmp_path, monkeypatch, body)
-    command = f"cd {build} && pwsh -NoProfile -File {_RELEASE} {tail}"
+    command = (f"cd {build} && pwsh -NoProfile -File {_RELEASE} -ReleaseDirectory '{_release_out()}' "
+               f"-ExpectedSourceRevision {_head(build)} {tail}")
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
 
@@ -333,7 +358,8 @@ def test_the_standing_yes_needs_the_committed_script_in_his_real_checkout(tmp_pa
                                                  capture_output=True).returncode:
                 pytest.skip("no symlink or junction on this machine")
         build = link.as_posix()
-    command = f"cd {build} && pwsh -NoProfile -File {_RELEASE} -Repository Fargaly/ArchHub -DryRun"
+    command = (f"cd {build} && pwsh -NoProfile -File {_RELEASE} -Repository Fargaly/ArchHub -DryRun "
+               f"-ReleaseDirectory '{_release_out()}' -ExpectedSourceRevision {_head(build)}")
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
 

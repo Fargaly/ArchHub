@@ -198,6 +198,26 @@ def test_quantities_take_wired_elements_instead_of_a_category_read(model):
     assert model[0][1]['elements'] == [11] and out['rooms'] == []
 
 
+def test_one_element_wired_twice_is_measured_once(model):
+    daily.model_quantities_xlsx({'include_rooms': False}, {'elements': [12, '12', '012', {'id': 12}]})
+    assert model[0] == ('revit.compute_element_area', {'elements': [12], 'instance': '48884', 'model_target': REVIEWED})
+
+
+def test_a_read_that_ends_past_the_budget_fails_the_run(model, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(daily.time, 'monotonic', lambda: now[0])
+    late = revit.invoke
+
+    def slow(operation, arguments):  # the first read starts in time and returns after the budget
+        answer = late(operation, arguments)
+        now[0] = 999.0
+        return answer
+    monkeypatch.setattr(revit, 'invoke', slow)
+    with pytest.raises(TimeoutError, match='revit.list_sheets ran past its budget'):
+        daily.sheet_preissue_qa({'budget_s': 60}, {})
+    assert [op for op, _ in model] == ['revit.list_sheets']
+
+
 def test_a_wired_empty_selection_measures_nothing_and_never_reads_the_whole_category(model):
     out, _ = daily.model_quantities_xlsx({'include_rooms': False}, {'elements': []})
     assert model == [] and out['rows'] == []

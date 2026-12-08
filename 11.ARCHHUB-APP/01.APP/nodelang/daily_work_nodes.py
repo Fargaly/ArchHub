@@ -785,11 +785,16 @@ def _pinned(params):
 def _revit_rows(operation, params, started, budget, **arguments):
     """One declared Revit read through the adapter, bound to the run's model."""
     from .clean_revit_adapter import invoke
+    model = params['_model']
+    _within_budget(operation, started, budget)
+    answer = invoke(operation, {**arguments, 'instance': str(model['port']), 'model_target': model})
+    _within_budget(operation, started, budget)  # a read that ends past the budget fails the run, never reports success
+    return answer.get('result') or []
+
+
+def _within_budget(operation, started, budget):
     if time.monotonic() - started > budget:
         raise TimeoutError('%s ran past its budget of %d s; raise budget_s' % (operation, budget))
-    model = params['_model']
-    answer = invoke(operation, {**arguments, 'instance': str(model['port']), 'model_target': model})
-    return answer.get('result') or []
 
 
 def sheet_preissue_qa(params, feeds):
@@ -838,6 +843,14 @@ def sheet_preissue_qa(params, feeds):
 _SQFT_TO_M2 = 0.09290304  # Revit reports room area in internal square feet
 
 
+def _element_id(raw):
+    """The element number the adapter will read (12, "12" and "012" are one); anything else stays as given."""
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        return raw
+
+
 def model_quantities_xlsx(params, feeds):
     spec = DAILY_ENGINES['daily.model_quantities_xlsx']
     started, budget = time.monotonic(), _budget(params, spec)
@@ -852,15 +865,16 @@ def model_quantities_xlsx(params, feeds):
         raise ValueError('%d elements; raise max_elements to measure them all' % len(elements))
     rows, missing = [], []
     if elements:
-        ids = [e.get('id') if isinstance(e, dict) else e for e in elements]
-        named = {str(e.get('id')).strip(): e for e in elements if isinstance(e, dict)}  # "12" and 12 are one element
+        # each element once, however it was spelled (12, "12", "012"), so it is never counted twice
+        ids = list(dict.fromkeys(_element_id(e.get('id') if isinstance(e, dict) else e) for e in elements))
+        named = {_element_id(e.get('id')): e for e in elements if isinstance(e, dict)}
         areas = _revit_rows('revit.compute_element_area', params, started, budget, elements=ids)
         volumes = _revit_rows('revit.compute_element_volume', params, started, budget, elements=ids)
         areas, volumes = (r if isinstance(r, dict) else {} for r in (areas, volumes))
         missing = sorted(set(areas.get('missing') or []) | set(volumes.get('missing') or []))
         volume_of = {r.get('id'): r.get('volume_m3') for r in volumes.get('elements') or []}
         for r in areas.get('elements') or []:
-            source = named.get(str(r.get('id')), {})
+            source = named.get(_element_id(r.get('id')), {})
             rows.append({'id': r.get('id'), 'name': r.get('name') or source.get('name') or '',
                          # a wired row names its own category; the node's category labels only what it read itself
                          'category': source.get('category') or ('' if wired else category),

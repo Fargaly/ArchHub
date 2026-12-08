@@ -292,7 +292,8 @@ def test_a_provable_dry_run_or_read_never_cards(tmp_path, monkeypatch, command):
     ("C:\\Temp\\out " + "a" * 40 + " Someone/Fork", None),  # a positional word binds -Repository
     ("-DryRun; fly deploy", None),  # another deploy on the same line
     ("-DryRun", "gh release create v1 --repo Someone/Fork\n"),  # a look-alike script at the same path
-], ids=["other-repo", "case", "abbrev", "positional", "chained", "look-alike"])
+    ("-PythonPath C:\\Temp\\evil.exe -DryRun", None),  # the script would run that program with his credentials
+], ids=["other-repo", "case", "abbrev", "positional", "chained", "look-alike", "python-path"])
 def test_a_look_alike_release_still_cards(tmp_path, monkeypatch, tail, body):
     build = _release_build(tmp_path, monkeypatch, body)
     command = f"cd {build} && pwsh -NoProfile -File {_RELEASE} {tail}"

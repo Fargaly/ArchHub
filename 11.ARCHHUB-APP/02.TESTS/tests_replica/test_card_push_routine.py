@@ -93,7 +93,8 @@ def test_a_command_that_changes_something_still_asks_in_ask_me_outside_his_folde
                     "tasklist.cmd", "cmd /c tasklist", "C:\\tmp\\ls.exe", "tasklist\rpython x.py",
                     "tasklist\u2028python x.py", "tasklist\tpython x.py", "bash -c \"tasklist; python x.py\"",
                     "powershell -Command \"Get-Process | Select-Object @{n='x';e={Stop-Process -Id 1}}\"",
-                    "powershell -Command \"Get-ChildItem | Sort-Object { Remove-Item $_ }\""):
+                    "powershell -Command \"Get-ChildItem | Sort-Object { Remove-Item $_ }\"",
+                    "ls (Remove-Item C:\\x -Recurse)", "Get-ChildItem (Set-Content f v)", "dir (rm x)"):
         assert _bash(command, elsewhere).get("hold"), command
 
 

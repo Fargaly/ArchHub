@@ -2331,7 +2331,8 @@ def _lines(text: str) -> list:
 _RELEASE_SCRIPT = "15.RELEASES/windows/publish_release.ps1"
 _RELEASE_REPO = "Fargaly/ArchHub"
 _RELEASE_SWITCHES = frozenset({"-dryrun", "-createpreview", "-promotepreview", "-verbose", "-debug"})
-_RELEASE_VALUES = frozenset({"-releasedirectory", "-expectedsourcerevision", "-repository", "-pythonpath",
+# -PythonPath is left out: the script would run that program with his publish credentials; it finds python itself.
+_RELEASE_VALUES = frozenset({"-releasedirectory", "-expectedsourcerevision", "-repository",
                              "-previewtag", "-previewnotesfile", "-stablereleaseid", "-previewreleaseid",
                              "-resumedraftid", "-erroraction", "-warningaction", "-informationaction",
                              "-progressaction"})
@@ -3032,9 +3033,10 @@ _QUOTED_SHELL = re.compile(r"^\s*(?:bash|sh|pwsh|powershell)(?:\.exe)?(?:\s+-(?:
 
 
 def _measuring(command: str) -> bool:
-    # No redirect, substitution, script block or splat: each could write or run code inside a reading program.
+    # No redirect, substitution, subexpression, script block or splat: each could write or run code inside a reading
+    # program (PowerShell runs the parenthesised command in `ls (Set-Content f v)` first).
     # Nor any control or line-break character (PowerShell breaks lines on \r, \x85,  ,   too).
-    if not command.strip() or re.search(r"[>`{}@\x00-\x1f\x7f\x85  ]|\$\(", command):
+    if not command.strip() or re.search(r"[>`{}()@\x00-\x1f\x7f\x85  ]", command):
         return False
     inner = _QUOTED_SHELL.match(command)
     if inner:

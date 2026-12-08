@@ -297,13 +297,13 @@ def review(repo, writer, reviewer, runner=subprocess.run, commit=None, base=None
 
 
 def writer_vendors(repo, base, rev, paths=()) -> set:
-    """Vendors named in the Co-Authored-By trailers of the commits in base..rev (only those touching paths, if given);
+    """Vendors named in the Co-Authored-By lines of the commits in base..rev (only those touching paths, if given);
     "" stands for a commit that names no known vendor."""
-    out = git(repo, "log", "--no-merges", "--format=%(trailers:key=Co-Authored-By,valueonly,separator=%x1f)%x1e",
-              f"{base}..{rev}", *(["--", *paths] if paths else []))
+    # The whole message, not git's trailer block: a `writer_vendor:` line above Co-Authored-By stops trailer parsing.
+    out = git(repo, "log", "--no-merges", "--format=%B%x1e", f"{base}..{rev}", *(["--", *paths] if paths else []))
     found = set()
     for chunk in out.split("\x1e")[:-1]:
-        named = {v for name in chunk.split("\x1f") if (v := vendor_of(name))}
+        named = {v for name in re.findall(r"(?im)^co-authored-by:[ \t]*(.+)$", chunk) if (v := vendor_of(name))}
         found |= named or {""}
     return found
 

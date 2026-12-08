@@ -237,6 +237,23 @@ def test_writer_vendor_comes_from_the_co_author_trailer(tmp_path):
     assert ti.vendor_of("A Person <someone@google.com>") is None
 
 
+def test_co_author_below_a_non_trailer_line_still_names_the_writer(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
+    repo = _repo(tmp_path)
+    base = _head(repo)
+    # an underscore key ends git's trailer block, so Co-Authored-By below it is no git trailer
+    message = f"effect\n\nIntent: X\nwriter_vendor: Anthropic (Claude)\nreviewer_vendor: GitHub Copilot CLI\n{CLAUDE}"
+    _commit(repo, {"01.APP/nodelang/model_execution_broker.py": "x = 1\n"}, message)
+    assert ti.git(str(repo), "log", "-1", "--format=%(trailers:key=Co-Authored-By,valueonly)").strip() == ""
+    assert ti.writer_vendors(str(repo), base, "HEAD") == {"claude"}
+    assert not any("names no writer vendor" in h for h in ti.vendor_holds(str(repo), base, "HEAD"))
+    # no Co-Authored-By line anywhere still holds, even with the vendor lines present
+    _commit(repo, {"01.APP/nodelang/model_execution_broker.py": "x = 2\n"},
+            "effect\n\nwriter_vendor: Anthropic (Claude)\nreviewer_vendor: GitHub Copilot CLI")
+    assert ti.writer_vendors(str(repo), base, "HEAD") == {"claude", ""}
+    assert "names no writer vendor" in ti.vendor_holds(str(repo), base, "HEAD")[0]
+
+
 def test_an_effect_commit_naming_no_writer_vendor_is_held(tmp_path, monkeypatch):
     monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(tmp_path / "reviews"))
     repo = _repo(tmp_path)

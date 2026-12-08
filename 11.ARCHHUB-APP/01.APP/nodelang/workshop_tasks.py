@@ -1696,14 +1696,17 @@ _THREADS, _THREADS_LOCK = {}, threading.Lock()
 
 def _thread_rows(history, room, after, newest, bound, last, delivery_author, delivery_category):
     """_task_threads' pass over the room notes after one sequence, in sequence order."""
-    for message, author, content, category, task, created in history._db.execute(
-            "SELECT m.id, m.author, m.content, m.category, r.value, m.created_at FROM messages m, json_each(m.refs) r "
+    from .provenance import EVIDENCE, from_message_row
+    for message, author, content, category, task, created, evidence in history._db.execute(
+            "SELECT m.id, m.author, m.content, m.category, r.value, m.created_at, m.evidence FROM messages m, json_each(m.refs) r "
             "WHERE m.conversation_id=? AND m.sequence>? AND m.sequence<=? AND json_valid(m.refs) ORDER BY m.sequence",
             (room, after, newest)):
         last[task] = content
         thread = bound.setdefault(task, [])
         if author != delivery_author and category != delivery_category and not (thread and thread[-1]["id"] == message):
-            thread.append({"id": message, "who": author, "text": _without_header(content), "at": created})
+            source = from_message_row(evidence) if EVIDENCE in evidence else None   # an agent answer's provenance
+            thread.append({"id": message, "who": author, "text": _without_header(content), "at": created,
+                           **({"provenance": source} if source else {})})
     return bound, last
 
 

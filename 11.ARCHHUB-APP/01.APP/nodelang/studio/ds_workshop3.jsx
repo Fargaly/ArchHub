@@ -88,7 +88,7 @@
       return <div key={m.id} className={'ws-msg' + (own ? ' own' : '') + (notice ? ' notice' : '')}>{!own && <Av id={sender.name} size={28} />}
         <div className="ws-msg-body" style={own ? {justifySelf: 'end', maxWidth: 640, padding: '12px 16px', borderRadius: '12px 12px 4px 12px', background: '#1a1a20', border: '1px solid #26262e'} : {}}>
           <div className="ws-msg-head">{!own && <b title={sender.meta || m.who}>{sender.name}</b>}{!own && (sender.detail || roles[m.who]) && <span className="ws-small">{sender.detail || roles[m.who]}</span>}
-            {m.to && <span className="ws-small">→ {m.to.split(', ').map(label => whoIs(label).name).join(', ')}</span>}</div>
+            {m.to && <span className="ws-small">→ {m.to.split(', ').map(label => whoIs(label).name).join(', ')}</span>}{!own && window.UI.ProvenanceBadge && <window.UI.ProvenanceBadge message={m} />}</div>
           {parent && <span className="ws-small ws-reply-ref">↳ reply to {parent.sender_key === parent.viewer_key ? 'You' : whoIs(parent.who, parent.sender_key).name}: {String(parent.text || '').slice(0, 80)}</span>}
           <Prose text={m.text} />
           <div className="flex ws-msg-foot">

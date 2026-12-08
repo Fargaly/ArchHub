@@ -874,6 +874,7 @@ html[data-theme=Light]{--color-bg:var(--color-l-bg);--color-bg-deep:var(--color-
 .dx-msg-actions .dx-quiet{background:transparent;color:var(--color-ink-soft);border:0;font-size:var(--type-size-body);font-weight:400}
 .dx-delivery-chip{display:inline-block;font-size:var(--type-size-meta);font-weight:500;color:var(--color-warn);background:var(--color-bg-soft);padding:2px 6px;border-radius:var(--control-radius)}
 .dx-delivery-chip[hidden]{display:none}
+.dx-provenance{font-style:normal;font-size:11px;color:var(--v22g-ink3,var(--color-ink-soft))}.dx-provenance>summary{cursor:pointer;list-style:none}.dx-provenance>summary::-webkit-details-marker{display:none}.dx-provenance[open]{flex-basis:100%}.dx-provenance div{margin:2px 0 0;font-size:12px;overflow-wrap:anywhere}.dx-provenance button{margin-top:4px;font-size:12px}
 .dx-empty-activity{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
 .dx-empty-activity p{font-size:var(--type-size-body);color:var(--color-ink-soft)}
 .dx-empty-activity .dx-link{color:var(--color-ink);font-size:var(--type-size-body)}

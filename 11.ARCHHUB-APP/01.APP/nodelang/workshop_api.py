@@ -157,10 +157,12 @@ class WorkshopAPI:
                 shown = [row for row in rows if visible(row)]
                 states = {row["id"]: message_delivery(history, row, viewer=viewer, visible_reply=visible) for row in shown}
         from .workshop_mailbox import _routing
+        from .provenance import from_evidence
         first = _first_by_session(declared)
         messages = [{"id":row["id"], **_message_identity(row["author"], declared, self.binding.subject_root, first), "text":row["content"],
             "reply_to":row["reply_to"], "sequence":row["sequence"], "created_at":row["created_at"],
             "project": (_routing(row) or {}).get("project") or "",
+            **({"provenance": source} if (source := from_evidence(row.get("evidence"))) else {}),
             **states[row["id"]]}
             for row in reversed(shown)]
         return {"messages":messages, "more":more, "next_before":rows[-1]["sequence"] if rows else None}

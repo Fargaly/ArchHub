@@ -425,8 +425,9 @@ def send_as_founder(text, handles, *, reply_to=None, task=None, task_peer=False)
     return {'message_id': sent['message_id'], 'deliveries': rows, 'unknown': unknown}
 
 
-def record_answer(question, answer, model, task=None, to='Router'):
-    """A composer question and its settled answer (model or agent) join the one Workshop history (that task's thread if given)."""
+def record_answer(question, answer, model, task=None, to='Router', evidence=()):
+    """A composer question and its settled answer (model or agent) join the one Workshop history (that task's thread if given).
+    `evidence`: the answer's provenance entries (provenance.to_evidence), kept on the answer's own message."""
     from .workshop_mailbox import application_history
     from .workshop_mailbox import ROOM, CATEGORY
     refs = (task,) if task else ()
@@ -435,6 +436,7 @@ def record_answer(question, answer, model, task=None, to='Router'):
             asked = history.append(ROOM, author=FOUNDER, content='To %s:\n' % to + question, category=CATEGORY, refs=refs,
                                    recipients=(), reply_principal=FOUNDER, idempotency_key='composer:' + os.urandom(8).hex())
             history.append(ROOM, author=model, content='To Ahmed:\n' + answer, category=CATEGORY, recipients=(), refs=refs,
+                           evidence=tuple(evidence or ()),
                            reply_to=asked['id'], reply_principal=model, idempotency_key='composer:' + os.urandom(8).hex())
         from .founder_requests import record
         record(history, question, 'workshop', message_id=asked['id'], by=FOUNDER)   # his words, kept verbatim

@@ -15,6 +15,7 @@ import threading
 import time
 
 # Goose is one row of the one ACP client; its transport and refusals live there.
+from . import provenance
 from .acp_client import AcpRefused as GooseRefused, AcpResponseRefused as GooseResponseRefused
 
 
@@ -133,12 +134,16 @@ class GooseAdapter:
             session_id = session.get("sessionId")
             if not isinstance(session_id, str) or not session_id:
                 raise GooseRefused("Goose did not create a session.")
-            chunks, steps = [], {}
+            chunks, steps, calls = [], {}, {}
             def update(params):
                 if params.get("sessionId") != session_id:
                     return
                 item = params.get("update") or {}
                 kind = item.get("sessionUpdate")
+                tool = (((item.get("_meta") or {}).get("goose") or {}).get("toolCall") or {}).get("toolName")
+                # its one tool reads the live state of the open host programs: a workspace source, not training
+                provenance.track(calls, {**item, "kind": "read", "rawInput": {"path": "Open host programs (live state)"}}
+                                 if tool == "archhub-hosts__hosts_state" else item)
                 if kind == "agent_message_chunk":
                     content = item.get("content") or {}
                     if content.get("type") == "text":
@@ -167,7 +172,7 @@ class GooseAdapter:
             text = "".join(chunks).strip()
             if not text:
                 raise GooseRefused("Goose returned no answer.")
-            return {"text": text, "steps": list(steps.values()),
+            return {"text": text, "steps": list(steps.values()), "provenance": provenance.of(calls, selected),
                     "via": {"family": provider, "provider": "Goose", "model": selected}}
         except GooseResponseRefused:
             raise

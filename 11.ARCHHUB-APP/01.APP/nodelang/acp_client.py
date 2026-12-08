@@ -25,11 +25,13 @@ import threading
 import time
 from pathlib import Path
 
+from . import provenance
 from .model_router import ModelRouteRefused
 
 # The node of this client: how long an agent may take to start, and to finish one turn (an Approve card waits inside it).
 ACP_NODE = {'id': 'agents.acp', 'params': {'start_seconds': 180, 'turn_seconds': 900, 'close_seconds': 2, 'card_poll_seconds': 0.2,
                                           'quiet_seconds': 10,     # no word for this long: the thread says "not responding"
+                                          'calls_kept': 500,       # a chat's tool calls kept for its answers' provenance
                                           'inventory_rows': 500,   # one page of an agent's own MCP servers; more is refused
                                           # One line from an agent. Codex answers its MCP inventory in one line: measured
                                           # 3.3 MB for four servers with 368 tools; a longer line ends the session.
@@ -111,7 +113,8 @@ class _ClaudeCode:
     """`claude -p --input-format stream-json --output-format stream-json`: its lines <-> ACP messages."""
     _KINDS = {'Bash': 'execute', 'PowerShell': 'execute', 'Read': 'read', 'Write': 'edit', 'Edit': 'edit',
               'NotebookEdit': 'edit', 'Glob': 'search', 'Grep': 'search', 'WebFetch': 'fetch', 'WebSearch': 'fetch',
-              'Task': 'think', 'Agent': 'think'}
+              'Task': 'think', 'Agent': 'think',
+              'web_search': 'fetch', 'web_fetch': 'fetch'}   # its server-side tools (server_tool_use)
 
     # Measured on Claude Code 2.1.325: it answers the control request mcp_status before any message, so that is the
     # first gate and no message is written until it says it has no MCP server. Its init line (tools and MCP
@@ -123,6 +126,7 @@ class _ClaudeCode:
         self.wire, self.hear, self.prompt, self.asked = wire, hear, None, {}
         self.checked = False   # its init line was read and names no MCP server and no mcp__ tool
         self.opening = None    # the session/new that waits for its answer about MCP servers
+        self.model = ''        # the model its init line names (provenance: its published training cutoff)
 
     def _call(self, ident, name, data):
         data = data if isinstance(data, dict) else {}
@@ -168,6 +172,7 @@ class _ClaudeCode:
                     self.hear({'refuse': self._TOOLS % ', '.join(acting)[:200]})
                 else:
                     self.checked = True
+                    self.model = str(line.get('model') or '')
         elif kind == 'control_response' and (line.get('response') or {}).get('request_id') == 'connectors':
             answer = (line.get('response') or {}).get('response')
             servers = answer.get('mcpServers') if isinstance(answer, dict) else None
@@ -192,9 +197,16 @@ class _ClaudeCode:
                 if kind == 'assistant' and block.get('type') in ('tool_use', 'server_tool_use', 'mcp_tool_use'):
                     self.hear(_update('claude', sessionUpdate='tool_call', status='pending',
                                       **self._call(block.get('id'), str(block.get('name')), block.get('input'))))
-                elif kind == 'user' and str(block.get('type')).endswith('tool_result'):
+                elif str(block.get('type')).endswith('tool_result'):   # a server tool's result is in its own message
+                    # a server tool (web_search) says it failed inside its content: {"type": "..._tool_result_error"}
+                    content = block.get('content')
+                    inner = content if isinstance(content, dict) else {}
+                    failed = block.get('is_error') or str(inner.get('type') or '').endswith('error')
+                    # the pages a server search returned, in its own result: the provenance shows them, not the query
+                    found = ({'rawOutput': {'urls': [str(row['url']) for row in content if isinstance(row, dict) and row.get('url')]}}
+                             if kind == 'assistant' and isinstance(content, list) else {})
                     self.hear(_update('claude', sessionUpdate='tool_call_update', toolCallId=block.get('tool_use_id'),
-                                      status='failed' if block.get('is_error') else 'completed'))
+                                      status='failed' if failed else 'completed', **found))
         elif kind == 'control_request':
             request, ident = line.get('request') or {}, line.get('request_id')
             if request.get('subtype') == 'can_use_tool':
@@ -237,6 +249,7 @@ class _Codex:
     def __init__(self, wire, hear):
         self.wire, self.hear, self.sent, self.prompt, self.asked = wire, hear, {}, None, set()
         self.opening, self.thread, self.changes, self.features = None, None, {}, {}
+        self.model = ''   # the model its thread/start answer names
 
     def _ask_features(self, cursor=None):
         self.sent['features'] = 'features'
@@ -283,10 +296,18 @@ class _Codex:
                  or ' '.join(['Edit'] + [str(change.get('path')) for change in item.get('changes') or ()
                                          if isinstance(change, dict)]))
         status = {'completed': 'completed', 'failed': 'failed', 'declined': 'failed'}.get(item.get('status'), 'in_progress')
+        if update == 'tool_call_update' and 'status' not in item:
+            status = 'completed'   # a webSearch item has no status: item/completed is its end
+        action = item.get('action') if isinstance(item.get('action'), dict) else {}
+        raw = {key: value for key, value in (('query', item.get('query')), ('url', action.get('url'))) if value}
+        # the files a shell call reads, as Codex itself parsed them (commandActions read / listFiles / search)
+        places = [{'path': str(row['path'])} for row in item.get('commandActions') or ()
+                  if isinstance(row, dict) and row.get('type') == 'read' and row.get('path')]
         if item.get('type') == 'fileChange':   # its approval request names no file: the files come from the item
             self.changes[item.get('id')] = [str(change.get('path')) for change in item.get('changes') or ()
                                             if isinstance(change, dict) and change.get('path')]
-        self.hear(_update(thread, sessionUpdate=update, toolCallId=item.get('id'), title=str(title), kind=kind, status=status))
+        self.hear(_update(thread, sessionUpdate=update, toolCallId=item.get('id'), title=str(title), kind=kind, status=status,
+                          **({'rawInput': raw} if raw else {}), **({'locations': places} if places else {})))
 
     def heard(self, line):
         method, ident, params = line.get('method'), line.get('id'), line.get('params') or {}
@@ -336,6 +357,7 @@ class _Codex:
                     self.hear({'refuse': self._POLICY})
                 else:
                     self.thread = (result.get('thread') or {}).get('id')
+                    self.model = str(result.get('model') or '')
                     self.sent['verify'] = 'verify'
                     self.wire({'id': 'verify', 'method': 'mcpServerStatus/list',
                                'params': {**self._INVENTORY, 'threadId': self.thread}})
@@ -772,7 +794,8 @@ class AgentSession:
         self.transport, self.job, self.session_id = None, None, None
         self.lock = threading.Lock()
         self.starting = threading.Lock()     # one start per session: a second send on the same key waits here
-        self.ready = False
+        self.ready, self.model = False, ''
+        self.calls, self.turns = {}, 0       # every tool call of this chat, by turn: the provenance of its answers
         self.cancelled = threading.Event()   # set by close/Stop/app close and never cleared: Resume cannot revive it
 
     def _stopped(self, stopped):
@@ -842,6 +865,7 @@ class AgentSession:
         if not isinstance(session.get('sessionId'), str) or not session['sessionId']:
             raise AcpRefused('%s did not open a session.' % self.label)
         self.session_id = session['sessionId']
+        self.model = str((session.get('models') or {}).get('currentModelId') or '') if isinstance(session.get('models'), dict) else ''
 
     def ask(self, prompt, *, on_delta=lambda _t: None, on_step=lambda _s: None, stopped=lambda: False):
         if not self.lock.acquire(blocking=False):
@@ -852,13 +876,14 @@ class AgentSession:
                 self.cancelled.set()
             self._check()
             deadline = time.monotonic() + ACP_NODE['params']['turn_seconds']
-            chunks, steps = [], {}
+            chunks, steps, calls = [], {}, {}
 
             def update(params):
                 if params.get('sessionId') != self.session_id:
                     return
                 item = params.get('update') or {}
                 kind = item.get('sessionUpdate')
+                provenance.track(calls, item)
                 if kind == 'agent_message_chunk' and (item.get('content') or {}).get('type') == 'text':
                     text = str(item['content'].get('text') or '')
                     chunks.append(text)
@@ -878,7 +903,17 @@ class AgentSession:
             text = ''.join(chunks).strip()
             if final.get('stopReason') not in ('end_turn', 'max_tokens') or not text:
                 raise AcpResponseRefused('%s stopped before it answered. No action was approved.' % self.label)
-            return {'text': text, 'steps': list(steps.values())}
+            model = getattr(transport.dialect, 'model', '') or self.model
+            # This answer's own calls decide. One that made none, in a chat whose earlier turns read sources, says so
+            # (carried): those sources are in its context, but this answer did not read them itself.
+            own, earlier = provenance.of(calls, model), provenance.of(self.calls, model)
+            if own['kind'] == 'training' and earlier['kind'] != 'training':
+                own = {**earlier, 'carried': True}
+            self.turns += 1
+            self.calls.update({'%d:%s' % (self.turns, key): row for key, row in calls.items()})
+            for stale in list(self.calls)[:-ACP_NODE['params']['calls_kept']]:   # the oldest leave first
+                del self.calls[stale]
+            return {'text': text, 'steps': list(steps.values()), 'provenance': own}
         except AcpResponseRefused:
             raise
         except BaseException:

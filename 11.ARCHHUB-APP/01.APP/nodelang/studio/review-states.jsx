@@ -70,6 +70,32 @@
           status: r.status === 'Excluded' ? 'Included' : 'Excluded'
         })}>{r.status === 'Excluded' ? 'Restore source' : 'Exclude source'}</Btn>}</div>)}</details>;
   }
+  // Where an agent's answer came from (provenance.py fills it from the agent's own tool calls, never its words): a small
+  // receipt in the message heading, as the design's .rcpt. Opened, it lists each URL with its fetch date, or each file.
+  // "Check fresh source" only puts a request in the composer; the user sends it, nothing runs by itself.
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const plainDate = iso => { const [y, m, d] = String(iso || '').split('-').map(Number); return y && m ? (d ? d + ' ' : '') + MONTHS[m - 1] + ' ' + y : ''; };
+  // carried: this answer made no call of its own; the sources were read earlier in the same chat.
+  const provenanceLabel = p => p.carried && p.kind !== 'training' ? sourceLabel(p) + ' · earlier in this chat' : sourceLabel(p);
+  function sourceLabel(p) {
+    const fetched = p.fetched || [], files = p.workspace || [];
+    const newest = plainDate(fetched.map(row => row.date).sort().at(-1));
+    if (p.kind === 'training') return 'Training · ' + (p.cutoff ? 'cutoff ' + plainDate(p.cutoff) : 'cutoff unknown');
+    if (p.kind === 'fetched') return 'Fetched · ' + newest;
+    const read = files.filter(row => row.path).length;
+    if (p.kind === 'workspace') return !read ? 'Searched files' : read === 1 ? 'From 1 file' : 'From ' + read + ' files';
+    return 'Fetched + files · ' + newest;
+  }
+  function ProvenanceBadge({message, onCheck}) {
+    const p = message && message.provenance;
+    if (!p || !['training', 'fetched', 'workspace', 'mixed'].includes(p.kind)) return null;
+    return <details className="dx-provenance" data-provenance={p.kind}><summary title="Read from the agent's own tool calls in this answer, not from what it says">{provenanceLabel(p)}</summary>
+      {(p.fetched || []).map((row, i) => <div key={'f' + i}>{row.url || 'Web search: ' + row.query} · fetched {plainDate(row.date)}</div>)}
+      {(p.workspace || []).map((row, i) => <div key={'w' + i}>{row.path || 'Searched files: ' + row.search}</div>)}
+      {p.kind === 'training' ? <div>Answered from {p.model || 'the model'}'s training; no source was read for this answer.</div> : null}
+      {p.kind === 'training' && onCheck ? <button type="button" className="dx-quiet" onClick={event => executeAction('ui.select', () => onCheck(message), event)}>Check fresh source</button> : null}
+    </details>;
+  }
   function ApprovalRubric({
     id
   }) {
@@ -144,6 +170,7 @@
     GraphMetadata,
     OnboardingProfile,
     AnswerSources,
+    ProvenanceBadge,
     ApprovalRubric,
     ResearchReview
   });

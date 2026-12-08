@@ -1008,8 +1008,20 @@ def _ask_baboom(prompt, context=''):
         record['ms'] = int((time.monotonic() - started) * 1000)
         request_profiles(record)
     steps = ''.join('\n\u2022 %s: %s' % (s.get('tool'), s.get('status')) for s in result.get('steps', []))
+    from . import provenance
+    via = result.get('via') or {}
+    # Goose's own tool calls when it ran; the standard site's cited pages (fetched from it now) when it answered from
+    # them; else the model alone. The persona's fixed lines are ArchHub's own words, neither training nor a source.
+    from datetime import date
+    from .baboom_standard import SITE
+    source = result.get('provenance') or (None if via.get('family') == 'local' else provenance.of(
+        {str(i): {'kind': 'fetch', 'status': 'completed', 'date': date.today().isoformat(), 'rawInput': {
+            'url': link['href'] if link['href'].lower().startswith(('http://', 'https://')) else SITE + '/' + link['href'].lstrip('/')}}
+         for i, link in enumerate(result.get('links') or ()) if isinstance(link, dict) and isinstance(link.get('href'), str)},
+        '' if via.get('family') == 'standard' else record['model']))
     return {'ok': True, 'answer': result['text'] + steps, 'provider': 'BABOOM (Goose)', 'model': record['model'],
-            'request_id': record['id'], 'applied': [], 'steps': result.get('steps', [])}
+            'request_id': record['id'], 'applied': [], 'steps': result.get('steps', []),
+            **({'provenance': source} if source else {})}
 
 
 def _chat(body, on_delta, on_step=lambda step: None, cancelled=lambda: False):
@@ -1058,10 +1070,13 @@ def _chat(body, on_delta, on_step=lambda step: None, cancelled=lambda: False):
                 _archive_if_empty(task)   # like a refused agent start: no empty session made for this start is left behind
             raise
     else:
+        from .provenance import of
         result = composer_chat(body, on_delta=on_delta)
+        result = {**result, 'provenance': of({}, result.get('model'))}   # a model call with no tools: training
     try:
+        from .provenance import to_evidence
         from .workshop_live import record_answer
-        record_answer(prompt, result['answer'], result['model'], task=task)
+        record_answer(prompt, result['answer'], result['model'], task=task, evidence=to_evidence(result.get('provenance')))
     except Exception as error:  # noqa: BLE001 - the answer stands even if history is busy
         result['history_error'] = str(error)
     return result
@@ -1149,9 +1164,11 @@ def _ask_installed(agent, prompt, task, on_delta, on_step, cancelled=lambda: Fal
     # The settled message carries its steps as lines, the same shape as a BABOOM answer (_ask_baboom).
     steps = ''.join('\n• %s: %s' % (s.get('tool'), s.get('status')) for s in reply['steps'])
     result = {'ok': True, 'answer': reply['text'] + steps, 'text': reply['text'], 'provider': name, 'model': 'ACP',
-              'request_id': record['id'], 'applied': [], 'steps': reply['steps'], 'ms': record['ms']}
+              'request_id': record['id'], 'applied': [], 'steps': reply['steps'], 'ms': record['ms'],
+              'provenance': reply.get('provenance')}
     try:
-        record_answer(prompt, result['answer'], name, task=task, to=name)
+        from .provenance import to_evidence
+        record_answer(prompt, result['answer'], name, task=task, to=name, evidence=to_evidence(reply.get('provenance')))
     except Exception as error:  # noqa: BLE001 - the answer stands even if history is busy
         result['history_error'] = str(error)
     return result

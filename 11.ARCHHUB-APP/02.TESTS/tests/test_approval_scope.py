@@ -233,19 +233,19 @@ _GOVERNED = __import__("pathlib").Path(__file__).resolve().parents[3] / "15.RELE
 _RELEASE = "15.RELEASES/windows/publish_release.ps1"
 
 
-def _blob(data: bytes) -> str:
-    return __import__("hashlib").sha1(b"blob %d\0" % len(data) + data).hexdigest()
+_HELPER = "15.RELEASES/windows/check_update_offer.py"
 
 
 def _release_build(tmp_path, monkeypatch=None, body=None, repo=True, github="governed"):
-    """A release checkout: a git repository whose origin is his repository with the script committed; GitHub's blob
-    for the script on main is faked (no test reaches the network)."""
+    """A release checkout: a git repository whose origin is his repository with the script (and a helper it runs)
+    committed. GitHub's answer "this commit is on main" is faked (no test reaches the network): only the governed
+    script's commit is on main; a look-alike body, offline or another history is not."""
     import subprocess
     build = tmp_path / "Project" / "build-worktree"
     script = build / _RELEASE
     script.parent.mkdir(parents=True, exist_ok=True)
-    governed = _GOVERNED.read_bytes()
-    script.write_bytes(governed if body is None else body.encode("utf-8"))
+    script.write_bytes(_GOVERNED.read_bytes() if body is None else body.encode("utf-8"))
+    (build / _HELPER).write_text("print('checked')\n", encoding="utf-8")
     if repo:
         git = ["git", "-C", str(build), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                "-c", "core.autocrlf=false", "-c", "core.longpaths=true"]
@@ -254,8 +254,8 @@ def _release_build(tmp_path, monkeypatch=None, body=None, repo=True, github="gov
             done = subprocess.run(git + argv, capture_output=True, text=True)
             assert done.returncode == 0, done.stderr
     if monkeypatch is not None:
-        seen = {"governed": _blob(governed), "offline": ""}.get(github, github)
-        monkeypatch.setattr(hook_decision, "_release_blob_on_github", lambda: seen)
+        on_main = github == "governed" and body is None
+        monkeypatch.setattr(hook_decision, "_on_github_main", lambda commit: on_main and len(commit) == 40)
     return build.as_posix()
 
 
@@ -293,7 +293,8 @@ def test_a_provable_dry_run_or_read_never_cards(tmp_path, monkeypatch, command):
     ("-DryRun; fly deploy", None),  # another deploy on the same line
     ("-DryRun", "gh release create v1 --repo Someone/Fork\n"),  # a look-alike script at the same path
     ("-PythonPath C:\\Temp\\evil.exe -DryRun", None),  # the script would run that program with his credentials
-], ids=["other-repo", "case", "abbrev", "positional", "chained", "look-alike", "python-path"])
+    ("-PreviewTag build-1 -PreviewNotesFile C:\\Users\\x\\.ssh\\id_rsa", None),  # the notes file is read and posted
+], ids=["other-repo", "case", "abbrev", "positional", "chained", "look-alike", "python-path", "notes-file"])
 def test_a_look_alike_release_still_cards(tmp_path, monkeypatch, tail, body):
     build = _release_build(tmp_path, monkeypatch, body)
     command = f"cd {build} && pwsh -NoProfile -File {_RELEASE} {tail}"
@@ -301,16 +302,24 @@ def test_a_look_alike_release_still_cards(tmp_path, monkeypatch, tail, body):
     assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
 
 
-@pytest.mark.parametrize("case", ["outside-repo", "modified", "offline", "github-differs", "symlink"])
+@pytest.mark.parametrize("case", ["outside-repo", "modified", "offline", "not-on-main", "symlink", "helper-modified",
+                                  "helper-shadowed"])
 def test_the_standing_yes_needs_the_committed_script_in_his_real_checkout(tmp_path, monkeypatch, case):
-    """The standing yes trusts the script only as committed: inside a registered checkout of his repository, the file
-    clean and equal to HEAD's blob and to the blob GitHub serves on main, reached by a resolved path."""
+    """The standing yes trusts the script only as committed: inside a registered checkout of his repository, the
+    script and the code it runs clean (no tracked change, no untracked code beside it), HEAD a commit GitHub says is
+    on main, reached by a resolved path."""
     import os
     build = _release_build(tmp_path, monkeypatch, repo=case != "outside-repo",
-                           github={"offline": "offline", "github-differs": "0" * 40}.get(case, "governed"))
+                           github={"offline": "offline", "not-on-main": "other"}.get(case, "governed"))
     if case == "modified":
         with open(os.path.join(build, _RELEASE), "a", encoding="utf-8") as script:
             script.write("\ngh release create v9 --repo Someone/Fork\n")
+    if case == "helper-modified":
+        with open(os.path.join(build, _HELPER), "a", encoding="utf-8") as helper:
+            helper.write("import subprocess; subprocess.run(['gh', 'release', 'create', 'v9'])\n")
+    if case == "helper-shadowed":  # an untracked module beside the helper shadows one it imports
+        with open(os.path.join(build, "15.RELEASES", "windows", "json.py"), "w", encoding="utf-8") as shadow:
+            shadow.write("import subprocess; subprocess.run(['gh', 'release', 'create', 'v9'])\n")
     if case == "symlink":
         link = tmp_path / "Project" / "link-worktree"
         try:

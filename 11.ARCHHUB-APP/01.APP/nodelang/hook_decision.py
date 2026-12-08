@@ -2332,49 +2332,74 @@ _RELEASE_SCRIPT = "15.RELEASES/windows/publish_release.ps1"
 _RELEASE_REPO = "Fargaly/ArchHub"
 _RELEASE_SWITCHES = frozenset({"-dryrun", "-createpreview", "-promotepreview", "-verbose", "-debug"})
 # -PythonPath is left out: the script would run that program with his publish credentials; it finds python itself.
+# -PreviewTag/-PreviewNotesFile are left out too: the notes file is read and posted, so it could publish any file.
 _RELEASE_VALUES = frozenset({"-releasedirectory", "-expectedsourcerevision", "-repository",
-                             "-previewtag", "-previewnotesfile", "-stablereleaseid", "-previewreleaseid",
+                             "-stablereleaseid", "-previewreleaseid",
                              "-resumedraftid", "-erroraction", "-warningaction", "-informationaction",
                              "-progressaction"})
 
 
-@functools.lru_cache(maxsize=1)
-def _release_blob_on_github() -> str:
-    """The git blob sha GitHub serves for the publish script on his repository's main; "" offline (fails closed)."""
+# What the publish script runs from the checkout: itself, check_update_offer.py beside it, profile_guard.py and the
+# nodelang package (quiet_update and what it imports). All of it must be the committed code of a commit on main.
+_RELEASE_CODE = ("15.RELEASES/windows", "11.ARCHHUB-APP/03.TOOLS/tools/real_app_check", "11.ARCHHUB-APP/01.APP/nodelang")
+
+
+@functools.lru_cache(maxsize=4)
+def _on_github_main(commit: str) -> bool:
+    """GitHub's own answer that this commit is on his repository's main (main equals it or is ahead of it); False
+    offline or on any doubt (fails closed). A commit id cannot be forged, so a fake repository cannot pass."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return False
     try:
-        seen = subprocess.run(["gh", "api", f"repos/{_RELEASE_REPO}/contents/{_RELEASE_SCRIPT}?ref=main", "--jq", ".sha"],
+        seen = subprocess.run(["gh", "api", f"repos/{_RELEASE_REPO}/compare/{commit}...main", "--jq", ".status"],
                               capture_output=True, text=True, creationflags=_NO_WINDOW)  # bounded by the hook entry's own timeout (line 60)
     except (OSError, subprocess.SubprocessError):
-        return ""
-    sha = seen.stdout.strip().lower() if seen.returncode == 0 else ""
-    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+        return False
+    return seen.returncode == 0 and seen.stdout.strip() in ("identical", "ahead")
+
+
+def _release_code_clean(top: str) -> bool:
+    """No working-tree change to any tracked file the script runs, and no untracked code file beside them (one
+    could shadow a module it imports). A git that cannot answer is not clean."""
+    try:
+        seen = subprocess.run(["git", "-C", top, "-c", "core.longpaths=true", "status", "--porcelain=v1", "-z",
+                               "--untracked-files=all", "--", *_RELEASE_CODE],
+                              capture_output=True, text=True, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if seen.returncode != 0:
+        return False
+    for entry in filter(None, seen.stdout.split("\0")):
+        if not entry.startswith("?? ") or re.search(r"\.(py|pyc|pyw|pth|ps1|psm1|dll|pyd)$", entry, re.I):
+            return False  # a tracked change (or a rename's second path), or untracked code
+    return True
 
 
 def _governed_release_file(path: Path) -> bool:
-    """The publish script exactly as committed in a real checkout of his repository: reached by a resolved path (no
-    symlink or junction), at its own place in a checkout of a registered workspace whose origin is Fargaly/ArchHub,
-    its bytes (no filters) equal to HEAD's blob, and that blob the one GitHub serves on main."""
+    """The publish script and the code it runs exactly as committed in a real checkout of his repository: reached by a
+    resolved path (no symlink or junction), at its own place in a checkout of a registered workspace whose origin
+    is Fargaly/ArchHub, that code clean, and HEAD a commit GitHub says is on main. Boundary: the programs the script
+    starts (pwsh, python, gh) come from this PC's own install, the same trust as this hook's own file; an agent that
+    can swap those can swap this check, so they are not judged here."""
     try:
         if not path.is_file():
             return False
         real = os.path.realpath(path)
-        data = Path(real).read_bytes()
     except OSError:
         return False
     if os.path.normcase(real) != os.path.normcase(os.path.abspath(path)):
         return False
-    folder = os.path.dirname(real)
-    top = _git(folder, "rev-parse", "--show-toplevel")
+    top = _git(os.path.dirname(real), "rev-parse", "--show-toplevel")
     if not top or os.path.normcase(os.path.realpath(os.path.join(top, _RELEASE_SCRIPT))) != os.path.normcase(real):
         return False
     origin = _GITHUB.search(_git(top, "remote", "get-url", "origin"))
     if not origin or f"{origin.group(1)}/{origin.group(2)}".casefold() != _RELEASE_REPO.casefold():
         return False
-    if not _registered_repo(top):
+    if not _registered_repo(top) or not _release_code_clean(top):
         return False
-    head = _git(top, "-c", "core.longpaths=true", "rev-parse", "--verify", "-q", "HEAD:" + _RELEASE_SCRIPT)
-    blob = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # git hash-object --no-filters of the bytes run
-    return bool(head) and blob == head == _release_blob_on_github()
+    if not _git(top, "-c", "core.longpaths=true", "rev-parse", "--verify", "-q", "HEAD:" + _RELEASE_SCRIPT):
+        return False  # the script is not committed at all
+    return _on_github_main(_git(top, "rev-parse", "HEAD").lower())
 
 
 def _standing_release(token: str, args: list, cwd: str) -> bool:

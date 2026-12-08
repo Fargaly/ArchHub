@@ -14333,6 +14333,14 @@
         "02.TESTS/tests_replica/test_card_push_routine.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "GATETRAILER": {
+      "source": "Coordinator brief 2026-12-08 (release blocker): integrity_gate review --effects held with \"a commit changing effect paths names no writer vendor\" because writer_vendor:/reviewer_vendor: lines (underscores) above Co-Authored-By stop git parsing it as a trailer. writer_vendors() also reads ^Co-Authored-By: lines from the full commit message; same vendor mapping; a commit with no Co-Authored-By line anywhere still holds. No history rewrite.",
+      "scope": [
+        "03.TOOLS/tools/pipeline/integrity_gate.py",
+        "02.TESTS/tests_replica/test_integrity_gate.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

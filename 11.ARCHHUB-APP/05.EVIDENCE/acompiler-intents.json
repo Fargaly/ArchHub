@@ -14200,6 +14200,19 @@
         "02.TESTS/tests_replica/test_local_openai_route_base_url.py"
       ]
     },
+    "OWNCHANNEL": {
+      "source": "Founder rule F4 (\"agent work never lands as approval\", 2026-12-01): an agent's whatsapp.send to his own ArchHub channel chat with a consumed trigger landed on Home as an Approve card, a duplicate of a tell_founder delivery that no one could withdraw. A text to his own channel without a live trigger is refused (use whatsapp.tell_founder; nothing sent, no card); sends to other people still hold on the Approve card. An agent's own reply card can be withdrawn with a reason (never a deny, nothing runs); Home shows \"Withdrawn by X, nothing ran\" until he presses OK (approvals triage §4.3 point 10). hook_decision.withdraw_approval routes social-post ids to it.",
+      "scope": [
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/social_surface.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "02.TESTS/tests_replica/test_whatsapp_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "GROUPCARD": {
       "source": "Founder rule F4 (\"agent work never lands as approval\") and his WhatsApp intent (\"I must be able to approve from WhatsApp\", 2026-12-06), approvals triage design rev 11 §4.3.1/§4.3.9/§14: cards of one kind from one asker show as one group card he decides once. The group's (card, digest) pairs freeze when shown; a real group is pick-only; Deny all leaves a notice, never a silent close; Approve all only when every member is recoverable and not his data; each permit copies its frozen pair; a card without triage or kind reads as real / P1 / approval. On WhatsApp one note per group: numbered answers, a bare yes refused, a cross denies all.",
       "scope": [

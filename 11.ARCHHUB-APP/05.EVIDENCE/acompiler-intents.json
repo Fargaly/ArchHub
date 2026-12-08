@@ -14330,6 +14330,7 @@
       "scope": [
         "01.APP/nodelang/hook_decision.py",
         "02.TESTS/tests/test_approval_scope.py",
+        "02.TESTS/tests_replica/test_card_push_routine.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     }

@@ -63,4 +63,6 @@ def _isolate_db(tmp_path, monkeypatch):
     # ALWAYS run init_schema for the freshly-pathed DB.
     import db
     db.init_schema()
+    import edge
+    edge.reset()  # rate-limit counters never leak between tests
     yield

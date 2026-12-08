@@ -30,5 +30,8 @@ EXPOSE 8000
 VOLUME ["/data"]
 ENV DATABASE_URL=/data/archhub_cloud.db
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", \
-     "--workers", "1", "--access-log", "--log-level", "debug"]
+# serve.py starts as root only to chown /data, then runs uvicorn as the
+# unprivileged archhub user, at --log-level info (exposure audit SEC-3).
+RUN groupadd --system --gid 10001 archhub \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /data archhub
+CMD ["python", "serve.py"]

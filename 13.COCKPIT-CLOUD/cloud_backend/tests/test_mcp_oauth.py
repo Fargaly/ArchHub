@@ -745,12 +745,11 @@ def test_an_expired_refresh_token_is_refused(client, monkeypatch, clock):
 
 
 def test_the_production_access_log_never_carries_a_one_time_value(capfd):
-    """The real uvicorn access log, as the Dockerfile runs it (--access-log --log-level debug)."""
+    """The real uvicorn access log, as the Dockerfile runs it (--access-log)."""
     import logging
     import httpx
     import uvicorn
     import main
-    import oauth_mcp
     server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=0, log_level="debug", access_log=True))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -760,7 +759,7 @@ def test_the_production_access_log_never_carries_a_one_time_value(capfd):
             time.sleep(0.05)
         assert server.started, "uvicorn did not start"
         port = server.servers[0].sockets[0].getsockname()[1]
-        assert getattr(oauth_mcp, "_ACCESS_FILTER", None) in logging.getLogger("uvicorn.access").filters, \
+        assert getattr(logging.getLogRecordFactory(), "archhub_redaction", False), \
             "the redaction survives uvicorn's own logging configuration"
         values = ["C" + secrets.token_hex(12), "G" + secrets.token_hex(12), "S" + secrets.token_hex(12),
                   "D" + secrets.token_hex(12)]

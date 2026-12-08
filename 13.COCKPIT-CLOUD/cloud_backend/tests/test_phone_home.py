@@ -28,6 +28,8 @@ def _pc(client, token, device, answer, *, calls=1):
     def run():
         while len(seen) < calls:
             got = client.post("/v1/studio-tunnel/claim", headers=_auth(token), json={"device_id": device, "wait_s": 3})
+            if got.status_code != 200:
+                return  # the test that started this PC is over (its account is gone): stop, never spin
             call = got.json().get("call")
             if not call:
                 continue

@@ -25,7 +25,6 @@ import hmac
 import html
 import ipaddress
 import json
-import logging
 import os
 import re
 import secrets
@@ -868,36 +867,6 @@ def finish_authorization(continue_secret: str, request: Request) -> tuple:
                      grant['code_challenge'], grant['scope'], grant['resource'], int(time.time()) + CODE_TTL))
     return (_client_url(grant['redirect_uri'], code=code, state=grant['state'], iss=issuer()),
             str(grant['verified_email']).strip().lower())
-
-
-# -- access log ----------------------------------------------------------------
-_SECRET_QUERY_PATHS = ('/oauth/', '/v1/auth/google/callback', '/auth/return')
-
-
-class _RedactSecretQueries(logging.Filter):
-    """uvicorn's access line carries the full path with its query string; on the
-    OAuth, Google-callback and desktop-return paths that query holds one-time
-    values (?c=, ?code=, ?state=), so the line keeps the path and drops the query."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        args = record.args
-        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
-            path, mark, _ = args[2].partition('?')
-            if mark and path.startswith(_SECRET_QUERY_PATHS):
-                record.args = args[:2] + (path + '?[redacted]',) + args[3:]
-        return True
-
-
-_ACCESS_FILTER = _RedactSecretQueries()
-
-
-def install_access_log_redaction() -> None:
-    access = logging.getLogger('uvicorn.access')
-    if _ACCESS_FILTER not in access.filters:
-        access.addFilter(_ACCESS_FILTER)
-
-
-install_access_log_redaction()
 
 
 # -- tokens ------------------------------------------------------------------

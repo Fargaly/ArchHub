@@ -576,14 +576,42 @@ SECURITY_HEADERS = {
         "https://*.facebook.com https://*.facebook.net; "
         "frame-src https://*.facebook.com"),
 }
+# The access log (exposure audit SEC-3): one JSON line per request on stdout, so
+# `fly logs -a archhub-web` shows the traffic. Fly's proxy is the only peer and
+# sets Fly-Client-IP, so client_ip is the real caller. Caddy already redacts the
+# Cookie and Authorization headers; these one-time query values are redacted too
+# (exact names, as Caddy's query filter matches; the cloud's edge.py also hides them),
+# and Referer / Location, which carry a redirect's ?code=, are not logged.
+LOG_SECRET_QUERY_KEYS = ("code", "state", "c", "token", "access_token", "refresh_token", "id_token",
+                         "key", "api_key", "signature", "sig", "client_secret", "password")
+CADDY_ACCESS_LOG = '''	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+%s
+				}
+				request>headers>Referer delete
+				resp_headers>Location delete
+			}
+		}
+	}''' % "\n".join("\t\t\t\t\treplace %s [redacted]" % key for key in LOG_SECRET_QUERY_KEYS)
 # defer: applied after reverse_proxy copies upstream headers, so they are never doubled.
-CADDYFILE = '''(security_headers) {
+CADDYFILE = '''{
+	servers {
+		trusted_proxies static 172.16.0.0/12
+		client_ip_headers Fly-Client-IP
+	}
+}
+(security_headers) {
 	header {
 		defer
 %s
 	}
 }
 :3000 {
+%s
 	import security_headers
 	header Cache-Control "no-cache"
 	@baboom path /api/chat /api/auth/* /signin
@@ -609,7 +637,7 @@ CADDYFILE = '''(security_headers) {
 		}
 	}
 }
-''' % "\n".join(f'\t\t{name} "{value}"' for name, value in SECURITY_HEADERS.items())
+''' % ("\n".join(f'\t\t{name} "{value}"' for name, value in SECURITY_HEADERS.items()), CADDY_ACCESS_LOG)
 
 
 def prepare_deploy_context(output, build_id, installer_url, sha256):

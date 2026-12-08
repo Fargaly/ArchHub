@@ -46,6 +46,7 @@ import auth
 import billing
 import companies
 import config
+import edge  # first: redacts every log line, real client address, rate limits
 import db
 import founder_cockpit
 import google_auth
@@ -83,6 +84,8 @@ def _cors_origins() -> list[str]:
     return _PROD_ORIGINS + _DEV_ORIGINS
 
 
+# Innermost of the middlewares, so a 429 still carries CORS and the security headers.
+app.add_middleware(edge.RateLimit)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
@@ -144,6 +147,11 @@ async def _web_session_cookie(request: Request, call_next):
         request.scope["headers"] = list(request.scope["headers"]) + [
             (b"authorization", b"Bearer " + cookie.encode("latin-1", "ignore"))]
     return await call_next(request)
+
+
+# Outermost: every layer below (rate limits, routes, uvicorn's access log) sees
+# the caller Fly's proxy vouches for, never the proxy's own address.
+app.add_middleware(edge.FlyClientAddress)
 
 
 @app.on_event("startup")

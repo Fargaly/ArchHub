@@ -14200,6 +14200,23 @@
         "02.TESTS/tests_replica/test_local_openai_route_base_url.py"
       ]
     },
+    "GROUPCARD": {
+      "source": "Founder rule F4 (\"agent work never lands as approval\") and his WhatsApp intent (\"I must be able to approve from WhatsApp\", 2026-12-06), approvals triage design rev 11 §4.3.1/§4.3.9/§14: cards of one kind from one asker show as one group card he decides once. The group's (card, digest) pairs freeze when shown; a real group is pick-only; Deny all leaves a notice, never a silent close; Approve all only when every member is recoverable and not his data; each permit copies its frozen pair; a card without triage or kind reads as real / P1 / approval. On WhatsApp one note per group: numbered answers, a bare yes refused, a cross denies all.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/whatsapp_approvals.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/dock.jsx",
+        "01.APP/nodelang/studio/app.jsx",
+        "02.TESTS/tests_replica/test_group_approve_card.py",
+        "02.TESTS/tests_js/home_group_card.test.cjs",
+        "02.TESTS/tests_js/group_card_live.cjs",
+        "02.TESTS/tests/test_group_card_built_studio.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "CARDPUSH": {
       "source": "Founder rule F4 (\"agent work never lands as approval\"), 2026-12-08: after build 0b5c1c3 routine agent holds (a sandbox cleanup of a _WIP trial cache, a free-RAM check) became Approve cards and night WhatsApp pings with the generic text \"this action sends, publishes, or deletes\". Sandbox deletes and measuring commands are routine; a Git Bash path resolves to its drive path; the phone hears only posts and sends to other people, deletes of his own data and payments, with readable text; non-urgent cards wait for the morning (quiet hours parameter).",
       "scope": [

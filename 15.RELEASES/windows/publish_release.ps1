@@ -32,7 +32,9 @@ $release = (Resolve-Path -LiteralPath $ReleaseDirectory).Path
 # fresh folder, never the checkout's __pycache__; no user site, no module path or startup file from the caller.
 $env:PYTHONPYCACHEPREFIX = Join-Path ([IO.Path]::GetTempPath()) ('archhub-publish-pyc-' + [guid]::NewGuid().ToString('N'))
 $env:PYTHONNOUSERSITE = '1'
-foreach ($name in 'PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONINSPECT', 'PYTHONUSERBASE') {
+# gh talks only to github.com with its own config: no other host, default repository or config folder.
+foreach ($name in 'PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONINSPECT', 'PYTHONUSERBASE',
+                  'GH_HOST', 'GH_REPO', 'GH_CONFIG_DIR', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN') {
     [Environment]::SetEnvironmentVariable($name, $null, 'Process')
 }
 if (-not $PythonPath) {

@@ -327,6 +327,18 @@ def test_a_look_alike_release_still_cards(tmp_path, monkeypatch, tail, body):
     assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
 
 
+@pytest.mark.parametrize("prefix", ["PATH=/tmp/evil:$PATH ", "GH_HOST=evil.example ", "env PYTHONPATH=x ",
+                                    "$env:PATH='C:\\evil'; ", "export PATH=/tmp/evil && ",
+                                    "[Environment]::SetEnvironmentVariable('PATH', 'x'); "])
+def test_a_release_with_its_environment_changed_still_cards(tmp_path, monkeypatch, prefix):
+    """PATH=<dir> could make the script start another python or gh; GH_HOST could send the publish elsewhere."""
+    build = _release_build(tmp_path, monkeypatch)
+    command = (f"cd {build} && {prefix}pwsh -NoProfile -File {_RELEASE} -ReleaseDirectory '{_release_out()}' "
+               f"-ExpectedSourceRevision {_head(build)} -DryRun")
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
+
+
 @pytest.mark.parametrize("case", ["outside-repo", "modified", "offline", "not-on-main", "symlink", "helper-modified",
                                   "helper-shadowed", "helper-assume-unchanged", "helper-skip-worktree"])
 def test_the_standing_yes_needs_the_committed_script_in_his_real_checkout(tmp_path, monkeypatch, case):

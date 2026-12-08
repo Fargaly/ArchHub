@@ -2412,6 +2412,19 @@ def _governed_release_file(path: Path) -> str:
     return head if _on_github_main(head) else ""
 
 
+# A command line that sets or names an environment variable (PATH=x pwsh ..., $env:PATH=...; export, setx,
+# [Environment]::SetEnvironmentVariable) could make the script start another python or gh, or send gh elsewhere
+# (GH_HOST, GH_REPO): no standing yes. GH_TOKEN alone is allowed (the release owner's own `gh auth token`).
+# Default True: the standing yes counts only where the whole command line was checked (_money_or_deploy).
+_RELEASE_ENV_SET = contextvars.ContextVar("release_env_set")
+_ENV_TOUCH = re.compile(r"(?:^|[\s;&|(])(?:\$\{?env:(\w+)|([A-Za-z_]\w*)\+?=|(export|setx?|set-item|new-item|"
+                        r"remove-item|clear-item|set-variable)\s|(\[(?:system\.)?environment\]::))", re.I)
+
+
+def _sets_environment(command: str) -> bool:
+    return any((match.group(1) or match.group(2) or "").upper() != "GH_TOKEN" for match in _ENV_TOUCH.finditer(command))
+
+
 def _standing_release(token: str, args: list, cwd: str) -> bool:
     """The governed ArchHub publish script (as committed, see _governed_release_file) bound to Fargaly/ArchHub: every
     word a named parameter PowerShell resolves to one known name, -Repository absent or exactly his repository,
@@ -2420,6 +2433,8 @@ def _standing_release(token: str, args: list, cwd: str) -> bool:
     release build writes). Anything else fails closed."""
     norm = token.replace("\\", "/")
     if norm != _RELEASE_SCRIPT and not norm.endswith("/" + _RELEASE_SCRIPT):
+        return False
+    if _RELEASE_ENV_SET.get(True):  # unset: the command line was not checked
         return False
     head = _governed_release_file(Path(token) if Path(token).is_absolute() else Path(cwd or ".") / token)
     if not head:
@@ -2951,8 +2966,14 @@ def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
         return True
     command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
     command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
-    return bool(command) and _deploy_text(command, cwd or (str(data.get("cwd") or data.get("workdir") or "")
-                                                          if isinstance(data, dict) else ""))
+    if not command:
+        return False
+    token = _RELEASE_ENV_SET.set(_sets_environment(command))
+    try:
+        return _deploy_text(command, cwd or (str(data.get("cwd") or data.get("workdir") or "")
+                                             if isinstance(data, dict) else ""))
+    finally:
+        _RELEASE_ENV_SET.reset(token)
 # Ask verdicts an "Always allow in this project / session" may remember. Never the always-ask classes.
 REMEMBERABLE = frozenset({"ask-first", "tool-ask", "canvas"})
 # Canvas nodes that always ask: an Approve gate or Approval-required node he placed, and raw Python (SPEC 9.4).

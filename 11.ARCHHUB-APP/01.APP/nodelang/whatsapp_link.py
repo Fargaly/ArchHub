@@ -411,6 +411,7 @@ def set_channel(chat_id: str, base: Optional[Path] = None) -> dict:
     held = _channel_settings(base)
     # The follow-up grant cited a message in the old channel; a new channel starts without it.
     _write_channel(held if held.get("chat") == chat_id else {"chat": chat_id}, base)
+    _list_channel(base, add=chat_id, drop=held.get("chat", ""))
     if held.get("chat") != chat_id:
         _restart_bridges(base)  # each bridge pins the channel at start: a change takes effect by a controlled restart
     return {"ok": True, "chat": chat_id}
@@ -418,9 +419,26 @@ def set_channel(chat_id: str, base: Optional[Path] = None) -> dict:
 
 def clear_channel(base: Optional[Path] = None) -> dict:
     """No channel chat (Settings › WhatsApp › Your channel: None); the follow-up grant cited a message there, so it goes too."""
+    old = _channel_settings(base).get("chat", "")
     _write_channel({}, base)
+    _list_channel(base, add="", drop=old)  # clearing his channel removes it from his chat choice too
     _restart_bridges(base)
     return {"ok": True, "chat": ""}
+
+
+def _list_channel(base: Optional[Path], add: str, drop: str) -> None:
+    """Keep his channel a listed member of every chosen chat list (an every-chat choice needs no entry)."""
+    for folder in [link_directory(base), *_further_folders(base)]:
+        try:
+            held = json.loads((folder / "allow.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        chats = _chat_list(held.get("chats")) if isinstance(held, dict) else None
+        if chats is None or held.get("mode") == "all" or (not chats and held.get("mode") != "chosen"):
+            continue
+        listed = sorted((set(chats) - {drop}) | ({add} - {""}))
+        if listed != chats:
+            _write_choice(folder, {**held, "chats": listed})
 
 
 def _restart_bridges(base: Optional[Path] = None) -> list:
@@ -837,6 +855,7 @@ def migrate_number_choices(root: Optional[Path] = None) -> list:
             _write_choice(folder, {"mode": "all", "chats": []})
         moved.append(folder)
     home.mkdir(parents=True, exist_ok=True)
+    _list_channel(root, add=channel(root), drop="")  # his channel joins every existing list once (it was a bypass)
     done.write_text("1", encoding="utf-8")
     return moved
 
@@ -864,8 +883,10 @@ def keep_only(chat_ids: Optional[list], root: Optional[Path] = None) -> dict:
     wanted = _chat_list(chat_ids)
     if wanted is None:
         raise ValueError("chat_ids is a list of WhatsApp chat ids")
+    chan = channel(root)
+    listed = sorted(set(wanted) | ({chan} - {""}))  # his channel is a listed member of his choice (it carries approvals)
     for folder in [home, *further]:
-        _write_choice(folder, {"mode": "chosen", "chats": wanted})
+        _write_choice(folder, {"mode": "chosen", "chats": listed})
         (folder / "allow.chosen").write_text("1", encoding="utf-8")  # after the list: never reads as a missing one
     keep = sorted(set(wanted) | ({channel(root)} - {""}))
     marks = ",".join("?" * len(keep))
@@ -904,7 +925,8 @@ def chat_choice(root: Optional[Path] = None) -> dict:
         return {"all": False, "chats": [], "unreadable": True}
     if not chats_ and found.get("mode") != "chosen":  # a file from before the picker: an empty list meant every chat
         return {"all": True, "chats": [], "unreadable": False}
-    return {"all": False, "chats": chats_, "unreadable": False}
+    chan = channel(root)  # his channel is listed in the file; the picker shows it as its own locked row
+    return {"all": False, "chats": [c for c in chats_ if c != chan], "unreadable": False}
 
 
 def chat_choices(query: str = "", root: Optional[Path] = None) -> dict:

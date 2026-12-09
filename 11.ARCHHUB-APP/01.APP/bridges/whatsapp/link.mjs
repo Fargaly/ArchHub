@@ -74,7 +74,8 @@ const PARAMS = NODE.params;
 // Settings › WhatsApp (ask emoji, request and Approve windows, notice limits): the app's owner file, read on each use.
 const SETTINGS = { file: process.env.ARCHHUB_WA_SETTINGS || "", defaults: JSON.parse(process.env.ARCHHUB_WA_DEFAULTS || "{}"),
   ranges: JSON.parse(process.env.ARCHHUB_WA_RANGES || "{}") };
-const setting = (key) => settingFrom(SETTINGS.file, SETTINGS.defaults, key, SETTINGS.ranges);
+const settingsSeen = {};  // once the owner file was read, its loss refuses rather than falling back to defaults
+const setting = (key) => settingFrom(SETTINGS.file, SETTINGS.defaults, key, SETTINGS.ranges, settingsSeen);
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
 console.log = console.info = console.warn = console.debug = console.error = () => {};
@@ -160,8 +161,9 @@ function textOf(m) {
 // file of its own keeps no chat (Codex release review 9422fb5c98ed).
 const furtherNumber = Boolean(process.env.ARCHHUB_WA_MAIN_DB) && process.env.ARCHHUB_WA_MAIN_DB !== join(dir, 'link.sqlite3');
 const allowed = () => allowedIn(dir, warn, furtherNumber);
-// His ArchHub channel is always kept: his approvals and orders arrive there.
-const admits = (only, chat) => { const chan = channelNow(); return Boolean(chat) && ((chan && chat === chan) || !only || only.has(chat)); };
+// His ArchHub channel is kept because it is listed in his choice (whatsapp_link writes it into every list), never
+// as a bypass of the list (Codex release review 309655580551).
+const admits = (only, chat) => Boolean(chat) && (!only || only.has(chat));
 
 function keep(list, live = false) {
   const only = allowed();

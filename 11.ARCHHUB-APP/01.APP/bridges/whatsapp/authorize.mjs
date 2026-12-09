@@ -26,14 +26,15 @@ export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
 // Fail closed (Codex release review 9422fb5c98ed): a settings file that exists but cannot be read gives no value
 // (undefined: every send and notice that needs it is refused), never the defaults; a number outside its declared
 // range (ranges, from the row) counts as unset; a default that is missing or out of range is no value either.
-export function settingFrom(file, defaults, key, ranges = {}) {
+// seen: { read: true } once the file was read; a file that goes missing after that gives no value (fail closed).
+export function settingFrom(file, defaults, key, ranges = {}, seen = {}) {
   // an empty text counts as unset too: an empty ask emoji would make any outgoing reaction a request
   const fits = (value) => typeof value === typeof defaults[key] && (typeof value !== 'string' || value.trim().length > 0)
     && (typeof value !== 'number' || (Number.isFinite(value)
     && (!ranges[key] || (value >= ranges[key][0] && value <= ranges[key][1]))));
   let held = {};
-  try { held = JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, '')); }
-  catch (error) { if (file && error?.code !== 'ENOENT') return undefined; held = {}; }
+  try { held = JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, '')); seen.read = true; }
+  catch (error) { if (file && (error?.code !== 'ENOENT' || seen.read)) return undefined; held = {}; }
   if (!held || typeof held !== 'object' || Array.isArray(held)) return undefined;
   // a value he stored that does not fit is no value (refused), never the default: a malformed setting cannot widen
   if (key in held) return fits(held[key]) ? held[key] : undefined;

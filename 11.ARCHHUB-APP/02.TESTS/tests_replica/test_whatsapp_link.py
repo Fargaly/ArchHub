@@ -80,7 +80,7 @@ def test_chat_choice_fails_closed_and_lists_every_choosable_chat(tmp_path):
     import pytest
     with pytest.raises(ValueError):
         whatsapp_link.keep_only(["1203630@g.us", None], root=tmp_path)
-    assert json.loads((home / "allow.json").read_text(encoding="utf-8")) == {"mode": "chosen", "chats": ["1203630@g.us"]}
+    assert json.loads((home / "allow.json").read_text(encoding="utf-8")) == {"mode": "chosen", "chats": ["1203630@g.us", "201000000009@s.whatsapp.net"]}  # his channel is listed
     some = whatsapp_link.chat_choices(root=tmp_path)
     assert not some["leftover"]
     assert not some["all"] and some["chats"] == kept["chats"]
@@ -1447,3 +1447,37 @@ def test_a_channel_change_restarts_the_bridges_that_pin_it(tmp_path, monkeypatch
     whatsapp_link.set_channel("1@g.us", tmp_path)
     whatsapp_link.clear_channel(tmp_path)
     assert restarts == [tmp_path, tmp_path] and whatsapp_link.channel(tmp_path) == ""
+
+
+
+def test_his_channel_is_a_listed_member_of_his_choice(tmp_path, monkeypatch):
+    """Codex release review 309655580551: the bridge admits only listed chats; his channel is written into the list
+    (choice, channel set, migration), and clearing the channel takes it out of the list too."""
+    monkeypatch.setattr(whatsapp_link, "link_directory", lambda root=None: tmp_path)
+    monkeypatch.setattr(whatsapp_link, "_links", lambda root=None: {})
+    monkeypatch.setattr(whatsapp_link, "_restart_bridges", lambda base=None: [])
+    read = lambda: json.loads((tmp_path / "allow.json").read_text(encoding="utf-8"))["chats"]
+    whatsapp_link.set_channel("ch@g.us")
+    whatsapp_link.keep_only(["a@g.us"])
+    assert read() == ["a@g.us", "ch@g.us"]
+    whatsapp_link.set_channel("new@g.us")
+    assert read() == ["a@g.us", "new@g.us"]
+    whatsapp_link.clear_channel()
+    assert read() == ["a@g.us"]
+
+
+def test_a_settings_file_lost_after_a_read_gives_no_value():
+    """Codex release review 309655580551: once the owner file was read, its loss refuses (no default comes back)."""
+    out = _bridge_node("""
+import { mkdtempSync, writeFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { settingFrom } from 'BRIDGE/authorize.mjs';
+const file = join(mkdtempSync(join(tmpdir(), 'wa-')), 'settings.json'), seen = {}, defaults = { waTriggerMin: 30 };
+const first = settingFrom(file, defaults, 'waTriggerMin', {}, seen);   // never written: the default
+writeFileSync(file, JSON.stringify({ waTriggerMin: 5 }));
+const set = settingFrom(file, defaults, 'waTriggerMin', {}, seen);
+unlinkSync(file);
+console.log(JSON.stringify([first, set, settingFrom(file, defaults, 'waTriggerMin', {}, seen) === undefined]));
+""")
+    assert out[0] == [30, 5, True]

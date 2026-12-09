@@ -1135,6 +1135,10 @@ AGENT_SETTINGS = (
     ('bbVoice', 'Voice', 'BABOOM', True, ()),
     ('moments', 'Reactions', 'BABOOM', True, ()),
     ('bbThrottle', 'Quiet between reactions', 'BABOOM', 10, (0, 60)),
+    # The web reader (agent_parity_tools.web_fetch outline mode) reads these live; the skip list is comma separated.
+    ('outline_tokens', 'Web reader outline length', 'Web reader', 500, (100, 20000)),
+    ('outline_browser_fallback', 'Read blocked pages with the browser', 'Web reader', True, ()),
+    ('outline_fallback_skip', 'Sites never read with the browser', 'Web reader', '', ''),
 )
 
 

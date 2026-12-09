@@ -68,6 +68,7 @@ def web(monkeypatch, tmp_path):
     for name in ("USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"):
         (tmp_path / name).mkdir(parents=True, exist_ok=True)
         monkeypatch.setenv(name, str(tmp_path / name))
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path / "state"))  # Settings rows read from here
     sent = []
     pages = dict(FIXTURES)
 
@@ -106,6 +107,15 @@ def browser(monkeypatch):
 
     monkeypatch.setattr(computer_tools, "_browse", fake)
     return calls, answer
+
+
+def setting(label, value):
+    """Change one Settings › Agents › Web reader row through its owner, as the Settings page does."""
+    from nodelang.nograph_server import JsonFile
+    from nodelang.settings_owner import preference_settings
+    from nodelang.user_paths import state_directory
+    preference_settings('setAppearance', ['Agents.' + label, value],
+                        JsonFile(state_directory() / 'settings' / 'settings.json', {}))
 
 
 def _lines(answer):
@@ -255,7 +265,7 @@ def test_mode_and_budget_are_typed_node_parameters(web):
     item = next(i for i in thing_items() if i["engine"] == "agent.web_fetch")
     defs = {row["id"]: row for row in item["paramDefs"]}
     assert defs["mode"]["type"] == "choice" and defs["mode"]["options"] == ["text", "outline"]
-    assert defs["budget"]["type"] == "integer" and item["params"]["budget"] == 500 and item["params"]["mode"] == "text"
+    assert defs["budget"]["type"] == "integer" and item["params"]["budget"] == 0 and item["params"]["mode"] == "text"
     produced, _display = run_thing("agent.web_fetch", {**item["params"], "mode": "outline", "budget": 200},
                                    {"url": "https://en.example.org/wiki/BIM"})
     assert produced["text"].splitlines()[2] == "[1] # Building information modeling"
@@ -282,22 +292,22 @@ def test_a_403_page_is_read_once_by_the_real_browser_with_the_same_outline(web, 
 
 def test_no_browser_when_the_setting_is_off_the_site_is_excepted_or_a_429_says_when(web, browser, monkeypatch):
     calls, _answer = browser
-    monkeypatch.setitem(tools.LIMITS, "outline_browser_fallback", False)
+    setting("Read blocked pages with the browser", False)
     with pytest.raises(tools.urlerror.HTTPError):
         tools.web_fetch("https://shop.example.org/a", mode="outline", session="t")
-    monkeypatch.setitem(tools.LIMITS, "outline_browser_fallback", True)
-    monkeypatch.setitem(tools.LIMITS, "outline_fallback_skip", ["example.org"])
+    setting("Read blocked pages with the browser", True)
+    setting("Sites never read with the browser", "example.org")
     with pytest.raises(tools.urlerror.HTTPError):
         tools.web_fetch("https://shop.example.org/b", mode="outline", session="t")
-    monkeypatch.setitem(tools.LIMITS, "outline_fallback_skip", [])
+    setting("Sites never read with the browser", "")
     with pytest.raises(tools.urlerror.HTTPError):  # its own rate limit: wait as asked, never work around it
         tools.web_fetch("https://shop.example.org/busy-later", mode="outline", session="t")
     with pytest.raises(tools.urlerror.HTTPError):  # text mode is unchanged: no fallback
         tools.web_fetch("https://shop.example.org/c", session="t")
-    monkeypatch.setitem(tools.LIMITS, "outline_fallback_skip", ["example.net"])
+    setting("Sites never read with the browser", "example.net")
     with pytest.raises(tools.urlerror.HTTPError):  # an excepted site behind a redirect stays excepted
         tools.web_fetch("https://shop.example.org/redirect", mode="outline", session="t")
-    monkeypatch.setitem(tools.LIMITS, "outline_fallback_skip", [])
+    setting("Sites never read with the browser", "")
     assert calls == []
     tools.web_fetch("https://shop.example.org/busy", mode="outline", session="t")  # a 429 with no wait given
     assert len(calls) == 1
@@ -305,13 +315,13 @@ def test_no_browser_when_the_setting_is_off_the_site_is_excepted_or_a_429_says_w
 
 def test_the_exception_list_reaches_every_browser_hop_and_ignores_trailing_dots(web, browser, monkeypatch):
     _calls, answer = browser
-    monkeypatch.setitem(tools.LIMITS, "outline_fallback_skip", ["Example.NET."])
+    setting("Sites never read with the browser", "Example.NET.")
     assert tools._excepted("https://skip.example.net./x") and tools._excepted("https://a.skip.example.net/")
     assert not tools._excepted("https://example.network/")
     assert tools.on_site_list(["bücher.example"], "https://xn--bcher-kva.example/") and \
         tools.on_site_list(["xn--bcher-kva.example"], "https://www.bücher.example/")  # Unicode and punycode alike
     tools.web_fetch("https://shop.example.org/open", mode="outline", session="t")
-    assert answer["skip_hosts"] == ["Example.NET."]  # handed to the browser's own request handler
+    assert answer["skip_hosts"] == ["example.net."]  # handed to the browser's own request handler
 
     class Hop:  # fetch_pinned refuses a redirect hop onto an excepted site before anything is sent there
         status, headers = 302, {"Location": "https://skip.example.net/landing"}
@@ -372,3 +382,33 @@ def test_when_the_browser_is_refused_too_the_site_is_recorded_and_shown(web, bro
                                    {"url": "https://shop.example.org/again"})
     assert [row["host"] for row in produced["blocked_sites"]] == ["shop.example.org"]  # one row per site, newest
     assert "refused both" in produced["text"]
+
+
+def test_the_outline_length_row_changes_the_view_live(web):
+    first = tools.web_fetch("https://en.example.org/wiki/BIM", mode="outline", session="t")
+    assert first["tokens"] <= 500
+    setting("Web reader outline length", 120)
+    short = tools.web_fetch("https://en.example.org/wiki/BIM", mode="outline", session="t")
+    assert short["tokens"] <= 120 < first["tokens"] and short["more"] > first["more"]
+    with pytest.raises(ValueError):  # below the row's minimum
+        setting("Web reader outline length", 50)
+
+
+def test_a_pasted_address_on_the_skip_row_still_keeps_every_browser_request_off_that_site(web, monkeypatch):
+    from nodelang import computer_tools
+    setting("Sites never read with the browser", "https://skip.example.net/page, other.example")
+    assert tools.web_reader_setting("outline_fallback_skip") == ["skip.example.net", "other.example"]
+    sent, aborted = [], []
+    monkeypatch.setattr(tools, "_OPEN_ONCE", lambda request, timeout: sent.append(request.full_url))
+
+    class Route:  # one browser request, answered by computer_tools._serve with the Setting's list
+        class request:
+            url, method, headers, post_data_buffer = "https://a.skip.example.net/x", "GET", {}, None
+        def abort(self): aborted.append(True)
+        def fulfill(self, **_): raise AssertionError("an excepted site was fetched")
+    computer_tools._FLOW.skip_hosts = tuple(tools.web_reader_setting("outline_fallback_skip"))  # as _browse sets it
+    try:
+        computer_tools._serve(Route())
+    finally:
+        computer_tools._FLOW.skip_hosts = ()
+    assert aborted == [True] and sent == []

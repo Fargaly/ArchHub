@@ -353,7 +353,7 @@ TOOL_ROWS = (
     {'id': 'browse_read', 'title': 'Browse', 'engine': 'browse.page', 'cat': 'connect',
      'sub': 'Open a web page and read, extract, click or fill',
      'params': {'url': '', 'action': 'read', 'selector': '', 'text': '', 'timeout_s': 20, 'max_chars': 20000,
-                'mode': 'text', 'budget': 500, 'go': ''},
+                'mode': 'text', 'budget': 0, 'go': ''},  # budget 0 = Settings › Agents › Web reader
      'ports': {'target': [{'id': 'url', 'type': 'text'}],
                'source': [{'id': 'text', 'type': 'text'}, {'id': 'snapshot', 'type': 'text'},
                           {'id': 'items', 'type': 'list'}, {'id': 'out', 'type': 'any'}]}},

@@ -106,7 +106,8 @@ function keepNames(list, field) {
     for (const jid of [item?.id, item?.lid, item?.phoneNumber]) if (jid && name) nameOf.run(jid, String(name).slice(0, 200));
   }
 }
-const quotedText = db.prepare('SELECT text FROM messages WHERE id = ?');
+// The quoted text comes only from the destination chat: an id from another chat never carries its words along.
+const quotedText = db.prepare('SELECT text FROM messages WHERE id = ? AND chat = ?');
 const oldestIn = db.prepare('SELECT id, from_me, ts FROM messages WHERE chat = ? AND ts > 0 ORDER BY ts LIMIT 1');
 const claim = db.prepare("UPDATE outbox SET state = 'sending' WHERE seq = ? AND state = 'approved'");
 const finish = db.prepare('UPDATE outbox SET state = ?, message_id = ?, error = ? WHERE seq = ?');
@@ -414,7 +415,7 @@ setInterval(async () => {
       await live.readMessages([key]);
       finish.run('read', row.ref, null, row.seq);
     } else {
-      const [content, options] = outboxMessage(row, row.ref ? quotedText.get(row.ref)?.text || '' : '');
+      const [content, options] = outboxMessage(row, row.ref ? quotedText.get(row.ref, row.chat)?.text || '' : '');
       const sent = await live.sendMessage(row.chat, content, options);
       finish.run(...outboxResult(row, sent), row.seq);
     }

@@ -190,10 +190,15 @@ def _guard_agent_effects(server, commands):
                 if not host:  # fail closed: an unmapped launch target is never admitted
                     raise ToolError('Refused: no host_effects key admits launching %r' % params.get('app'))
             from .host_brokers import HOST_EFFECT_PROGRAMS
-            from .hook_decision import host_switch, read_permissions, tool_allowed
+            from .hook_decision import _strictest, host_switch, read_permissions, tool_allowed
             if host in HOST_EFFECT_PROGRAMS and host_switch(host) is False:  # Off beats every Allowed rule: no card, no run
                 raise ToolError('Refused: Local host effect permission is disabled for %s (switched off in Settings > Agents > Programs).' % host)
             permissions = read_permissions()
+            # A tool he set Off, or Plan only, refuses an effect outright: never a card he would have to decline.
+            if _strictest(permissions, {name.lower(), name.split('__')[-1].lower()}) == 'Off':
+                raise ToolError('Refused: %s is switched off in Settings > Hooks.' % name)
+            if permissions['runMode'] == 'Plan only':
+                raise ToolError('Refused: Plan only runs no effects.')
             if permissions['runMode'] != 'Plan only' and tool_allowed((name, name.split('__')[-1], host, HOST_EFFECT_PROGRAMS.get(host, '')), permissions):
                 # Founder 2026-12-01: he set this command or its program to Allowed in Settings > Hooks; that is his
                 # decision, so it runs now with no card (host writes included).

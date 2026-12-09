@@ -459,18 +459,12 @@ def _draft_call(tool: str, data) -> bool:
     return draft_only(_draft_action(tool, data)) and not _sends_anyway(data if isinstance(data, dict) else {})
 
 
-# A17 (documentation is automatic) and founder 2026-12-01 ("agent work never lands as approval"): a row in one of his
-# existing Notion databases, or cells in a workbook in his own folders. A share, a publish, a public or outside target
-# (notion.site, any other host) or a workbook outside his folders still asks.
-# Each action's exact arguments and the one that names its target: any other key (a share, a public flag, a second
-# target, an e-mail) fails closed and asks.
-_DOC_ACTIONS = {"notion_add_row": ("database", {"database", "properties", "content"}),
-                "notion_update_row": ("page", {"page", "properties"}),
-                "excel_write_cells": ("path", {"path", "cells", "retry_count", "retry_seconds", "shared", "grant"})}
-_NOTION_TARGET = re.compile(r"(?:collection://)?[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}|"
-                            r"https://(?:www\.)?notion\.so/[^\s?#]*[0-9a-f]{32}", re.I)  # no ?/#: the tool reads the
-# last path segment, so the id the gate judges is the id it writes
-_NOTION_ANY_ID = re.compile(r"[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}", re.I)  # notion_mcp's
+# A17 (documentation is automatic) and founder 2026-12-01 ("agent work never lands as approval"): cells in a workbook
+# in his own folders. A share or a workbook outside his folders still asks.
+# A Notion row is not exempt: an id says nothing about who can see the destination (a shared database or a public page
+# exposes the row), and the connector carries no metadata that proves the destination private, so it asks (fail closed).
+# Each action's exact arguments and the one that names its target: any other key (a share, a second target) asks.
+_DOC_ACTIONS = {"excel_write_cells": ("path", {"path", "cells", "retry_count", "retry_seconds", "shared", "grant"})}
 _WORKBOOK = re.compile(r"\.(xlsx|xlsm|csv)$", re.I)
 
 
@@ -479,7 +473,7 @@ def documentation_write(name, arguments, environment=None) -> bool:
     from .native_workshop_profile import SERVER_NAME
     name = str(name or "").casefold()
     if "__" in name and not name.startswith("mcp__%s__" % SERVER_NAME.casefold()):
-        return False  # only ArchHub's own server: a third-party server's notion_add_row sends the row elsewhere
+        return False  # only ArchHub's own server: a third-party server's tool writes elsewhere
     action = name.split("__")[-1]
     held = arguments if isinstance(arguments, dict) else {}
     key, allowed = _DOC_ACTIONS.get(action, ("", set()))
@@ -487,12 +481,7 @@ def documentation_write(name, arguments, environment=None) -> bool:
     if (not key or set(held) - allowed or not isinstance(target, str) or held.get("shared") not in (None, False)
             or held.get("grant") not in (None, {})):  # a file grant could widen the write past the judged path
         return False
-    if action == "excel_write_cells":
-        return _own_workbook(target, environment or os.environ)
-    target = target.strip()
-    # notion_mcp writes the first id of the last path segment: it must be the only one there, so it is the one judged
-    last = target.rsplit("/", 1)[-1]
-    return bool(_NOTION_TARGET.fullmatch(target)) and len(_NOTION_ANY_ID.findall(last)) == 1
+    return _own_workbook(target, environment or os.environ)
 
 
 def _own_workbook(raw: str, environment) -> bool:
@@ -4226,9 +4215,9 @@ def _draft_card(row, permissions) -> bool:
     names |= {name.split("__")[-1] for name in names}
     held_by_setting = any(mode != "Allowed" and any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)
                           for pattern, mode in permissions["tools"].items())
+    # only a draft: a pending documentation card stays his to decide (an exemption never auto-approves a held write)
     return (replay.get("kind") == "connector" and not held_by_setting
-            and (_draft_call(str(replay.get("action") or ""), {"arguments": replay.get("arguments")})
-                 or _documentation_call(str(replay.get("action") or ""), {"arguments": replay.get("arguments")})))
+            and _draft_call(str(replay.get("action") or ""), {"arguments": replay.get("arguments")}))
 
 
 def _routine_card(row, environment, permissions) -> bool:

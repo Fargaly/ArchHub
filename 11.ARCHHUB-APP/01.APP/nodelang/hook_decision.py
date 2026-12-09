@@ -2935,6 +2935,9 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
         # return, so every folder the line may be in is judged: any of them running it counts (fail closed).
         folders = [cwd]
         for argv in commands:
+            if _program_name(argv[0]) in ("cd", "chdir", "pushd", "set-location", "sl") and any(
+                    re.match(r"^[\\/]{2}", arg.strip("\"'")) for arg in argv[1:]):
+                return True  # a network share: never followed (a file check there sends his NTLM hash); his card
             moved = [_cd(argv, here) for here in folders]
             folders += [folder for folder in moved if folder not in folders]
             if any(_runs(argv, here, depth + 1, leaf) for here in folders):

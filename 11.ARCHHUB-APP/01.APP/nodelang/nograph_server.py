@@ -2670,6 +2670,10 @@ def r_settings_action(s, req):
                 return {'ok': True, 'result': approvals_action(scope_owner, function, args)}
             if function == 'setSettingsScope':
                 return {'ok': True, 'result': scope_owner.select(*args)}
+            from . import settings_owner as whatsapp_rows_owner
+            if function in ('setAppearance', 'resetAppearance') and args and args[0] in whatsapp_rows_owner.WHATSAPP_OWN_ROWS:
+                whatsapp_rows_owner.preference_settings(function, args)  # held by its own owner (channel.json, router.json), never scoped
+                return {'ok': True, 'result': scope_owner.read()}
             if function in ('setAppearance', 'resetAppearance'):
                 if len(args) != (2 if function == 'setAppearance' else 1) or args[0] not in scope_owner.keys:
                     raise ValueError('Choose a supported Appearance setting.')

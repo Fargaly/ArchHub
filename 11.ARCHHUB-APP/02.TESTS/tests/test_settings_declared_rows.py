@@ -19,7 +19,7 @@ def test_every_declared_row_is_one_owned_checked_preference(tmp_path, monkeypatc
     from nodelang.settings_owner import DECLARED_ROWS, declared_settings, preference_settings
     settings = _owner()
     shown = {row['id']: row for row in preference_settings(settings=settings)['appearanceSettings']}
-    assert len({row['id'] for row in DECLARED_ROWS}) == len(DECLARED_ROWS) == 54
+    assert len({row['id'] for row in DECLARED_ROWS}) == len(DECLARED_ROWS) == 61  # 54 + the seven WhatsApp rows
     for spec in DECLARED_ROWS:
         assert shown[spec['id']]['value'] == spec['default'], spec['id']
     preference_settings('setAppearance', ['Projects.Survey point east', '1250.5'], settings)

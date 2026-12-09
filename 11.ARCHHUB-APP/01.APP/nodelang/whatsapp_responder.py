@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import telegram_link, whatsapp_link
+from .settings_owner import responder_routes, whatsapp_settings
 
 INSTRUCTIONS = """You answer the user's WhatsApp and Telegram for him, through ArchHub.
 - His own messages in his channel chat are addressed to you: answer them at once.
@@ -38,12 +39,11 @@ INSTRUCTIONS = """You answer the user's WhatsApp and Telegram for him, through A
   "WORKSHOP: <the request in one plain sentence>" and tell him in your reply that the team took it.
 - Write ONLY the reply text (and the optional WORKSHOP line). No preamble, no quotes around it."""
 
-# The node's typed parameters (seconds, counts). agents: tried in order; local-cli/<assistant>[/<model>] runs that
+# The node's typed parameters (seconds, counts). On/off and who answers are Settings › WhatsApp rows (settings_owner:
+# waResponder, router.json agents.Responder.routes), tried in order; local-cli/<assistant>[/<model>] runs that
 # installed assistant's tools-off chat turn, any other value is a model_router API route (one chat turn, no tools).
 WHATSAPP_RESPONDER_NODE = {"id": "whatsapp.responder", "params": {
-    "enabled": True, "tick": 2, "store_timeout": 10, "broker_timeout": 900, "answer_budget": 120, "claim_stale": 600, "attempts": 3, "context_messages": 12,
-    "agents": ["local-cli/opencode/opencode/big-pickle", "local-cli/copilot", "local-cli/claude", "local-cli/codex",
-               "local-cli/gemini"],
+    "tick": 2, "store_timeout": 10, "broker_timeout": 900, "answer_budget": 120, "claim_stale": 600, "attempts": 3, "context_messages": 12,
     "workshop_to": "Coordinator", "instructions": INSTRUCTIONS}}
 _P = WHATSAPP_RESPONDER_NODE["params"]
 # Assistants whose chat turn can still read files here (model_router._CLI_CAUTION; OpenCode's plan agent reads too):
@@ -92,7 +92,7 @@ def compose(prompt: str, *, untrusted: bool, broker=None, agents: Optional[list]
     """(agent, text) from the first agent in order that answers within answer_budget; ("", "") if none did."""
     broker = broker or _broker()
     rows = [{"role": "system", "content": _P["instructions"]}, {"role": "user", "content": prompt}]
-    for agent in agents if agents is not None else _P["agents"]:
+    for agent in agents if agents is not None else responder_routes():
         try:
             if agent.startswith("local-cli/"):
                 assistant, _, model = agent[len("local-cli/"):].partition("/")
@@ -239,7 +239,9 @@ def event_top(store: Path) -> int:
 def tick(seen: dict, *, composer: Callable = compose) -> list:
     """One pass over every linked number; a store is read only when it changed or a claim may be stale."""
     done = []
-    for owner in (whatsapp_link, telegram_link):
+    # Settings › WhatsApp › Answer by itself switches WhatsApp only; Telegram keeps answering.
+    owners = (whatsapp_link, telegram_link) if whatsapp_settings()["waResponder"] else (telegram_link,)
+    for owner in owners:
         for name, root in owner.numbers():
             store = owner.link_directory(root) / "link.sqlite3"
             if not store.exists():
@@ -267,8 +269,7 @@ def watch_in_background() -> None:
         seen: dict = {}
         while True:
             try:
-                if _P["enabled"]:
-                    tick(seen)
+                tick(seen)
             except Exception as failed:  # noqa: BLE001 - the next pass tries again
                 _log.warning("Responder pass skipped: %s", str(failed)[:200])
             time.sleep(_P["tick"])

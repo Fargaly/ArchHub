@@ -107,7 +107,7 @@ def _checked_router_settings(values):
     for agent, profile in agents.items():
         if (type(agent) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', agent) or
                 type(profile) is not dict or set(profile) - {'model', 'prompt', 'purpose', 'humanOwner',
-                    'admins', 'autonomy', 'questionsPerDay', 'memoryScope', 'skillIds'} or
+                    'admins', 'autonomy', 'questionsPerDay', 'memoryScope', 'skillIds', 'routes'} or
                 type(profile.get('prompt', '')) is not str or len(profile.get('prompt', '')) > 4096):
             raise ValueError('Use a named agent profile with a model and short prompt.')
         if 'model' in profile:
@@ -115,7 +115,7 @@ def _checked_router_settings(values):
         for name in ('purpose', 'humanOwner', 'memoryScope', 'admins'):
             if name in profile and (type(profile[name]) is not str or len(profile[name]) > 4096):
                 raise ValueError('Agent profile text is invalid.')
-        for name in ('skillIds',):
+        for name in ('skillIds', 'routes'):
             if name in profile and (type(profile[name]) is not list or len(profile[name]) > 128 or
                     any(type(item) is not str or len(item) > 200 for item in profile[name])):
                 raise ValueError('Agent profile list is invalid.')
@@ -1344,6 +1344,7 @@ def preference_settings(function='readControls', args=(), settings=None):
     from .session_files import profile_directory
     settings = settings or JsonFile(profile_directory() / 'settings/settings.json', {})
     function, args, agent_rows = _agent_rows(function, args, settings)
+    function, args, whatsapp_rows = _whatsapp_rows(function, args)
     language_controls = (
         ("App language", "language", ("English", "Arabic")),
         ("Right-to-left layout", "rtl", ("Auto", "Always", "Never")),
@@ -1561,7 +1562,7 @@ def preference_settings(function='readControls', args=(), settings=None):
                  "value": settings.read().get(storage_key, options[0])} for label, storage_key, options in cad]
     held = settings.read()
     declared = [_live_row({**spec, 'value': held.get(spec['storageKey'], spec['default'])}, held) for spec in DECLARED_ROWS]
-    rows = [*result['appearanceSettings'], row, bcf, ifc, setup, title_block, sheet_size, sheet_set, *cad_rows, *measurement_rows, *naming_rows, *account_rows, *agent_rows, *declared]
+    rows = [*result['appearanceSettings'], row, bcf, ifc, setup, title_block, sheet_size, sheet_set, *cad_rows, *measurement_rows, *naming_rows, *account_rows, *agent_rows, *declared, *whatsapp_rows]
     return {**result, 'appearanceSettings': [{**ROW_TEXT.get(item['id'], {}), **item} for item in rows]}
 
 
@@ -1656,8 +1657,26 @@ DECLARED_ROWS = (
     _declared('Connections', 'Notifications', 'Every message in my threads', 'notifyEvery', 'boolean', True),
     _declared('Connections', 'Notifications', 'Windows notifications', 'desktopNotify', 'boolean', False),
     _declared('Connections', 'Notifications', 'Sound', 'sound', 'boolean', False),
-    _choices('Connections', 'Notifications', 'Quiet hours from', 'quietFrom', ('Off', '20:00', '21:00', '22:00', '23:00')),
-    _choices('Connections', 'Notifications', 'Quiet hours until', 'quietTo', ('06:00', '07:00', '08:00', '09:00')),
+    # 23:00-08:00 by default: the window WhatsApp approval pings always kept (one owner for both since WASETTINGS).
+    _declared('Connections', 'Notifications', 'Quiet hours from', 'quietFrom', 'choice', '23:00',
+              options=['Off', '20:00', '21:00', '22:00', '23:00']),
+    _declared('Connections', 'Notifications', 'Quiet hours until', 'quietTo', 'choice', '08:00',
+              options=['06:00', '07:00', '08:00', '09:00']),
+    # WhatsApp: whatsapp_link, whatsapp_responder, whatsapp_approvals and the bridge read these (one owner value each).
+    # ownFile: User values only (the link runs outside any session), never a Workspace or Session scope.
+    _declared('Connections', 'WhatsApp', 'Answer by itself', 'waResponder', 'boolean', True, ownFile=True),
+    _declared('Connections', 'WhatsApp', 'Ask emoji', 'waAskEmoji', 'text', '\U0001F916', ownFile=True,
+              pattern=r'(?![✅❌])[^\s\x00-\x1f]{1,8}'),  # the two approval-decision emoji stay reserved
+    _declared('Connections', 'WhatsApp', 'Approvals that still go in quiet hours', 'waUrgent', 'text', 'Send', ownFile=True,
+              pattern=r'[^\x00-\x1f]{0,200}'),
+    _declared('Connections', 'WhatsApp', 'Notices to you per hour', 'waNoticePerHour', 'number', 6, ownFile=True,
+              control='range', min=1, max=60),
+    _declared('Connections', 'WhatsApp', 'Same notice again after (minutes)', 'waNoticeDedupeMin', 'number', 60,
+              ownFile=True, control='range', min=1, max=1440),
+    _declared('Connections', 'WhatsApp', 'Your request stays valid for (minutes)', 'waTriggerMin', 'number', 30,
+              ownFile=True, control='range', min=1, max=1440),
+    _declared('Connections', 'WhatsApp', 'An Approve stays valid for (seconds)', 'waCardS', 'number', 60,
+              ownFile=True, control='range', min=10, max=3600),
     _choices('Projects', 'Project register', 'Stage', 'projStage', ('Concept', 'Schematic', 'Detailed design', 'Construction documents', 'Tender', 'Construction')),
     _declared('Projects', 'Office standard', 'Office standard folder', 'stdFolder', 'text', '', pattern=r'[^\x00-\x1f]{0,400}'),
     _declared('Projects', 'Office standard', 'Standard website', 'stdSite', 'text', '', pattern=r'[^\s]{0,300}'),
@@ -1710,7 +1729,8 @@ def declared_settings(document=None):
     values = scope.effective(level)
     shown = {}
     for spec in DECLARED_ROWS:
-        shown.setdefault(spec['page'], {})[spec['label']] = values.get(spec['id'], spec['default'])
+        held = whatsapp_settings() if spec.get('ownFile') else {}  # User-only rows are never scoped
+        shown.setdefault(spec['page'], {})[spec['label']] = held[spec['storageKey']] if spec.get('ownFile') else values.get(spec['id'], spec['default'])
     return shown
 
 
@@ -1753,6 +1773,104 @@ def quiet_hours(start, end, now):
 def declared_values(held, page):
     """One page's declared rows from an already-read settings file (Everywhere values), keyed by label."""
     return {spec['label']: held.get(spec['storageKey'], spec['default']) for spec in DECLARED_ROWS if spec['page'] == page}
+
+
+def whatsapp_bridge_settings():
+    """(this owner's file, the WhatsApp rows' defaults): the bridge reads the same values itself, per use."""
+    from .session_files import profile_directory
+    return (str(profile_directory() / 'settings/settings.json'),
+            {spec['storageKey']: spec['default'] for spec in DECLARED_ROWS if spec['group'] == 'WhatsApp'})
+
+
+def whatsapp_settings():
+    """The WhatsApp rows' User values in one read, keyed by storageKey (the whatsapp_* owners)."""
+    try:  # a read only: no settings file is created for it
+        held = json.loads(Path(whatsapp_bridge_settings()[0]).read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        held = {}
+    held = held if isinstance(held, dict) else {}
+    def checked(spec, value):  # a hand-edited value outside the row's type or range counts as unset
+        try:
+            return declared_value(spec, value)
+        except ValueError:
+            return spec['default']
+    return {spec['storageKey']: checked(spec, held.get(spec['storageKey'], spec['default']))
+            for spec in DECLARED_ROWS if spec['group'] == 'WhatsApp'}
+
+
+# The responder's agents in order while router.json agents.Responder.routes names none.
+WHATSAPP_ROWS_NODE = {'id': 'settings.whatsapp', 'params': {'channel': '', 'followups': False}}  # the own-file rows' defaults
+_WA_ROWS = WHATSAPP_ROWS_NODE['params']
+RESPONDER_ROUTES = ('local-cli/opencode/opencode/big-pickle', 'local-cli/copilot', 'local-cli/claude', 'local-cli/codex',
+                    'local-cli/gemini')
+
+
+def responder_routes():
+    """Who answers WhatsApp, in order: router.json agents.Responder.routes (the Models owner), else RESPONDER_ROUTES."""
+    try:
+        routes = (read_router_settings()['agents'].get('Responder') or {}).get('routes')
+    except ValueError:
+        routes = None
+    return list(routes) if routes else list(RESPONDER_ROUTES)
+
+
+WHATSAPP_OWN_ROWS = tuple(spec['id'] for spec in DECLARED_ROWS if spec['group'] == 'WhatsApp') + (
+    'Connections.Your channel', 'Connections.Answer replies to agent messages',
+    'Connections.Who answers, in order')  # User only: written straight to their owners, never scoped
+
+
+def _whatsapp_rows(function, args):
+    """Rows held by their own owners: the channel and the follow-up grant (whatsapp_link, channel.json on his account)
+    and who answers (router.json agents.Responder). Each is also a thing.setting node, like every row."""
+    from . import whatsapp_link
+    acted = function in ('setAppearance', 'resetAppearance') and bool(args)
+    if acted and args[0] == 'Connections.Your channel':
+        if function == 'setAppearance':
+            whatsapp_link.set_channel(str(args[1])) if args[1] else whatsapp_link.clear_channel()
+        else:
+            whatsapp_link.clear_channel()
+        whatsapp_link.keep_on_account()
+        function, args = 'readControls', ()
+    elif acted and args[0] == 'Connections.Answer replies to agent messages':
+        if function == 'setAppearance' and args[1] is not False:
+            raise ValueError('Answer replies to agent messages: turn it on by asking in your WhatsApp channel.')
+        whatsapp_link.allow_followups('')
+        whatsapp_link.keep_on_account()
+        function, args = 'readControls', ()
+    elif acted and args[0] == 'Connections.Who answers, in order':
+        routes = [part.strip() for part in str(args[1]).split(',') if part.strip()] if function == 'setAppearance' else []
+        if len(routes) > 8 or any(not re.fullmatch(r'[A-Za-z0-9_./:-]{1,200}', route) for route in routes):
+            raise ValueError('Who answers: up to eight agents or model routes, separated by commas.')
+        with _ROUTER_LOCK:
+            agents = read_router_settings()['agents']
+            profile = {k: v for k, v in (agents.get('Responder') or {}).items() if k != 'routes'}
+            if routes:
+                profile['routes'] = routes
+            agents = {k: v for k, v in agents.items() if k != 'Responder'}
+            SettingsOwner.setRouterSettings(None, {'agents': {**agents, **({'Responder': profile} if profile else {})}})
+        function, args = 'readControls', ()
+    try:
+        chats = whatsapp_link.chats()
+    except Exception:  # noqa: BLE001 - no link store yet: only the saved channel is offered
+        chats = []
+    own = whatsapp_link.channel()
+    options = [''] + [row['chat_id'] for row in chats if row['chat_id'] != own] + ([own] if own else [])
+    labels = {'': 'None', **{row['chat_id']: row['title'] or (row['senders'] or [row['chat_id'].split('@')[0]])[0]
+                             for row in chats}}
+    base = {'page': 'Connections', 'group': 'WhatsApp', 'ownFile': True}  # never a settings.json key (PreferenceScope)
+    rows = [
+        {**base, 'id': 'Connections.Your channel', 'storageKey': 'waChannel', 'label': 'Your channel', 'type': 'choice',
+         'options': options, 'optionLabels': labels, 'default': _WA_ROWS['channel'], 'value': own,
+         'description': 'Your own messages in this chat instruct your agents; approvals arrive here.'},
+        {**base, 'id': 'Connections.Answer replies to agent messages', 'storageKey': 'waFollowups',
+         'label': 'Answer replies to agent messages', 'type': 'boolean', 'default': _WA_ROWS['followups'],
+         'value': bool(whatsapp_link.followups_grant()),
+         'description': 'Granted by your own message in your channel. Turn it off here to stop it.'},
+        {**base, 'id': 'Connections.Who answers, in order', 'storageKey': 'waResponders', 'label': 'Who answers, in order',
+         'type': 'text', 'default': ', '.join(RESPONDER_ROUTES), 'value': ', '.join(responder_routes()),
+         'pattern': r'[A-Za-z0-9_./:, -]{0,1800}',
+         'description': 'Agents or model routes, separated by commas; the first that answers replies (WhatsApp and Telegram).'}]
+    return function, args, rows
 
 
 def declared_setting(identity):
@@ -2118,7 +2236,7 @@ class PreferenceScope:
         self.settings, self.workspaces, self.path = settings, workspaces, path
         self._current_path = current_path
         rows = preference_settings(settings=settings)['appearanceSettings']
-        self.keys = {row['id']: row['storageKey'] for row in rows}
+        self.keys = {row['id']: row['storageKey'] for row in rows if not row.get('ownFile')}
         self.keyboard = {'Keyboard.' + row['id'] for row in keyboard_settings(settings=_PreferenceValues({}))['keyboardCommands']}
         from .session_files import read_document
         try:

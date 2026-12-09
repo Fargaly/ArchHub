@@ -8,7 +8,7 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
+import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, settingFrom, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
   nextRow, nextSend, openGaps, outboxMessage, outboxResult, queueBackfill, settleHistory } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
@@ -69,8 +69,11 @@ async function useSealedAuthState(folder) {
 }
 
 // The link node's typed parameters (milliseconds).
-const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖', noticePerHour: 6, noticeDedupeS: 3600, gapMinS: 120, activeDays: 30, historyPerHour: 20, historySpacingS: 30 } };  // voice limits: VOICE in voice.mjs
+const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, gapMinS: 120, activeDays: 30, historyPerHour: 20, historySpacingS: 30 } };  // voice limits: VOICE in voice.mjs
 const PARAMS = NODE.params;
+// Settings › WhatsApp (ask emoji, request and Approve windows, notice limits): the app's owner file, read on each use.
+const SETTINGS = { file: process.env.ARCHHUB_WA_SETTINGS || "", defaults: JSON.parse(process.env.ARCHHUB_WA_DEFAULTS || "{}") };
+const setting = (key) => settingFrom(SETTINGS.file, SETTINGS.defaults, key);
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
 console.log = console.info = console.warn = console.debug = console.error = () => {};
@@ -154,7 +157,7 @@ function textOf(m) {
 const policyDir = process.env.ARCHHUB_WA_MAIN_DB ? join(process.env.ARCHHUB_WA_MAIN_DB, '..') : dir;
 const allowed = () => allowedIn(policyDir, warn);
 // His ArchHub channel is always kept: his approvals and orders arrive there.
-const admits = (only, chat) => Boolean(chat) && ((CHANNEL && chat === CHANNEL) || !only || only.has(chat));
+const admits = (only, chat) => { const chan = channelNow(); return Boolean(chat) && ((chan && chat === chan) || !only || only.has(chat)); };
 
 function keep(list, live = false) {
   const only = allowed();
@@ -162,12 +165,13 @@ function keep(list, live = false) {
     if (isEdit(m)) continue;
     const reaction = m?.message?.reactionMessage;
     if (reaction) {
-      if (CHANNEL && m.key?.remoteJid === CHANNEL && reaction.key?.id && DECISION_EMOJI.has(reaction.text)) {
-        reacted.run(m.key.id, CHANNEL, reaction.key.id, m.key.participant || m.key.remoteJid || '',
+      const chan = channelNow();  // his channel as set now in Settings › WhatsApp
+      if (chan && m.key?.remoteJid === chan && reaction.key?.id && DECISION_EMOJI.has(reaction.text)) {
+        reacted.run(m.key.id, chan, reaction.key.id, m.key.participant || m.key.remoteJid || '',
           m.key.fromMe ? 1 : 0, reaction.text, Number(m.messageTimestamp || 0));
       }
       // The user's own 🤖 reaction on any message asks ArchHub to answer that message in its chat.
-      if (m.key?.fromMe && reaction.text === NODE.params.askEmoji && reaction.key?.id
+      else if (m.key?.fromMe && !DECISION_EMOJI.has(reaction.text) && reaction.text === setting("waAskEmoji") && reaction.key?.id
         && admits(allowed(), reaction.key.remoteJid || m.key.remoteJid)) {
         askFor.run(m.key.id, reaction.key.remoteJid || m.key.remoteJid, reaction.key.id, Number(m.messageTimestamp || 0));
       }
@@ -368,9 +372,8 @@ async function connect() {
 }
 
 // Authorization before anything leaves: authorize.mjs (tested on its own). The founder's identities come
-// from these credentials and the app; the channel and the first number's store from the app.
+// from these credentials and the app; the first number's store from the app; the channel from channel.json, per use.
 const founderIds = new Set((process.env.ARCHHUB_WA_FOUNDER_IDS || '').split(',').filter(Boolean).map(bare));
-const CHANNEL = process.env.ARCHHUB_WA_CHANNEL || '';
 const channelDb = process.env.ARCHHUB_WA_MAIN_DB && process.env.ARCHHUB_WA_MAIN_DB !== join(dir, 'link.sqlite3')
   ? new DatabaseSync(process.env.ARCHHUB_WA_MAIN_DB, { readOnly: true }) : db;
 // His followups grant lives beside his channel (main number's folder); read per row, so a change applies at once.
@@ -378,9 +381,9 @@ const channelFile = join(process.env.ARCHHUB_WA_MAIN_DB ? join(process.env.ARCHH
 const followups = () => { try { return Boolean(JSON.parse(readFileSync(channelFile, 'utf8')).followups); } catch { return false; } };
 // His channel as set now (a revoke follows a channel change at once; unreadable = no channel, so a revoke is refused).
 const channelNow = () => { try { return String(JSON.parse(readFileSync(channelFile, 'utf8')).chat || ''); } catch { return ''; } };
-const authorized = (row) => authorize({ db, channelDb, row, founderIds, channel: CHANNEL, now: Date.now() / 1000,
-  triggerWindowS: NODE.params.triggerWindowS, cardWindowS: NODE.params.cardWindowS, followups: followups(),
-  noticePerHour: NODE.params.noticePerHour, noticeDedupeS: NODE.params.noticeDedupeS, channelNow: channelNow() });
+const authorized = (row) => authorize({ db, channelDb, row, founderIds, channel: channelNow(), now: Date.now() / 1000,
+  triggerWindowS: setting("waTriggerMin") * 60, cardWindowS: setting("waCardS"), followups: followups(),
+  noticePerHour: setting("waNoticePerHour"), noticeDedupeS: setting("waNoticeDedupeMin") * 60, channelNow: channelNow() });
 
 // One outbox action at a time, at human pace, and only for an authorized row.
 let live = null;

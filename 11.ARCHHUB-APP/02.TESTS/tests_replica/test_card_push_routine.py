@@ -198,7 +198,9 @@ def _outbox(root):
 
 
 def test_quiet_hours_hold_routine_pings_until_morning_and_urgent_ones_still_go(channel):
-    assert wa.WHATSAPP_APPROVALS_NODE["params"]["quiet_hours"] == "23:00-08:00"
+    # Untouched profile: Settings › Notifications quiet hours default to 23:00-08:00, and "Send" still goes.
+    from nodelang.settings_owner import declared_setting
+    assert (declared_setting("Connections.Quiet hours from"), declared_setting("Connections.Quiet hours until")) == ("23:00", "08:00")
     night = _at(2)
     delete = _card("app:ask:del", "Delete", night)
     send = _card("app:ask:send", "Send", night)
@@ -212,6 +214,19 @@ def test_quiet_hours_hold_routine_pings_until_morning_and_urgent_ones_still_go(c
     note = rows[-1][0]
     assert "Delete app (3 items, 1 KB)" in note and "C:\\work\\app" in note and "Claude" in note
     assert wa.post_cards([delete], lambda _id: True, base=channel, now=morning) == []   # still once only
+
+
+def test_quiet_hours_and_urgent_titles_follow_settings(channel):
+    from nodelang import session_files
+    from nodelang.nograph_server import JsonFile
+    from nodelang.settings_owner import preference_settings
+    settings = JsonFile(session_files.profile_directory() / "settings/settings.json", {})
+    night = _at(2)
+    preference_settings("setAppearance", ["Connections.Approvals that still go in quiet hours", "Delete"], settings)
+    cards = [_card("app:ask:d1", "Delete", night), _card("app:ask:s1", "Send", night)]
+    assert wa.post_cards(cards, lambda _id: True, base=channel, now=night) == ["app:ask:d1"]
+    preference_settings("setAppearance", ["Connections.Quiet hours from", "Off"], settings)
+    assert wa.post_cards([_card("app:ask:s1", "Send", night)], lambda _id: True, base=channel, now=night) == ["app:ask:s1"]
 
 
 def test_a_card_made_in_the_day_gets_no_morning_header(channel):

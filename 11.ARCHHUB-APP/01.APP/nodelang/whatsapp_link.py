@@ -21,13 +21,26 @@ _SOURCE = Path(__file__).resolve().parent.parent / "bridges" / "whatsapp"
 # The WhatsApp link node's typed parameters (seconds); every wait in this owner reads them.
 WHATSAPP_LINK_NODE = {"id": "whatsapp.link", "params": {
     "probe_timeout": 10, "download_timeout": 120, "install_timeout": 600, "resume_delay": 20,
-    "store_timeout": 10, "read_timeout": 5, "send_poll": 1, "trigger_window": 1800, "card_window": 60,
-    "voice_model": "small-q5_1", "qr_refresh": 5,
-    "notice_per_hour": 6, "notice_dedupe": 3600, "notice_chars": 500,  # Egyptian Arabic needs small; base mishears it
+    "store_timeout": 10, "read_timeout": 5, "send_poll": 1,
+    "voice_model": "small-q5_1", "qr_refresh": 5,  # Egyptian Arabic needs small; base mishears it
+    "notice_chars": 500,
     # Talk-only answers (D-072): room for a reasoning model to think and still answer; a short fixed reply when no
     # model answers, so a followup never fails silently.
     "talk_max_tokens": 2000, "talk_fallback": "تمام، وصلت."}}
 _P = WHATSAPP_LINK_NODE["params"]
+
+
+def _live() -> dict:
+    """His choices in Settings › Connections › WhatsApp (settings_owner, one owner value each), read on every use."""
+    from .settings_owner import whatsapp_settings
+    return whatsapp_settings()
+
+
+def _bridge_settings() -> dict:
+    """What the bridge needs to read the same Settings › WhatsApp values itself: the owner file and its defaults."""
+    from .settings_owner import whatsapp_bridge_settings
+    file, defaults = whatsapp_bridge_settings()
+    return {"ARCHHUB_WA_SETTINGS": file, "ARCHHUB_WA_DEFAULTS": json.dumps(defaults)}
 
 
 def link_directory(root: Optional[Path] = None) -> Path:
@@ -154,8 +167,11 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
     bridge.mkdir(parents=True, exist_ok=True)
     import os
     env = {**os.environ, "ARCHHUB_WA_KEY": link_key(home),  # handed to the bridge only; never on a command line
-           "ARCHHUB_WA_FOUNDER_IDS": ",".join(sorted(founder_jids())), "ARCHHUB_WA_CHANNEL": channel(),
+           "ARCHHUB_WA_FOUNDER_IDS": ",".join(sorted(founder_jids())),
            "ARCHHUB_WA_MAIN_DB": str(link_directory() / "link.sqlite3"), **_whisper(), **_video_tools()}
+    # Settings › WhatsApp: the bridge re-reads the owner file on each use (live); these defaults stand in for rows he
+    # never set, so no value is written twice.
+    env.update(_bridge_settings())
     for name in ("link.mjs", "authorize.mjs", "voice.mjs", "voice-decode.mjs", "media.mjs", "package.json"):
         shutil.copyfile(source / name, bridge / name)
     # Shipped as .txt (the compiler would read a .json lockfile as configuration); npm needs its real name.
@@ -388,8 +404,21 @@ def set_channel(chat_id: str, base: Optional[Path] = None) -> dict:
     """The founder's channel chat: his own messages there instruct the agent (his choice, 2026-12-03)."""
     if "@" not in chat_id:
         raise ValueError("a WhatsApp chat id")
-    _write_channel({**_channel_settings(base), "chat": chat_id}, base)
+    held = _channel_settings(base)
+    # The follow-up grant cited a message in the old channel; a new channel starts without it.
+    _write_channel(held if held.get("chat") == chat_id else {"chat": chat_id}, base)
     return {"ok": True, "chat": chat_id}
+
+
+def clear_channel(base: Optional[Path] = None) -> dict:
+    """No channel chat (Settings › WhatsApp › Your channel: None); the follow-up grant cited a message there, so it goes too."""
+    _write_channel({}, base)
+    return {"ok": True, "chat": ""}
+
+
+def followups_grant(base: Optional[Path] = None) -> str:
+    """The message id that granted follow-ups (allow_followups), or "" when none is held."""
+    return _channel_settings(base).get("followups", "")
 
 
 def allow_followups(grant_message_id: str, base: Optional[Path] = None) -> dict:
@@ -426,12 +455,12 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
                text: str = "", kind: str = "text", talk: bool = False) -> bool:
     """True only for an action the founder himself asked for (spec §9.7, broker reviews 2026-12-03):
     - card_trigger(id, text): his Approve on that card, for this exact text (sha256), while it dispatches,
-      within card_window of his Approve, and used once;
-    - an ask id: his own 🤖 reaction, for that chat, within trigger_window;
+      within waCardS of his Approve (Settings › WhatsApp), and used once;
+    - an ask id: his own 🤖 reaction, for that chat, within waTriggerMin (Settings › WhatsApp);
     - a message id: his own message (one of his JIDs, as WhatsApp reports the sender, never message text)
-      in his channel chat, within trigger_window;
+      in his channel chat, within waTriggerMin (Settings › WhatsApp);
     - after allow_followups: a reply to a message this bridge sent, answered with text in that chat, once,
-      within trigger_window. His own reply (one of his JIDs or from_me, as WhatsApp reports the sender) works
+      within waTriggerMin (Settings › WhatsApp). His own reply (one of his JIDs or from_me, as WhatsApp reports the sender) works
       for any caller; anyone else's reply only for talk=True, which only answer_reply passes: a reply composed
       with no tools (D-070, "anyone: talk only").
     Nothing this bridge itself sent (outbox message ids) can be a trigger, so agent output can never renew
@@ -465,14 +494,14 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
                              (trigger,)) for s in stores)
         return (row.get("operation") == "whatsapp.reply" and row.get("status") == "dispatching"
                 and row.get("inputs", {}).get("chat") == chat_id and digest == sha(row.get("text")) == sha(text)
-                and now - float(row.get("dispatched_at") or 0) <= _P["card_window"] and not reused)
+                and now - float(row.get("dispatched_at") or 0) <= _live()["waCardS"] and not reused)
     jids, chan = founder_jids(base), channel(base)
     for store in stores:
         ask = queried(store, "SELECT chat, ts FROM asks WHERE id = ?", (trigger,))
-        if ask and ask[0] == chat_id and now - ask[1] <= _P["trigger_window"]:
+        if ask and ask[0] == chat_id and now - ask[1] <= _live()["waTriggerMin"] * 60:
             return True
         said = queried(store, "SELECT chat, sender, from_me, ts FROM messages WHERE id = ?", (trigger,))
-        if said and chan and said[0] == chan and (said[2] or said[1] in jids) and now - said[3] <= _P["trigger_window"]:
+        if said and chan and said[0] == chan and (said[2] or said[1] in jids) and now - said[3] <= _live()["waTriggerMin"] * 60:
             return True
     if kind != "text" or not _channel_settings(base).get("followups"):
         return False
@@ -481,7 +510,7 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
             reply = queried(store, "SELECT chat, quoted, ts, sender, from_me FROM messages WHERE id = ?", (trigger,))
         except sqlite3.OperationalError:  # a store from before the quoted column
             continue
-        if (reply and reply[1] and reply[0] == chat_id and now - reply[2] <= _P["trigger_window"]
+        if (reply and reply[1] and reply[0] == chat_id and now - reply[2] <= _live()["waTriggerMin"] * 60
                 and (reply[4] or reply[3] in jids or talk)  # anyone else: only a no-tools text answer
                 # only a text the bridge sent: history/read rows hold someone else's message id as their anchor
                 and queried(store, "SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent'"
@@ -510,8 +539,8 @@ def queue(store: Path, chat_id: str, text: str, *, kind: str = "text", ref: str 
 def tell_founder(text: str, root: Optional[Path] = None) -> dict:
     """FOUNDER-NOW (founder: "anything I need to know, immediately"): one short informational note to HIS OWN
     channel chat, with no trigger message from him. There is no destination argument: it can only reach his channel.
-    Text only (no reply, no media, no tool, no link preview), redacted, at most notice_per_hour per hour, and the
-    same text once per notice_dedupe. The bridge checks the channel, the text, the rate and the repeat again."""
+    Text only (no reply, no media, no tool, no link preview), redacted, at most waNoticePerHour per hour, and the
+    same text once per waNoticeDedupeMin (Settings › WhatsApp). The bridge checks the channel, the text, the rate and the repeat again."""
     import hashlib
     import time
     from .agent_work import redact
@@ -534,10 +563,10 @@ def tell_founder(text: str, root: Optional[Path] = None) -> dict:
                             " AND state IN ('approved', 'sending', 'sent')", (now - 3600,)).fetchall() if "trigger" in columns else []
         repeat = "trigger" in columns and db.execute(
             "SELECT 1 FROM outbox WHERE trigger = ? AND created > ? AND state IN ('approved', 'sending', 'sent')",
-            (trigger, now - _P["notice_dedupe"])).fetchone()
+            (trigger, now - _live()["waNoticeDedupeMin"] * 60)).fetchone()
     if repeat:
         return {"ok": True, "state": "already_told"}
-    if len(recent) >= _P["notice_per_hour"]:
+    if len(recent) >= _live()["waNoticePerHour"]:
         return {"ok": False, "state": "refused", "reason": "He was told %d things this hour; wait." % len(recent)}
     queue(store, chat, words, trigger=trigger)
     return {"ok": True, "state": "queued"}

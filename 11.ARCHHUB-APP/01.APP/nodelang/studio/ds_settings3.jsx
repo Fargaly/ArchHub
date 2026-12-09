@@ -292,6 +292,19 @@
       ["quietFrom"],
       ["quietTo"],
     ]},
+    // WhatsApp choices: each row is its owner's value (settings_owner) and a From Settings node in the Library.
+    {area:"Connections", id:"whatsapp", title:"WhatsApp", icon:"link", family:"model", wide:false, rows:[
+      ["waChannel"],
+      ["waFollowups"],
+      ["waResponder"],
+      ["waResponders"],
+      ["waAskEmoji"],
+      ["waUrgent"],
+      ["waNoticePerHour"],
+      ["waNoticeDedupeMin"],
+      ["waTriggerMin"],
+      ["waCardS"],
+    ]},
     {area:"Account", id:"me", title:"Account", icon:"user", family:"agent", wide:false, rows:[
       ["account", "Account", "One sign-in. The account is the identity, never the machine", "acct", ""],
       ["photo"],

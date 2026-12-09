@@ -457,6 +457,10 @@ def write_through(node, key, value, document=None):
         from .node_params import coerce
         row = preference_setting(node['params']['setting'])
         kind = 'bool' if type(row['default']) is bool else 'integer' if type(row['default']) is int else row['type']
+        if row.get('ownFile'):  # held by its own owner file (WhatsApp channel, follow-ups, who answers), never scoped
+            from .settings_owner import preference_settings
+            preference_settings('setAppearance', [row['id'], coerce(kind, value, row)])
+            return True
         write_preference(document, row['id'], coerce(kind, value, row))
         return True
     writer = WRITE_THROUGH.get((node.get('type'), key))

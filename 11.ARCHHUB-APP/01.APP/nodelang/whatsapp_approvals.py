@@ -32,9 +32,9 @@ from . import whatsapp_link
 
 # The node's typed parameters (seconds, counts).
 WHATSAPP_APPROVALS_NODE = {"id": "whatsapp.approvals", "params": {
-    "tick": 3, "decision_window": 1800, "clock_skew": 120, "store_timeout": 10, "posts_per_tick": 5, "field_limit": 300,
-    # Local time when a card waits for the morning instead of pinging; the card titles that still go at once.
-    "quiet_hours": "23:00-08:00", "urgent": ["Send"]}}
+    "tick": 3, "decision_window": 1800, "clock_skew": 120, "store_timeout": 10, "posts_per_tick": 5, "field_limit": 300}}
+# Quiet hours are Settings › Connections › Notifications (quietFrom, quietTo); the card titles that still go then are
+# Settings › Connections › WhatsApp (waUrgent). Both are read from settings_owner on each pass.
 _P = WHATSAPP_APPROVALS_NODE["params"]
 # hostskills is decided in the app only: its owner admits only the founder's Studio session (host_skill_owner.apply).
 KINDS = ("ask", "canvas", "social", "watcher")
@@ -84,11 +84,17 @@ def card_text(card: dict) -> str:
 
 
 def _quiet(moment: float) -> bool:
-    """Inside the quiet_hours window (local time, may cross midnight)."""
-    start, end = ((int(h) * 60 + int(m)) for h, m in (part.split(":") for part in _P["quiet_hours"].split("-")))
-    clock = time.localtime(moment)
-    minute = clock.tm_hour * 60 + clock.tm_min
-    return start <= minute < end if start < end else minute >= start or minute < end
+    """Inside his quiet hours (Settings › Notifications; local time, may cross midnight; Off is never quiet)."""
+    from .settings_owner import declared_setting, quiet_hours
+    return quiet_hours(declared_setting("Connections.Quiet hours from"), declared_setting("Connections.Quiet hours until"),
+                       time.strftime("%H:%M", time.localtime(moment)))
+
+
+def _urgent() -> set:
+    """Card titles that still go in quiet hours (Settings › WhatsApp, comma-separated)."""
+    from .settings_owner import declared_setting
+    return {part.strip() for part in str(declared_setting("Connections.Approvals that still go in quiet hours")).split(",")
+            if part.strip()}
 
 
 def _trigger(card_id: str, digest: str, text: str) -> str:
@@ -164,7 +170,7 @@ def post_cards(cards: list, needs_founder: Callable[[str], bool], *, base: Optio
         grouped.update(members)  # a grouped card is never posted on its own: its group note carries it
         if (len(queued) >= _P["posts_per_tick"] or group["id"] in posted or all(m in skip for m in members)
                 or not any(m.get("status") == "pending" and needs_founder(m["id"]) for m in group["members"])
-                or quiet and group.get("action") not in _P["urgent"]):
+                or quiet and group.get("action") not in _urgent()):
             continue
         text = group_text(group)
         whatsapp_link.queue(store, chat, text, trigger=_trigger(group["id"], group["input_digest"], text))
@@ -178,7 +184,7 @@ def post_cards(cards: list, needs_founder: Callable[[str], bool], *, base: Optio
             continue
         if card.get("approvalKind") in ("ask", "canvas") and not needs_founder(identity):
             continue  # F4: routine agent work and self-releasing drafts never reach his phone
-        if quiet and card.get("title") not in _P["urgent"]:
+        if quiet and card.get("title") not in _urgent():
             continue  # the night: it waits for the morning
         made = card.get("at")
         if not quiet and not told and isinstance(made, (int, float)) and _quiet(made) and now - made < 86400:

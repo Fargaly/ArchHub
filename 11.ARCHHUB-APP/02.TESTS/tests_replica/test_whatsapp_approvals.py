@@ -465,10 +465,10 @@ def test_tell_founder_with_no_channel_sends_nothing(tmp_path, monkeypatch):
 def test_tell_founder_is_rate_limited_and_deduplicated(root):
     assert whatsapp_link.tell_founder("same warning", root)["state"] == "queued"
     assert whatsapp_link.tell_founder("same warning", root)["state"] == "already_told"
-    for n in range(whatsapp_link._P["notice_per_hour"] - 1):
+    for n in range(whatsapp_link._live()["waNoticePerHour"] - 1):
         assert whatsapp_link.tell_founder("warning %d" % n, root)["state"] == "queued"
     assert whatsapp_link.tell_founder("one too many", root)["state"] == "refused"
-    assert len(_outbox(root)) == whatsapp_link._P["notice_per_hour"]
+    assert len(_outbox(root)) == whatsapp_link._live()["waNoticePerHour"]
 
 
 def test_tell_founder_redacts_secrets(root):

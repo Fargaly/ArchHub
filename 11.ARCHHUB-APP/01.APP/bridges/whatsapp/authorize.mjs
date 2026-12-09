@@ -21,6 +21,15 @@ import { join } from 'node:path';
 
 export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
 
+// One Settings › WhatsApp value (settings_owner owns it in settings.json), read on every use so an edit applies at
+// once; a row he never set takes the default the app handed over. Nothing here holds a value of its own.
+export function settingFrom(file, defaults, key) {
+  let held = {};
+  try { held = JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, '')); } catch { held = {}; }
+  const value = held && typeof held === 'object' && key in held ? held[key] : defaults[key];
+  return typeof value === typeof defaults[key] && (typeof value !== 'number' || Number.isFinite(value)) ? value : defaults[key];
+}
+
 // Every text the bridge sends, with link previews off: Baileys 7 builds a preview (fetching the URL and
 // attaching its thumbnail) unless linkPreview is given; null skips generateLinkPreviewIfRequired entirely.
 // A reply someone else induced can therefore never make this PC fetch a URL.
@@ -49,7 +58,7 @@ export const nextRow = (db) => db.prepare(
   "SELECT seq, chat, text, kind, ref, ref_from_me, trigger, created FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1").get();
 
 export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS, followups = false,
-  noticePerHour = 6, noticeDedupeS = 3600, channelNow = channel }) {
+  noticePerHour, noticeDedupeS, channelNow = channel }) {  // notice limits: Settings › WhatsApp; missing = refused
   if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
   const trigger = row.trigger || '';
   if (!trigger) return false;

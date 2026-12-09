@@ -385,8 +385,11 @@ const channelDb = process.env.ARCHHUB_WA_MAIN_DB && process.env.ARCHHUB_WA_MAIN_
 // His followups grant lives beside his channel (main number's folder); read per row, so a change applies at once.
 const channelFile = join(process.env.ARCHHUB_WA_MAIN_DB ? join(process.env.ARCHHUB_WA_MAIN_DB, '..') : dir, 'channel.json');
 const followups = () => { try { return Boolean(JSON.parse(readFileSync(channelFile, 'utf8')).followups); } catch { return false; } };
-// His channel as set now (a revoke follows a channel change at once; unreadable = no channel, so a revoke is refused).
-const channelNow = () => { try { return String(JSON.parse(readFileSync(channelFile, 'utf8')).chat || ''); } catch { return ''; } };
+// His channel, pinned when the bridge starts (as before): a change in Settings › WhatsApp restarts the bridge through
+// whatsapp_link.set_channel, so no live edit of channel.json redirects notices or triggers (Codex release review
+// 98f156a3d02e). Unreadable = no channel, so channel-bound sends are refused.
+const PINNED_CHANNEL = (() => { try { return String(JSON.parse(readFileSync(channelFile, 'utf8')).chat || ''); } catch { return ''; } })();
+const channelNow = () => PINNED_CHANNEL;
 const authorized = (row) => authorize({ db, channelDb, row, founderIds, channel: channelNow(), now: Date.now() / 1000,
   triggerWindowS: setting("waTriggerMin") * 60, cardWindowS: setting("waCardS"), followups: followups(),
   noticePerHour: setting("waNoticePerHour"), noticeDedupeS: setting("waNoticeDedupeMin") * 60, channelNow: channelNow() });

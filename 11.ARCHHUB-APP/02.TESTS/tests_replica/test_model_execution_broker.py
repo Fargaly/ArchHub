@@ -320,9 +320,8 @@ def test_an_opencode_stand_in_takes_only_the_exact_approved_free_ids():
     approved zero-price ids, so a transcript never reaches another route or spends quota."""
     import pytest
     from nodelang import model_execution_broker as broker
-    for model in ("github-copilot/gpt-6", "opencode/anything-free", "opencode/big-pickle2", "openrouter/paid/model"):
+    for model in ("github-copilot/gpt-6", "opencode/anything-free", "opencode/big-pickle", "openrouter/paid/model"):
         with pytest.raises(ValueError):
             broker.opencode_session_model(model)
     approved = "openrouter/" + broker.OPENCODE_FREE_MODEL_IDS[0]
     assert broker.opencode_session_model(approved) == approved
-    assert broker.opencode_session_model("opencode/big-pickle") == "opencode/big-pickle"  # exact name, the responder's

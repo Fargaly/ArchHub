@@ -1435,3 +1435,14 @@ console.log(ascii([calls, sent.key.id, outboxMessage({ chat: CH, kind: 'text', t
     assert revoke_id == "REV"
     assert text == [{"text": "🤖 hi", "linkPreview": None}, {}]  # texts keep the robot and no link preview
     assert react == [{"react": {"text": "👍", "key": {"remoteJid": "g1@g.us", "fromMe": False, "id": "m"}}}, {}]
+
+
+def test_a_channel_change_restarts_the_bridges_that_pin_it(tmp_path, monkeypatch):
+    """Codex release review 98f156a3d02e: each bridge pins his channel at start; changing or clearing it restarts the
+    running bridges (no live re-read), and setting the same channel again restarts nothing."""
+    restarts = []
+    monkeypatch.setattr(whatsapp_link, "_restart_bridges", lambda base=None: restarts.append(base))
+    whatsapp_link.set_channel("1@g.us", tmp_path)
+    whatsapp_link.set_channel("1@g.us", tmp_path)
+    whatsapp_link.clear_channel(tmp_path)
+    assert restarts == [tmp_path, tmp_path] and whatsapp_link.channel(tmp_path) == ""

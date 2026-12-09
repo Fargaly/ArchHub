@@ -411,13 +411,32 @@ def set_channel(chat_id: str, base: Optional[Path] = None) -> dict:
     held = _channel_settings(base)
     # The follow-up grant cited a message in the old channel; a new channel starts without it.
     _write_channel(held if held.get("chat") == chat_id else {"chat": chat_id}, base)
+    if held.get("chat") != chat_id:
+        _restart_bridges(base)  # each bridge pins the channel at start: a change takes effect by a controlled restart
     return {"ok": True, "chat": chat_id}
 
 
 def clear_channel(base: Optional[Path] = None) -> dict:
     """No channel chat (Settings › WhatsApp › Your channel: None); the follow-up grant cited a message there, so it goes too."""
     _write_channel({}, base)
+    _restart_bridges(base)
     return {"ok": True, "chat": ""}
+
+
+def _restart_bridges(base: Optional[Path] = None) -> list:
+    """Restart every running bridge so it pins the channel as now set; a bridge that is not running is left alone."""
+    import time
+    restarted = []
+    for link_root in _links(base).values():
+        if status(link_root).get("state") not in ("starting", "scan", "linked", "reconnecting"):
+            continue
+        stop(link_root)
+        deadline = time.monotonic() + _P["probe_timeout"]
+        while time.monotonic() < deadline and status(link_root).get("state") in ("starting", "scan", "linked", "reconnecting"):
+            time.sleep(_P["send_poll"])
+        link(link_root)
+        restarted.append(link_root)
+    return restarted
 
 
 def followups_grant(base: Optional[Path] = None) -> str:

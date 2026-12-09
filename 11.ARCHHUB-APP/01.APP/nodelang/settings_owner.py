@@ -1811,7 +1811,7 @@ def whatsapp_settings():
 # The responder's agents in order while router.json agents.Responder.routes names none.
 WHATSAPP_ROWS_NODE = {'id': 'settings.whatsapp', 'params': {'channel': '', 'followups': False}}  # the own-file rows' defaults
 _WA_ROWS = WHATSAPP_ROWS_NODE['params']
-RESPONDER_ROUTES = ('local-cli/opencode/opencode/big-pickle', 'local-cli/copilot', 'local-cli/claude', 'local-cli/codex',
+RESPONDER_ROUTES = ('local-cli/copilot', 'local-cli/claude', 'local-cli/codex',
                     'local-cli/gemini')
 
 

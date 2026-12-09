@@ -41,7 +41,6 @@ OPENCODE_FREE_MODEL_IDS = (
     "poolside/laguna-s-2.1:free",
 )
 OPENCODE_DEFAULT_FREE_MODEL_ID = "thinkingmachines/inkling:free"
-OPENCODE_OWN_FREE_MODELS = ("opencode/big-pickle",)  # OpenCode Zen's own zero-price model, by exact name
 OPENCODE_DEFAULT_CLI_MODEL = "openrouter/" + OPENCODE_DEFAULT_FREE_MODEL_ID
 
 
@@ -516,8 +515,6 @@ def opencode_session_model(model: object = "") -> str:
     text = str(model or "").strip()
     if any(ch.isspace() for ch in text):
         raise ValueError("invalid OpenCode model")
-    if text in OPENCODE_OWN_FREE_MODELS:  # exact names only: OpenCode's own free model (the responder's default route)
-        return text
     return opencode_free_cli_model(text)
 
 

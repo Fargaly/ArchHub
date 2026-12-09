@@ -135,4 +135,4 @@ seen.push(settingFrom(file, defaults, 'waNoticePerHour'));
 console.log(JSON.stringify(seen));
 """
     done = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
-    assert json.loads(done.stdout) == [6, 2, 'R', 6], done.stderr
+    assert json.loads(done.stdout) == [6, 2, 'R', None], done.stderr  # a stored value of the wrong type is no value (refused)

@@ -34,9 +34,9 @@ export function settingFrom(file, defaults, key, ranges = {}) {
   let held = {};
   try { held = JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, '')); }
   catch (error) { if (file && error?.code !== 'ENOENT') return undefined; held = {}; }
-  if (!held || typeof held !== 'object') return undefined;
-  const value = key in held ? held[key] : defaults[key];
-  if (fits(value)) return value;
+  if (!held || typeof held !== 'object' || Array.isArray(held)) return undefined;
+  // a value he stored that does not fit is no value (refused), never the default: a malformed setting cannot widen
+  if (key in held) return fits(held[key]) ? held[key] : undefined;
   return fits(defaults[key]) ? defaults[key] : undefined;
 }
 

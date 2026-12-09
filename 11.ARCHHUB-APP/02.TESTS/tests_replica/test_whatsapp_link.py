@@ -231,6 +231,7 @@ const seen = [settingFrom(file, defaults, 'waTriggerMin', ranges)];
 writeFileSync(file, '{broken'); seen.push(settingFrom(file, defaults, 'waTriggerMin', ranges) === undefined);
 writeFileSync(file, JSON.stringify({ waTriggerMin: 99999 })); seen.push(settingFrom(file, defaults, 'waTriggerMin', ranges));
 writeFileSync(file, JSON.stringify({ waTriggerMin: 5 })); seen.push(settingFrom(file, defaults, 'waTriggerMin', ranges));
+writeFileSync(file, '[1]'); seen.push(settingFrom(file, defaults, 'waTriggerMin', ranges) === undefined);
 writeFileSync(file, JSON.stringify({ waAskEmoji: ' ' })); seen.push(settingFrom(file, { waAskEmoji: 'R' }, 'waAskEmoji'));
 const db = new DatabaseSync(':memory:');
 db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
@@ -243,7 +244,7 @@ const ok = (w) => authorize({ db, channelDb: db, row: { seq: 9, chat: 't@s.whats
 seen.push(ok(1800), ok(undefined), ok(NaN));
 console.log(JSON.stringify(seen));
 """)
-    assert out[0] == [30, True, 30, 5, 'R', True, False, False]  # an empty ask emoji counts as unset
+    assert out[0] == [30, True, None, 5, True, None, True, False, False]  # a stored value that does not fit is no value
 
 
 def test_robot_reaction_asks_are_listed_and_closed(tmp_path):

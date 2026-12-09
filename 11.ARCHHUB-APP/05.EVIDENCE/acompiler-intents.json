@@ -1,6 +1,19 @@
 {
   "schema_version": 1,
   "intents": {
+    "CHOICECHECK": {
+      "source": "Founder 2026-12-09 (\"then why do I keep saying everything is customizable, parametric and propagated\"; \"everything ships correct today\"): the compiler refuses a new user choice with no Settings row and node param in one owner file (spec 4.3), and personal path/name literals in product code; today's debt sits in a shrink-only allowlist.",
+      "scope": [
+        "03.TOOLS/tools/archhub-compiler/rules.json",
+        "03.TOOLS/tools/archhub-compiler/src/choices.rs",
+        "03.TOOLS/tools/archhub-compiler/src/lib.rs",
+        "03.TOOLS/tools/archhub-compiler/src/main.rs",
+        "03.TOOLS/tools/archhub-compiler/tests/choices.rs",
+        "03.TOOLS/tools/pipeline/strict_check.py",
+        "05.EVIDENCE/choice-allowlist.json",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "BOOTHEALTH": {
       "source": "Founder principle: the updater is the delivery; an install must confirm cleanly and nothing may break. Build 20261206-2232 booted but its post-install health check read a settings file mid-write (\"Expecting value: line 1 column 1\") and stayed unconfirmed. The boot health check retries within its budget and names the real failure.",
       "scope": [

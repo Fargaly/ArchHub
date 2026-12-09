@@ -40,6 +40,16 @@
         "05.EVIDENCE/t1small-publication-scan.patch"
       ]
     },
+    "OUTLINEROWS": {
+      "source": "Coordinator brief 2026-12-09 (release blocker, spec 4.3, brief rule 47): origin/main fails compiler E0005 on agent.tools.outline_tokens, outline_browser_fallback and outline_fallback_skip. Each gets a Settings > Agents > Web reader row in the existing owner (AGENT_SETTINGS, settings.json): 'Web reader outline length' 500 (min 100), 'Read blocked pages with the browser' on, 'Sites never read with the browser' empty; the web reader reads them live.",
+      "scope": [
+        "01.APP/nodelang/agent_parity_tools.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/computer_tools.py",
+        "01.APP/nodelang/integrations.py",
+        "02.TESTS/tests/test_web_outline.py"
+      ]
+    },
     "CHOICECHECK": {
       "source": "Founder 2026-12-09 (\"then why do I keep saying everything is customizable, parametric and propagated\"; \"everything ships correct today\"): the compiler refuses a new user choice with no Settings row and node param in one owner file (spec 4.3), and personal path/name literals in product code; today's debt sits in a shrink-only allowlist.",
       "scope": [

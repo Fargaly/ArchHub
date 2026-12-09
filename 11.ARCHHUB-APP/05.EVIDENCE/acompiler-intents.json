@@ -14200,6 +14200,16 @@
         "02.TESTS/tests_replica/test_local_openai_route_base_url.py"
       ]
     },
+    "ROUTINEOFF": {
+      "source": "Coordinator decision 2026-12-09 on the Codex exhaustive release review (20 blockers in exemptions added after build 0b5c1c3): the dry-run exemptions, the release standing yes, agent-sandbox deletes, measuring commands and the workbook documentation exemption ship off (one switch, ROUTINE_EXEMPTIONS=False; each asks as in 0b5c1c3) until each blocker is fixed and reviewed; the card-stop changes (own-channel texts, one group card per kind and asker, an approval binds to its asker, WhatsApp only for his own decisions) stay on.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_approval_scope.py",
+        "02.TESTS/tests/test_host_exec.py",
+        "02.TESTS/tests_replica/test_card_push_routine.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "NOTIONAUDIENCE": {
       "source": "Founder rule F1/A14 (the permission system stays at real boundaries: other people, the public) and Codex release effects review 9ed021733496: the A17 documentation exemption let a Notion row write skip the Approve card on an id alone, though nothing proves who can see the destination (a shared database or a public page exposes the row), and released an already-pending documentation card by itself. Notion rows ask until the connector can prove a private destination (fail closed); workbook cells in his own folders stay automatic; a pending card is never decided for him; the agent tool guard refuses an Off tool and Plan only before any card.",
       "scope": [

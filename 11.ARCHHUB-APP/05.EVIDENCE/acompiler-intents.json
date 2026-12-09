@@ -14231,6 +14231,18 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "WAREVOKE": {
+      "source": "Founder 2026-12-09 (\"امسحه\", delete it) about a duplicate bot message in his own WhatsApp channel group: the linked device gets a delete-for-everyone verb, whatsapp.delete(chat_id, message_id), for a text the bridge itself sent and holds as from_me in his channel chat only. Routine (write-own, no Approve card); the bridge re-checks a revoke:<id> outbox row against its own outbox and the live channel setting and returns WhatsApp's real result (D-081).",
+      "scope": [
+        "01.APP/bridges/whatsapp/authorize.mjs",
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/nodelang/integrations.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/whatsapp_link.py",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "OWNCHANNEL": {
       "source": "Founder rule F4 (\"agent work never lands as approval\", 2026-12-01): an agent's whatsapp.send to his own ArchHub channel chat with a consumed trigger landed on Home as an Approve card, a duplicate of a tell_founder delivery that no one could withdraw. A text to his own channel without a live trigger is refused (use whatsapp.tell_founder; nothing sent, no card); sends to other people still hold on the Approve card. An agent's own reply card can be withdrawn with a reason (never a deny, nothing runs); Home shows \"Withdrawn by X, nothing ran\" until he presses OK (approvals triage §4.3 point 10). hook_decision.withdraw_approval routes social-post ids to it.",
       "scope": [

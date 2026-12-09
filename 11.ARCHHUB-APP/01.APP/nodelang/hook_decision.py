@@ -3476,6 +3476,15 @@ _SETTINGS_OWNER_WRITE = re.compile(r"(?i)(?<![\w-])(?:host_effects|tool_policies
                                    r"waResponder)(?![\w-])")
 _SETTINGS_OWNER_TARGET = re.compile(r"(?i)(?<![\w.-])settings(?:\.json|-action)(?![\w.-])")
 
+def _keys_text(value) -> str:
+    """Every dictionary key in a tool input (nested): a protected setting named as a key is still named."""
+    if isinstance(value, dict):
+        return "\n".join(str(key) + "\n" + _keys_text(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return "\n".join(_keys_text(item) for item in value)
+    return ""
+
+
 def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
     environment = os.environ if environment is None else environment
@@ -3489,7 +3498,8 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     if action != "read" and (re.search(
         r"(?i)(?<![\w.-])(?:ask-approvals\.(?:json|lock)|permissions\.json)(?![\w.-])",
         facts["text"],
-    ) or _SETTINGS_OWNER_WRITE.search(facts["text"]) and _SETTINGS_OWNER_TARGET.search(facts["text"])):
+    ) or _SETTINGS_OWNER_WRITE.search(facts["text"] + "\n" + _keys_text(event["input"]))
+            and _SETTINGS_OWNER_TARGET.search(facts["text"])):
         # Tool modes, legacy tool_policies and the host_effects switches are his alone (Settings owner only).
         return {"verdict": "refuse", "vendor": vendor, "tool": event["tool"], "action": action,
                 "rules": ["approval-store-write"], "notes": [], "findings": [], "scanners": {}}

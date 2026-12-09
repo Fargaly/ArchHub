@@ -307,3 +307,13 @@ def test_an_agent_settings_write_cannot_widen_his_whatsapp_authority(profile, ke
     decision = hd.decide({"tool_name": "Write", "cwd": str(profile),
                           "tool_input": {"file_path": target, "content": '{"%s": 1440}' % key}}, "claude-code")
     assert decision["verdict"] == "refuse" and "approval-store-write" in decision["rules"], decision
+
+
+
+def test_a_protected_setting_named_as_a_key_is_still_refused(profile):
+    """Codex release review 309655580551: the settings guard reads dictionary keys too."""
+    target = str(profile / "settings" / "settings.json")
+    decision = hd.decide({"tool_name": "Write", "cwd": str(profile),
+                          "tool_input": {"file_path": target, "content": "x", "update": {"waTriggerMin": 1440}}},
+                         "claude-code")
+    assert decision["verdict"] == "refuse" and "approval-store-write" in decision["rules"], decision

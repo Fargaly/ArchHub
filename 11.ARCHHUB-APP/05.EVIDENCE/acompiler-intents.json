@@ -14268,6 +14268,16 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "OWNSCRATCHFIX": {
+      "source": "Founder 2026-12-09 (\"whoever makes folders by mistake on C: deletes them at once\") and the coordinator brief: a regression fix of two shipped scopes plus Codex release blocker 15. FOLDERS-02 (9e516f44) did not stop agents creating C:\\tmp, C:\\h9, C:\\c, C:\\GuardfixNotTemp and loose ol_triage*.py in the home root: new items at the C:\\ drive root or loose in the home folder are refused at write time (Write, apply_patch, shell creations), pointing to the scratchpad or the task's _WIP. GUARDOWNSCRATCH (47fb42e5) refused an agent's own stray cleanup there: a stray this session created is its own scratch, proved by creation receipts kept only after an allowed Write and bound by birth time. Blocker 15 (6b59a326, off via ROUTINEOFF): the agent-sandbox delete exemption requires the same per-file and per-folder ownership proof; ROUTINE_EXEMPTIONS stays False.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests_replica/test_hook_loose_root_file.py",
+        "02.TESTS/tests_replica/test_guard_own_scratch.py",
+        "02.TESTS/tests_replica/test_card_push_routine.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "CARDPUSH": {
       "source": "Founder rule F4 (\"agent work never lands as approval\"), 2026-12-08: after build 0b5c1c3 routine agent holds (a sandbox cleanup of a _WIP trial cache, a free-RAM check) became Approve cards and night WhatsApp pings with the generic text \"this action sends, publishes, or deletes\". Sandbox deletes and measuring commands are routine; a Git Bash path resolves to its drive path; the phone hears only posts and sends to other people, deletes of his own data and payments, with readable text; non-urgent cards wait for the morning (quiet hours parameter).",
       "scope": [

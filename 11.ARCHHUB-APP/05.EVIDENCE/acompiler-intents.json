@@ -14200,6 +14200,18 @@
         "02.TESTS/tests_replica/test_local_openai_route_base_url.py"
       ]
     },
+    "WEBOUTLINE": {
+      "source": "Founder decision 2026-12-09 (\"عاوز قرارات\", I want decisions) on research report webcli-001 (only-cli dropped: it spoofs browser TLS/HTTP2 fingerprints; the idea is adopted, not the tool): the existing web_fetch tool and web node get mode=outline, a numbered view with main content first and navigation pushed down, numbered links with their real resolved URLs, a token budget (default 500) and read <n> / follow <n> / find <text> steps. Same admission, URL check, redaction and honest ArchHub user agent; no fingerprint spoofing, no bot-protection evasion. browse_read reuses the same renderer on its rendered DOM for JS-only pages (no second browser). Mode and budget are typed node parameters. No new store.",
+      "scope": [
+        "01.APP/nodelang/agent_parity_tools.py",
+        "01.APP/nodelang/computer_tools.py",
+        "01.APP/nodelang/integrations.py",
+        "02.TESTS/tests/test_web_outline.py",
+        "02.TESTS/tests_replica/test_command_registry.py",
+        "02.TESTS/tests_replica/test_agent_capabilities.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PROVENANCE": {
       "source": "Founder decision 2026-12-08 (\"عاوز قرارات\", I want decisions) on research report icpcgraviton-001 section 2: every agent answer carries a provenance parameter (training with the model's published cutoff / fetched URL plus fetch date / workspace file paths / mixed), shown as a small badge on the answer. The broker fills it from the agent's actual tool calls (acp_client dialects for Claude Code and Codex, native ACP for Gemini CLI and OpenCode, goose_adapter for Goose/BABOOM), never from the model's own claim, and keeps it on the answer's own Workshop message evidence (no second store). \"Check fresh source\" only fills the composer; it never runs by itself.",
       "scope": [

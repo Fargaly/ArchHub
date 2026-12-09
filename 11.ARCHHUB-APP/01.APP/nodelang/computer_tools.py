@@ -15,6 +15,7 @@ agent through the archhub-agent MCP connector.
 from __future__ import annotations
 
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Mapping
 
@@ -64,23 +65,29 @@ _HOP_HEADERS = {'host', 'content-length', 'transfer-encoding', 'connection', 'ac
                 'keep-alive', 'proxy-connection', 'upgrade'}
 
 
+_FLOW = threading.local()  # one browse call (sync Playwright runs its route handlers on the calling thread)
+
+
 def _serve(route):
     """Answer one page request through the pinned fetcher; a refused hop is aborted before anything is sent."""
     from http.client import HTTPException
     from .agent_parity_tools import fetch_pinned
     request = route.request
     try:
-        status, headers, body, _final = fetch_pinned(
+        status, headers, body, final = fetch_pinned(
             request.url, request.method, {k: v for k, v in request.headers.items() if k.lower() not in _HOP_HEADERS},
-            request.post_data_buffer)
+            request.post_data_buffer, skip_hosts=getattr(_FLOW, 'skip_hosts', ()))
     except (OSError, ValueError, HTTPException):
         route.abort()
         return
+    if request.is_navigation_request() and request.frame.parent_frame is None:
+        _FLOW.final = final  # the page's own address after redirects (fetch_pinned followed them, not the browser)
     route.fulfill(status=status, body=body,
                   headers={k: v for k, v in headers.items() if k.lower() not in _HOP_HEADERS})
 
 
-def _browse(url, action, selector, text, timeout_ms, max_chars):
+def _browse(url, action, selector, text, timeout_ms, max_chars, html=False, skip_hosts=()):
+    _FLOW.skip_hosts, _FLOW.final = tuple(skip_hosts), None
     try:
         from playwright.sync_api import Error as PlaywrightError, sync_playwright
     except ImportError:
@@ -101,7 +108,7 @@ def _browse(url, action, selector, text, timeout_ms, max_chars):
         try:
             page = browser.new_context(service_workers='block').new_page()
             page.route('**/*', _serve)
-            page.goto(url, timeout=timeout_ms, wait_until='domcontentloaded')
+            response = page.goto(url, timeout=timeout_ms, wait_until='domcontentloaded')
             target = page.locator(selector).first if selector else None
             if action == 'click':
                 target.click(timeout=timeout_ms)
@@ -113,7 +120,9 @@ def _browse(url, action, selector, text, timeout_ms, max_chars):
             return {'ok': True, 'action': action, 'url': page.url, 'title': page.title(),
                     'text': body.inner_text(timeout=timeout_ms)[:max_chars],
                     'snapshot': body.aria_snapshot(timeout=timeout_ms)[:max_chars],
-                    'items': [item[:2000] for item in items]}
+                    'items': [item[:2000] for item in items],
+                    'status': response.status if response else None,
+                    **({'html': page.content(), 'final_url': _FLOW.final or page.url} if html else {})}
         except PlaywrightError as error:
             return {'ok': False, 'action': action, 'url': url, 'error': str(error).splitlines()[0][:400]}
         finally:
@@ -141,12 +150,45 @@ def browse_page(params: Mapping[str, object], feeds: Mapping[str, object] | None
     _require_release('browse.page', params)
     timeout_ms = _int(params, 'timeout_s', 20, 1, 120) * 1000
     max_chars = _int(params, 'max_chars', 20000, 200, 200000)
+    go = str(params.get('go') or '').strip()
+    mode = 'outline' if go else str(params.get('mode') or 'text')
+    if mode not in ('text', 'outline'):
+        raise ValueError('mode is text or outline.')
+    key = ('browse', str(params.get('session') or 'browse'), url)
+    from .agent_parity_tools import _OUTLINES, _admit, keep_outline, outline_link, outline_of, outline_view
+    from .agent_work import redact
+    if go and action in ('read', 'extract'):  # read and find use the page already rendered; follow opens the link
+        if key not in _OUTLINES:
+            first = browse_page({**params, 'url': url, 'go': '', 'mode': 'outline'})
+            if key not in _OUTLINES:  # the page did not open: its answer says why
+                return first
+        target = outline_link(_OUTLINES[key], go)
+        if target:  # a new page: the one decision admits it, as web_fetch's follow does
+            held = _admit('browse_read', {'url': target}, str(params.get('session') or ''))
+            if held:
+                return {'out': held, 'text': '', 'snapshot': '', 'items': []}, 'Waiting for approval'
+            return browse_page({**params, 'url': target, 'action': 'read', 'selector': '', 'go': '', 'mode': 'outline'})
+        outline = _OUTLINES[key]
+        view =outline_view(outline, go, int(params.get('budget') or 0))  # its text is redacted line by line
+        out = {**redact({'ok': True, 'action': action, 'url': outline['url'], 'title': outline['title'],
+                         'mode': 'outline', **{k: v for k, v in view.items() if k != 'text'}}), 'text': view['text']}
+        return {'out': out, 'text': out['text'], 'snapshot': '', 'items': []}, ('outline %s' % out['title'])[:120]
     # Playwright's sync API refuses to run inside an asyncio loop (the MCP server's): give it its own thread.
     with ThreadPoolExecutor(1, thread_name_prefix='archhub-browse') as pool:
         out = pool.submit(_browse, url, action, selector, str(params.get('text') or ''), timeout_ms,
-                          max_chars).result(timeout=timeout_ms / 1000 * 4 + 30)
-    from .agent_work import redact
+                          max_chars, mode == 'outline',
+                          [str(s) for s in params.get('skip_hosts') or () if isinstance(s, str)]
+                          ).result(timeout=timeout_ms / 1000 * 4 + 30)
+    if 'html' in out:  # the same outline renderer as web_fetch, on the page as the browser rendered it
+        # links resolve against the page's own address after redirects; the rendered DOM goes no further
+        outline = {**outline_of(out.pop('html'), out.pop('final_url')), 'title': redact(out.get('title') or '')}
+        keep_outline(key, outline)
+        view = outline_view(outline, '', int(params.get('budget') or 0))
+        out.update(mode='outline', text=view['text'], snapshot='', more=view['more'], blocks=len(outline['items']))
+    view_text = out.pop('text') if out.get('mode') == 'outline' else None  # already redacted line by line
     out = redact(out)  # page text goes to a model: no credential shape leaves here
+    if view_text is not None:
+        out['text'] = view_text
     return {'out': out, 'text': out.get('text', ''), 'snapshot': out.get('snapshot', ''),
             'items': out.get('items', [])}, ('%s %s' % (action, out.get('title') or url))[:120]
 
@@ -266,10 +308,13 @@ def _given(**values):
 
 
 # The agent face of the same engines (integrations.py rows): every installed agent and the universal agent call these.
-def browse_read(url: str, selector: str = '', timeout_s: int | None = None, max_chars: int | None = None) -> dict:
-    """Open a web page headless and read its text and accessibility snapshot; with a selector, also its items."""
+def browse_read(url: str, selector: str = '', timeout_s: int | None = None, max_chars: int | None = None,
+                mode: str = 'text', budget: int = 0, go: str = '', session: str = '') -> dict:
+    """Open a web page headless and read its text and accessibility snapshot; with a selector, also its items.
+    mode outline: web_fetch's numbered view of the rendered page; go = read <n>, follow <n> or find <text>."""
     out, _label = browse_page({**BROWSE_PARAMS, 'url': url, 'action': 'extract' if selector else 'read',
-                               'selector': selector, **_given(timeout_s=timeout_s, max_chars=max_chars)})
+                               'selector': selector, 'mode': mode, 'budget': budget, 'go': go,
+                               'session': session, **_given(timeout_s=timeout_s, max_chars=max_chars)})
     return out['out']
 
 
@@ -307,7 +352,8 @@ ENGINES = {'browse.page': browse_page, 'desktop.control': desktop_control, 'agen
 TOOL_ROWS = (
     {'id': 'browse_read', 'title': 'Browse', 'engine': 'browse.page', 'cat': 'connect',
      'sub': 'Open a web page and read, extract, click or fill',
-     'params': {'url': '', 'action': 'read', 'selector': '', 'text': '', 'timeout_s': 20, 'max_chars': 20000},
+     'params': {'url': '', 'action': 'read', 'selector': '', 'text': '', 'timeout_s': 20, 'max_chars': 20000,
+                'mode': 'text', 'budget': 500, 'go': ''},
      'ports': {'target': [{'id': 'url', 'type': 'text'}],
                'source': [{'id': 'text', 'type': 'text'}, {'id': 'snapshot', 'type': 'text'},
                           {'id': 'items', 'type': 'list'}, {'id': 'out', 'type': 'any'}]}},

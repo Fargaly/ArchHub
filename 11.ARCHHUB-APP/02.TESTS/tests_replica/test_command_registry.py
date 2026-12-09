@@ -55,9 +55,16 @@ def test_every_preexisting_agent_tool_keeps_its_schema_and_callable():
     assert current.keys() - previous.keys() <= {spec['name'] for row in integrations.rows() for spec in row['tools']}
     shape = lambda schema: {k: v for k, v in schema.items() if k != 'title'}  # the arguments model's own name only
     for name, tool in previous.items():
-        assert shape(current[name].parameters) == shape(tool['parameters']), name
-        # A description may only be added where there was none (hosts.status had none).
-        assert current[name].description == tool['description'] or not tool['description'], name
+        before, now = shape(tool['parameters']), shape(current[name].parameters)
+        # Every earlier call stays valid: each earlier argument unchanged, nothing newly required, and an argument
+        # added later is optional (web.fetch and browse_read gained the outline mode, WEBOUTLINE 2026-12-09).
+        assert {k: v for k, v in now.items() if k not in ('properties', 'required')} == \
+               {k: v for k, v in before.items() if k not in ('properties', 'required')}, name
+        assert {k: now['properties'][k] for k in before.get('properties', {})} == before.get('properties', {}), name
+        assert set(now.get('required', [])) == set(before.get('required', [])), name
+        assert all('default' in now['properties'][k] for k in set(now.get('properties', {})) - set(before.get('properties', {}))), name
+        # A description may be added where there was none (hosts.status had none), or extended, never rewritten.
+        assert current[name].description.startswith(tool['description']), name
     now = current['task.create'].parameters
     assert now['properties']['parent'] == {'default': '', 'title': 'Parent', 'type': 'string'}
     assert 'parent' not in now.get('required', [])

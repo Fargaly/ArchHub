@@ -54,6 +54,18 @@ def test_browse_reads_a_page_and_extracts_items(page):
     assert 'heading "Door schedule"' in out['snapshot']
 
 
+def test_browse_read_outline_uses_the_web_fetch_renderer_on_the_rendered_page(page):
+    """JS-only pages: the same numbered view as web_fetch, from the one headless browser (WEBOUTLINE)."""
+    from nodelang.computer_tools import browse_read
+    out = browse_read(page, mode='outline', budget=200, session='court')
+    assert out['ok'] is True and out['mode'] == 'outline', out
+    lines = out['text'].splitlines()
+    assert lines[:3] == ['Fixture page', page, '[1] # Door schedule'] and '[2] D-01 900' in lines
+    assert out['snapshot'] == '' and len(out['text']) <= 200 * 4
+    found = browse_read(page, go='find D-02', session='court')  # served from the page already rendered
+    assert found['matches'] == [3] and '[3] D-02 1000' in found['text']
+
+
 def test_browse_acting_waits_for_approval_then_clicks(page, released):
     with pytest.raises(ValueError, match='Approve'):
         from nodelang.hook_decision import _RELEASING

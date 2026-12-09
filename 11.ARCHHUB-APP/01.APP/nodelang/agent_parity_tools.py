@@ -16,10 +16,12 @@ import hashlib
 import http.client
 import ipaddress
 import os
+import re
 import shutil
 import socket
 import subprocess
 import sys
+import time
 from urllib import error as urlerror, parse as urlparse, request as urlrequest
 from html.parser import HTMLParser
 from pathlib import Path
@@ -27,7 +29,9 @@ from pathlib import Path
 # The tools' budgets, one node's parameters (as brain_files.BRAIN_NODE holds the Brain's).
 AGENT_TOOLS_NODE = {'id': 'agent.tools', 'params': {
     'output_chars': 30000, 'read_bytes': 20 * 1024 * 1024, 'fetch_bytes': 2 * 1024 * 1024,
-    'fetch_chars': 20000, 'timeout_s': 120, 'max_timeout_s': 600, 'web_timeout_s': 20,
+    'fetch_chars': 20000, 'outline_tokens': 500,
+    # Outline mode: a 403/429 page may be read once by the real headless browser (never a disguise), except these hosts.
+    'outline_browser_fallback': True, 'outline_fallback_skip': [], 'timeout_s': 120, 'max_timeout_s': 600, 'web_timeout_s': 20,
     # Eyes and ears: vision_route '' = the composer's default route (model_router), any vendor otherwise.
     'vision_route': '', 'vision_tokens': 3000, 'image_bytes': 8_000_000, 'media_bytes': 200 * 1024 * 1024,
     'video_frames': 6, 'audio_seconds': 600, 'whisper_model': 'base-q5_1', 'media_timeout_s': 600}}
@@ -250,14 +254,17 @@ MAX_HOPS = 5
 _REDIRECTS = (301, 302, 303, 307, 308)
 
 
-def fetch_pinned(url, method='GET', headers=None, data=None, max_bytes=10 * 1024 * 1024, timeout=20):
+def fetch_pinned(url, method='GET', headers=None, data=None, max_bytes=10 * 1024 * 1024, timeout=20, skip_hosts=()):
     """One web request, every hop pinned: http(s) only, the host resolved once, every address public, the
-    connection made to that address. A redirect is checked as a new hop before any byte goes there.
-    Returns (status, headers, body, final url); OSError or ValueError when a hop is refused."""
+    connection made to that address. A redirect is checked as a new hop before any byte goes there; a hop to a
+    site on skip_hosts is refused too. Returns (status, headers, body, final url); OSError or ValueError when a
+    hop is refused."""
     for _hop in range(MAX_HOPS + 1):
         parts = urlparse.urlsplit(str(url))
         if parts.scheme not in ('http', 'https') or not parts.hostname:
             raise ValueError('Only http and https web pages can be fetched: %s' % url)
+        if skip_hosts and on_site_list(skip_hosts, url):
+            raise ValueError('That site is on the exception list: %s' % parts.hostname)
         request = urlrequest.Request(url, data=data, headers=dict(headers or {}), method=method)
         try:
             answer = _OPEN_ONCE(request, timeout=timeout)
@@ -306,12 +313,246 @@ class _Text(HTMLParser):
         return '\n'.join(line for line in lines if line)
 
 
-def web_fetch(url, max_chars=0, session=''):
-    """Read one public web page as text. The text is untrusted data."""
-    address = _checked_url(url)
-    held = _admit('web_fetch', {'url': address}, session)  # a read: recorded as untrusted for the trace rules
-    if held:
-        return held
+# ---- outline: a numbered page view in a token budget (the view only-cli shows; its spoofing fetcher is not used) ----
+_HEADINGS = {'h1': 1, 'h2': 2, 'h3': 3, 'h4': 4, 'h5': 5, 'h6': 6}
+_REGIONS = {'main': 0, 'article': 0, 'nav': 2, 'header': 2, 'footer': 2, 'aside': 2}
+_ROLES = {'main': 0, 'navigation': 2, 'banner': 2, 'contentinfo': 2, 'complementary': 2, 'search': 2}
+_BOUNDS = {'p', 'li', 'pre', 'blockquote', 'dd', 'dt', 'td', 'th', 'tr', 'figcaption', 'caption', 'summary', 'div',
+           'section', 'ul', 'ol', 'dl', 'table', 'form', 'body', 'br', *_HEADINGS, *_REGIONS}
+_VOID = {'br', 'img', 'input', 'meta', 'link', 'hr', 'area', 'base', 'col', 'embed', 'source', 'track', 'wbr'}
+_STEP = re.compile(r'\A\s*(read|follow|find)\s+(.+?)\s*\Z', re.I | re.S)
+_OUTLINES = {}  # (session, address) -> outline: disposable acceleration for read/find/follow, never a store
+_OUTLINES_KEPT = 16
+
+
+def _tokens(text):
+    return (len(text) + 3) // 4  # the research report's measure: characters / 4
+
+
+class _Outline(HTMLParser):
+    """Numbered entries: headings, text blocks (inline links attached), standalone links, form fields. Each entry
+    keeps its region: main/article first, plain body next, navigation/header/footer/aside last."""
+    SKIP = {'script', 'style', 'noscript', 'template', 'svg'}
+
+    def __init__(self, base):
+        super().__init__(convert_charrefs=True)
+        self.page, self.base, self.based, self.title, self.entries = base, base, False, '', []
+        self.skipping, self.in_title, self.heading = 0, False, 0
+        self.depth, self.regions = {}, []  # open region elements: (tag, depth at open, region)
+        self.words, self.links, self.link = [], [], None
+
+    def _region(self):
+        return self.regions[-1][2] if self.regions else 1
+
+    def flush(self):
+        text = ' '.join(''.join(self.words).split())
+        links, self.words, self.links = self.links, [], []
+        if not text and not links:
+            return
+        region = self._region()
+        if not self.heading and links and ''.join(text.split()) == ''.join(''.join(l['text'] for l in links).split()):
+            self.entries += [{'kind': 'link', 'region': region, **link} for link in links]  # a block of links only
+        elif text:
+            self.entries.append({'kind': 'heading' if self.heading else 'text', 'level': self.heading,
+                                 'region': region, 'text': text, 'inline': links})
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag in self.SKIP:
+            self.skipping += 1
+            return
+        if self.skipping:
+            return
+        if tag == 'title':
+            self.in_title = True
+            return
+        if tag == 'base' and 'href' in attrs and not self.based:  # the first <base href> sets where links resolve
+            self.base, self.based = urlparse.urljoin(self.page, str(attrs['href'] or '').strip()), True
+        if tag not in _VOID:
+            self.depth[tag] = self.depth.get(tag, 0) + 1
+        region = _ROLES.get(str(attrs.get('role') or '').lower(), _REGIONS.get(tag))
+        if tag in _BOUNDS:
+            self.flush()
+        if region is not None and tag not in _VOID:
+            self.regions.append((tag, self.depth[tag], region))
+        if tag in _HEADINGS:
+            self.heading = _HEADINGS[tag]
+        elif tag == 'a':
+            href = urlparse.urljoin(self.base, str(attrs.get('href') or '').strip())
+            same_page = href.split('#')[0] == self.page.split('#')[0] and '#' in href
+            if href.startswith(('http://', 'https://')) and not same_page:
+                self.link = {'text': '', 'url': href}
+        elif tag in ('input', 'textarea', 'select') and str(attrs.get('type') or '').lower() != 'hidden':
+            name = attrs.get('aria-label') or attrs.get('name') or attrs.get('id') or attrs.get('title') or ''
+            self.flush()
+            self.entries.append({'kind': 'field', 'region': self._region(),
+                                 'text': ' '.join(('%s %s' % (attrs.get('type') or tag, name)).split())})
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP:
+            self.skipping = max(0, self.skipping - 1)
+            return
+        if self.skipping:
+            return
+        if tag == 'title':
+            self.in_title = False
+            return
+        if tag == 'a' and self.link:
+            self.link['text'] = ' '.join(self.link['text'].split())
+            self.links.append(self.link)
+            self.link = None
+        if tag in _BOUNDS:
+            self.flush()
+        if tag in _HEADINGS:
+            self.heading = 0
+        if tag in self.depth:
+            self.depth[tag] -= 1
+            while self.regions and self.regions[-1][0] == tag and self.depth[tag] < self.regions[-1][1]:
+                self.regions.pop()
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+        elif not self.skipping:
+            self.words.append(data)
+            if self.link is not None:
+                self.link['text'] += data
+
+
+def outline_of(html, base):
+    """The page as numbered items (main content first; inline links numbered right after their block). Text is
+    redacted here, before any budget is measured, so a redaction can never push a view past its budget."""
+    from .agent_work import redact
+    parser = _Outline(base)
+    parser.feed(html)
+    parser.close()
+    parser.flush()
+    items = []
+    for entry in sorted(parser.entries, key=lambda e: e['region']):  # stable: page order inside each region
+        inline = [{**link, 'text': redact(link['text']), 'url': redact(link['url'])} for link in entry.pop('inline', [])]
+        entry.update({key: redact(entry[key]) for key in ('text', 'url') if key in entry})
+        items.append(entry)
+        entry['n'] = len(items)
+        entry['links'] = []
+        for link in inline:
+            items.append({'kind': 'link', 'region': entry['region'], 'parent': entry['n'], **link,
+                          'n': len(items) + 1})
+            entry['links'].append(len(items))
+    return {'title': redact(' '.join(parser.title.split())), 'url': redact(base), 'items': items}
+
+
+def _line(item, full=False):
+    if item['kind'] == 'heading':
+        return '[%d] %s %s' % (item['n'], '#' * item['level'], item['text'])
+    if item['kind'] == 'link':
+        return '[%d] %s -> %s' % (item['n'], item['text'] or 'link', item['url'])
+    if item['kind'] == 'field':
+        return '[%d] field: %s' % (item['n'], item['text'])
+    text = item['text'] if full or len(item['text']) <= 200 else item['text'][:199] + '…'
+    more = ' (+%d links)' % len(item['links']) if item['links'] and not full else ''
+    return '[%d] %s%s' % (item['n'], text, more)
+
+
+_STEPS_LINE = 'Steps: read <n>, follow <n>, find <text>.'
+
+
+_MORE_LINE = '%d more blocks (read <n> to go on).'
+_MATCHES_KEPT = 100
+
+
+def _clip(text, chars=160):
+    return text if len(text) <= chars else text[:chars - 1] + '…'
+
+
+def _compose(lines, entries, budget, footer):
+    """Entries after the header while the whole view, footer included, stays within budget tokens. The first entry
+    is cut to fit (ending in …) rather than dropped. Line tokens plus one per line break bound the joined text."""
+    from .agent_work import redact
+    lines[:] = [redact(line) for line in lines]  # measured as sent: a formatted line is redacted before it counts
+    used, shown = sum(_tokens(line) + 1 for line in lines + footer), 0
+    for entry in map(redact, entries):
+        room = budget - used - 1
+        if _tokens(entry) > room:
+            if shown or room < 4:
+                break
+            entry = entry[:room * 4 - 1] + '…'
+        lines.append(entry)
+        used += _tokens(entry) + 1
+        shown += 1
+    return shown
+
+
+def outline_view(outline, step='', budget=0):
+    """One view of an outline within budget tokens: '' the first view, 'read <n>' block n (cut to the budget if
+    longer) then the page on from it, 'find <text>' the matching numbers. ('follow <n>' fetches, so its caller
+    handles it through outline_link.)"""
+    budget = max(100, int(budget or LIMITS['outline_tokens']))
+    cap = min(160, budget // 2)  # header lines shrink with the budget, so the whole view fits
+    items = outline['items']
+    lines = [_clip(outline['title'] or '(no title)', cap), _clip(outline['url'], cap)]
+    verb, value = (_STEP.match(step).groups() if step and _STEP.match(step) else ('', ''))
+    if step and not verb:
+        raise ValueError('A step is read <n>, follow <n> or find <text>.')
+    verb = verb.lower()
+    if verb == 'find':
+        needle = value.casefold()
+        matches = [item['n'] for item in items if needle in (item['text'] + ' ' + item.get('url', '')).casefold()]
+        from .agent_work import redact
+        lines.append(_clip('%d matches for %r:' % (len(matches), redact(value)), cap))
+        shown = _compose(lines, [_line(items[n - 1]) for n in matches], budget, ['99999 more matches.', _STEPS_LINE])
+        if len(matches) > shown:
+            lines.append('%d more matches.' % (len(matches) - shown))
+        return {'text': _joined(lines), 'matches': matches[:_MATCHES_KEPT], 'more': 0}
+    head, start = [], 1
+    if verb == 'read':
+        item = _item(outline, value)
+        head = [_line(item, full=True)] + [_line(items[k - 1]) for k in item.get('links', [])]
+        start = item['n'] + 1 + len(item.get('links', []))
+    rest = [item for item in items[start - 1:] if 'parent' not in item]
+    shown = _compose(lines, head + [_line(item) for item in rest], budget, [_MORE_LINE % 99999, _STEPS_LINE])
+    more = len(rest) - max(0, shown - len(head))
+    if more:
+        lines.append(_MORE_LINE % more)
+    return {'text': _joined(lines), 'more': more}
+
+
+def _joined(lines):
+    """The view's text, each line redacted on its own: items were redacted before measuring, so this changes no
+    length, and a credential pattern can never run across a line break into the next block's number."""
+    from .agent_work import redact
+    return '\n'.join(redact(line) for line in lines + [_STEPS_LINE])
+
+
+def _item(outline, value):
+    try:
+        number = int(str(value).strip())
+    except ValueError:
+        raise ValueError('Give the number of a block, for example read 3.') from None
+    if not 1 <= number <= len(outline['items']):
+        raise ValueError('No block %d: this page has %d.' % (number, len(outline['items'])))
+    return outline['items'][number - 1]
+
+
+def outline_link(outline, step):
+    """The address 'follow <n>' goes to (resolved against the page), or None when the step is not a follow."""
+    found = _STEP.match(step or '')
+    if not found or found.group(1).lower() != 'follow':
+        return None
+    item = _item(outline, found.group(2))
+    if item['kind'] != 'link':
+        raise ValueError('Block %d is not a link.' % item['n'])
+    return item['url']
+
+
+def keep_outline(key, outline):
+    _OUTLINES.pop(key, None)
+    _OUTLINES[key] = outline
+    while len(_OUTLINES) > _OUTLINES_KEPT:
+        _OUTLINES.pop(next(iter(_OUTLINES)))
+
+
+def _get_page(address):
+    """One honest GET (ArchHub's own user agent, every hop pinned): (final url, status, content type, text)."""
     request = urlrequest.Request(address, headers={'User-Agent': _AGENT, 'Accept': 'text/html,text/plain,*/*'})
     with _OPEN(request, timeout=LIMITS['web_timeout_s']) as answer:
         kind = str(answer.headers.get('Content-Type') or '')
@@ -320,7 +561,103 @@ def web_fetch(url, max_chars=0, session=''):
     if kind and not any(word in kind for word in ('text', 'html', 'json', 'xml')):
         raise ValueError('Not a text page (%s).' % kind.split(';')[0])
     charset = kind.split('charset=')[-1].split(';')[0].strip() if 'charset=' in kind else 'utf-8'
-    text = body.decode(charset or 'utf-8', 'replace')
+    return final, status, kind, body.decode(charset or 'utf-8', 'replace')
+
+
+_BLOCKED = []  # sites neither the honest fetch nor a real browser could read: host, status, time (newest last)
+
+
+def blocked_sites():
+    """The sites outline mode could not read even with the real browser, newest last (host only, no path)."""
+    return [dict(row) for row in _BLOCKED]
+
+
+def _note_blocked(address, status):
+    host = urlparse.urlsplit(address).hostname or ''
+    _BLOCKED[:] = [row for row in _BLOCKED if row['host'] != host][-49:] + [
+        {'host': host, 'status': status, 'at': round(time.time())}]
+
+
+def _browser_may_retry(address, refused):
+    """A 403 or 429 from the honest fetch may be read once with the real headless browser (its own declared
+    identity, never a disguise): the setting is on, the host is not on the exception list, and a 429 that says
+    when to come back is waited for, never worked around. A challenge or login page is read as it is, never solved."""
+    waits = refused.code == 429 and (refused.headers or {}).get('Retry-After')
+    return (refused.code in (403, 429) and LIMITS['outline_browser_fallback'] and not waits
+            and not _excepted(address, getattr(refused, 'url', '') or ''))  # the redirect's last hop too
+
+
+def on_site_list(sites, *addresses):
+    """Any of these addresses is one of the sites or their subdomains (case, trailing dots and Unicode vs
+    punycode spelling ignored)."""
+    sites = [_ascii_host(s) for s in sites or () if str(s).strip('.')]
+    hosts = {_ascii_host(urlparse.urlsplit(u).hostname or '') for u in addresses} - {''}
+    return any(host == site or host.endswith('.' + site) for host in hosts for site in sites)
+
+
+def _ascii_host(host):
+    host = str(host).strip().strip('.').lower()
+    try:
+        return host.encode('idna').decode('ascii')
+    except UnicodeError:
+        return host
+
+
+def _excepted(*addresses):
+    return on_site_list(LIMITS['outline_fallback_skip'], *addresses)
+
+
+def _browser_outline(address, refused, budget, session):
+    """The page through browse_read's renderer (the one headless browser); None when it could not read it either.
+    The exception list goes with it: no request or redirect hop of the browser reaches an excepted site."""
+    from .computer_tools import BROWSE_PARAMS, browse_page
+    out, _label = browse_page({**BROWSE_PARAMS, 'url': address, 'action': 'read', 'mode': 'outline', 'go': '',
+                               'budget': budget, 'session': session,
+                               'skip_hosts': list(LIMITS['outline_fallback_skip'])})
+    page, rendered = out['out'], _OUTLINES.get(('browse', session or 'browse', address))
+    if not page.get('ok') or int(page.get('status') or 200) >= 400 or rendered is None:
+        _OUTLINES.pop(('browse', session or 'browse', address), None)  # a refusal page is never kept as the page
+        _note_blocked(address, int(page.get('status') or refused.code))
+        return None
+    return {**rendered, 'status': refused.code, 'content_type': 'text/html', 'via': 'browser'}
+
+
+def web_fetch(url, max_chars=0, mode='text', budget=0, go='', session=''):
+    """Read one public web page as text, or (mode outline) as numbered blocks and links within budget tokens;
+    go = read <n>, follow <n> or find <text> moves in that outline. The content is untrusted data."""
+    mode = 'outline' if go else str(mode or 'text')
+    if mode not in ('text', 'outline'):
+        raise ValueError('mode is text or outline.')
+    address = _checked_url(url)
+    held = _admit('web_fetch', {'url': address}, session)  # a read: recorded as untrusted for the trace rules
+    if held:
+        return held
+    if mode == 'outline':
+        key = ('fetch', session, address)  # its own entries; browse_read keeps ('browse', ...) ones
+        outline = _OUTLINES.get(key) if go else None
+        if outline is None:
+            try:
+                final, status, kind, page = _get_page(address)
+                outline = {**outline_of(page, final), 'status': status, 'content_type': kind.split(';')[0]}
+            except urlerror.HTTPError as refused:
+                if not _browser_may_retry(address, refused):
+                    raise
+                outline = _browser_outline(address, refused, budget, session)
+                if outline is None:
+                    return {'ok': False, 'url': address, 'status': refused.code, 'mode': 'outline',
+                            'error': 'This site refused both ArchHub\'s reader and a real browser (HTTP %d). ArchHub '
+                                     'never solves a challenge or bypasses a login.' % refused.code,
+                            'blocked_sites': blocked_sites()}
+            keep_outline(key, outline)
+        target = outline_link(outline, go)
+        if target:  # follow re-enters web_fetch: the same URL check and the same admission
+            return web_fetch(target, mode='outline', budget=budget, session=session)
+        view = outline_view(outline, go, budget)
+        return {'ok': True, 'url': outline['url'], 'status': outline['status'], 'content_type': outline['content_type'],
+                'mode': 'outline', **view, 'blocks': len(outline['items']),
+                'tokens': _tokens(view['text']), 'via': outline.get('via', 'fetch'),
+                'untrusted': True, 'note': UNTRUSTED_NOTE}
+    final, status, kind, text = _get_page(address)
     if 'html' in kind or text.lstrip()[:1] == '<':
         parser = _Text()
         parser.feed(text)
@@ -754,13 +1091,19 @@ AGENT_TOOL_ENGINES = {
         'paramDefs': [_param('query', 'Search', 'text'), _param('limit', 'Results', 'integer', min=1, max=30)]},
     'agent.web_fetch': {
         'engine': 'agent.web_fetch', 'cat': 'connect', 'pure': False, 'title': 'Read web page', 'sub': 'One public page as text (untrusted)',
-        'run': _node(lambda p: _shown(web_fetch(p.get('url', ''), int(p.get('max_chars') or 0), session='canvas'),
-                                      lambda a: {'text': a['text'], 'status': a['status']},
+        'run': _node(lambda p: _shown(web_fetch(p.get('url', ''), int(p.get('max_chars') or 0), p.get('mode') or 'text',
+                                                int(p.get('budget') or 0), p.get('go') or '', session='canvas'),
+                                      lambda a: {'text': a.get('text') or a.get('error', ''), 'status': a['status'],
+                                                 'blocked_sites': blocked_sites()},
                                       lambda a: 'HTTP %s' % a['status']),
-                     ('url', 'max_chars')),
-        'in': [], 'out': [_port('text', 'string'), _port('status', 'number')],
-        'params': {'url': '', 'max_chars': LIMITS['fetch_chars']},
-        'paramDefs': [_param('url', 'Address', 'text'), _param('max_chars', 'Characters', 'integer', min=100)]},
+                     ('url', 'max_chars', 'mode', 'budget', 'go')),
+        'in': [], 'out': [_port('text', 'string'), _port('status', 'number'), _port('blocked_sites', 'list')],
+        'params': {'url': '', 'max_chars': LIMITS['fetch_chars'], 'mode': 'text', 'budget': LIMITS['outline_tokens'],
+                   'go': ''},
+        'paramDefs': [_param('url', 'Address', 'text'), _param('max_chars', 'Characters', 'integer', min=100),
+                      _param('mode', 'Reading', 'choice', options=['text', 'outline']),
+                      _param('budget', 'Outline tokens', 'integer', min=100, max=20000),
+                      _param('go', 'Outline step (read n, follow n, find text)', 'text')]},
     'agent.memory_search': {
         'engine': 'agent.memory_search', 'cat': 'agents', 'pure': False, 'title': 'Brain search', 'sub': 'Facts from the Brain that match',
         'run': _node(lambda p: _shown(memory_search(p.get('query', ''), int(p.get('limit') or 8), session='canvas'),

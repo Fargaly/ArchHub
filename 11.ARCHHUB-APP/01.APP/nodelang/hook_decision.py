@@ -2945,7 +2945,14 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
         # cd x && ./run.ps1: the script is read where it runs. A cd can fail (cd missing || ./run.ps1) and popd can
         # return, so every folder the line may be in is judged: any of them running it counts (fail closed).
         folders = [cwd]
-        for argv in commands if not CD_FOLLOWING else ():  # as in build 0b5c1c3: every command judged in cwd
+        moved = False
+        for argv in commands if not CD_FOLLOWING else ():  # every command judged in cwd, as in build 0b5c1c3
+            # After a cd the folder a relative script runs in is not judged: any relative script then asks (fail
+            # closed, Codex release review 6a181b61c917).
+            if moved and leaf is _deploy_leaf and any(_relative_script(word) for word in argv):
+                return True
+            moved |= _program_name(argv[0]) in ("cd", "chdir", "pushd", "popd", "set-location", "sl", "push-location",
+                                                "pop-location")
             if _runs(argv, cwd, depth + 1, leaf):
                 return True
         for argv in commands if CD_FOLLOWING else ():
@@ -2973,6 +2980,14 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
                                           (_b64(word) for argv in commands for word in argv) if decoded):
             return True
     return False
+
+
+def _relative_script(word: str) -> bool:
+    """A script named by a relative path (./run.sh, scripts\\deploy.ps1, run.cmd): where it runs depends on the folder."""
+    word = str(word).strip("\"'")
+    if not word or Path(word).is_absolute() or re.match(r"^/(?:mnt/)?[a-zA-Z](?:/|$)", word):
+        return False
+    return word.startswith(("./", ".\\", "../", "..\\")) or bool(_SCRIPT_EXT.search(word))
 
 
 def _cd(argv: list, here: str) -> str:

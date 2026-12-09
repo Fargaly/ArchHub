@@ -56,6 +56,19 @@ def _decide_in(tmp_path, monkeypatch, settings, call):
     return hook_decision.decide(payload, "claude", environment=dict(os.environ))
 
 
+@pytest.mark.parametrize("line", ["cd sub && ./run.sh", "cd sub; bash run.sh", "pushd sub; .\\run.ps1"])
+def test_a_relative_script_after_a_cd_always_cards(tmp_path, monkeypatch, line):
+    """Codex release review 6a181b61c917: with cd-following off, the folder a relative script runs in after a cd is
+    never judged; the same-name script is harmless in the starting folder and deploys in sub, so it asks."""
+    work = tmp_path / "Project"
+    (work / "sub").mkdir(parents=True)
+    for name in ("run.sh", "run.ps1"):
+        (work / name).write_text("echo hello\n", encoding="utf-8")
+        (work / "sub" / name).write_text("fly deploy\n", encoding="utf-8")
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": line}})
+    assert decision["verdict"] == "ask" and decision.get("hold"), decision
+
+
 @pytest.mark.parametrize("line", ["cd //host/share && ./run.sh", "pushd \\\\host\\share; ./run.sh"])
 def test_a_cd_into_a_network_share_is_never_followed_and_cards(tmp_path, monkeypatch, line):
     """Codex release review 669de43fec5c: a file check on a share would send his NTLM hash before he decides.

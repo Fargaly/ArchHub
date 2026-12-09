@@ -40,8 +40,58 @@ foreach ($name in 'PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONINSPECT', 
 if (-not $PythonPath) {
     $PythonPath = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 }
-$checker = Join-Path $PSScriptRoot 'check_update_offer.py'
-$toolsRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$codeRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$snapshot = $null
+# The rest of the script runs inside this try (not indented): every return or throw removes the code copy below.
+try {
+if ($ExpectedSourceRevision) {
+    # The Python this script runs is the expected revision's own code, copied out of git's objects (each checked
+    # against its id; no filter, no replacement object) into a fresh folder: a checkout file changed or added after
+    # the hook checked it is never what runs.
+    $snapshotCode = @'
+import hashlib, os, re, subprocess, sys
+top, commit, out = sys.argv[1:4]
+git = subprocess.Popen(['git', '--no-replace-objects', '--no-lazy-fetch', '-C', top, '-c', 'core.fsmonitor=false', '-c', 'core.longpaths=true', 'cat-file', '--batch'],
+                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def read(oid, kind):
+    git.stdin.write(oid.encode('ascii') + b'\n'); git.stdin.flush()
+    header = git.stdout.readline().split()
+    if len(header) != 3 or header[1] != kind: raise SystemExit('missing object ' + oid)
+    body = git.stdout.read(int(header[2])); git.stdout.read(1)
+    digest = hashlib.sha1 if len(oid) == 40 else hashlib.sha256
+    if digest(b'%s %d\0' % (kind, len(body)) + body).hexdigest() != oid: raise SystemExit('altered object ' + oid)
+    return body
+def entries(oid):
+    body, at, width = read(oid, b'tree'), 0, len(oid) // 2
+    while at < len(body):
+        space = body.index(b' ', at); nul = body.index(b'\0', space)
+        yield body[at:space], os.fsdecode(body[space + 1:nul]), body[nul + 1:nul + 1 + width].hex()
+        at = nul + 1 + width
+def copy(oid, folder):
+    os.makedirs(folder, exist_ok=True)
+    for mode, name, child in entries(oid):
+        if name in ('', '.', '..') or '/' in name or '\\' in name or ':' in name: raise SystemExit('bad name ' + name)
+        if mode == b'40000': copy(child, os.path.join(folder, name))
+        elif mode in (b'100644', b'100755'):
+            with open(os.path.join(folder, name), 'xb') as handle: handle.write(read(child, b'blob'))
+        else: raise SystemExit('link or submodule ' + name)
+tree = re.match(rb'tree ([0-9a-f]{40}|[0-9a-f]{64})\n', read(commit, b'commit')).group(1).decode('ascii')
+for path in sys.argv[4:]:
+    oid = tree
+    for part in path.split('/'):
+        oid = next((c for m, n, c in entries(oid) if n == part and m == b'40000'), '')
+        if not oid: break
+    if oid: copy(oid, os.path.join(out, *path.split('/')))
+'@
+    $snapshot = Join-Path ([IO.Path]::GetTempPath()) ('archhub-publish-code-' + [guid]::NewGuid().ToString('N'))
+    & $PythonPath -I -c $snapshotCode $codeRoot $ExpectedSourceRevision $snapshot '15.RELEASES/windows' `
+        '11.ARCHHUB-APP/01.APP' '11.ARCHHUB-APP/03.TOOLS/packaging' '11.ARCHHUB-APP/03.TOOLS/tools/real_app_check' `
+        '11.ARCHHUB-APP/03.TOOLS/nodelang'
+    if ($global:LASTEXITCODE -ne 0) { throw "Cannot copy revision $ExpectedSourceRevision out of git; nothing was published." }
+    $codeRoot = $snapshot
+}
+$checker = Join-Path $codeRoot '15.RELEASES/windows/check_update_offer.py'
+$toolsRoot = $codeRoot
 # PRODUCT-LAYOUT-2026-12-03: from 15.RELEASES/windows the tools live in 11.ARCHHUB-APP/03.TOOLS.
 if (Test-Path -LiteralPath (Join-Path $toolsRoot '11.ARCHHUB-APP/03.TOOLS/tools') -PathType Container) { $toolsRoot = Join-Path $toolsRoot '11.ARCHHUB-APP/03.TOOLS' }
 $profileGuard = Join-Path $toolsRoot 'tools/real_app_check/profile_guard.py'
@@ -329,3 +379,8 @@ if (($live | ConvertFrom-Json).build_id -cne $offer.build_id) {
     throw "Published $tag but releases/latest does not yet read as it; re-check before announcing."
 }
 Write-Output "PUBLISHED $tag as latest; installed users stage it on their next update check."
+} finally {
+    if ($snapshot -and (Split-Path -Leaf $snapshot) -cmatch '^archhub-publish-code-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $snapshot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

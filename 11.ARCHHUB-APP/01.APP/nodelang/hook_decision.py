@@ -2183,6 +2183,9 @@ _SCRIPT_EXT = re.compile(r"\.(ps1|psm1|sh|bash|zsh|ksh|bat|cmd)$", re.I)
 _PWSH_VALUE_FLAGS = ("-executionpolicy", "-windowstyle", "-workingdirectory", "-configurationname", "-outputformat",
                      "-inputformat", "-version", "-psconsolefile", "-settingsfile", "-custompipename")
 _PWSH_VALUE_SHORT = frozenset({"-ep", "-ex", "-w", "-wd", "-o", "-of", "-if", "-in", "-v"})
+# The value options that leave the folder and the session as they are (the release standing yes needs that).
+_PWSH_HARMLESS = frozenset({"-executionpolicy", "-windowstyle", "-outputformat", "-inputformat"})
+_PWSH_HARMLESS_SHORT = frozenset({"-ep", "-ex", "-w", "-o", "-of", "-if", "-in"})
 _LOCAL_KUBE = re.compile(r"^(docker-desktop|docker-for-desktop|minikube|kind-.*|k3d-.*|rancher-desktop|colima.*|"
                          r"microk8s|orbstack|localhost.*)$", re.I)
 _KNOWN = _SHELLS | _PWSH | _WRAPPERS | _EVALS | _SOURCE | {
@@ -2360,34 +2363,122 @@ def _on_github_main(commit: str) -> bool:
     offline or on any doubt (fails closed). A commit id cannot be forged, so a fake repository cannot pass."""
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         return False
+    # Asked of github.com itself: no inherited GH_HOST/GH_REPO/enterprise token and an empty gh config folder, so
+    # neither the environment nor a gh config can send the question to another host (GH_TOKEN alone still signs it).
+    environment = {key: value for key, value in os.environ.items()
+                   if key.upper() not in ("GH_HOST", "GH_REPO", "GH_CONFIG_DIR", "GH_ENTERPRISE_TOKEN",
+                                          "GITHUB_ENTERPRISE_TOKEN")}
     try:
-        seen = subprocess.run(["gh", "api", f"repos/{_RELEASE_REPO}/compare/{commit}...main", "--jq", ".status"],
-                              capture_output=True, text=True, creationflags=_NO_WINDOW)  # bounded by the hook entry's own timeout (line 60)
+        with tempfile.TemporaryDirectory(prefix="archhub-gh-") as config:
+            seen = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{_RELEASE_REPO}/compare/{commit}...main",
+                                   "--jq", ".status"], env={**environment, "GH_CONFIG_DIR": config},
+                                  capture_output=True, text=True, creationflags=_NO_WINDOW)  # bounded by the hook entry's own timeout (line 60)
     except (OSError, subprocess.SubprocessError):
         return False
     return seen.returncode == 0 and seen.stdout.strip() in ("identical", "ahead")
 
 
-def _release_code_clean(top: str) -> bool:
-    """No working-tree change to any tracked file the script runs, and no untracked code file beside them (one
-    could shadow a module it imports). A git that cannot answer is not clean."""
+# A file Python or PowerShell can load as code. Bytecode inside __pycache__ is not: the script reads and writes its
+# bytecode cache in a fresh folder (PYTHONPYCACHEPREFIX), and a sourceless .pyc imports only from beside the source.
+_LOADABLE = re.compile(r"\.(py|pyc|pyw|pyd|pth|so|zip|egg|ps1|psm1|psd1|ps1xml|cdxml|dll|exe|bat|cmd)$", re.I)
+
+
+def _committed_release_code(top: str, commit: str) -> dict:
+    """{path: blob id} of the code the script runs, as the commit GitHub vouched for holds it. Every object is read
+    raw (git cat-file: no filter, no replacement object) and its bytes are checked against its own id, so neither a
+    replacement ref nor a rewritten object file can stand in for that commit. A link, a submodule or any doubt: empty."""
     try:
-        # core.fsmonitor=false: a repository-local fsmonitor hook would run code before the decision is made
-        seen = subprocess.run(["git", "-C", top, "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "status",
-                               "--porcelain=v1", "-z",
-                               "--untracked-files=all", "--", *_RELEASE_CODE],
-                              capture_output=True, text=True, creationflags=_NO_WINDOW)
-    except (OSError, subprocess.SubprocessError):
+        # --no-lazy-fetch: a missing object never starts a fetch (a repository's core.sshCommand would run)
+        git = subprocess.Popen(["git", "--no-replace-objects", "--no-lazy-fetch", "-C", top, "-c", "core.fsmonitor=false",
+                                "-c", "core.longpaths=true", "cat-file", "--batch"], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    except OSError:
+        return {}
+
+    def read(oid: str, kind: bytes) -> bytes:
+        git.stdin.write(oid.encode("ascii") + b"\n")
+        git.stdin.flush()
+        header = git.stdout.readline().split()
+        if len(header) != 3 or header[1] != kind:
+            raise ValueError(oid)
+        body = git.stdout.read(int(header[2]))
+        git.stdout.read(1)
+        digest = hashlib.sha1 if len(oid) == 40 else hashlib.sha256
+        if digest(b"%s %d\0" % (kind, len(body)) + body).hexdigest() != oid:
+            raise ValueError(oid)  # the object file does not hold what its id names
+        return body
+
+    def entries(oid: str):
+        body, at, width = read(oid, b"tree"), 0, len(oid) // 2
+        while at < len(body):
+            space = body.index(b" ", at)
+            nul = body.index(b"\0", space)
+            yield body[at:space], os.fsdecode(body[space + 1:nul]), body[nul + 1:nul + 1 + width].hex()
+            at = nul + 1 + width
+
+    files = {}
+
+    def walk(oid: str, prefix: str):
+        for mode, name, child in entries(oid):
+            if mode == b"40000":
+                walk(child, prefix + name + "/")
+            elif mode in (b"100644", b"100755"):
+                files[prefix + name] = child
+            else:
+                raise ValueError(prefix + name)  # a link or submodule could point anywhere
+
+    try:
+        tree = re.match(rb"tree ([0-9a-f]{40}|[0-9a-f]{64})\n", read(commit, b"commit"))
+        if not tree:
+            return {}
+        for folder in _RELEASE_CODE:
+            oid = tree.group(1).decode("ascii")
+            for part in folder.split("/"):
+                oid = next((child for mode, name, child in entries(oid) if name == part and mode == b"40000"), "")
+                if not oid:
+                    break
+            if oid:
+                walk(oid, folder + "/")
+        return files
+    except (OSError, ValueError):
+        return {}
+    finally:
+        git.kill()
+        git.wait()
+
+
+def _release_code_clean(top: str, commit: str) -> bool:
+    """Every file the script runs from the checkout is byte for byte the blob the commit holds, and no other loadable
+    file sits beside them, ignored ones included (one could shadow a module it imports). Bytes are hashed here, so no
+    git filter, fsmonitor or index flag (assume-unchanged, skip-worktree) takes part. Any doubt is not clean."""
+    committed = _committed_release_code(top, commit)
+    if not committed or _RELEASE_SCRIPT not in committed:
         return False
-    if seen.returncode != 0:
-        return False
-    for entry in filter(None, seen.stdout.split("\0")):
-        if not entry.startswith("?? ") or re.search(r"\.(py|pyc|pyw|pth|ps1|psm1|dll|pyd)$", entry, re.I):
-            return False  # a tracked change (or a rename's second path), or untracked code
-    # git status hides a tracked file marked assume-unchanged (lower-case tag) or skip-worktree (S): never clean.
-    # Ignored __pycache__ is not read: the script sends Python's bytecode cache to a fresh folder.
-    flags = _git(top, "-c", "core.longpaths=true", "ls-files", "-v", "--", *_RELEASE_CODE)
-    return bool(flags) and all(line[:1] in "HMRCK" and line[:1] != "" for line in flags.splitlines())
+    for folder in _RELEASE_CODE:
+        for here, folders, names in os.walk(os.path.join(top, folder)):
+            for name in folders:  # os.walk does not enter a link or junction: one is never clean
+                inner = os.path.join(here, name)
+                if os.path.normcase(os.path.realpath(inner)) != os.path.normcase(os.path.abspath(inner)):
+                    return False
+            for name in names:
+                full = os.path.join(here, name)
+                oid = committed.get(os.path.relpath(full, top).replace(os.sep, "/"))
+                if oid is None:
+                    if _LOADABLE.search(name) and not (os.path.basename(here) == "__pycache__"
+                                                       and name.lower().endswith(".pyc")):
+                        return False
+                    continue
+                try:
+                    if os.path.islink(full):
+                        return False
+                    with open(full, "rb") as handle:
+                        data = handle.read()
+                except OSError:
+                    return False
+                digest = hashlib.sha1 if len(oid) == 40 else hashlib.sha256
+                if digest(b"blob %d\0" % len(data) + data).hexdigest() != oid:
+                    return False
+    return True
 
 
 def _governed_release_file(path: Path) -> str:
@@ -2410,12 +2501,11 @@ def _governed_release_file(path: Path) -> str:
     origin = _GITHUB.search(_git(top, "remote", "get-url", "origin"))
     if not origin or f"{origin.group(1)}/{origin.group(2)}".casefold() != _RELEASE_REPO.casefold():
         return ""
-    if not _registered_repo(top) or not _release_code_clean(top):
+    if not _registered_repo(top):
         return ""
-    if not _git(top, "-c", "core.longpaths=true", "rev-parse", "--verify", "-q", "HEAD:" + _RELEASE_SCRIPT):
-        return ""  # the script is not committed at all
     head = _git(top, "rev-parse", "HEAD").lower()
-    return head if _on_github_main(head) else ""
+    # the bytes are judged against the commit GitHub vouches for, read raw (the script itself must be committed)
+    return head if re.fullmatch(r"[0-9a-f]{40}", head) and _release_code_clean(top, head) and _on_github_main(head) else ""
 
 
 # A command line that sets or names an environment variable (PATH=x pwsh ..., $env:PATH=...; export, setx,
@@ -2462,6 +2552,9 @@ def _standing_release(token: str, args: list, cwd: str) -> bool:
         if not name:
             return False  # unknown or ambiguous (-r, -re): PowerShell would bind it some other way
         if name in _RELEASE_SWITCHES:
+            if colon:  # -DryRun:$false is a real upload
+                return False
+            seen[name] = True
             index += 1
             continue
         if not colon:
@@ -2470,8 +2563,12 @@ def _standing_release(token: str, args: list, cwd: str) -> bool:
         if name == "-repository" and value != _RELEASE_REPO:  # the script compares with -cne: case-sensitive
             return False
         seen[name] = value.strip("\"'")
+    # Only the dry run (it uploads nothing): a real upload still asks. Nothing outside an agent's reach yet proves the
+    # installer was built from that commit (the CI build makes Goose only; the full installer is built on this PC), so
+    # any agent could swap installer and manifests; its notes and assets are not secret-scanned either.
     folder = Path(seen.get("-releasedirectory", ""))
-    return (seen.get("-expectedsourcerevision", "").lower() == head and folder.is_absolute()
+    return (seen.get("-dryrun") is True and isinstance(seen.get("-expectedsourcerevision"), str)
+            and seen["-expectedsourcerevision"].lower() == head and folder.is_absolute()
             and re.fullmatch(r"nograph-out-[A-Za-z0-9._-]{1,128}", folder.name) is not None
             and os.path.normcase(os.path.realpath(folder.parent)) == os.path.normcase(os.path.realpath(tempfile.gettempdir())))
 
@@ -2628,6 +2725,12 @@ def _runs(argv: list, cwd: str, depth: int, leaf) -> bool:
             if len(arg) >= 2 and "-file".startswith(arg):
                 return bool(rest) and _script_runs(rest[0], cwd, depth, leaf, rest[1:])
             if arg in _PWSH_VALUE_SHORT or (len(arg) >= 3 and any(flag.startswith(arg) for flag in _PWSH_VALUE_FLAGS)):
+                named = [flag for flag in _PWSH_VALUE_FLAGS if len(arg) >= 3 and flag.startswith(arg)]
+                if not (arg in _PWSH_HARMLESS_SHORT if arg in _PWSH_VALUE_SHORT
+                        else bool(named) and set(named) <= _PWSH_HARMLESS):
+                    # -WorkingDirectory, -SettingsFile...: a script may run from another folder than the one judged,
+                    # so no standing yes anywhere on this command line (-File, -Command or -EncodedCommand)
+                    _RELEASE_ENV_SET.set(True)
                 index += 2
                 continue
             if not arg.startswith("-"):  # pwsh x.ps1 runs a file; powershell "fly deploy" runs a command

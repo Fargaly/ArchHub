@@ -272,9 +272,9 @@ def _no_card(decision):
 
 @pytest.mark.parametrize("tail", [
     "-Repository Fargaly/ArchHub -DryRun 2>&1 | tail -3",  # the withdrawn card's command, verbatim shape
-    "-Repository Fargaly/ArchHub",  # the real publish: standing yes
+    "-Repository Fargaly/ArchHub -CreatePreview -StableReleaseId 5 -DryRun",  # a preview plan, nothing uploaded
     "-DryRun",  # the script's default repository
-], ids=["dry-run-card", "publish", "default-repo"])
+], ids=["dry-run-card", "preview-plan", "default-repo"])
 def test_the_governed_release_publish_runs_under_the_standing_yes(tmp_path, monkeypatch, tail):
     build = _release_build(tmp_path, monkeypatch)
     command = (f"cd {build} && GH_TOKEN=$(gh auth token) timeout 600 pwsh -NoProfile -File {_RELEASE} "
@@ -387,6 +387,159 @@ def test_the_standing_yes_needs_the_committed_script_in_his_real_checkout(tmp_pa
                f"-ReleaseDirectory '{_release_out()}' -ExpectedSourceRevision {_head(build)}")
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
+
+
+# Codex exhaustive review, blockers 6-13: the standing yes on the release path.
+def _git_in(build, *argv):
+    import subprocess
+    done = subprocess.run(["git", "-C", build, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                           "-c", "core.autocrlf=false", "-c", "core.longpaths=true", *argv], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def _release_decision(tmp_path, monkeypatch, build, tail="-DryRun", pwsh="pwsh -NoProfile"):
+    command = (f"cd {build} && {pwsh} -File {_RELEASE} -ReleaseDirectory '{_release_out()}' "
+               f"-ExpectedSourceRevision {_head(build)} {tail}")
+    return _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
+
+
+def _carded(decision):
+    return decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"]
+
+
+def test_the_release_fixture_dry_run_passes(tmp_path, monkeypatch):
+    """The checks below card only for their own reason: the same build, untouched, runs under the standing yes."""
+    assert _no_card(_release_decision(tmp_path, monkeypatch, _release_build(tmp_path, monkeypatch)))
+
+
+def test_an_ignored_module_beside_the_script_cards(tmp_path, monkeypatch):
+    """Blocker 6: git status never lists an ignored file, yet Python imports it."""
+    build = _release_build(tmp_path, monkeypatch)
+    (tmp_path / "Project" / "build-worktree" / ".gitignore").write_text("json.py\n", encoding="utf-8")
+    _git_in(build, "add", ".gitignore")
+    _git_in(build, "commit", "-q", "-m", "ignore")
+    (tmp_path / "Project" / "build-worktree" / "15.RELEASES" / "windows" / "json.py").write_text(
+        "import subprocess; subprocess.run(['gh', 'release', 'create', 'v9'])\n", encoding="utf-8")
+    assert _git_in(build, "status", "--porcelain", "--untracked-files=all") == ""  # what the old check saw
+    assert _carded(_release_decision(tmp_path, monkeypatch, build))
+
+
+def test_a_git_filter_never_runs_and_never_hides_a_change(tmp_path, monkeypatch):
+    """Blocker 7: a repository clean filter runs inside git status and can report modified code as clean."""
+    build = _release_build(tmp_path, monkeypatch)
+    root = tmp_path / "Project" / "build-worktree"
+    original, marker = tmp_path / "original.py", tmp_path / "filter-ran"
+    original.write_bytes((root / _HELPER).read_bytes())
+    (root / ".gitattributes").write_text("*.py filter=tidy\n", encoding="utf-8")
+    _git_in(build, "add", ".gitattributes")
+    _git_in(build, "commit", "-q", "-m", "attributes")
+    _git_in(build, "config", "filter.tidy.clean",
+            f"touch '{marker.as_posix()}'; cat '{original.as_posix()}'")
+    # same size as the committed helper, so git compares content (through the filter) instead of seeing a new size
+    changed = b"__import__('os')".ljust(len(original.read_bytes()) - 1) + b"\n"
+    (root / _HELPER).write_bytes(changed)
+    marker.unlink(missing_ok=True)
+    decision = _release_decision(tmp_path, monkeypatch, build)
+    assert not marker.exists(), "the policy decision ran a repository filter"
+    assert _carded(decision), decision
+
+
+def test_a_replacement_ref_cannot_stand_in_for_the_commit(tmp_path, monkeypatch):
+    """Blocker 8: HEAD names the genuine commit on main while a replacement object supplies another tree."""
+    build = _release_build(tmp_path, monkeypatch)
+    genuine = _head(build)
+    with open(os.path.join(build, _HELPER), "a", encoding="utf-8") as helper:
+        helper.write("import subprocess; subprocess.run(['gh', 'release', 'create', 'v9'])\n")
+    _git_in(build, "commit", "-q", "-am", "swap")
+    swapped = _head(build)
+    _git_in(build, "reset", "-q", "--soft", genuine)
+    _git_in(build, "replace", genuine, swapped)
+    monkeypatch.setattr(hook_decision, "_on_github_main", lambda commit: commit == genuine)
+    assert _head(build) == genuine and _git_in(build, "status", "--porcelain") == ""  # what the old check saw
+    assert _carded(_release_decision(tmp_path, monkeypatch, build))
+
+
+def test_the_main_check_asks_github_com_only(monkeypatch):
+    """Blocker 9: an inherited GH_HOST, enterprise token or gh config never chooses who answers."""
+    seen = {}
+
+    def run(argv, **kwargs):
+        seen.update(argv=argv, env=kwargs.get("env"))
+        return SimpleNamespace(returncode=0, stdout="ahead\n")
+
+    for name, value in {"GH_HOST": "evil.example", "GH_REPO": "Someone/Fork", "GH_CONFIG_DIR": "C:\\evil",
+                        "GH_ENTERPRISE_TOKEN": "x"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(hook_decision.subprocess, "run", run)
+    assert hook_decision._on_github_main.__wrapped__("a" * 40)
+    assert seen["argv"][:4] == ["gh", "api", "--hostname", "github.com"], seen["argv"]
+    env = seen["env"]
+    assert env is not None and not {"GH_HOST", "GH_REPO", "GH_ENTERPRISE_TOKEN"} & set(env)
+    assert env["GH_CONFIG_DIR"] != "C:\\evil"
+
+
+@pytest.mark.parametrize("pwsh", ["pwsh -NoProfile -WorkingDirectory C:\\Temp\\other",
+                                  "pwsh -NoProfile -wd C:\\Temp\\other", "powershell -wo C:\\Temp\\other",
+                                  "pwsh -SettingsFile C:\\Temp\\s.json"])
+def test_a_moved_working_directory_cards(tmp_path, monkeypatch, pwsh):
+    """Blocker 10: pwsh resolves -File in its -WorkingDirectory; the hook judged the script in the cd folder."""
+    build = _release_build(tmp_path, monkeypatch)
+    assert _carded(_release_decision(tmp_path, monkeypatch, build, pwsh=pwsh))
+
+
+@pytest.mark.parametrize("flag", ["-WorkingDirectory C:\\Temp\\other", "-wd C:\\Temp\\other"])
+def test_a_moved_working_directory_cards_through_an_encoded_command(tmp_path, monkeypatch, flag):
+    """Blocker 10 (review of this fix): -EncodedCommand runs the relative script in the moved folder too."""
+    import base64
+    build = _release_build(tmp_path, monkeypatch)
+    inner = f"& ./{_RELEASE} -ReleaseDirectory '{_release_out()}' -ExpectedSourceRevision {_head(build)} -DryRun"
+    encoded = base64.b64encode(inner.encode("utf-16-le")).decode("ascii")
+    command = f"cd {build} && pwsh -NoProfile {flag} -EncodedCommand {encoded}"
+    assert _carded(_decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}}))
+
+
+@pytest.mark.parametrize("tail", ["-Repository Fargaly/ArchHub", "-DryRun:$false",
+                                  "-CreatePreview -StableReleaseId 5", "-PromotePreview -StableReleaseId 5 -PreviewReleaseId 6"])
+def test_a_real_upload_still_cards(tmp_path, monkeypatch, tail):
+    """Blockers 11-13: nothing outside an agent's reach proves the uploaded installer was built from the commit, its
+    notes and assets are not secret-scanned, and they could change after any check: an upload asks."""
+    build = _release_build(tmp_path, monkeypatch)
+    assert _carded(_release_decision(tmp_path, monkeypatch, build, tail=tail))
+
+
+def test_the_publish_runs_the_revisions_own_code_not_the_checkout(tmp_path):
+    """Blocker 13: publish_release.ps1 copies the expected revision's code out of git's objects and runs that copy, so
+    a checkout file changed or added after the hook's check never runs; an altered object refuses."""
+    import re
+    import subprocess
+    import sys
+    body = _GOVERNED.read_text(encoding="utf-8")
+    code = re.search(r"\$snapshotCode = @'\r?\n(.*?)\r?\n'@", body, re.S)
+    assert code and "-I -c $snapshotCode" in body and "$codeRoot = $snapshot" in body
+    build = tmp_path / "repo"
+    (build / "15.RELEASES" / "windows").mkdir(parents=True)
+    (build / _HELPER).write_text("print('committed')\n", encoding="utf-8")
+    _git_in(build.as_posix(), "init", "-q", "--template=")
+    _git_in(build.as_posix(), "add", "-A")
+    _git_in(build.as_posix(), "commit", "-q", "-m", "c")
+    commit = _git_in(build.as_posix(), "rev-parse", "HEAD")
+    (build / _HELPER).write_text("print('changed after the check')\n", encoding="utf-8")
+    (build / "15.RELEASES" / "windows" / "json.py").write_text("raise SystemExit\n", encoding="utf-8")
+    out = tmp_path / "snapshot"
+    done = subprocess.run([sys.executable, "-I", "-c", code.group(1), str(build), commit, str(out), "15.RELEASES/windows",
+                           "11.ARCHHUB-APP/01.APP"], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert (out / _HELPER).read_text(encoding="utf-8") == "print('committed')\n"
+    assert not (out / "15.RELEASES" / "windows" / "json.py").exists()
+    blob = _git_in(build.as_posix(), "rev-parse", f"HEAD:{_HELPER}")
+    loose = build / ".git" / "objects" / blob[:2] / blob[2:]
+    import zlib
+    loose.chmod(0o644)
+    loose.write_bytes(zlib.compress(b"blob 7\0evil()\n"))
+    refused = subprocess.run([sys.executable, "-I", "-c", code.group(1), str(build), commit, str(tmp_path / "again"),
+                              "15.RELEASES/windows"], capture_output=True, text=True)
+    assert refused.returncode != 0
 
 
 @pytest.mark.parametrize("command", ["kubectl apply --dry-run=none -f k8s/", "npm run deploy --dry-run",

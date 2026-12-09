@@ -55,8 +55,24 @@ def test_the_routine_exemptions_ship_off_and_each_asks(profile, tmp_path, monkey
     assert not hd._agent_sandbox(box / "wt-fix", os.environ)
 
 
-def _bash(command, cwd):
-    return hd.decide({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}, "claude-code")
+SESSION = "s1"
+
+
+def _bash(command, cwd, session=SESSION):
+    return hd.decide({"session_id": session, "tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}},
+                     "claude-code")
+
+
+def _owned(box):
+    """Sandbox content this session created: the hook saw each Write before the file existed (creation evidence)."""
+    for rel in ("_WIP-owned/uvcache/pkg/a.whl", "wt-owned/src/a.py"):
+        path = box / rel
+        decision = hd.decide({"session_id": SESSION, "tool_name": "Write", "cwd": str(box),
+                              "tool_input": {"file_path": str(path), "content": "x"}}, "claude-code")
+        assert decision["verdict"] == "allow" and not decision.get("hold"), decision  # the receipt needs a run
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    return box
 
 
 def _git_bash(path: Path) -> str:
@@ -72,16 +88,27 @@ def _sandbox(workspace):
 # ---- 1. routine agent work never makes a card ------------------------------------------------------------------
 
 def test_a_delete_inside_an_agent_sandbox_never_makes_a_card(profile):
-    box = _sandbox(profile)
-    for command in (RM + _git_bash(box / "_WIP-trial" / "uvcache"),             # the night's exact shape
-                    RM + str(box / "_WIP-trial" / "uvcache"),
-                    RM + "_WIP-trial/uvcache",
-                    RM + _git_bash(box / "wt-fix"),                              # a landed worktree
-                    RM + _git_bash(box / "_WIP-trial" / "uvcache")
+    box = _owned(_sandbox(profile))
+    for command in (RM + _git_bash(box / "_WIP-owned" / "uvcache"),             # the night's exact shape
+                    RM + str(box / "_WIP-owned" / "uvcache"),
+                    RM + "_WIP-owned/uvcache",
+                    RM + _git_bash(box / "wt-owned"),                            # a landed worktree
+                    RM + _git_bash(box / "_WIP-owned" / "uvcache")
                     + " && powershell -NoProfile -Command \"Get-CimInstance Win32_OperatingSystem\""):  # + free RAM
         decision = _bash(command, box)
         assert decision["verdict"] == "allow" and not decision.get("hold"), (command, decision)
 
+
+
+def test_a_sandbox_delete_of_content_this_session_did_not_create_keeps_the_card(profile):
+    """Codex release review blocker 15: a _WIP*/wt-* name proves nothing. Content the session did not create (the
+    fixture's, another agent's, his) keeps the card; one unknown file inside an owned folder keeps it too."""
+    box = _owned(_sandbox(profile))
+    for command in (RM + str(box / "_WIP-trial" / "uvcache"), RM + _git_bash(box / "wt-fix")):
+        assert _bash(command, box).get("hold"), command
+    (box / "_WIP-owned" / "uvcache" / "his.bin").write_text("x", encoding="utf-8")
+    assert _bash(RM + str(box / "_WIP-owned" / "uvcache"), box).get("hold")
+    assert _bash(RM + str(box / "wt-owned"), box, session="other").get("hold")
 
 @pytest.mark.parametrize("command", ["tasklist", "ls -la", "free -m", "systeminfo",
                                      "powershell -NoProfile -Command \"Get-CimInstance Win32_OperatingSystem\""])
@@ -175,10 +202,10 @@ def test_only_posts_sends_his_deletes_and_payments_reach_his_phone(profile, tmp_
     monkeypatch.setattr(hd, "_private_pushes", lambda command, cwd: False)
     post = _permit("Bash", {"command": "npm publish"}, tmp_path, "publish")
     his_delete = _permit("Bash", {"command": RM + str(profile / "10.PRODUCT" / "app")}, profile, "delete")
-    sandbox = _permit("Bash", {"command": RM + str(_sandbox(profile) / "_WIP-trial" / "uvcache")}, profile, "delete")
+    box = _owned(_sandbox(profile))
     revit = _permit("mcp__archhub_agent_coordination__revit_execute_csharp", {"code": "x"}, profile, "other")
     assert hd.needs_founder(post) and hd.needs_founder(his_delete)
-    assert not hd.needs_founder(sandbox)                            # routine: never his phone
+    assert not _bash(RM + str(box / "_WIP-owned" / "uvcache"), box).get("hold")  # routine: no card, never his phone
     assert not hd.needs_founder(revit)                              # a host card waits in the app, never a ping
 
 

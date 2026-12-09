@@ -1,6 +1,9 @@
 """Founder 2026-11-25: nothing forced agents to keep governed roots clean, and rules must be Settings he edits and
 controls, with their configuration. ArchHub's one hook (every vendor) applies STD FOLDERS-02 as configured."""
 import json
+from pathlib import Path
+
+import pytest
 
 from nodelang import hook_decision as hd
 
@@ -79,3 +82,77 @@ def test_a_bad_rule_setting_is_refused_with_a_reason(tmp_path):
             assert str(refused)
         else:
             raise AssertionError(bad)
+
+
+# ---- 2026-12-09 regression: FOLDERS-02 at the C:\ drive root and the home folder itself -------------------------
+# Every C:\ name below does not exist and is never created; the home folder is a temp profile.
+
+PROBE = r"C:\loose-gate-probe-7f3e9c"
+
+
+def _home_env(tmp_path):
+    home = tmp_path / "home"
+    (home / "sub").mkdir(parents=True)
+    (home / "sub" / "a.txt").write_text("a", encoding="utf-8")
+    (home / "existing.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "scratchpad").mkdir()
+    assert not Path(PROBE).exists()
+    return home, {**_env(tmp_path), "USERPROFILE": str(home), "HOME": str(home)}
+
+
+def _call(tool, tool_input, cwd, env, vendor="claude-code"):
+    return hd.decide({"session_id": "s-croot", "tool_name": tool, "cwd": str(cwd), "tool_input": tool_input},
+                     vendor, environment=env)
+
+
+def _refused(decision):
+    return "loose-root-file" in decision["rules"] and any(
+        "scratchpad" in n and "_WIP" in n and "NO WORKING RESIDUE" in n for n in decision["notes"])
+
+
+@pytest.mark.parametrize("vendor", ("claude-code", "codex", "gemini"))
+def test_a_new_write_at_the_c_root_or_the_home_root_is_refused(tmp_path, vendor):
+    home, env = _home_env(tmp_path)
+    for target in (PROBE + ".txt", PROBE + r"\deep\f.txt", str(home / "ol_triage99.py")):
+        assert _refused(_call("Write", {"file_path": target, "content": "x"}, home, env, vendor)), target
+    patch = "*** Begin Patch\n*** Add File: stray.py\n+x\n*** End Patch\n"
+    assert _refused(_call("apply_patch", {"command": patch}, home, env, vendor))
+    assert _refused(_call("apply_patch", patch, home, env, vendor))      # Codex's raw patch text
+
+
+@pytest.mark.parametrize("command", (
+    f"mkdir -p {PROBE}/x", f"echo hi > {PROBE}.txt", "python x.py > out.log 2>&1", "echo x>report.txt",
+    f"New-Item -ItemType Directory -Path '{PROBE}'", r"New-Item -Path C:\ -Name loose-gate-probe-7f3e9c -ItemType File",
+    f"Get-Date | Out-File -FilePath {PROBE}.txt", f"Set-Content -Path {PROBE}.txt -Value x", "python x.py | tee run.log",
+    f"cp sub/a.txt {PROBE}.txt", "cp sub/a.txt .", "Copy-Item -Path sub/a.txt -Destination .",
+    "Copy-Item -Path sub/a.txt .", f"robocopy sub {PROBE} /E", "cd sub && cd .. && mkdir loose-build",
+    "mkdir $HOME/loose-x", "New-Item -ItemType Directory -Path $env:USERPROFILE\\loose-y", "robocopy sub $HOME /E",
+))
+def test_a_shell_creation_at_the_c_root_or_the_home_root_is_refused(tmp_path, command):
+    home, env = _home_env(tmp_path)
+    for tool, vendor in (("Bash", "claude-code"), ("exec_command", "codex"), ("run_shell_command", "gemini")):
+        assert _refused(_call(tool, {"command": command}, home, env, vendor)), (command, vendor)
+
+
+@pytest.mark.parametrize("command", (
+    "mkdir -p sub/new && echo x > sub/new/f.txt", "echo x > /dev/null 2>&1", "echo x >> existing.txt",
+    "mkdir -p sub", "touch .newtoolrc", "echo '>' report.txt", "cd sub && mkdir build",
+    f'echo "{{\\"command\\":\\"echo x > {PROBE}.txt\\"}}" | python hook.py',   # quoted JSON, not a redirect
+    f"New-Item -ItemType Directory -Path {PROBE} -WhatIf", f"robocopy sub {PROBE} /L",
+    f"mv {PROBE} {{scratch}}", f"Move-Item -Path {PROBE} -Destination {{scratch}}", "mv existing.txt {scratch}/",
+))
+def test_routine_work_and_moving_a_stray_out_pass(tmp_path, command):
+    home, env = _home_env(tmp_path)
+    command = command.replace("{scratch}", str(tmp_path / "scratchpad"))
+    assert "loose-root-file" not in _call("Bash", {"command": command}, home, env)["rules"], command
+
+
+def test_subfolders_existing_files_codex_workdir_and_the_switch(tmp_path):
+    home, env = _home_env(tmp_path)
+    for target in (home / "sub" / "new.txt", home / "existing.txt"):
+        assert "loose-root-file" not in _call("Write", {"file_path": str(target), "content": "x"}, home, env)["rules"]
+    assert "loose-root-file" not in _call("exec_command", {"command": "mkdir build", "workdir": "sub"},
+                                          home, env, "codex")["rules"]
+    assert _refused(_call("exec_command", {"command": "mkdir build", "workdir": str(home)}, home / "sub", env, "codex"))
+    _set(env, {"loose-root-file": "Off"})
+    assert "loose-root-file" not in _call("Write", {"file_path": PROBE + ".txt", "content": "x"}, home, env)["rules"]

@@ -285,3 +285,77 @@ def test_forged_transcript_cannot_authorize_workspace_file(rig):
     assert hook(rig, path)[1]['verdict'] == 'ask'  # a forged receipt never runs it; only his Approve does
     assert path.read_text(encoding='utf-8') == content
     assert path.stat().st_mtime_ns == before.st_mtime_ns
+
+
+# ---- 2026-12-09 regression: own strays at the home root (and C:\) are the session's own scratch -------------------
+
+def session_writes(rig, path, *, session='owner', rule='Off'):
+    """The real hook lets the Write run (creation evidence is kept only then), then the tool writes the file. The
+    strays of the night were made with FOLDERS-02 not covering these roots: the rule is Off here unless asked."""
+    from nodelang import hook_decision as hd
+    hd.write_permissions({'rules': {'loose-root-file': rule}}, rig[3])
+    decision = hd.decide({'session_id': session, 'tool_name': 'Write', 'cwd': str(rig[2]),
+                          'tool_input': {'file_path': str(path), 'content': 'x'}}, 'claude-code', environment=rig[3])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('x', encoding='utf-8')
+    return decision['verdict']
+
+
+def runs_without_a_card(rig, path, *, session='owner', recurse=False):
+    decision = hook(rig, path, session=session, recurse=recurse)[1]
+    return decision['verdict'] == 'allow' and not decision.get('hold')
+
+
+def test_own_strays_at_the_home_root_are_its_own_scratch(rig):
+    home = rig[0]
+    stray = home / 'ol_triage7.py'
+    assert session_writes(rig, stray) == 'allow'
+    assert runs_without_a_card(rig, stray)
+    folder = home / 'h9'
+    assert session_writes(rig, folder / 'a.txt') == 'allow'
+    assert session_writes(rig, folder / 'b' / 'c.txt') == 'allow'
+    assert runs_without_a_card(rig, folder, recurse=True)
+    assert not runs_without_a_card(rig, stray, session='other')  # another session's stray is not this one's
+
+
+def test_home_root_content_it_did_not_create_stays_his(rig):
+    home, _, workspace, _ = rig
+    notes = home / 'notes.txt'
+    notes.write_text('his', encoding='utf-8')
+    session_writes(rig, notes)                                   # an overwrite is no creation evidence
+    assert not runs_without_a_card(rig, notes)
+    mixed = home / 'h10'
+    session_writes(rig, mixed / 'a.txt')
+    (mixed / 'his.txt').write_text('his', encoding='utf-8')
+    assert not runs_without_a_card(rig, mixed, recurse=True)
+    assert not runs_without_a_card(rig, mixed / 'a.txt')        # the whole top-level item must be its own
+    inside = workspace / '10.PRODUCT' / 'mine.txt'
+    session_writes(rig, inside)
+    assert not runs_without_a_card(rig, inside)                  # one file it wrote in his folder stays his
+    empty = home / 'h11'
+    empty.mkdir()                                                # a folder that was there before
+    session_writes(rig, empty / 'a.txt')
+    assert not runs_without_a_card(rig, empty, recurse=True)    # one owned file proves nothing about the folder
+    refused = home / 'ol_triage8.py'
+    assert session_writes(rig, refused, rule='On') == 'refuse'   # a refused Write is no receipt
+    assert not runs_without_a_card(rig, refused)
+
+
+def test_a_receipt_is_bound_to_the_object_it_created(rig, monkeypatch):
+    from nodelang import hook_decision as hd
+    home = rig[0]
+    folder = home / 'h12'
+    session_writes(rig, folder / 'a.txt')
+    (folder / 'other').mkdir()                                   # somebody else's empty folder inside
+    assert not runs_without_a_card(rig, folder, recurse=True)
+    assert not runs_without_a_card(rig, folder / 'other', recurse=True)  # no inherited receipt for a folder
+    later = home / 'ol_triage9.py'
+    session_writes(rig, later)
+    monkeypatch.setattr(hd, '_RECEIPT_WINDOW', -5)               # born after the window: a replacement, not its own
+    assert not runs_without_a_card(rig, later)
+
+
+def test_the_c_drive_root_counts_as_a_loose_root(rig):
+    from nodelang import hook_decision as hd
+    assert hd._loose_root(Path('C:\\'), rig[3]) and hd._loose_root(rig[0], rig[3])
+    assert not hd._loose_root(rig[2], rig[3]) and not hd._loose_root(Path('C:\\Users'), rig[3])

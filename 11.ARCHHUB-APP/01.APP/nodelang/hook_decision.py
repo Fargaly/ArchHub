@@ -703,6 +703,181 @@ def loose_root_file(tool: str, target: str, params=None) -> str:
     return ""
 
 
+# FOLDERS-02 at the C:\ drive root and the home folder itself (2026-12-09 regression: C:\tmp, C:\h9, C:\c,
+# C:\GuardfixNotTemp and ~\ol_triage*.py were left there, then their cleanup became Delete cards). Nothing governs
+# a loose item there, so a NEW one is refused at write time; existing items, subfolders and moves OUT pass.
+_NEW_ITEM_VERBS = {"mkdir", "md", "touch", "new-item", "ni"}
+_COPY_VERBS = {"cp", "copy", "mv", "move", "copy-item", "cpi", "move-item", "mi", "xcopy", "robocopy"}
+_OUT_VERBS = {"out-file", "set-content", "add-content", "sc", "ac", "tee", "tee-object"}
+_CD_VERBS = {"cd", "chdir", "pushd", "set-location", "sl", "push-location"}
+_REDIRECT_TOKENS = {">", ">>", "1>", "1>>", "2>", "2>>", "*>", "*>>", "&>", ">|"}
+_PS_VALUED = {"-itemtype", "-type", "-value", "-encoding", "-filter", "-include", "-exclude", "-credential",
+              "-inputobject", "-width", "-delimiter", "-name", "-t", "--target-directory"}
+_PATH_FLAGS = {"-path", "-literalpath", "-filepath", "-lp", "-destination"}
+_ATTACHED_REDIRECT = re.compile(r"^(?:.*?[^-=])?[12*]?>>?(?P<target>[^>&].*)$")
+LOOSE_ROOT_NOTE = ("STD FOLDERS-02: %s would be created loose at the C:\\ drive root or the home folder itself. Put "
+                   "scratch in your session scratchpad (%%TEMP%%\\claude\\<session>\\scratchpad, or your runtime's "
+                   "own temp folder) and task files in the task's _WIP folder; moving a stray OUT stays allowed. "
+                   "WORKSPACE-STANDARD.md:500 \"NO WORKING RESIDUE\".")
+
+
+def _loose_new(raw: str, cwd: str, environment, sources=()) -> str:
+    """The new item this target would leave at C:\\ or the home root (the topmost folder it creates), else ""."""
+    text = str(raw).strip().strip("\"'")
+    if not text or text.lower() in {"nul", "nul:", "/dev/null", "$null"} or text.startswith("&") or not cwd and \
+            not re.match(r"^(?:[a-zA-Z]:|[/\\]|~|%|\$env:)", text):
+        return ""
+    if re.match(r"^/[a-zA-Z](?:/|$)", text):                  # Git Bash /c/...
+        text = text[1] + ":" + (text[2:] or "/")
+    text = _expand_home(text, environment)
+    path = _resolve_target(text, cwd or "", environment)
+    if "$" in str(path) or "%" in str(path):                 # a variable this line cannot resolve
+        return ""
+    path = Path(os.path.normpath(path))
+    candidates = [path]
+    if sources and path.is_dir():                            # cp/mv INTO an existing folder
+        candidates = [path / Path(str(s).strip("\"'").rstrip("/\\")).name for s in sources]
+    home = Path(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
+    for item in candidates:
+        while item.parent != item and not item.parent.exists():
+            item = item.parent                               # Write and mkdir -p create missing parents too
+        if item.parent == item or item.exists() or not _loose_root(item.parent, environment):
+            continue
+        if _norm(item.parent) == _norm(home) and item.name.startswith("."):
+            continue                                         # ~/.tool config folders are each tool's own place
+        return str(item)
+    return ""
+
+
+def _expand_home(text: str, environment) -> str:
+    home_dir = str(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
+    return re.sub(r"(?i)^(?:\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$env:HOME)(?=$|[\\/])", lambda _: home_dir, text)
+
+
+def _unquoted_gt(command: str) -> bool:
+    quote, i = "", 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 1
+            elif ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == ">":
+            return True
+        i += 1
+    return False
+
+
+def _flag_value(words: list, names: set) -> str:
+    return next((words[i + 1] for i, w in enumerate(words[:-1]) if w.lower().rstrip(":") in names), "")
+
+
+def _operands(words: list, slash_flags=False) -> list:
+    out, skip = [], False
+    for word in words:
+        low = word.lower()
+        if skip:
+            skip = False
+        elif low in _PS_VALUED or low in _PATH_FLAGS:
+            skip = True
+        elif not (low.startswith("-") or slash_flags and re.match(r"^/[a-z]+$", low)):
+            out.append(word)
+    return out
+
+
+def _shell_creations(command: str, cwd: str, environment, escape: str) -> set:
+    found, redirects = set(), _unquoted_gt(command)
+    if escape:  # the bash reading: \" stays an escape, a Windows path separator stays a separator
+        command = re.sub(r"\\(?![\"'\\$`])", "/", command)
+    lexer = shlex.shlex(command.replace("`", ""), posix=True, punctuation_chars=";&|()\n")
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters, lexer.escape = " \t\r", True, "", escape
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return set()
+    commands, argv = [], []
+    for token in tokens + [";"]:
+        if token and set(token) <= set(";&|()\n"):
+            commands, argv = commands + [argv] if argv else commands, []
+        else:
+            argv.append(token)
+    for words in commands:
+        for i, word in enumerate(words if redirects else ()):
+            if word in _REDIRECT_TOKENS and i + 1 < len(words):
+                found.add(_loose_new(words[i + 1], cwd, environment))
+            elif ">" in word and _ATTACHED_REDIRECT.match(word):
+                found.add(_loose_new(_ATTACHED_REDIRECT.match(word).group("target"), cwd, environment))
+        verb, rest = _program_name(words[0]).lower(), words[1:]
+        lower = [w.lower() for w in rest]
+        if verb in _CD_VERBS:                                # later commands run in the new folder
+            target = _flag_value(rest, {"-path", "-literalpath"}) or next(iter(_operands(rest)), "~")
+            cwd = str(_resolve_target(target, cwd, environment)) if cwd or Path(target).is_absolute() else ""
+            cwd = cwd if cwd and Path(cwd).is_dir() else ""  # a cd that fails: relative targets unknown
+            continue
+        if verb in ("popd", "pop-location"):
+            cwd = ""
+            continue
+        if any(w == "-whatif" and (i == 0 or lower[i - 1] not in _PS_VALUED | _PATH_FLAGS)
+               for i, w in enumerate(lower)) or verb == "robocopy" and "/l" in lower:
+            continue                                         # a preview creates nothing
+        if verb in _NEW_ITEM_VERBS:
+            base = _flag_value(rest, {"-path", "-literalpath", "-lp"}) or next(iter(_operands(rest)), "")
+            name = _flag_value(rest, {"-name"})
+            targets = [os.path.join(base or cwd, name) if name else base] if verb in ("new-item", "ni") \
+                else _operands(rest)
+            found.update(_loose_new(t, cwd, environment) for t in targets if t)
+        elif verb in _OUT_VERBS:
+            named = _flag_value(rest, _PATH_FLAGS)
+            targets = [named] if named else _operands(rest)[: None if verb == "tee" else 1]
+            found.update(_loose_new(t, cwd, environment) for t in targets if t)
+        elif verb in _COPY_VERBS:
+            ops = _operands(rest, slash_flags=verb in ("xcopy", "robocopy", "copy", "move"))
+            dst = _flag_value(rest, {"-destination", "-t", "--target-directory"})
+            named = _flag_value(rest, {"-path", "-literalpath", "-lp"})
+            sources = tuple(named.split(",")) if named else ()
+            if verb == "robocopy":                           # copies the CONTENTS of its source
+                if len(ops) >= 2:
+                    dest = _expand_home(ops[1], environment)
+                    root = _resolve_target(dest, cwd, environment) if cwd or Path(dest).is_absolute() else None
+                    found.add(str(root / ("(contents of %s)" % ops[0])) if root and root.is_dir()
+                              and _loose_root(root, environment) else _loose_new(ops[1], cwd, environment))
+                continue
+            if not dst and ops and (sources or len(ops) >= 2):
+                dst, ops = ops[-1], ops[:-1]
+            if dst:
+                found.add(_loose_new(dst, cwd, environment, sources + tuple(ops)))
+    return found - {""}
+
+
+def loose_root_items(tool: str, data, cwd: str, environment) -> list:
+    """FOLDERS-02 at C:\\ and the home root: the new loose items this call would create there, else []."""
+    try:
+        data = data if isinstance(data, dict) else {}
+        workdir = data.get("workdir")                        # Codex exec_command runs there
+        if isinstance(workdir, str) and workdir.strip():
+            cwd = str(_resolve_target(workdir, cwd or "", environment))
+        if _WRITE.match(tool):
+            paths = [data.get(k) for k in ("file_path", "path", "filePath", "notebook_path")]
+            patch = data.get("command") or data.get("patch") or data.get("input") or data.get("value") or ""
+            if isinstance(patch, str):
+                paths += [line.split(":", 1)[1].strip() for line in patch.splitlines()
+                          if line.startswith(("*** Add File:", "*** Move to:"))]
+            return sorted({hit for p in paths if isinstance(p, str) and p.strip()
+                           for hit in [_loose_new(p, cwd, environment)] if hit})
+        if _SHELL.match(tool):
+            command = data.get("command") or data.get("cmd") or ""
+            command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
+            # Both readings (backslash as bash escape and as a Windows path) must see the creation.
+            return sorted(_shell_creations(command, cwd, environment, "\\")
+                          & _shell_creations(command, cwd, environment, "")) if command else []
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return []  # an unreadable call is judged by every other rule; this one never blocks on its own fault
+    return []
+
+
 def classify(event: dict, environment) -> tuple[str, dict]:
     tool, data = event["tool"], event["input"]
     text = "\n".join(_strings(data))
@@ -1427,32 +1602,87 @@ def _own_scratch_target(path: Path, cwd: str, environment, session: str) -> bool
             return True
         if (session and parent.name == 'scratchpad' and parent.parent.name == session
                 and any(_same_tree(parent, root) for root in (temp, home / '.claude', home / '.codex'))):
-            try:
-                trace = json.loads(_trace_path(session, environment).read_text(encoding='utf-8'))
-                written = set(trace[-1].get('written_paths', [])) if trace else set()
-                if not resolved.is_dir():
-                    return _norm(resolved) in written
-                if not any(_same_tree(Path(wrote), resolved) for wrote in written):
-                    return False
-                for child in resolved.rglob('*'):
-                    if (_PRIVATE_PATH.search(str(child)) or child.is_symlink() or _junction(child)
-                            or child.is_file() and _norm(child.resolve()) not in written):
-                        return False
-                return True
-            except (OSError, ValueError):
-                return False
+            return _written_by_session(resolved, session, environment)
+        # A stray this session left loose at C:\ or the home root (2026-12-09: "whoever makes folders by mistake on
+        # C: deletes them at once"): the WHOLE top-level item must be its own creation, so a delete inside one of his
+        # folders there (00.ARCHUB, Documents ...) is never waved through by one file the session wrote in it.
+        if parent != parent.parent and _loose_root(parent.parent, environment):
+            his = _founder_roots(environment) + _registered_workspaces(environment)
+            return (not _same_tree(home, resolved)
+                    and not any(_same_tree(parent, root) or _same_tree(root, parent) for root in his)
+                    and _written_by_session(parent, session, environment)
+                    and _written_by_session(resolved, session, environment))
     return False
+
+
+def _loose_root(folder: Path, environment) -> bool:
+    """The C:\\ drive root or the home folder itself: nothing governs a loose item there (FOLDERS-02)."""
+    home = environment.get('USERPROFILE') or environment.get('HOME') or str(Path.home())
+    return _norm(folder) in (_norm(Path('C:\\')), _norm(Path(home)))
+
+
+def _written_by_session(resolved: Path, session: str, environment) -> bool:
+    """Ownership evidence (GUARDOWNSCRATCH, Codex blocker 15): this session's allowed Writes created the file, or
+    created the folder (or a folder above it) and every file in it; no link, junction or client/personal folder
+    inside. Legacy written_paths (they include overwrites) prove nothing. Unknown content is never its own."""
+    if not session:
+        return False
+    try:
+        trace = json.loads(_trace_path(session, environment).read_text(encoding='utf-8'))
+        receipts = {}
+        for row in trace:
+            for made, at in (p for p in row.get('created_paths', []) if isinstance(p, list) and len(p) == 2):
+                receipts[made] = max(float(at), receipts.get(made, 0.0))
+
+        def created_here(item):
+            # The receipt is bound to the object: born within the window after the Write was let run, so a failed
+            # Write followed by somebody else's file at that path, or a later replacement, is not this session's.
+            at = receipts.get(_norm(item.resolve()))
+            if at is None:
+                return False
+            stat = item.stat(follow_symlinks=False)
+            born = getattr(stat, 'st_birthtime', stat.st_ctime)
+            return at - 2 <= born <= at + _RECEIPT_WINDOW
+
+        if not created_here(resolved):
+            return False  # a file or folder it did not create (one owned file inside proves nothing about the rest)
+        if not resolved.is_dir():
+            return True
+
+        def unreadable(error):
+            raise error  # an incomplete scan never approves
+
+        for folder, dirs, files in os.walk(resolved, onerror=unreadable):
+            for name in dirs + files:
+                child = Path(folder) / name
+                if (_PRIVATE_PATH.search(str(child)) or child.is_symlink() or _junction(child)
+                        or not created_here(child)):  # every file AND folder inside carries its own receipt
+                    return False
+        return True
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+# Seconds between the hook letting a Write run and the file it creates being born.
+# shortcut: this pre-tool hook sees no post-write result, so the receipt is bound by birth time only. Another writer
+# that creates or replaces the SAME path within -2..+120 s of this session's allowed Write (whether that Write failed
+# or succeeded) is taken as this session's, for every later delete of it; only at C:\, the home root and (once
+# ROUTINE_EXEMPTIONS is on) an agent sandbox. Upgrade when a post-write hook can record the created object's identity.
+_RECEIPT_WINDOW = 120
 
 
 _SANDBOX_DIR = re.compile(r"^(?:_WIP|wt-)", re.I)
 _SANDBOX_WALK = (100000, 2.0)  # entries, seconds: past either the sandbox is not judged routine
 
 
-def _agent_sandbox(path: Path, environment) -> bool:
+def _agent_sandbox(path: Path, environment, session: str = "") -> bool:
     """An agent's own sandbox under a workspace's 50.TOOLING: a _WIP* trial folder or a wt-* worktree, or inside one
     (founder 2026-12-08: "agent work never lands as approval"). The lexical and the real path both lie there; no
-    wildcard, link or client/personal folder on the way or inside (a link could reach his data)."""
+    wildcard, link or client/personal folder on the way or inside (a link could reach his data). Codex blocker 15:
+    a name proves nothing, so every file removed must be this session's own creation; unknown content keeps the card."""
     if not ROUTINE_EXEMPTIONS:
+        return False
+    if not _written_by_session(path, session, environment):
         return False
     if not _delete_path_safe(path, environment):
         return False
@@ -1559,15 +1789,19 @@ def _hard_delete(path, environment) -> bool:
     return any(_norm(path) == _norm(root) for root in roots) or not any(_same_tree(path, root) for root in roots)
 
 
-def _deletes_elsewhere(data, cwd: str, environment) -> bool:
+def _deletes_elsewhere(data, cwd: str, environment, session: str = "") -> bool:
     """Some target of this delete lies outside his own folders (his roots, registered workspaces, temp and caches).
-    His own folders' deletes are judged by _founder_targets: his files ask, empty shells and scratch run."""
+    His own folders' deletes are judged by _founder_targets: his files ask, empty shells and scratch run. A stray this
+    session itself created at C:\\ or the home root is its own scratch (GUARDOWNSCRATCH), so cleaning it never asks."""
     command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
     command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
     roots = _founder_roots(environment) + _registered_workspaces(environment) + _disposable_roots(environment)
-    targets = [_resolve_target(raw, cwd, environment) for raw in _delete_targets(command, cwd)]
+    raws = _delete_targets(command, cwd)
+    targets = [_resolve_target(raw, cwd, environment) for raw in raws]
     try:
-        return not targets or any(not any(_same_tree(path, root) for root in roots)
+        own = {_norm(target) for raw, target in zip(raws, targets)
+               if not any(c in raw for c in "*?[]") and _own_scratch_target(target, cwd, environment, session)}
+        return not targets or any(_norm(target) not in own and not any(_same_tree(path, root) for root in roots)
                                   for target in targets for path in (target, target.resolve()))
     except (OSError, RuntimeError):
         return True
@@ -1623,7 +1857,7 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
                 any(_same_tree(path, Path(environment[key])) for key in ('TEMP', 'TMP') if environment.get(key))):
             return [None]
         if _own_scratch_target(path, cwd, environment, session) or (
-                path == _resolve_target(raw, cwd, environment) and _agent_sandbox(path, environment)):
+                path == _resolve_target(raw, cwd, environment) and _agent_sandbox(path, environment, session)):
             continue
         inside = any(_same_tree(path, root) for root in roots)
         contains = any(_same_tree(root, path) for root in roots)
@@ -3108,7 +3342,8 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     if remembered:
         scope["allowedBy"] = remembered["id"]  # the decision log names the rule that let it run
         return None  # a remembered rule of this project or session allows it (tool-ask was answered above)
-    if run == "Run, ask for risky" and (action == "delete" and _deletes_elsewhere(data, event.get("cwd") or "", environment)
+    if run == "Run, ask for risky" and (action == "delete" and _deletes_elsewhere(data, event.get("cwd") or "", environment,
+                                                                                  event.get("session") or "")
                                         or action in ("publish", "send") and leaves_account):
         return "ask", "risky-action"
     if run in ("Run, ask for risky", "Run without asking"):
@@ -3377,6 +3612,7 @@ def _record_trace(path, event, action, facts, environment):
     target = event['input'].get('file_path') or event['input'].get('path') or event['input'].get('filePath')
     if action == 'write' and isinstance(target, str) and target:
         written.add(_norm(_resolve_target(target, event['cwd'], environment).resolve()))
+    created = {tuple(p) for row in trace for p in row.pop('created_paths', []) if isinstance(p, list)}  # carried on
     key = hashlib.sha256((event["tool"] + "\0" + json.dumps(event["input"], sort_keys=True, default=str)).encode()).hexdigest()
     private = facts["private"] or any(t.get("private") for t in trace)
     untrusted = facts["untrusted"] or any(t.get("untrusted") for t in trace)
@@ -3386,7 +3622,7 @@ def _record_trace(path, event, action, facts, environment):
     looping = sum(1 for t in trace[-9:] if t.get("key") == key) >= 4
     trace = (trace + [{"at": time.time(), "tool": event["tool"], "action": action, "key": key,
                        "private": facts["private"], "untrusted": facts["untrusted"],
-                       "written_paths": sorted(written)}])[-50:]
+                       "written_paths": sorted(written), "created_paths": sorted(created)}])[-50:]
     temporary = path.with_suffix(".tmp")
     try:
         temporary.write_text(json.dumps(trace), encoding="utf-8")
@@ -3395,6 +3631,37 @@ def _record_trace(path, event, action, facts, environment):
         temporary.unlink(missing_ok=True)
         return trifecta, looping, "unwritable: " + type(exc).__name__
     return trifecta, looping, "ok"
+
+
+def _record_creation(event, environment) -> None:
+    """Creation evidence (GUARDOWNSCRATCH, blocker 15), kept only once the verdict lets the Write run: the file and
+    every folder the Write creates, none of which exists yet. An overwrite, a refused or a held Write adds nothing."""
+    data = event["input"] if isinstance(event["input"], dict) else {}
+    target = data.get("file_path") or data.get("path") or data.get("filePath")
+    if not event["session"] or not isinstance(target, str) or not target:
+        return
+    from app.credential_lock import exclusive
+
+    try:
+        item, new = _resolve_target(target, event["cwd"], environment).resolve(), []
+        while item != item.parent and not item.exists():
+            new.append(_norm(item))
+            item = item.parent
+        path = _trace_path(event["session"], environment)
+        if not new or not path.exists():
+            return
+        with exclusive(path):
+            trace = json.loads(path.read_text(encoding="utf-8"))
+            if not trace:
+                return
+            created = {tuple(p) for row in trace for p in row.pop("created_paths", []) if isinstance(p, list)}
+            now = time.time()
+            trace[-1]["created_paths"] = sorted(created | {(p, now) for p in new})
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(trace), encoding="utf-8")
+            os.replace(temporary, path)
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
+        return  # no receipt: the session's later delete simply asks
 
 
 # ---- the one function ----------------------------------------------------------------
@@ -3483,6 +3750,12 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
             rules = [*rules, "loose-root-file"]
         notes.append("STD %s: a governed folder's root holds only %s and named results. Put this file in %s instead."
                      % (WORKSPACE_RULES["loose-root-file"]["standard"], loose["params"]["rootFiles"], instead))
+    strays = (loose_root_items(event["tool"], event["input"], event.get("cwd") or "", environment)
+              if loose["state"] == "On" and _rule_applies(loose, vendor) and not instead else [])
+    if strays:
+        if loose["onViolation"] == "Refuse":
+            rules = [*rules, "loose-root-file"]
+        notes.append(LOOSE_ROOT_NOTE % ", ".join(strays[:5]))
     locked = read_only_workspace(event, action, environment)
     if locked:
         rules = [*rules, "workspace-read-only"]
@@ -3522,6 +3795,8 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
                 "mode": (scope or {}).get("mode") or permissions["runMode"], "level": (scope or {}).get("level") or "Everywhere"}
     if hold_id:
         decision["hold"] = hold_id
+    if action == "write" and verdict in ("allow", "organize") and not hold_id:
+        _record_creation(event, environment)
     if verdict == "refuse":
         paths = _delete_targets(facts["command"], event["cwd"]) if action == "delete" else []
         for key in ("file_path", "path", "filePath"):
@@ -3642,7 +3917,8 @@ _REASONS = {"risky-action": "this action sends, publishes, or deletes",
             "lethal-trifecta": "private data plus untrusted content would be sent out",
             "banned-package": BANNED_REASON,
             "raw-outlook-mail": RAW_OUTLOOK_REASON,
-            "loose-root-file": "a new loose file would land at a governed folder's root",
+            "loose-root-file": "a new loose file would land at a governed folder's root, the C:\\ drive root or "
+                               "the home folder itself (use your scratchpad or the task's _WIP folder)",
             "workspace-read-only": "this workspace is read-only for agents",
             "review-before-sharing": "this leaves your account; Review before sharing is on",
             "tool-off": "this tool is Off in Settings",

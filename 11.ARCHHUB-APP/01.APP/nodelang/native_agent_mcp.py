@@ -707,6 +707,14 @@ def whatsapp_chats(query: str = "") -> dict[str, object]:
     return {"ok": True, "chats": chats(query)}
 
 
+def whatsapp_keep_chats(all_chats: bool = True, chat_ids: list[str] | None = None) -> dict[str, object]:
+    """Choose which WhatsApp chats this PC keeps: all_chats true = every chat; otherwise only chat_ids (from whatsapp_chats), an empty list = none. The same value as Settings > WhatsApp. Sends nothing; the phone keeps every chat."""
+    from .whatsapp_link import keep_only
+    if not isinstance(all_chats, bool):
+        raise ValueError("all_chats is true or false")
+    return keep_only(None if all_chats else (chat_ids if chat_ids is not None else []))
+
+
 def whatsapp_load_history(chat_id: str = "") -> dict[str, object]:
     """Fetch older WhatsApp messages from the user's phone: one batch per chat (all chats when chat_id is empty). Call again for more. Sends nothing to contacts."""
     from .whatsapp_link import load_history

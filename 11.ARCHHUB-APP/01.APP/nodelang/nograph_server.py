@@ -3308,6 +3308,24 @@ def r_social_connection(s, req):
     raise Refused('Choose start, finish, cancel or disconnect.')
 
 
+def r_whatsapp_chats(s, req):
+    """Settings > WhatsApp chat picker: the chats to choose from and the saved choice (whatsapp_link, allow.json)."""
+    from . import whatsapp_link
+    if req.method == 'GET':
+        return {'ok': True, **whatsapp_link.chat_choices((req.query.get('query') or [''])[0])}
+    body = req.body or {}
+    if body.get('all') is True:
+        whatsapp_link.keep_only(None)
+    elif body.get('all') is False and isinstance(body.get('chats'), list):
+        try:
+            whatsapp_link.keep_only(body['chats'])
+        except ValueError as error:
+            raise Refused(str(error)) from error
+    else:
+        raise Refused('Send all: true, or all: false with the chosen chats.')
+    return {'ok': True, **whatsapp_link.chat_choices()}
+
+
 def r_social_finish(provider):
     """LinkedIn / Meta sign-in finish: enroll the account (or Page) the provider returned.
     Meta has one route only: the ArchHub cloud broker (cloud_social_oauth)."""
@@ -3587,6 +3605,7 @@ ROUTES = {
     '/api/universal/cloud-publish-consent': ('cloud_publish_consent', r_cloud_publish_consent),
     '/api/universal/social-connections': ('social_connections', r_social_connections),
     '/api/universal/social-connection': ('social_connections', r_social_connection),
+    '/api/universal/whatsapp-chats': ('whatsapp_link (whatsapp/allow.json)', r_whatsapp_chats),
     '/api/universal/social-credentials': ('Credential Manager index', r_social_credentials),
     '/api/universal/social-credential': ('protected store', r_social_credential),
     '/api/universal/social-credential-remove': ('Credential Manager', r_social_credential_remove),

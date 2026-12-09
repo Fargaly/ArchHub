@@ -8,7 +8,7 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
+import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
   nextRow, nextSend, openGaps, outboxMessage, outboxResult, queueBackfill, settleHistory } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
@@ -149,11 +149,12 @@ function textOf(m) {
     || (inner.videoMessage ? '[video]' : '') || '';
 }
 
-// The user's chosen chats (allow.json from nodelang/whatsapp_link.keep_only); none = every chat.
-function allowed() {
-  try { return new Set(JSON.parse(readFileSync(join(dir, 'allow.json'), 'utf8')).chats || []); }
-  catch (error) { if (error?.code !== 'ENOENT') warn('allow.json unreadable:', error.message); return new Set(); }
-}
+// The user's chosen chats, read on every use so a change in Settings applies at once (authorize.allowedIn).
+// One choice for every linked number: the first number's folder holds allow.json (whatsapp_link.keep_only).
+const policyDir = process.env.ARCHHUB_WA_MAIN_DB ? join(process.env.ARCHHUB_WA_MAIN_DB, '..') : dir;
+const allowed = () => allowedIn(policyDir, warn);
+// His ArchHub channel is always kept: his approvals and orders arrive there.
+const admits = (only, chat) => Boolean(chat) && ((CHANNEL && chat === CHANNEL) || !only || only.has(chat));
 
 function keep(list, live = false) {
   const only = allowed();
@@ -166,7 +167,8 @@ function keep(list, live = false) {
           m.key.fromMe ? 1 : 0, reaction.text, Number(m.messageTimestamp || 0));
       }
       // The user's own 🤖 reaction on any message asks ArchHub to answer that message in its chat.
-      if (m.key?.fromMe && reaction.text === NODE.params.askEmoji && reaction.key?.id) {
+      if (m.key?.fromMe && reaction.text === NODE.params.askEmoji && reaction.key?.id
+        && admits(allowed(), reaction.key.remoteJid || m.key.remoteJid)) {
         askFor.run(m.key.id, reaction.key.remoteJid || m.key.remoteJid, reaction.key.id, Number(m.messageTimestamp || 0));
       }
       continue;
@@ -174,7 +176,7 @@ function keep(list, live = false) {
     const text = textOf(m);
     if (!text && m?.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && m.key?.remoteJid) { unreadable(m); continue; }
     if (!m?.key?.id || !text || m.key.remoteJid === 'status@broadcast') continue;
-    if (only.size && !only.has(m.key.remoteJid)) continue;
+    if (!admits(only, m.key.remoteJid)) continue;
     if (live && text === '[voice note]' && WHISPER.bin && WHISPER.model) { voiceLater(m); continue; }
     if (live && byFounder(m) && mediaOf(m)) { mediaLater(m, text); continue; }
     store(m, text);
@@ -192,15 +194,15 @@ function backfill(list) {
   const real = (list || []).filter((m) => !isEdit(m) && !m?.message?.reactionMessage && textOf(m));
   for (const a of gapAnchors(db, real, pending)) {
     pending.delete(a.chat);
-    if (!only.size || only.has(a.chat)) queueBackfill(db, { ...a, now });
+    if (admits(only, a.chat)) queueBackfill(db, { ...a, now });
   }
-  for (const a of askAnchors(db)) queueBackfill(db, { ...a, now });
+  for (const a of askAnchors(db)) if (admits(only, a.chat)) queueBackfill(db, { ...a, now });
 }
 // At each connect: every active chat that already holds a message after its open gap is asked over the outage.
 function backfillGaps() {
   const only = allowed();
   const now = Date.now() / 1000;
-  for (const a of gapRequests(db)) if (!only.size || only.has(a.chat)) queueBackfill(db, { ...a, now });
+  for (const a of gapRequests(db)) if (admits(only, a.chat)) queueBackfill(db, { ...a, now });
   backfill([]);  // asks whose message never arrived
 }
 
@@ -225,6 +227,8 @@ const guarded = (name, work) => (...args) => {
 };
 
 function store(m, text) {
+  // Read again at the moment of storing: a voice note or media item finished after the chat was left out stays out.
+  if (!admits(allowed(), m.key.remoteJid)) return;
   insert.run(m.key.id, m.key.remoteJid || '', m.key.participant || m.key.remoteJid || '', m.pushName || '',
     m.key.fromMe ? 1 : 0, Number(m.messageTimestamp || 0), text.slice(0, 8000), quotedId(m));
 }

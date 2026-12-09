@@ -1179,3 +1179,22 @@ ETA: on main with this record (2026-12-09); installed with the next release.
 Budgets: one extra outbox row per delete; no new process, poll or store.
 
 Implemented: pending the installed-app proof (the relay session revokes the duplicate on the installed build).
+
+
+## D-082 — WhatsApp chats are chosen any time in Settings, the same value as a node parameter
+
+Request: F426 (the WhatsApp linked device) and the founder (2026-12-09, WhatsApp), verbatim: "ايه الصعب في اني اختار شاتات واضيف شاتات في اي وقت؟" (what is hard about choosing chats and adding chats any time?), "كل حاجة تبقى كوديد؟" (does everything have to be hard-coded?) and "ممكن اختار الشاتات كلها او شات معين" (I can pick all chats or one chat).
+
+Prior art: WhatsApp Desktop -> Settings > Chats lists every chat with search and per-chat choices that apply at once; Slack -> channel sidebar with "All channels" or the ticked ones, read again on every event; Beeper -> per-network chat picker over one local store.
+
+Replaces: agents hand-writing whatsapp/allow.json, and whatsapp_link.keep_only with zero callers. No new store: the existing allow.json (owner whatsapp_link) and the existing link.sqlite3 are read; nothing is added.
+
+Decision: Settings > Connections > WhatsApp shows "All chats" (no file) or the ticked chats; Save calls keep_only; the whatsapp.keep_chats node writes the same file. A picker save of none = no chat; unreadable or malformed = no chat (fail closed); a file from before the picker ({"chats": []}) still means every chat. Every linked number's bridge reads the first number's file at each store, ask and backfill. His ArchHub channel is always kept. Left-out chats leave every store with their media and stay choosable by name.
+
+Builder: the WhatsApp chat picker lane (wt-wa-chatpicker).
+
+ETA: on main with this record (2026-12-09); installed with the next release.
+
+Budgets: one small file read per stored message in the bridge; chat list bounded to 300 rows (search narrows); no new process, poll or store.
+
+Implemented: pending the installed-app proof (Settings > Connections > WhatsApp on the installed build, choice read back by the bridge).

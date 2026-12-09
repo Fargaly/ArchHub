@@ -44,7 +44,116 @@ def test_chats_by_name_and_keep_only(tmp_path):
     assert [c["chat_id"] for c in whatsapp_link.chats("Omar", root=tmp_path)] == ["201000000001@s.whatsapp.net"]
     kept = whatsapp_link.keep_only(["1203630@g.us"], root=tmp_path)
     assert kept["dropped"] == 2 and len(whatsapp_link.messages(root=tmp_path)["messages"]) == 1
-    assert whatsapp_link.keep_only([], root=tmp_path) == {"ok": True, "chats": [], "dropped": 0}
+    # An explicit empty choice keeps no chat (and the last one leaves this PC); None is every chat again.
+    assert whatsapp_link.keep_only([], root=tmp_path) == {"ok": True, "all": False, "chats": [], "dropped": 1}
+    assert whatsapp_link.keep_only(None, root=tmp_path)["all"] and not (tmp_path / "whatsapp" / "allow.json").exists()
+
+
+def test_chat_choice_fails_closed_and_lists_every_choosable_chat(tmp_path):
+    _store(tmp_path)
+    home = tmp_path / "whatsapp"
+    with sqlite3.connect(home / "link.sqlite3") as db:
+        db.execute("CREATE TABLE names (jid TEXT PRIMARY KEY, name TEXT)")
+        db.executemany("INSERT INTO names VALUES (?, ?)", [("1203630@g.us", "Sample Group"),
+                                                          ("201000000009@s.whatsapp.net", "Quiet Contact")])
+        db.execute(whatsapp_link._OUTBOX)
+    # No file: every chat; every stored chat and named contact is listed, all chosen.
+    every = whatsapp_link.chat_choices(root=tmp_path)
+    assert every["all"] and every["total"] == 3 and all(row["chosen"] for row in every["rows"])
+    assert [r["title"] for r in whatsapp_link.chat_choices("quiet", root=tmp_path)["rows"]] == ["Quiet Contact"]
+    # A chosen chat; a left-out stored chat stays choosable through its name or its number.
+    whatsapp_link.set_channel("201000000009@s.whatsapp.net", base=tmp_path)
+    # A further linked number's store follows the same one choice.
+    second = whatsapp_link.link_directory(whatsapp_link.account_root("second", tmp_path))
+    second.mkdir(parents=True)
+    with sqlite3.connect(second / "link.sqlite3") as db:
+        db.execute("CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, chat TEXT,"
+                   " sender TEXT, name TEXT, from_me INTEGER, ts INTEGER, text TEXT)")
+        db.executemany("INSERT INTO messages (id, chat, from_me, ts, text) VALUES (?,?,0,1,'x')",
+                       [("m1", "1203630@g.us"), ("m2", "201000000005@s.whatsapp.net"), ("m3", "201000000009@s.whatsapp.net")])
+    (home / "media" / "a").mkdir(parents=True)  # media a left-out message brought leaves with it
+    kept = whatsapp_link.keep_only(["1203630@g.us"], root=tmp_path)
+    assert kept["chats"] == ["1203630@g.us"] and kept["dropped"] == 3 and not (home / "media" / "a").exists()
+    with sqlite3.connect(second / "link.sqlite3") as db:  # his channel is never pruned
+        assert sorted(r[0] for r in db.execute("SELECT chat FROM messages")) == ["1203630@g.us", "201000000009@s.whatsapp.net"]
+    # Malformed input is refused whole, before anything is written or removed.
+    import pytest
+    with pytest.raises(ValueError):
+        whatsapp_link.keep_only(["1203630@g.us", None], root=tmp_path)
+    assert json.loads((home / "allow.json").read_text(encoding="utf-8")) == {"mode": "chosen", "chats": ["1203630@g.us"]}
+    some = whatsapp_link.chat_choices(root=tmp_path)
+    assert not some["leftover"]
+    assert not some["all"] and some["chats"] == kept["chats"]
+    assert {r["chat_id"]: r["chosen"] for r in some["rows"]} == {
+        "1203630@g.us": True, "201000000009@s.whatsapp.net": True, "201000000001@s.whatsapp.net": False}
+    assert [r["chat_id"] for r in some["rows"] if r["channel"]] == ["201000000009@s.whatsapp.net"]
+    # Unreadable or malformed: no chat, said plainly.
+    for broken in ("{not json", json.dumps({"chats": "1203630@g.us"}), json.dumps(["x"]),
+                   json.dumps({"chats": ["1203630@g.us", None]})):
+        (home / "allow.json").write_text(broken, encoding="utf-8")
+        assert whatsapp_link.chat_choice(tmp_path) == {"all": False, "chats": [], "unreadable": True}
+    # A file saved before the picker ({"chats": []}) meant every chat and still does; a picker save of none is none.
+    (home / "allow.json").write_text(json.dumps({"chats": []}), encoding="utf-8")
+    assert whatsapp_link.chat_choice(tmp_path)["all"]
+    whatsapp_link.keep_only([], root=tmp_path)
+    assert whatsapp_link.chat_choice(tmp_path) == {"all": False, "chats": [], "unreadable": False}
+
+
+def test_settings_route_round_trip_saves_the_one_file(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from nodelang import native_agent_mcp, nograph_server
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path))
+    _store(tmp_path)
+    with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
+        db.execute(whatsapp_link._OUTBOX)
+    route = nograph_server.ROUTES["/api/universal/whatsapp-chats"][1] if hasattr(nograph_server, "ROUTES") else nograph_server.r_whatsapp_chats
+    post = lambda body: route(None, SimpleNamespace(method="POST", query={}, body=body))
+    saved = post({"all": False, "chats": ["1203630@g.us"]})
+    assert saved["chats"] == ["1203630@g.us"] and not saved["all"]
+    assert json.loads((tmp_path / "whatsapp" / "allow.json").read_text(encoding="utf-8")) == {"mode": "chosen", "chats": ["1203630@g.us"]}
+    read = route(None, SimpleNamespace(method="GET", query={"query": ["1203630"]}, body=None))
+    assert [r["chat_id"] for r in read["rows"]] == ["1203630@g.us"] and read["rows"][0]["chosen"]
+    # The node tool writes the same file the Settings row reads.
+    native_agent_mcp.whatsapp_keep_chats(all_chats=True)
+    assert route(None, SimpleNamespace(method="GET", query={}, body=None))["all"]
+    import pytest
+    with pytest.raises(nograph_server.Refused):
+        post({"chats": ["1203630@g.us"]})
+    with pytest.raises(nograph_server.Refused):
+        post({"all": False, "chats": [{"not": "a chat"}]})
+    with pytest.raises(ValueError):
+        native_agent_mcp.whatsapp_keep_chats(all_chats="false")
+    assert route(None, SimpleNamespace(method="GET", query={}, body=None))["all"]  # nothing changed
+
+
+def test_bridge_reads_the_choice_on_every_use_and_fails_closed(tmp_path):
+    import shutil
+    import subprocess
+    import pytest
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js not on PATH")
+    bridge = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "authorize.mjs").as_uri()
+    folder = json.dumps(str(tmp_path))
+    script = f"""
+import {{ writeFileSync, unlinkSync }} from 'node:fs';
+import {{ join }} from 'node:path';
+import {{ allowedIn }} from '{bridge}';
+const dir = {folder}, show = (v) => v === null ? 'all' : [...v].sort();
+const out = [show(allowedIn(dir))];
+writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ chats: ['a@g.us'] }})); out.push(show(allowedIn(dir)));
+writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ mode: 'chosen', chats: [] }})); out.push(show(allowedIn(dir)));
+writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ chats: [] }})); out.push(show(allowedIn(dir)));
+writeFileSync(join(dir, 'allow.json'), '{{broken'); out.push(show(allowedIn(dir)));
+writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ other: 1 }})); out.push(show(allowedIn(dir)));
+writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ chats: ['a@g.us', null] }})); out.push(show(allowedIn(dir)));
+unlinkSync(join(dir, 'allow.json')); out.push(show(allowedIn(dir)));
+console.log(JSON.stringify(out));
+"""
+    run = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8",
+                         timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert run.returncode == 0, run.stderr[-800:]
+    assert json.loads(run.stdout) == ["all", ["a@g.us"], [], "all", [], [], [], "all"]
 
 
 def test_robot_reaction_asks_are_listed_and_closed(tmp_path):

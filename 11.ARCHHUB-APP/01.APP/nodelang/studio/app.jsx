@@ -60,6 +60,34 @@
   const DESKTOP_QUIT_ACTIONS={'appShell.DesktopQuit':'Quit'};
   function QuitDesktop(){const {runAction,actionState,retryAction}=window.UI.useRegisteredActions(DESKTOP_QUIT_ACTIONS,{Quit:()=>api.windowAction('quit')});return <><Btn ghost onClick={event=>runAction('appShell.DesktopQuit',event)}>Quit ArchHub</Btn><window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/></>;}
   // A device-link code (WhatsApp); api.js re-reads the connections owner while one waits (it rotates).
+  // Settings > Connections > WhatsApp: which chats this PC keeps (whatsapp_link.keep_only, the one file allow.json;
+  // the whatsapp.keep_chats node sets the same value). All chats on = every chat; off = only the ticked ones.
+  function WhatsAppChats() {
+    const u=window.UI.useApp(),[load,setLoad]=React.useState({status:'waiting'}),[attempt,setAttempt]=React.useState(0);
+    const [query,setQuery]=React.useState(''),[draft,setDraft]=React.useState(null);
+    React.useEffect(()=>{let live=true;setLoad(state=>state.data?state:{status:'waiting'});
+      const timer=setTimeout(()=>api.whatsappChats(query).then(data=>{if(live)setLoad({status:data.rows.length?'loaded':'empty',data});},error=>{if(live)setLoad({status:'error',message:error.message});}),query?250:0);
+      return()=>{live=false;clearTimeout(timer);};},[attempt,query]);
+    if(load.status==='waiting')return <p role="status">Reading your chats…</p>;
+    if(load.status==='error')return <p role="alert">{load.message} <Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>setAttempt(value=>value+1)},event)}>Retry</Btn></p>;
+    const saved=load.data,mine=draft||{all:saved.all,chats:saved.chats};
+    const state=saved.unreadable?'Chat choice unreadable: no chats are kept until you save again':saved.all?'All chats':saved.chats.length?saved.chats.length+(saved.chats.length===1?' chat chosen':' chats chosen'):'No chats';
+    // Save also runs again when the saved choice is unreadable or its clean-up did not finish.
+    const changed=Boolean(draft&&(draft.all!==saved.all||(!draft.all&&draft.chats.slice().sort().join()!==saved.chats.slice().sort().join())))||saved.unreadable||saved.leftover;
+    const tick=(id,on)=>setDraft({all:false,chats:on?[...new Set([...mine.chats,id])]:mine.chats.filter(chat=>chat!==id)});
+    // After a save, read again with the search still typed; an older read that lands later is dropped (live flag).
+    const save=()=>u.act(()=>api.keepWhatsappChats(mine.all,mine.chats).then(data=>{setDraft(null);setAttempt(value=>value+1);return data;}));
+    const picker=<section className="whatsapp-chats" aria-label="WhatsApp chats"><div className="spread"><b>Chats on this PC</b><small role="status">{state}</small></div>
+      <div className="spread"><span>All chats</span><D.Toggle variant="settings" label="All chats" checked={mine.all} onCheckedChange={value=>setDraft({all:value,chats:mine.chats})}/></div>
+      <input type="search" aria-label="Search chats" placeholder="Search chats" value={query} onChange={event=>setQuery(event.target.value)}/>
+      <ul className="connection-accounts" aria-label="Chats" aria-disabled={mine.all}>{saved.rows.map(row=><li key={row.chat_id}><label><input type="checkbox" disabled={mine.all||row.channel} checked={mine.all||row.channel||mine.chats.includes(row.chat_id)} onChange={event=>tick(row.chat_id,event.target.checked)}/><span>{row.title}</span></label><small>{row.channel?'Your ArchHub channel, always kept':row.group?'Group':''}</small></li>)}
+        {load.status==='empty'&&<li><span>{query?'No chat matches.':'No chats yet. They appear as messages arrive.'}</span></li>}</ul>
+      {saved.total>saved.rows.length&&<small>Showing {saved.rows.length} of {saved.total}. Search to find the others.</small>}
+      <p className="muted">Chats you leave out are removed from this PC. Your phone keeps every chat.</p>
+      <div className="flex"><Btn p disabled={!changed} onClick={event=>executeAction('projects.controls.activate',{handler:save},event)}>Save chats</Btn>{changed&&<Btn ghost onClick={event=>executeAction('projects.controls.activate',{handler:()=>setDraft(null)},event)}>Cancel</Btn>}</div></section>;
+    if(load.status==='empty')return <>{picker}</>;
+    return load.status==='loaded'&&<>{picker}</>;
+  }
   function LinkCode({connection}) {
     if(connection?.state==='connecting'&&!connection.qr)return <span role="status">Starting the link…</span>;
     if(!connection?.qr)return null;  // nothing waiting to be scanned
@@ -1720,7 +1748,7 @@
             c,
             m,
             u
-          }, event)}>Disconnect</Btn>}{c?.connected && <Btn onClick={event => executeAction('projects.controls.activate', {handler: () => saved(() => api.setConnection(m.id, {add: true}))}, event)}>Add another account</Btn>}</div>{c?.checked && <Chip c={A.ok}>Checked</Chip>}<window.UI.ConnectorTools connection={c} /></>;
+          }, event)}>Disconnect</Btn>}{c?.connected && <Btn onClick={event => executeAction('projects.controls.activate', {handler: () => saved(() => api.setConnection(m.id, {add: true}))}, event)}>Add another account</Btn>}</div>{c?.checked && <Chip c={A.ok}>Checked</Chip>}{m.id === 'whatsapp' && !c?.qr && <WhatsAppChats />}<window.UI.ConnectorTools connection={c} /></>;
     } else if (k === 'Sign in') body = <SignInControls/>;else if (k === 'Talk') {
       const talk = () => {
         const generation = voiceGeneration.current;

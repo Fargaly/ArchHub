@@ -728,21 +728,112 @@ def close_ask(ask_id: str, root: Optional[Path] = None) -> bool:
         return db.execute("UPDATE asks SET state = 'done' WHERE id = ?", (ask_id,)).rowcount == 1
 
 
-def keep_only(chat_ids: list, root: Optional[Path] = None) -> dict:
-    """The user's choice of chats: the bridge stores only these from now on, and the rest leave this PC's store.
+def _chat_list(value) -> Optional[list]:
+    """A chat list only when every entry is a chat id; anything else is None (refused, never partly used)."""
+    if isinstance(value, list) and all(isinstance(c, str) and "@" in c for c in value):
+        return sorted(set(value))
+    return None
 
-    An empty list keeps every chat again. The phone keeps every chat either way.
+
+def keep_only(chat_ids: Optional[list], root: Optional[Path] = None) -> dict:
+    """The user's choice of chats (Settings > WhatsApp and the whatsapp.keep_chats node; one file, allow.json in the
+    first number's folder, read by every number's bridge on every message).
+
+    None keeps every chat (no file). A list keeps only those chats from now on, an empty list none; the rest leave
+    this PC's stores (messages and their media). His ArchHub channel is never pruned: his approvals arrive there.
+    The phone keeps every chat either way.
     """
+    import shutil
+    import tempfile
     home = link_directory(root)
-    wanted = sorted({c for c in chat_ids if isinstance(c, str) and "@" in c})
-    (home / "allow.json").write_text(json.dumps({"chats": wanted}), encoding="utf-8")
+    allow = home / "allow.json"
+    if chat_ids is None:
+        allow.unlink(missing_ok=True)
+        return {"ok": True, "all": True, "chats": [], "dropped": 0}
+    wanted = _chat_list(chat_ids)
+    if wanted is None:
+        raise ValueError("chat_ids is a list of WhatsApp chat ids")
+    home.mkdir(parents=True, exist_ok=True)
+    # shortcut: a unique temporary file and an atomic replace, no cross-process lock; the last save wins whole.
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=home, prefix="allow.", suffix=".tmp", delete=False) as out:
+        out.write(json.dumps({"mode": "chosen", "chats": wanted}))
+    Path(out.name).replace(allow)
+    keep = sorted(set(wanted) | ({channel(root)} - {""}))
+    marks = ",".join("?" * len(keep))
     dropped = 0
-    if wanted:
-        with sqlite3.connect(home / "link.sqlite3", timeout=_P["store_timeout"]) as db:
-            marks = ",".join("?" * len(wanted))
-            dropped = db.execute(f"DELETE FROM messages WHERE chat NOT IN ({marks})", wanted).rowcount
-            db.execute(f"UPDATE outbox SET state = 'cancelled' WHERE state = 'approved' AND chat NOT IN ({marks})", wanted)
-    return {"ok": True, "chats": wanted, "dropped": dropped}
+    for link_root in _links(root).values():
+        folder = link_directory(link_root)
+        if not (folder / "link.sqlite3").exists():
+            continue
+        with sqlite3.connect(folder / "link.sqlite3", timeout=_P["store_timeout"]) as db:
+            # A left-out chat stays choosable in Settings: keep its name (the sender's own) before its messages go.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'names'").fetchone():  # the bridge's own table
+                db.execute(f"INSERT OR IGNORE INTO names (jid, name) SELECT chat, MAX(CASE WHEN from_me = 0 THEN name END)"
+                           f" FROM messages WHERE chat NOT IN ({marks}) GROUP BY chat", keep)
+            gone = [row[0] for row in db.execute(f"SELECT id FROM messages WHERE chat NOT IN ({marks})", keep)]
+            dropped += db.execute(f"DELETE FROM messages WHERE chat NOT IN ({marks})", keep).rowcount
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'outbox'").fetchone():
+                db.execute(f"UPDATE outbox SET state = 'cancelled' WHERE state = 'approved' AND chat NOT IN ({marks})", keep)
+        for message_id in gone:  # media.mjs folderName: the media a left-out message brought
+            name = "".join(ch for ch in str(message_id) if ch.isascii() and (ch.isalnum() or ch in "_-"))[:64]
+            if name:
+                shutil.rmtree(folder / "media" / name, ignore_errors=True)
+    return {"ok": True, "all": False, "chats": wanted, "dropped": dropped}
+
+
+def chat_choice(root: Optional[Path] = None) -> dict:
+    """The saved choice, failing closed: no file = every chat; a file that cannot be read, or any entry that is not
+    a chat id, = no chat."""
+    try:
+        found = json.loads((link_directory(root) / "allow.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"all": True, "chats": [], "unreadable": False}
+    except (OSError, ValueError):
+        return {"all": False, "chats": [], "unreadable": True}
+    chats_ = _chat_list(found.get("chats")) if isinstance(found, dict) else None
+    if chats_ is None:
+        return {"all": False, "chats": [], "unreadable": True}
+    if not chats_ and found.get("mode") != "chosen":  # a file from before the picker: an empty list meant every chat
+        return {"all": True, "chats": [], "unreadable": False}
+    return {"all": False, "chats": chats_, "unreadable": False}
+
+
+def chat_choices(query: str = "", root: Optional[Path] = None) -> dict:
+    """Every chat the user can choose (stored chats, the phone's named contacts and groups, and the chosen ones),
+    chosen first, then newest; plus the saved choice. Left-out chats stay listed through their names."""
+    choice = chat_choice(root)
+    store = link_directory(root) / "link.sqlite3"
+    rows: dict = {}
+    if store.exists():
+        with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'names'").fetchone():
+                for jid, name in db.execute("SELECT jid, name FROM names"):
+                    rows[jid] = {"chat_id": jid, "title": name or "", "last": 0}
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'messages'").fetchone():
+                for jid, last, sender in db.execute("SELECT chat, MAX(ts), MAX(CASE WHEN from_me = 0 AND chat NOT LIKE"
+                                                    " '%@g.us' THEN name END) FROM messages GROUP BY chat"):
+                    row = rows.setdefault(jid, {"chat_id": jid, "title": "", "last": 0})
+                    row["last"], row["title"] = last or 0, row["title"] or sender or ""
+    for jid in choice["chats"]:
+        rows.setdefault(jid, {"chat_id": jid, "title": "", "last": 0})
+    kept, own = set(choice["chats"]), channel(root)
+    # Messages still stored outside the choice (a save whose clean-up did not finish): Save can run it again.
+    leftover = not choice["all"] and any(r["last"] and r["chat_id"] not in kept and r["chat_id"] != own
+                                         for r in rows.values())
+    needle = str(query or "").casefold()[:120]
+    found = []
+    for row in rows.values():
+        jid = row["chat_id"]
+        if "@" not in jid or jid.endswith("@broadcast"):
+            continue
+        row["title"] = row["title"] or jid.split("@")[0]
+        if needle and needle not in row["title"].casefold() and needle not in jid:
+            continue
+        found.append({**row, "group": jid.endswith("@g.us"), "chosen": choice["all"] or jid in kept or jid == own,
+                      "channel": jid == own})
+    found.sort(key=lambda r: (not r["chosen"], -r["last"], r["title"].casefold()))
+    # shortcut: the first 300 only (phones hold thousands of contacts); search narrows, raise if users ask.
+    return {**choice, "leftover": leftover, "total": len(found), "rows": found[:300]}
 
 
 def cancel_pending(kind: str = "history", root: Optional[Path] = None) -> int:

@@ -1409,6 +1409,9 @@ api.finishSocialConnection=async(provider,account_id)=>{
  const result=await request('/api/universal/social-connection',{provider,action:'finish',account_id});
  await refreshSocialConnections();return {...result,status:result.connection?.state};
 };
+// Settings > WhatsApp chat picker (whatsapp_link owns allow.json): the chats to choose from, and saving the choice.
+api.whatsappChats=(query='')=>request('/api/universal/whatsapp-chats?query='+encodeURIComponent(query));
+api.keepWhatsappChats=(all,chats=[])=>request('/api/universal/whatsapp-chats',all?{all:true}:{all:false,chats});
 api.checkConnection=async id=>{const result=await request('/api/universal/social-connection?provider='+encodeURIComponent(id));await refreshSocialConnections();return {...result,status:result.connection?.state,message:result.connection?.blocker||''};};
 const checkMeasuredPattern=api.checkVerdictPattern;
 api.checkVerdictPattern=()=>state.prototype.linkedModel

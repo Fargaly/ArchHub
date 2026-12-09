@@ -260,6 +260,9 @@ INTEGRATIONS = [
              context='workshop', params={'message_id': ('text', REQUIRED)}),
         tool('whatsapp.chats', 'search', 'read', 'native_agent_mcp:whatsapp_chats', context='workshop',
              params={'query': ('text', '')}),
+        # The chat choice: the same value as Settings > WhatsApp, in the one file whatsapp_link owns (allow.json).
+        tool('whatsapp.keep_chats', 'write', 'write-own', 'native_agent_mcp:whatsapp_keep_chats', context='workshop',
+             params={'all_chats': ('bool', True), 'chat_ids': ('texts', None)}),
         tool('whatsapp.load_history', 'read', 'write-own', 'native_agent_mcp:whatsapp_load_history',
              context='workshop', params={'chat_id': ('text', '')}),
         tool('whatsapp.reply', 'write', 'send-others', 'native_agent_mcp:whatsapp_reply', admits=True,

@@ -16,6 +16,8 @@
 // Anything this bridge itself sent (its outbox message ids) can never be a trigger, so agent output
 // cannot renew its own permission. Identity is the sender WhatsApp reports, never message text.
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
 
@@ -205,3 +207,17 @@ export const settleHistory = (db) =>
 export const askAnchors = (db) => db.prepare(
   "SELECT a.chat AS chat, a.id AS id, 1 AS fromMe, a.ts AS ts FROM asks a WHERE a.state = 'open'"
   + ' AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = a.target)').all();
+
+// The user's chosen chats (allow.json, written by nodelang/whatsapp_link.keep_only from Settings > WhatsApp or the
+// whatsapp.keep_chats node). No file = every chat (null); an empty list = no chat; unreadable = no chat (fail closed).
+export function allowedIn(folder, warn = () => {}) {
+  let found;
+  try { found = JSON.parse(readFileSync(join(folder, 'allow.json'), 'utf8')); }
+  catch (error) { if (error?.code === 'ENOENT') return null; warn('allow.json unreadable:', error.message); return new Set(); }
+  // Any entry that is not a chat id makes the whole list unreadable: no chat (never partly used).
+  if (!Array.isArray(found?.chats) || !found.chats.every((c) => typeof c === 'string' && c.includes('@'))) {
+    warn('allow.json has no valid chat list'); return new Set();
+  }
+  if (!found.chats.length && found.mode !== 'chosen') return null;  // a file from before the picker: every chat
+  return new Set(found.chats);
+}

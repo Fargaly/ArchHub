@@ -1519,6 +1519,11 @@ body{min-width:900px;overflow-x:auto}.app-window{min-width:900px}.app-window>div
 .connection-accounts li{display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--color-line);border-radius:6px}
 .connection-accounts li span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .connection-accounts li small{color:var(--color-ink-soft,var(--color-ink))}
+.whatsapp-chats{display:grid;gap:8px;margin:12px 0;padding-top:12px;border-top:1px solid var(--color-line)}
+.whatsapp-chats>input[type=search]{width:100%;padding:6px 10px;border:1px solid var(--color-line);border-radius:6px}
+.whatsapp-chats .connection-accounts{max-height:280px;overflow:auto;margin:0}
+.whatsapp-chats .connection-accounts[aria-disabled=true]{opacity:.55}
+.whatsapp-chats .connection-accounts label{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
 .settings-reference .sheet-connection-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));gap:8px;padding:12px}
 .settings-reference .sheet-connection-tile{width:100%;min-height:56px;display:grid;grid-template-columns:30px minmax(0,1fr);grid-template-rows:auto auto;column-gap:10px;align-items:center;padding:10px;border-radius:6px;border:1px solid var(--color-line);background:var(--color-bg-soft);color:var(--color-ink);text-align:left}
 .settings-reference .sheet-connection-tile>span{display:grid;place-items:center;grid-row:1/3;width:30px;height:30px;border-radius:50%;background:var(--color-bg-hover);box-shadow:0 0 0 2px var(--color-line);font-weight:600}

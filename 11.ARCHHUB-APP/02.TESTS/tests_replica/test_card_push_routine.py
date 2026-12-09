@@ -132,6 +132,20 @@ def test_a_delete_in_his_project_folder_still_makes_his_card_in_either_path_form
         assert hd.needs_founder(decision["hold"])                  # a delete of his own data reaches his phone
 
 
+@pytest.mark.parametrize("tool", ["meeting.minutes", "read_image", "watch_video"])
+def test_a_tool_that_sends_content_to_a_model_is_never_a_plain_read(profile, tool):
+    """Codex release review cf31411ef3d0: meeting.minutes is labelled read, yet sends the transcript to a model route;
+    in Plan only it must not run, and in Ask me it waits on his card."""
+    call = {"tool_name": tool, "cwd": str(profile), "tool_input": {"source": "C:/rec/meeting.mp4"}}
+    hd.write_permissions({"runMode": "Plan only"}, writer=hd.SETTINGS_WRITER)
+    assert hd.classify({"tool": tool, "input": call["tool_input"]}, os.environ)[0] == "send"
+    planned = hd.decide(call, "claude-code")
+    assert planned["verdict"] == "refuse", planned
+    hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
+    asked = hd.decide(call, "claude-code")
+    assert asked["verdict"] == "ask" and asked.get("hold"), asked
+
+
 def test_a_delete_path_the_shells_read_differently_is_judged_both_ways(tmp_path):
     """Codex release review 49da38f1d1c2: Git Bash reads /c/x as C:\\x, PowerShell as C:\\c\\x on the current drive. If
     either reading is his data, the delete is his data."""

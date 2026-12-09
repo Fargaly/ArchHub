@@ -58,7 +58,9 @@ def _decide_in(tmp_path, monkeypatch, settings, call):
 
 @pytest.mark.parametrize("line", ["cd //host/share && ./run.sh", "pushd \\\\host\\share; ./run.sh"])
 def test_a_cd_into_a_network_share_is_never_followed_and_cards(tmp_path, monkeypatch, line):
-    """Codex release review 669de43fec5c: a file check on a share would send his NTLM hash before he decides."""
+    """Codex release review 669de43fec5c: a file check on a share would send his NTLM hash before he decides.
+    Judges cd-following, which ships off (hook_decision.CD_FOLLOWING, train 2)."""
+    monkeypatch.setattr(hook_decision, "CD_FOLLOWING", True)
     import os
     checked = []
     real = os.path.isfile
@@ -71,7 +73,7 @@ def test_a_cd_into_a_network_share_is_never_followed_and_cards(tmp_path, monkeyp
 @pytest.mark.parametrize("line", ["cd missing || ./run.sh", "cd missing; ./run.sh", "pushd sub; popd; ./run.sh"])
 def test_a_script_run_where_a_cd_may_not_have_moved_still_cards(tmp_path, monkeypatch, line):
     """Codex release review: a cd can fail and popd returns, so the script is judged in every folder the line may be
-    in; a deploying run.sh in the starting folder still makes its card."""
+    in; a deploying run.sh in the starting folder still makes its card. Holds with cd-following on and off."""
     work = tmp_path / "Project"
     (work / "sub").mkdir(parents=True)
     (work / "run.sh").write_text("fly deploy\n", encoding="utf-8")

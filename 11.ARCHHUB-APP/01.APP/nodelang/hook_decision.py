@@ -473,6 +473,12 @@ _WORKBOOK = re.compile(r"\.(xlsx|xlsm|csv)$", re.I)
 # let code run or data leave without a card. Off by default, so each asks as in 0b5c1c3; turned on again per item
 # once its blockers are fixed and reviewed.
 ROUTINE_EXEMPTIONS = False
+# Open item (train 2): following cd/pushd to judge a relative script where it runs (979c3a09, 34e6e275) is off; each
+# command is judged in the hook's cwd, as in build 0b5c1c3.
+CD_FOLLOWING = False
+# Declared ArchHub tools labelled "read" whose engine sends the content (a transcript, an image, video frames) to a
+# model route that may be remote: the label never makes them a read (Codex release review cf31411ef3d0).
+_MODEL_BOUND = frozenset(("meeting.minutes", "read_image", "watch_video"))
 
 
 def documentation_write(name, arguments, environment=None) -> bool:
@@ -752,7 +758,10 @@ def classify(event: dict, environment) -> tuple[str, dict]:
            for value in _strings(part.get(key))):
         return "send", facts  # create_event with attendees, any call that names an outside address: a send
     from .integrations import decision_action
-    return decision_action(tool) or "other", facts  # a declared ArchHub tool: its class; unclassified = a send
+    action = decision_action(tool) or "other"  # a declared ArchHub tool: its class; unclassified = a send
+    if action == "read" and tool.casefold() in _MODEL_BOUND:
+        return "send", facts  # its content goes to a model route off this PC: never a plain read, whatever the label
+    return action, facts
 
 
 # Machine cleanup allowlist. Paths live in the file; this is only where to read them.
@@ -2934,7 +2943,10 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
         # cd x && ./run.ps1: the script is read where it runs. A cd can fail (cd missing || ./run.ps1) and popd can
         # return, so every folder the line may be in is judged: any of them running it counts (fail closed).
         folders = [cwd]
-        for argv in commands:
+        for argv in commands if not CD_FOLLOWING else ():  # as in build 0b5c1c3: every command judged in cwd
+            if _runs(argv, cwd, depth + 1, leaf):
+                return True
+        for argv in commands if CD_FOLLOWING else ():
             if _program_name(argv[0]) in ("cd", "chdir", "pushd", "set-location", "sl") and any(
                     re.match(r"^[\\/]{2}", arg.strip("\"'")) for arg in argv[1:]):
                 return True  # a network share: never followed (a file check there sends his NTLM hash); his card

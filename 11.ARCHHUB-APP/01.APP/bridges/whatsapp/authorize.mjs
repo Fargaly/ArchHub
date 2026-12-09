@@ -27,7 +27,9 @@ export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
 // (undefined: every send and notice that needs it is refused), never the defaults; a number outside its declared
 // range (ranges, from the row) counts as unset; a default that is missing or out of range is no value either.
 export function settingFrom(file, defaults, key, ranges = {}) {
-  const fits = (value) => typeof value === typeof defaults[key] && (typeof value !== 'number' || (Number.isFinite(value)
+  // an empty text counts as unset too: an empty ask emoji would make any outgoing reaction a request
+  const fits = (value) => typeof value === typeof defaults[key] && (typeof value !== 'string' || value.trim().length > 0)
+    && (typeof value !== 'number' || (Number.isFinite(value)
     && (!ranges[key] || (value >= ranges[key][0] && value <= ranges[key][1]))));
   let held = {};
   try { held = JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, '')); }

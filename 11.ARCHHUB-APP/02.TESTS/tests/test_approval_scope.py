@@ -56,6 +56,17 @@ def _decide_in(tmp_path, monkeypatch, settings, call):
     return hook_decision.decide(payload, "claude", environment=dict(os.environ))
 
 
+@pytest.mark.parametrize("line", ["cd missing || ./run.sh", "cd missing; ./run.sh", "pushd sub; popd; ./run.sh"])
+def test_a_script_run_where_a_cd_may_not_have_moved_still_cards(tmp_path, monkeypatch, line):
+    """Codex release review: a cd can fail and popd returns, so the script is judged in every folder the line may be
+    in; a deploying run.sh in the starting folder still makes its card."""
+    work = tmp_path / "Project"
+    (work / "sub").mkdir(parents=True)
+    (work / "run.sh").write_text("fly deploy\n", encoding="utf-8")
+    decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": line}})
+    assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
+
+
 SHELL_DEPLOYS = ["fly deploy", "flyctl deploy --remote-only", "vercel --prod", "npx vercel deploy --prod --yes",
                  "gh release create v1.2.0 dist/app.zip", "npm publish", "cd site && npm publish --access public"]
 
@@ -277,7 +288,7 @@ def _no_card(decision):
 ], ids=["dry-run-card", "publish", "default-repo"])
 def test_the_governed_release_publish_runs_under_the_standing_yes(tmp_path, monkeypatch, tail):
     build = _release_build(tmp_path, monkeypatch)
-    command = (f"cd {build} && GH_TOKEN=$(gh auth token) timeout 600 pwsh -NoProfile -File {_RELEASE} "
+    command = (f"cd {build} && GH_TOKEN=$(gh auth token) timeout 600 pwsh -NoProfile -File {build}/{_RELEASE} "
                f"-ReleaseDirectory '{_release_out()}' -ExpectedSourceRevision {_head(build)} {tail}")
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert _no_card(decision), decision

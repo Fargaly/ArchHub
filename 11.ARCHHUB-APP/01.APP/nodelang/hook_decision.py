@@ -2927,10 +2927,13 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
         return True  # wrappers nested this deep are never waved through
     for body in _reads(text):
         commands = _resolve(_lines(body))
-        here = cwd
+        # cd x && ./run.ps1: the script is read where it runs. A cd can fail (cd missing || ./run.ps1) and popd can
+        # return, so every folder the line may be in is judged: any of them running it counts (fail closed).
+        folders = [cwd]
         for argv in commands:
-            here = _cd(argv, here)  # cd x && ./run.ps1: the script is read where it runs, not in the hook's cwd
-            if _runs(argv, here, depth + 1, leaf):
+            moved = [_cd(argv, here) for here in folders]
+            folders += [folder for folder in moved if folder not in folders]
+            if any(_runs(argv, here, depth + 1, leaf) for here in folders):
                 return True
         # echo "fly deploy" | bash, bash <<< "fly deploy", 'fly deploy' | iex, echo deploy | xargs fly, echo <b64> |
         # base64 -d | bash: what reaches a command that runs its input is the words of the other commands

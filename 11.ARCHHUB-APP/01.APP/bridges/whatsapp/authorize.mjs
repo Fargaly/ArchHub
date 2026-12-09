@@ -77,7 +77,7 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   if (sentBy(db) || (channelDb !== db && sentBy(channelDb))) return false;
   if (trigger.startsWith('notice:')) {
     const text = createHash('sha256').update(String(row.text), 'utf8').digest('hex');
-    const repeat = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent') AND created > ?")
+    const repeat = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND COALESCE(state, '') != 'failed' AND created > ?")
       .get(trigger, row.seq, now - noticeDedupeS);
     const hour = db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE trigger LIKE 'notice:%' AND seq != ? AND state IN ('sending', 'sent') AND created > ?")
       .get(row.seq, now - 3600).n;
@@ -87,15 +87,15 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   if (trigger.startsWith('approval:')) {
     const digest = trigger.split(':').pop();
     const text = createHash('sha256').update(String(row.text), 'utf8').digest('hex');
-    const reused = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent')")
+    const reused = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND COALESCE(state, '') != 'failed'")
       .get(trigger, row.seq);
     return Boolean(channel) && row.chat === channel && row.kind === 'text' && digest === text && !reused
       && now - Number(row.created) <= cardWindowS;
   }
   if (trigger.startsWith('card:')) {
     const digest = trigger.split(':').pop();
-    const text = createHash('sha256').update(String(row.text), 'utf8').digest('hex');
-    const reused = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent')")
+    const text = createHash('sha256').update(agentText(row.text), 'utf8').digest('hex');
+    const reused = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND COALESCE(state, '') != 'failed'")
       .get(trigger, row.seq);
     return digest === text && !reused && now - Number(row.created) <= cardWindowS;
   }
@@ -112,7 +112,7 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   // Only a text this bridge sent is "ours": history and read rows record someone else's message id as their anchor.
   const ours = db.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent' AND COALESCE(kind, 'text') = 'text'")
     .get(reply.quoted, reply.chat);
-  const used = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent')")
+  const used = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND COALESCE(state, '') != 'failed'")
     .get(trigger, row.seq);
   return Boolean(ours && !used);
 }

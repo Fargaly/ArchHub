@@ -346,7 +346,7 @@ db.prepare('INSERT INTO asks VALUES (?, ?, ?, ?)').run('selfreact', T, 'm', now 
 db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, '🤖', 'sent', 'selfreact', 0, 'react')").run(T);
 const base = {{ db, channelDb: db, founderIds: new Set(['me@lid']), channel: G, now, triggerWindowS: 1800, cardWindowS: 60 }};
 const ok = (trigger, extra = {{}}) => authorize({{ ...base, row: {{ seq: 99, chat: T, kind: 'text', text: 'hi', created: now, trigger, ...extra }} }});
-const card = 'card:social-post:c1:' + createHash('sha256').update('hi').digest('hex');
+const card = 'card:social-post:c1:' + createHash('sha256').update(String.fromCodePoint(0x1F916) + ' hi').digest('hex');
 console.log(JSON.stringify([ok('own'), ok('stranger'), ok('echo'), ok('selfreact'), ok(''),
   ok(card), ok(card, {{ text: 'changed' }}), ok(card, {{ created: now - 120 }})]));
 db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'hi', 'sent', 0, 'text', ?)").run(T, card);
@@ -980,7 +980,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
          CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
                               error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
 const now = 1000000, T = 't@s.whatsapp.net';
-const card = 'card:social-post:c1:' + createHash('sha256').update('approved words').digest('hex');
+const card = 'card:social-post:c1:' + createHash('sha256').update(String.fromCodePoint(0x1F916) + ' approved words').digest('hex');
 const check = (at) => authorize({ db, channelDb: db, row: nextRow(db), founderIds: new Set(), channel: '', now: at,
                                   triggerWindowS: 1800, cardWindowS: 60 });
 db.prepare("INSERT INTO outbox (chat, text, state, created, kind) VALUES (?, 'held words', 'held', ?, 'text')").run(T, now);
@@ -988,6 +988,32 @@ db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUE
 console.log(JSON.stringify([nextRow(db).text, nextRow(db).created, check(now + 5), check(now + 59), check(now + 61)]));
 """)
     assert out[0] == ["approved words", 1000000, True, True, False]  # only an approved row is dispatched
+
+
+def test_a_card_binds_the_sent_text_and_any_earlier_row_uses_it():
+    """Codex release review 6c8f25306cf9: the card's digest is the text the bridge sends (robot included), and any row
+    with that trigger except a failed one (a read receipt too) uses the card, so it can never be sent twice."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { authorize } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+                              error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
+const now = 1000000, T = 't@s.whatsapp.net', R = String.fromCodePoint(0x1F916);
+const sha = (t) => createHash('sha256').update(t).digest('hex');
+const sent = 'card:social-post:c1:' + sha(R + ' approved words'), bare = 'card:social-post:c2:' + sha('approved words');
+const ok = (trigger) => authorize({ db, channelDb: db, row: { seq: 99, chat: T, kind: 'text', text: 'approved words',
+  created: now, trigger }, founderIds: new Set(), channel: '', now, triggerWindowS: 1800, cardWindowS: 60 });
+const first = [ok(sent), ok(bare)];
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'x', 'failed', ?, 'text', ?)").run(T, now, sent);
+const afterFailed = ok(sent);
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'x', 'read', ?, 'read', ?)").run(T, now, sent);
+console.log(JSON.stringify([...first, afterFailed, ok(sent)]));
+""")
+    assert out[0] == [True, False, True, False]  # sent text binds; a bare-text digest does not; a read row uses it
 
 
 def _ffmpeg() -> str:

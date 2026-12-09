@@ -445,10 +445,16 @@ def allow_followups(grant_message_id: str, base: Optional[Path] = None) -> dict:
     return {"ok": True, "followups": settings.get("followups", "")}
 
 
+def agent_text(text) -> str:
+    """The exact text the bridge sends for an agent: it opens with the robot (bridges/whatsapp/authorize.mjs agentText)."""
+    text = str(text if text is not None else "")
+    return text if text.lstrip().startswith("🤖") else "🤖 " + text
+
+
 def card_trigger(card_id: str, text: str) -> str:
-    """The trigger for one approved card: bound to the sha256 of its exact text (see authorized)."""
+    """The trigger for one approved card: bound to the sha256 of the exact text that is sent, robot included."""
     import hashlib
-    return f"card:{card_id}:{hashlib.sha256(str(text).encode('utf-8')).hexdigest()}"
+    return f"card:{card_id}:{hashlib.sha256(agent_text(text).encode('utf-8')).hexdigest()}"
 
 
 def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Optional[float] = None,
@@ -489,8 +495,8 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
             row = SocialSurface()._post(card_id)
         except (KeyError, ValueError, OSError):
             return False
-        sha = lambda value: hashlib.sha256(str(value).encode("utf-8")).hexdigest()
-        reused = any(queried(s, "SELECT 1 FROM outbox WHERE trigger = ? AND state IN ('sending', 'sent', 'approved')",
+        sha = lambda value: hashlib.sha256(agent_text(value).encode("utf-8")).hexdigest()  # the bytes sent
+        reused = any(queried(s, "SELECT 1 FROM outbox WHERE trigger = ? AND COALESCE(state, '') != 'failed'",
                              (trigger,)) for s in stores)
         return (row.get("operation") == "whatsapp.reply" and row.get("status") == "dispatching"
                 and row.get("inputs", {}).get("chat") == chat_id and digest == sha(row.get("text")) == sha(text)

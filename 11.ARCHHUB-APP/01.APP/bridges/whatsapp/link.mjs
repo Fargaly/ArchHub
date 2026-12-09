@@ -399,7 +399,10 @@ setInterval(async () => {
   busy = true;
   try {
     const key = row.ref ? { remoteJid: row.chat, id: row.ref, fromMe: !!row.ref_from_me } : null;
-    if (row.kind === 'history') {
+    if (row.kind === 'history' && !chosen(allowed(), row.chat)) {
+      // His chat choice is read again at dispatch: a request queued before he dropped the chat never reaches the phone.
+      finish.run('failed', null, 'chat is not in the chosen chats', row.seq);
+    } else if (row.kind === 'history') {
       // Ask the phone for the messages before an anchor (given, else the oldest held); they arrive as
       // messaging-history.set. A given anchor (ref, text = its unix time) reaches a chat with nothing held.
       const oldest = row.ref ? { id: row.ref, from_me: row.ref_from_me, ts: Number(row.text) } : oldestIn.get(row.chat);

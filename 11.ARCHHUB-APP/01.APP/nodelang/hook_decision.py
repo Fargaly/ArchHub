@@ -2337,7 +2337,10 @@ _RELEASE_VALUES = frozenset({"-releasedirectory", "-expectedsourcerevision", "-r
 
 # What the publish script runs from the checkout: itself, check_update_offer.py beside it, profile_guard.py and the
 # nodelang package (quiet_update and what it imports). All of it must be the committed code of a commit on main.
-_RELEASE_CODE = ("15.RELEASES/windows", "11.ARCHHUB-APP/03.TOOLS/tools/real_app_check", "11.ARCHHUB-APP/01.APP/nodelang")
+# 03.TOOLS/nodelang too: publish_release.ps1 imports quiet_update from there first when it exists, so any code there
+# is code the standing yes runs (untracked code in it is never clean)
+_RELEASE_CODE = ("15.RELEASES/windows", "11.ARCHHUB-APP/03.TOOLS/tools/real_app_check", "11.ARCHHUB-APP/01.APP/nodelang",
+                 "11.ARCHHUB-APP/03.TOOLS/nodelang")
 
 
 @functools.lru_cache(maxsize=4)

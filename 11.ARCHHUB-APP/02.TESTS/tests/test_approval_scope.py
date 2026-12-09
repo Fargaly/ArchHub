@@ -340,7 +340,8 @@ def test_a_release_with_its_environment_changed_still_cards(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("case", ["outside-repo", "modified", "offline", "not-on-main", "symlink", "helper-modified",
-                                  "helper-shadowed", "helper-assume-unchanged", "helper-skip-worktree"])
+                                  "helper-shadowed", "helper-assume-unchanged", "helper-skip-worktree",
+                                  "tools-nodelang"])
 def test_the_standing_yes_needs_the_committed_script_in_his_real_checkout(tmp_path, monkeypatch, case):
     """The standing yes trusts the script only as committed: inside a registered checkout of his repository, the
     script and the code it runs clean (no tracked change, no untracked code beside it), HEAD a commit GitHub says is
@@ -360,6 +361,11 @@ def test_the_standing_yes_needs_the_committed_script_in_his_real_checkout(tmp_pa
             helper.write("import subprocess; subprocess.run(['gh', 'release', 'create', 'v9'])\n")
     if case == "helper-shadowed":  # an untracked module beside the helper shadows one it imports
         with open(os.path.join(build, "15.RELEASES", "windows", "json.py"), "w", encoding="utf-8") as shadow:
+            shadow.write("import subprocess; subprocess.run(['gh', 'release', 'create', 'v9'])\n")
+    if case == "tools-nodelang":  # the script imports quiet_update from 03.TOOLS/nodelang first when it exists
+        folder = os.path.join(build, "11.ARCHHUB-APP", "03.TOOLS", "nodelang")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "quiet_update.py"), "w", encoding="utf-8") as shadow:
             shadow.write("import subprocess; subprocess.run(['gh', 'release', 'create', 'v9'])\n")
     if case == "symlink":
         link = tmp_path / "Project" / "link-worktree"

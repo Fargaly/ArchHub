@@ -1,6 +1,45 @@
 {
   "schema_version": 1,
   "intents": {
+    "PRIVACYLIT": {
+      "source": "Founder rule (no personal or contact names in the public repo, never expose personal folders; every user choice is a Settings row and a node parameter in one owner file): the user's name is read live from Settings > Account > Display name (fallback You) and Workshop routing recognises it beside the fixed founder/you keys; personal folders are no longer hard-coded in the agent hook: they come from registered workspaces in a personal area (NN.PERSONAL), judged on the path itself so an unreadable registry keeps the deny. Docs and fixtures use neutral placeholders. Git history is not rewritten.",
+      "scope": [
+        "../.gitignore",
+        "../13.COCKPIT-CLOUD/cloud_backend/db.py",
+        "../13.COCKPIT-CLOUD/cloud_backend/tests/test_cockpit_test_accounts.py",
+        "../14.DOCS/DECISIONS.md",
+        "../14.DOCS/FAILURE_LOG.md",
+        "01.APP/nodelang/baboom_nograph.py",
+        "01.APP/nodelang/brain_files.py",
+        "01.APP/nodelang/canvas_triggers.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/watcher_owner.py",
+        "01.APP/nodelang/workshop_gateway.py",
+        "01.APP/nodelang/workshop_live.py",
+        "01.APP/nodelang/workshop_mailbox.py",
+        "01.APP/nodelang/workspace_roots_catalogue.py",
+        "02.TESTS/tests/test_host_exec.py",
+        "02.TESTS/tests_js/privgrant_screenshots.cjs",
+        "02.TESTS/tests_replica/test_agent_settings_owner.py",
+        "02.TESTS/tests_replica/test_canvas_triggers.py",
+        "02.TESTS/tests_replica/test_chat_works.py",
+        "02.TESTS/tests_replica/test_privacy_literals.py",
+        "02.TESTS/tests_replica/test_private_root_hook_permit.py",
+        "02.TESTS/tests_replica/test_private_root_hook_status.py",
+        "02.TESTS/tests_replica/test_redact_pii.py",
+        "02.TESTS/tests_replica/test_session_files.py",
+        "02.TESTS/tests_replica/test_the_desktop_signs_in_by_email.py",
+        "02.TESTS/tests_replica/test_workshop_live.py",
+        "02.TESTS/tests_replica/test_workshop_retention_lock.py",
+        "02.TESTS/tests_replica/test_workspace_root_app_key_custody.py",
+        "05.EVIDENCE/acompiler-intents.json",
+        "05.EVIDENCE/choice-allowlist.json",
+        "05.EVIDENCE/graphout/removed.json",
+        "05.EVIDENCE/t1small-publication-scan.patch"
+      ]
+    },
     "CHOICECHECK": {
       "source": "Founder 2026-12-09 (\"then why do I keep saying everything is customizable, parametric and propagated\"; \"everything ships correct today\"): the compiler refuses a new user choice with no Settings row and node param in one owner file (spec 4.3), and personal path/name literals in product code; today's debt sits in a shrink-only allowlist.",
       "scope": [
@@ -4457,7 +4496,7 @@
       ]
     },
     "GRANTFIX": {
-      "source": "Ping/BBC4 2026-10-17: 01-personal private-root grant refused as malformed after the key-id rename; verified retired-key migration, no manual grant edit",
+      "source": "Ping/ProjA 2026-10-17: 01-personal private-root grant refused as malformed after the key-id rename; verified retired-key migration, no manual grant edit",
       "scope": [
         "evidence/acompiler-intents.json",
         "nodelang/application_server.py",
@@ -4466,7 +4505,7 @@
       ]
     },
     "PRIVGRANT": {
-      "source": "Founder via Ping 2026-10-17 (BBC4): grant one exact agent session access to a private workspace from Settings, and record every grant outcome so a refused Confirm is never invisible",
+      "source": "Founder via Ping 2026-10-17 (ProjA): grant one exact agent session access to a private workspace from Settings, and record every grant outcome so a refused Confirm is never invisible",
       "scope": [
         "evidence/acompiler-intents.json",
         "nodelang/application_server.py",

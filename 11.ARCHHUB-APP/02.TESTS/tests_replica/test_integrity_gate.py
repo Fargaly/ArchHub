@@ -303,8 +303,94 @@ def test_effect_paths_need_a_cross_vendor_record_and_routine_commits_do_not(tmp_
     assert ti.vendor_holds(str(repo), base, "HEAD") != []
     assert ti.review(str(repo), "claude", "copilot", runner=verdict("VERDICT: REJECT"), commit="HEAD", base=base, effects=True) == 1
     assert ti.vendor_holds(str(repo), base, "HEAD") != []
-    assert ti.review(str(repo), "claude", "copilot", runner=verdict("VERDICT: APPROVE"), commit="HEAD", base=base, effects=True) == 0
+    assert ti.review(str(repo), "claude", "copilot", runner=verdict("BLOCKING: none\nVERDICT: APPROVE"), commit="HEAD", base=base, effects=True) == 0
     assert ti.vendor_holds(str(repo), base, "HEAD") == []
     # the approval binds that exact change: one more effect edit needs a new review
     _commit(repo, {"01.APP/bridges/send.py": "def send():\n    pass\n"}, f"bridge\n\n{CLAUDE}")
     assert len(ti.vendor_holds(str(repo), base, "HEAD")) == 1
+
+
+def _effects_review(tmp_path, monkeypatch, stdout):
+    """One effect-path change since the base, reviewed by a fake reviewer; returns (exit, record, prompt)."""
+    reviews = tmp_path / "reviews"
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(reviews))
+    repo = _repo(tmp_path)
+    # the base already carries an issue (an unchecked send); the range changes the same file
+    _commit(repo, {"01.APP/nodelang/hook_decision.py": "def decide(a):\n    return 'allow' if a == 'send' else 'ask'\n"},
+            f"base\n\n{CLAUDE}")
+    base = _head(repo)
+    _commit(repo, {"01.APP/nodelang/hook_decision.py": "def decide(a):\n    return 'allow' if a in ('send', 'post') else 'ask'\n"},
+            f"policy\n\n{CLAUDE}")
+    seen = {}
+
+    def runner(command, **kw):
+        seen["prompt"] = command[-1]
+        seen["file"] = Path(command[-1].split("Read the file ", 1)[1].split(". ", 1)[0]).read_text(encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
+    code = ti.review(str(repo), "claude", "codex", runner=runner, commit="HEAD", base=base, effects=True)
+    record = json.loads(next(reviews.glob("*.json")).read_text(encoding="utf-8"))
+    assert f"Base (the last release): {base}" in seen["file"] and record["base"] == base
+    # the reviewer gets the comparison with the base: the old line and the new one
+    assert "-    return 'allow' if a == 'send'" in seen["file"] and "+    return 'allow' if a in ('send', 'post')" in seen["file"]
+    holds = ti.vendor_holds(str(repo), base, "HEAD")
+    assert (holds == []) == (code == 0)  # the release gate reads the same record
+    return code, record, seen["prompt"]
+
+
+def test_effects_review_passes_a_preexisting_only_finding_and_records_it(tmp_path, monkeypatch):
+    out = ("Checked the policy path.\nBLOCKING: none\n"
+           "PRE-EXISTING: bridges/send.py posts without a receipt, same at the base\nVERDICT: APPROVE\n")
+    code, record, prompt = _effects_review(tmp_path, monkeypatch, out)
+    assert code == 0 and record["verdict"] == "approve" and record["blocking"] == []
+    assert record["preexisting"] == ["bridges/send.py posts without a receipt, same at the base"]
+    assert "pre-existing" in prompt and "widens" in prompt and "BLOCKING: none" in prompt
+
+
+def test_effects_review_blocks_an_introduced_finding(tmp_path, monkeypatch):
+    out = "BLOCKING: hook_decision.py now returns allow for every action\nVERDICT: REJECT\n"
+    code, record, _ = _effects_review(tmp_path, monkeypatch, out)
+    assert code == 1 and record["verdict"] == "reject"
+    assert record["blocking"] == ["hook_decision.py now returns allow for every action"]
+
+
+def test_effects_review_blocks_a_widened_finding_even_if_the_verdict_line_approves(tmp_path, monkeypatch):
+    out = ("BLOCKING: hook_decision.py widens a pre-existing fail-open to agent sends\n"
+           "PRE-EXISTING: the fail-open itself\nVERDICT: APPROVE\n")
+    code, record, _ = _effects_review(tmp_path, monkeypatch, out)
+    assert code == 1 and record["verdict"] == "reject" and record["preexisting"] == ["the fail-open itself"]
+
+
+def test_effects_review_fails_closed_on_an_unparseable_verdict(tmp_path, monkeypatch):
+    for out in ("VERDICT: APPROVE\n",  # no scope block
+                "BLOCKING: none\nVERDICT: APPROVE, looks fine\n",  # not the exact verdict line
+                "BLOCKING: none\nsome trailing words\nVERDICT: APPROVE\n",  # block not right above the verdict
+                "BLOCKING: none\nVERDICT: REJECT\n",  # contradictory: rejected with nothing blocking
+                "BLOCKING: post now skips the card\nNotes.\nBLOCKING: none\nVERDICT: APPROVE\n",  # earlier blocker
+                "VERDICT: REJECT\nBLOCKING: none\nVERDICT: APPROVE\n",  # an earlier verdict
+                "BLOCKING:\nVERDICT: APPROVE\n",  # empty entry
+                "BLOCKING: none\nPRE-EXISTING:\nVERDICT: APPROVE\n",
+                ""):
+        code, record, _ = _effects_review(tmp_path, monkeypatch, out)
+        assert code == 1 and record["verdict"] == "reject", out
+        for f in (tmp_path / "reviews").glob("*.json"):
+            f.unlink()
+
+
+def test_release_needs_a_scoped_effects_record_and_holds_csharp_bridges(tmp_path, monkeypatch):
+    reviews = tmp_path / "reviews"
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(reviews))
+    repo = _repo(tmp_path)
+    base = _head(repo)
+    _commit(repo, {"bridges/sources/shared/BridgeAuth.cs": "class BridgeAuth {}\n"}, f"bridge\n\n{CLAUDE}")
+    changes = ti.range_changes(str(repo), base, "HEAD")
+    assert ti.effect_paths(changes) == ["bridges/sources/shared/BridgeAuth.cs"]
+    key = ti.path_digest(changes, ti.effect_paths(changes))
+    reviews.mkdir()
+    legacy = {"digest": key, "verdict": "approve", "writer_vendor": "claude", "reviewer_vendor": "codex", "reviewer_exit": 0}
+    for record in (legacy, {**legacy, "blocking": ["x"]}, {**legacy, "blocking": [], "reviewer_exit": 1}):
+        (reviews / f"{key}.json").write_text(json.dumps(record))
+        assert len(ti.vendor_holds(str(repo), base, "HEAD")) == 1, record
+    (reviews / f"{key}.json").write_text(json.dumps({**legacy, "blocking": []}))
+    assert ti.vendor_holds(str(repo), base, "HEAD") == []
+    # --base without --commit would label a staged diff as a range: refused
+    assert ti.review(str(repo), "claude", "codex", runner=lambda c, **k: None, base=base, effects=True) == 2

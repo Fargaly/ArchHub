@@ -132,6 +132,16 @@ def test_a_delete_in_his_project_folder_still_makes_his_card_in_either_path_form
         assert hd.needs_founder(decision["hold"])                  # a delete of his own data reaches his phone
 
 
+def test_a_delete_path_the_shells_read_differently_is_judged_both_ways(tmp_path):
+    """Codex release review 49da38f1d1c2: Git Bash reads /c/x as C:\\x, PowerShell as C:\\c\\x on the current drive. If
+    either reading is his data, the delete is his data."""
+    drive = os.path.splitdrive(os.path.abspath(os.sep))[0]
+    home = drive + "/c/home"  # PowerShell's reading of /c/home/... lands here; Git Bash's in <drive>/home/...
+    environment = {**os.environ, "USERPROFILE": home, "LOCALAPPDATA": home + "/AppData/Local"}
+    found = hd._founder_targets(RM + "/c/home/00.ARCHUB/10.PRODUCT", str(tmp_path), environment)
+    assert found, found
+
+
 def test_a_sandbox_holding_a_link_or_a_private_folder_is_not_routine(profile, tmp_path):
     box = _sandbox(profile)
     private = box / "_WIP-trial" / ("20." + "CLIENTS") / "p"

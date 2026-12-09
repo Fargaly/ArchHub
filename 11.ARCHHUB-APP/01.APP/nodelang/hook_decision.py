@@ -1622,6 +1622,10 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
         except (OSError, ValueError, RuntimeError):
             return [None]
         targets.append((raw, path))
+        if os.name == "nt" and re.match(r"^/(?:mnt/)?[a-zA-Z](?:/|$)", str(raw).strip()):
+            # Git Bash reads /c/x as C:\x, PowerShell as C:\c\x on the current drive: both readings are judged, so a
+            # delete the shells read differently is his data if either reading is (fail closed)
+            targets.append((raw, Path(os.path.abspath(str(raw).strip()))))
     plot = _plot_publish_override(command, cwd, environment)
     # A lexical log exception cannot authorize a different, resolved target.
     if any(path != _resolve_target(raw, cwd, environment) for raw, path in targets):

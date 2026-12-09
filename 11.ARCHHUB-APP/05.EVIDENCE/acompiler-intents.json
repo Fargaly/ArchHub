@@ -14295,6 +14295,10 @@
         "01.APP/nodelang/telegram_link.py",
         "01.APP/nodelang/social_surface.py",
         "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "01.APP/nodelang/settings_owner.py",
+        "02.TESTS/tests/test_whatsapp_settings_live.py",
+        "01.APP/nodelang/model_execution_broker.py",
+        "02.TESTS/tests_replica/test_model_execution_broker.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },

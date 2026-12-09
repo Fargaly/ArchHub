@@ -241,6 +241,9 @@ INTEGRATIONS = [
         tool('whatsapp.mark_read', 'write', 'send-others', 'native_agent_mcp:whatsapp_mark_read', admits=True,
              context='workshop',
              params={'chat_id': ('text', REQUIRED), 'message_id': ('text', REQUIRED), 'trigger': ('text', REQUIRED)}),
+        # Founder 2026-12-09: revoking an agent message in his own channel is routine (write-own, no card).
+        tool('whatsapp.delete', 'delete', 'write-own', 'native_agent_mcp:whatsapp_delete', context='workshop',
+             params={'chat_id': ('text', REQUIRED), 'message_id': ('text', REQUIRED)}),
         tool('whatsapp.asks', 'read', 'read', 'native_agent_mcp:whatsapp_asks', untrusted=True, context='workshop'),
         tool('whatsapp.ask_done', 'write', 'write-own', 'native_agent_mcp:whatsapp_ask_done', context='workshop',
              params={'ask_id': ('text', REQUIRED)}),

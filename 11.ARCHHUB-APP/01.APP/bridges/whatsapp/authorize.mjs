@@ -26,15 +26,42 @@ export const textContent = (text) => ({ text: String(text ?? ''), linkPreview: n
 // Every text an agent sends from his number opens with the robot, so no one reads it as him (founder style rule).
 export const agentText = (text) => (String(text ?? '').trimStart().startsWith('🤖') ? String(text ?? '') : '🤖 ' + String(text ?? ''));
 
+// What one authorized outbox row hands to sock.sendMessage: a text (quoting ref), a reaction on ref, or a revoke of
+// ref (delete for everyone; always one of our own messages, so fromMe).
+export function outboxMessage(row, quotedText = '') {
+  const key = row.ref ? { remoteJid: row.chat, fromMe: row.kind === 'delete' || !!row.ref_from_me, id: row.ref } : null;
+  if (row.kind === 'delete') return [{ delete: key }, {}];
+  if (row.kind === 'react') return [{ react: { text: row.text, key } }, {}];
+  return [textContent(agentText(row.text)), key ? { quoted: { key, message: { conversation: quotedText } } } : {}];
+}
+
+// [state, message_id, error] for a row once sock.sendMessage answered. A revoke ends 'revoke_sent' with the revoke's
+// own id (WhatsApp took it), never 'sent', so it is never taken for a message this bridge wrote; no id back = unconfirmed.
+export function outboxResult(row, sent) {
+  if (row.kind !== 'delete') return ['sent', sent?.key?.id || '', null];
+  return sent?.key?.id ? ['revoke_sent', sent.key.id, null] : ['failed', null, 'WhatsApp did not confirm the revoke'];
+}
+
 // The next approved outbox row, with every column authorize() reads (created: a card's window starts there).
 export const nextRow = (db) => db.prepare(
   "SELECT seq, chat, text, kind, ref, ref_from_me, trigger, created FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1").get();
 
 export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS, followups = false,
-  noticePerHour = 6, noticeDedupeS = 3600 }) {
+  noticePerHour = 6, noticeDedupeS = 3600, channelNow = channel }) {
   if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
   const trigger = row.trigger || '';
   if (!trigger) return false;
+  // "revoke:<message id>": delete for everyone one agent message in his channel chat (whatsapp_link.delete writes
+  // these; send() never does). Only that message, held in this bridge's own store as from_me in his channel as it is
+  // set now (channelNow, read per row), and only a text this bridge itself sent: never his own words.
+  if (row.kind === 'delete' || trigger.startsWith('revoke:')) {
+    const chan = channelNow;
+    if (row.kind !== 'delete' || !chan || row.chat !== chan || !row.ref || trigger !== 'revoke:' + row.ref) return false;
+    const held = db.prepare('SELECT chat, from_me, text FROM messages WHERE id = ?').get(row.ref);
+    const ours = db.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent' AND COALESCE(kind, 'text') = 'text'")
+      .get(row.ref, chan);
+    return Boolean(held && held.chat === chan && held.from_me && ours);
+  }
   const sentBy = (store) => store.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND state = 'sent'").get(trigger);
   if (sentBy(db) || (channelDb !== db && sentBy(channelDb))) return false;
   if (trigger.startsWith('notice:')) {

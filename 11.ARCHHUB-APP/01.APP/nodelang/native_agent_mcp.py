@@ -668,6 +668,12 @@ def whatsapp_mark_read(chat_id: str, message_id: str, trigger: str) -> dict[str,
     return send(chat_id, "", kind="read", ref=message_id, trigger=trigger)
 
 
+def whatsapp_delete(chat_id: str, message_id: str) -> dict[str, object]:
+    """Delete for everyone one message ArchHub sent in the user's own WhatsApp channel chat, for example a duplicate. Nothing else can be deleted. state 'revoke_sent' means WhatsApp took the revoke; it removes the message only within its delete-for-everyone time window."""
+    from .whatsapp_link import delete
+    return delete(chat_id, message_id)
+
+
 def whatsapp_asks() -> dict[str, object]:
     """Messages the user marked with a 🤖 reaction: answer each in its own chat with whatsapp.send(trigger = ask_id, quote_message_id = message_id, text starting with 🤖), then whatsapp.ask_done."""
     from .whatsapp_link import asks

@@ -553,7 +553,6 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
     Only an authorized trigger (see authorized) approves the row; any other text request is held on the
     Approve card, and react/read without one are refused. The bridge checks the trigger again.
     """
-    import time
     if kind not in ("text", "react", "read", "history") or not isinstance(chat_id, str) or "@" not in chat_id:
         return {"ok": False, "state": "refused", "reason": "Use a chat_id from social.whatsapp_messages."}
     # history may carry an anchor: ref = a message id in the chat, text = its unix time.
@@ -571,20 +570,54 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
         return {"ok": False, "state": "held_for_approval", "card": card["id"],
                 "reason": "Waiting for the user's Approve in ArchHub; nothing was sent."}
     store = link_directory(root) / "link.sqlite3"
-    seq = queue(store, chat_id, text, kind=kind, ref=ref, ref_from_me=ref_from_me, trigger=trigger)
+    return _outcome(store, queue(store, chat_id, text, kind=kind, ref=ref, ref_from_me=ref_from_me, trigger=trigger), wait)
+
+
+def _outcome(store: Path, seq: int, wait: float) -> dict:
+    """The bridge's own result for one outbox row, polled until it settles or `wait` runs out."""
+    import time
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
             state, message_id, error = db.execute("SELECT state, message_id, error FROM outbox WHERE seq = ?",
                                                   (seq,)).fetchone()
-        if state in ("sent", "read"):  # read: the message was marked read; its id is someone else's message
+        # read: the message was marked read
+        if state in ("sent", "read"):
             return {"ok": True, "state": state, "id": message_id}
+        if state == "revoke_sent":  # WhatsApp took the revoke (id = the revoke's own id); it applies it within its window
+            return {"ok": True, "state": state, "id": message_id,
+                    "note": "WhatsApp removes it for everyone only inside its delete-for-everyone time window."}
         if state == "requested":  # a history page was asked of the phone; it arrives as messages
             return {"ok": True, "state": "requested"}
         if state in ("failed", "refused"):
             return {"ok": False, "state": state, "reason": error or "WhatsApp refused the reply."}
         time.sleep(_P["send_poll"])
     return {"ok": False, "state": "timeout", "reason": "WhatsApp has not confirmed yet; check the chat before resending."}
+
+
+def delete(chat_id: str, message_id: str, wait: float = 30.0, root: Optional[Path] = None) -> dict:
+    """Delete for everyone one agent message in his own channel chat (founder 2026-12-09, "delete it" about a
+    duplicate bot message). Routine, so no Approve card, and only this: the chat is his channel, the store holds
+    the message as from_me there, and this bridge sent it as a text (outbox), never his own words. The bridge checks all of it again. WhatsApp honours a revoke only inside its own time
+    window; the answer is the bridge's real result, never assumed."""
+    chan = channel(root)
+    if not chan or chat_id != chan:
+        return {"ok": False, "state": "refused", "reason": "Only agent messages in his own channel chat can be deleted; nothing was deleted."}
+    if not isinstance(message_id, str) or not message_id:
+        return {"ok": False, "state": "refused", "reason": "The message_id to delete is missing."}
+    if status(root).get("state") != "linked":
+        return {"ok": False, "state": "not_linked", "reason": "Link WhatsApp first; nothing was deleted."}
+    store = link_directory(root) / "link.sqlite3"
+    with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
+        held = db.execute("SELECT chat, from_me FROM messages WHERE id = ?", (message_id,)).fetchone()
+        has_outbox = bool(db.execute("SELECT 1 FROM sqlite_master WHERE name = 'outbox'").fetchone())
+        ours = has_outbox and bool(db.execute("SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent'"
+                                              " AND COALESCE(kind, 'text') = 'text'", (message_id, chan)).fetchone())
+    if not held or held[0] != chan or not held[1] or not ours:
+        return {"ok": False, "state": "refused",
+                "reason": "Not an agent message held in his channel chat; nothing was deleted."}
+    seq = queue(store, chan, "", kind="delete", ref=message_id, ref_from_me=True, trigger="revoke:" + message_id)
+    return _outcome(store, seq, wait)
 
 
 # Families whose route_chat turn is one HTTP chat request: with tools=None the body carries no tool list,

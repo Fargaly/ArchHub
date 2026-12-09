@@ -8,8 +8,8 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { agentText, askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
-  nextRow, nextSend, openGaps, queueBackfill, settleHistory, textContent } from './authorize.mjs';
+import { askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
+  nextRow, nextSend, openGaps, outboxMessage, outboxResult, queueBackfill, settleHistory } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, fetchLatestWaWebVersion, initAuthCreds, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
@@ -372,9 +372,11 @@ const channelDb = process.env.ARCHHUB_WA_MAIN_DB && process.env.ARCHHUB_WA_MAIN_
 // His followups grant lives beside his channel (main number's folder); read per row, so a change applies at once.
 const channelFile = join(process.env.ARCHHUB_WA_MAIN_DB ? join(process.env.ARCHHUB_WA_MAIN_DB, '..') : dir, 'channel.json');
 const followups = () => { try { return Boolean(JSON.parse(readFileSync(channelFile, 'utf8')).followups); } catch { return false; } };
+// His channel as set now (a revoke follows a channel change at once; unreadable = no channel, so a revoke is refused).
+const channelNow = () => { try { return String(JSON.parse(readFileSync(channelFile, 'utf8')).chat || ''); } catch { return ''; } };
 const authorized = (row) => authorize({ db, channelDb, row, founderIds, channel: CHANNEL, now: Date.now() / 1000,
   triggerWindowS: NODE.params.triggerWindowS, cardWindowS: NODE.params.cardWindowS, followups: followups(),
-  noticePerHour: NODE.params.noticePerHour, noticeDedupeS: NODE.params.noticeDedupeS });
+  noticePerHour: NODE.params.noticePerHour, noticeDedupeS: NODE.params.noticeDedupeS, channelNow: channelNow() });
 
 // One outbox action at a time, at human pace, and only for an authorized row.
 let live = null;
@@ -402,11 +404,9 @@ setInterval(async () => {
       await live.readMessages([key]);
       finish.run('read', row.ref, null, row.seq);
     } else {
-      const quoted = row.kind !== 'react' && key
-        ? { quoted: { key, message: { conversation: quotedText.get(row.ref)?.text || '' } } } : {};
-      const content = row.kind === 'react' ? { react: { text: row.text, key } } : textContent(agentText(row.text));
-      const sent = await live.sendMessage(row.chat, content, quoted);
-      finish.run('sent', sent?.key?.id || '', null, row.seq);
+      const [content, options] = outboxMessage(row, row.ref ? quotedText.get(row.ref)?.text || '' : '');
+      const sent = await live.sendMessage(row.chat, content, options);
+      finish.run(...outboxResult(row, sent), row.seq);
     }
   } catch (error) {
     finish.run('failed', null, String(error?.message || error).slice(0, 300), row.seq);

@@ -855,7 +855,8 @@ console.log(JSON.stringify([agentText('hello') === R + ' hello', agentText(R + '
     assert out[0] == [True, True, True, True]
     bridge = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "link.mjs").read_text(encoding="utf-8")
     assert "finishHistory(db, row.seq)" in bridge and "finish.run('read', row.ref" in bridge
-    assert "textContent(agentText(row.text))" in bridge
+    # every text goes through outboxMessage, run for real in test_bridge_revokes_with_a_fake_socket_only_what_authorize_admits
+    assert "outboxMessage(row," in bridge
 
 
 def test_an_approved_card_send_carries_its_time_and_expires():
@@ -1085,3 +1086,104 @@ def test_every_verified_oauth_account_is_listed():
     row = social_connections.connection("linkedin", accounts=accounts, attempt={}, config={"state": "configured"})
     assert row["state"] == "connected" and row["account_id"] == "linkedin:1" and row["status"] == "2 accounts"
     assert [a["vault_entry"] for a in row["accounts"]] == ["social-linkedin-1", "social-linkedin-2"]
+
+
+def test_delete_revokes_only_an_agent_message_in_his_channel(tmp_path, monkeypatch):
+    """Founder 2026-12-09 ("delete it", a duplicate bot message): whatsapp.delete queues one revoke, no card, and
+    only for a text this bridge sent (from_me, in the outbox) held in his own channel chat."""
+    import threading
+    import time
+    now = int(time.time())
+    group = _authority_store(tmp_path, now)
+    monkeypatch.setattr(whatsapp_link, "status", lambda root=None: {"state": "linked"})
+    store = tmp_path / "whatsapp" / "link.sqlite3"
+    with sqlite3.connect(store) as db:
+        db.executemany("INSERT INTO messages (id, chat, sender, name, from_me, ts, text) VALUES (?,?,?,?,?,?,?)", [
+            ("his", group, "971500000001@s.whatsapp.net", "", 1, now - 60, "his own words"),
+            ("botdm", "201000000009@s.whatsapp.net", "971500000001@s.whatsapp.net", "", 1, now - 60, "🤖 elsewhere"),
+            ("bot2", group, "971500000001@s.whatsapp.net", "", 1, now - 30, "🤖 again"),
+            ("typed", group, "971500000001@s.whatsapp.net", "", 1, now - 30, "🤖 he typed the robot himself")])
+        db.execute(whatsapp_link._OUTBOX)
+        for column in ("kind TEXT", "ref TEXT", "ref_from_me INTEGER", "trigger TEXT"):
+            db.execute("ALTER TABLE outbox ADD COLUMN " + column)
+        db.executemany("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, 't', 'sent', ?, 0, 'text')",
+                       [(group, "bot"), (group, "bot2"), ("201000000009@s.whatsapp.net", "botdm")])
+    refused = lambda chat, mid: whatsapp_link.delete(chat, mid, wait=0, root=tmp_path)["state"] == "refused"
+    assert refused("201000000009@s.whatsapp.net", "botdm")   # another chat, even our own message
+    assert refused(group, "his")                             # his own words in his channel are never ours to revoke
+    assert refused(group, "typed")                           # a 🤖 he typed himself: not a text this bridge sent
+    assert refused(group, "own")                             # not from_me
+    assert refused(group, "missing")                         # a message the store does not hold
+    assert refused(group, "")
+    with sqlite3.connect(store) as db:
+        assert not db.execute("SELECT 1 FROM outbox WHERE kind = 'delete'").fetchone()  # nothing queued
+
+    def bridge(ref, state, message_id, error):  # settles the row as the bridge does once sock.sendMessage answers
+        for _ in range(200):
+            with sqlite3.connect(store) as db:
+                if db.execute(
+                        "UPDATE outbox SET state = ?, message_id = ?, error = ? WHERE kind = 'delete' AND ref = ?",
+                        (state, message_id, error, ref)).rowcount:
+                    return
+            time.sleep(0.05)
+    worker = threading.Thread(target=bridge, args=("bot", "revoke_sent", "REVOKE1", None))
+    worker.start()
+    answer = whatsapp_link.delete(group, "bot", wait=10, root=tmp_path)
+    assert answer["ok"] and answer["state"] == "revoke_sent" and answer["id"] == "REVOKE1" and "window" in answer["note"]
+    worker.join()
+    with sqlite3.connect(store) as db:
+        rows = db.execute("SELECT chat, kind, ref, ref_from_me, trigger, text FROM outbox WHERE kind = 'delete'").fetchall()
+    assert rows == [(group, "delete", "bot", 1, "revoke:bot", "")]
+    # the bridge's failure (no revoke id back from WhatsApp, or an error) is passed on, never reported as deleted
+    worker = threading.Thread(target=bridge, args=("bot2", "failed", None, "not allowed"))
+    worker.start()
+    assert whatsapp_link.delete(group, "bot2", wait=10, root=tmp_path) == {"ok": False, "state": "failed", "reason": "not allowed"}
+    worker.join()
+    # send() can never queue a revoke
+    assert whatsapp_link.send(group, "", kind="delete", ref="bot", trigger="revoke:bot", root=tmp_path)["state"] == "refused"
+
+
+def test_bridge_revokes_with_a_fake_socket_only_what_authorize_admits():
+    """The bridge side: authorize admits a 'revoke:' row only for a text this bridge sent in his channel as set now,
+    and the admitted row reaches sock.sendMessage as Baileys' { delete: key } with fromMe."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { authorize, outboxMessage, outboxResult } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec("CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT)");
+db.exec("CREATE TABLE outbox (seq INTEGER PRIMARY KEY, chat TEXT, text TEXT, state TEXT, message_id TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)");
+db.exec("CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER)");
+const CH = 'g1@g.us', now = 1000;
+const add = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, NULL)');
+add.run('bot', CH, 'me', 1, 990, '🤖 dup'); add.run('sentbybridge', CH, 'me', 1, 990, 'plain');
+add.run('his', CH, 'me', 1, 990, 'his words'); add.run('other', CH, 'x', 0, 990, '🤖 not ours');
+add.run('dm', 'p@s.whatsapp.net', 'me', 1, 990, '🤖 dm');
+db.prepare("INSERT INTO outbox (seq, chat, text, state, message_id, created, kind) VALUES (1, ?, 'plain', 'sent', 'sentbybridge', 0, 'text')").run(CH);
+const ok = (row, channelNow = CH) => authorize({ db, channelDb: db, row: { seq: 9, created: now, text: '', ...row },
+  founderIds: new Set(), channel: CH, channelNow, now, triggerWindowS: 1800, cardWindowS: 60 });
+const del = (ref, extra = {}) => ({ chat: CH, kind: 'delete', ref, ref_from_me: 1, trigger: 'revoke:' + ref, ...extra });
+const S = 'sentbybridge';
+console.log(JSON.stringify([ok(del(S)), ok(del('bot')), ok(del('his')), ok(del('other')), ok(del('missing')),
+  ok(del('dm', { chat: 'p@s.whatsapp.net' })), ok(del(S, { trigger: 'revoke:his' })), ok(del(S, { kind: 'text' })),
+  ok(del(S, { trigger: S })), ok(del(S), ''), ok(del(S), 'new@g.us')]));
+const calls = [];
+const sock = { sendMessage: async (jid, content, options) => { calls.push([jid, content, options]); return { key: { id: 'REV' } }; } };
+const row = del(S);
+const sent = await sock.sendMessage(row.chat, ...outboxMessage(row));
+// ASCII only on stdout (the test reads it in the console code page)
+const ascii = (value) => JSON.stringify(value).replace(/[\\u0080-\\uffff]/g, (c) => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+const silent = { sendMessage: async () => undefined };  // a socket that resolves with nothing
+console.log(JSON.stringify([outboxResult(row, sent), outboxResult(row, await silent.sendMessage(row.chat, ...outboxMessage(row))),
+  outboxResult({ kind: 'text' }, { key: { id: 'T1' } })]));
+console.log(ascii([calls, sent.key.id, outboxMessage({ chat: CH, kind: 'text', text: 'hi', ref: null }),
+  outboxMessage({ chat: CH, kind: 'react', text: '👍', ref: 'm', ref_from_me: 0 })]));
+""")
+    # only the bridge's own text; a 🤖 it did not send, his words, others, other chats, a changed channel: refused
+    assert out[0] == [True, False, False, False, False, False, False, False, False, False, False]
+    # WhatsApp's id back = revoke_sent; nothing back = failed, never reported as done; texts still end 'sent'
+    assert out[1] == [["revoke_sent", "REV", None], ["failed", None, "WhatsApp did not confirm the revoke"], ["sent", "T1", None]]
+    calls, revoke_id, text, react = out[2]
+    assert calls == [["g1@g.us", {"delete": {"remoteJid": "g1@g.us", "fromMe": True, "id": "sentbybridge"}}, {}]]
+    assert revoke_id == "REV"
+    assert text == [{"text": "🤖 hi", "linkPreview": None}, {}]  # texts keep the robot and no link preview
+    assert react == [{"react": {"text": "👍", "key": {"remoteJid": "g1@g.us", "fromMe": False, "id": "m"}}}, {}]

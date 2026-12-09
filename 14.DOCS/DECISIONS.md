@@ -1160,3 +1160,22 @@ Budgets, measured on this PC (2026-12-07, temp state root, real agents, test cha
 - Not available on this PC: Codex CLI is not signed in (401), and Google refuses Gemini CLI (IneligibleTierError). Both are skipped and the next agent answers.
 
 Implemented: pending the installed-app proof (one channel message answered by a non-Claude agent on the installed build).
+
+
+## D-081 — WhatsApp delete-for-everyone for an agent message in his own channel
+
+Request: F426 and the founder (2026-12-09), verbatim: "امسحه" (delete it), about a duplicate bot message in his own channel group.
+
+Prior art: Baileys (MIT) -> sock.sendMessage(jid, { delete: key }) sends WhatsApp's revoke protocol message for one's own message; WhatsApp Desktop -> "Delete for everyone" on one's own message, honoured by the server only inside its time window.
+
+Replaces: nothing exists (the linked device had no revoke verb). No new store: whatsapp_link.delete reads the existing link.sqlite3 read-only and queues one row in its existing outbox (kind 'delete', trigger 'revoke:<id>'); one sendMessage call stays in the bridge.
+
+Decision: whatsapp.delete(chat_id, message_id), class write-own (routine, no Approve card), registered on the D-076 layer like whatsapp.react, so every vendor's agent gets it. Only a text this bridge itself sent (its outbox) and held as from_me in his channel chat; never his own words, another chat or a message the store does not hold. The bridge checks it again against its own outbox and the channel setting read per row. state 'revoke_sent' only when WhatsApp returns the revoke id; anything else comes back as failed or refused.
+
+Builder: the WhatsApp revoke builder lane (wt-wa-revoke).
+
+ETA: on main with this record (2026-12-09); installed with the next release.
+
+Budgets: one extra outbox row per delete; no new process, poll or store.
+
+Implemented: pending the installed-app proof (the relay session revokes the duplicate on the installed build).

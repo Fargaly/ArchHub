@@ -14307,6 +14307,25 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "WACHATS": {
+      "source": "Founder 2026-12-09 on WhatsApp (\"ايه الصعب في اني اختار شاتات واضيف شاتات في اي وقت؟\", what is hard about choosing and adding chats any time; \"ممكن اختار الشاتات كلها او شات معين\", all chats or one chat): Settings > Connections > WhatsApp gets a chat picker (All chats switch, search, checkboxes) that saves through whatsapp_link.keep_only, the one owner of whatsapp/allow.json; the whatsapp.keep_chats node sets the same value. No file = every chat, a picker save of none = no chat, unreadable = no chat; every linked number's bridge reads it at each store (D-082).",
+      "scope": [
+        "01.APP/bridges/whatsapp/authorize.mjs",
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/nodelang/integrations.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/design-tokens.json",
+        "01.APP/nodelang/studio/style.css",
+        "01.APP/nodelang/whatsapp_link.py",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "02.TESTS/tests/test_whatsapp_chat_picker_live.py",
+        "02.TESTS/tests_js/whatsapp_chat_picker_live.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "OWNCHANNEL": {
       "source": "Founder rule F4 (\"agent work never lands as approval\", 2026-12-01): an agent's whatsapp.send to his own ArchHub channel chat with a consumed trigger landed on Home as an Approve card, a duplicate of a tell_founder delivery that no one could withdraw. A text to his own channel without a live trigger is refused (use whatsapp.tell_founder; nothing sent, no card); sends to other people still hold on the Approve card. An agent's own reply card can be withdrawn with a reason (never a deny, nothing runs); Home shows \"Withdrawn by X, nothing ran\" until he presses OK (approvals triage §4.3 point 10). hook_decision.withdraw_approval routes social-post ids to it.",
       "scope": [

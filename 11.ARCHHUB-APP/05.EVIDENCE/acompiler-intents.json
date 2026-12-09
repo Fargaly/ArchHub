@@ -14200,6 +14200,14 @@
         "02.TESTS/tests_replica/test_local_openai_route_base_url.py"
       ]
     },
+    "STANDINGYESFIX": {
+      "source": "Coordinator brief 2026-12-09 on the Codex exhaustive release review, blockers 6-13 (the release standing yes): the code the publish script runs is judged byte for byte against the commit GitHub vouches for (git objects read raw and hash-checked: no filter, no replacement object, ignored files included); the main check asks github.com only; a moved pwsh working directory gets no standing yes; the publish runs the expected revision's own code from a fresh copy; a real upload asks until a trust root outside an agent's reach proves the installer (release.yml builds Goose only, not the installer).",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_approval_scope.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "ROUTINEOFF": {
       "source": "Coordinator decision 2026-12-09 on the Codex exhaustive release review (20 blockers in exemptions added after build 0b5c1c3): the dry-run exemptions, the release standing yes, agent-sandbox deletes, measuring commands and the workbook documentation exemption ship off (one switch, ROUTINE_EXEMPTIONS=False; each asks as in 0b5c1c3) until each blocker is fixed and reviewed; the card-stop changes (own-channel texts, one group card per kind and asker, an approval binds to its asker, WhatsApp only for his own decisions) stay on.",
       "scope": [

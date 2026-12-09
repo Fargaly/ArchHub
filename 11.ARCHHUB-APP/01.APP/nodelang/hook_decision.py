@@ -473,8 +473,9 @@ def documentation_write(name, arguments, environment=None) -> bool:
 
 
 def _own_workbook(raw: str, environment) -> bool:
-    """A workbook under 00.ARCHUB, his Drive or a registered workspace, judged on the resolved path (a junction into a
-    client or personal folder is that folder). Temp and agent folders are not documentation."""
+    """A workbook under 00.ARCHUB or a registered workspace, judged on the resolved path (a junction into a client or
+    personal folder is that folder). Temp and agent folders are not documentation. A cloud-synced Drive file is not
+    exempt: it may already be shared, so its collaborators would see the cells without his Approve (fail closed)."""
     if not raw or not Path(raw).is_absolute() or not _WORKBOOK.search(raw):
         return False
     try:
@@ -484,7 +485,7 @@ def _own_workbook(raw: str, environment) -> bool:
     if _PRIVATE_PATH.search(str(path)):
         return False
     home = Path(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
-    roots = [home / "00.ARCHUB", Path("G:/My Drive")] + _registered_roots(environment)
+    roots = [home / "00.ARCHUB"] + _registered_roots(environment)
     return any(_under(path, root) for root in roots)
 
 

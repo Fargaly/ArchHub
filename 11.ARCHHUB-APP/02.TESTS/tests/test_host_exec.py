@@ -1018,6 +1018,7 @@ def test_documentation_in_his_own_workspaces_never_cards():
     ("excel_write_cells", {"path": _DB, "cells": [], "shared": True}),
     ("excel_write_cells", {"path": "D:/Elsewhere/book.xlsx", "cells": [{"cell": "A1", "value": "x"}]}),
     ("excel_share_workbook", {"path": "book.xlsx"}),
+    ("excel_write_cells", {"path": "G:/My Drive/ArchHub/ArchHub.xlsx", "cells": [{"cell": "A1", "value": "x"}]}),
     # Copilot review repros: a hidden second target, truthy flags in any type, an extra share key, agent folders.
     ("notion_update_row", {"database": "02f1b178-0e65-4379-904a-387a219e8730",
                            "page": "https://acme.notion.site/X-02f1b1780e654379904a387a219e8730", "properties": {"S": "D"}}),
@@ -1028,7 +1029,7 @@ def test_documentation_in_his_own_workspaces_never_cards():
     ("notion_add_row", {"database": _DB, "properties": {"Name": "x"}, "share_with": "someone@example.org"}),
     ("excel_write_cells", {"path": os.path.join(os.path.expanduser("~"), ".claude", "x.xlsx"), "cells": []}),
     ("excel_write_cells", {"path": os.path.join(os.environ.get("TEMP", "C:/Temp"), "x.xlsx"), "cells": []}),
-], ids=["notion-db", "notion-db-hex", "notion-row", "notion-site", "other-host", "publish", "public", "share", "publish-page", "shared", "outside", "share-book",
+], ids=["notion-db", "notion-db-hex", "notion-row", "notion-site", "other-host", "publish", "public", "share", "publish-page", "shared", "outside", "share-book", "drive-book",
         "hidden-page", "add-hidden-page", "public-text", "share-true", "share-with", "agent-folder", "temp"])
 def test_sharing_or_another_workspace_still_cards(tool, arguments):
     _permissions("Ask first", {})

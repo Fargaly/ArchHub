@@ -354,7 +354,11 @@ def _holds_personal(path: Path) -> bool:
     """A folder that directly holds a personal area (an NN.PERSONAL folder, registered or not): deleting it deletes
     that area too (Codex release review aed0e64d3d82). Unreadable = held (fail closed)."""
     try:
-        return path.is_dir() and any(_PERSONAL_AREA.fullmatch(child.name) for child in path.iterdir() if child.is_dir())
+        if not path.is_dir():
+            return False
+        # names first, and no link is followed: a check never reaches a share through a directory link
+        with os.scandir(path) as entries:
+            return any(_PERSONAL_AREA.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False) for entry in entries)
     except OSError:
         return True
 
@@ -883,8 +887,7 @@ def _junction(path) -> bool:
 
 def _same_tree(path: Path, root: Path) -> bool:
     left, right = _norm(path), _norm(root)
-    prefix = right if right.endswith(os.sep) else right + os.sep  # a drive root (E:\) already ends with the separator
-    return bool(left) and bool(right) and (left == right or left.startswith(prefix))
+    return bool(left) and bool(right) and (left == right or left.startswith(right + os.sep))
 
 
 def _tokenize(command: str) -> list[str]:
@@ -3887,6 +3890,10 @@ def _git_push_payload(command: str, cwd: str, git=True) -> dict:
 def _delete_payload(command: str, cwd: str) -> dict:
     """What a held delete removes: its paths, how many items and how many bytes (walk bounded like _generated_shell)."""
     paths = [_resolve_target(raw, cwd, os.environ) for raw in _delete_targets(command, cwd)]
+    for raw in _delete_targets(command, cwd):  # the card shows PowerShell's reading of a /c/x operand too
+        if os.name == "nt" and re.match(r"^/(?:mnt/)?[a-zA-Z](?:/|$)", str(raw).strip()):
+            drive = Path(cwd).drive if cwd and Path(cwd).drive else os.path.splitdrive(os.path.abspath(os.sep))[0]
+            paths.append(Path(drive + str(raw).strip()))
     if not paths:
         return {}
     limit, seconds = _SHELL_WALK

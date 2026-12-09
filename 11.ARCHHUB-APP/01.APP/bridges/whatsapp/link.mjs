@@ -175,7 +175,9 @@ function keep(list, live = false) {
           m.key.fromMe ? 1 : 0, reaction.text, Number(m.messageTimestamp || 0));
       }
       // The user's own 🤖 reaction on any message asks ArchHub to answer that message in its chat.
-      else if (m.key?.fromMe && !DECISION_EMOJI.has(reaction.text) && reaction.text === setting("waAskEmoji") && reaction.key?.id
+      // An ask emoji that is unavailable (unreadable settings) or empty matches nothing: a removed reaction is never an ask.
+      else if (m.key?.fromMe && typeof reaction.text === 'string' && reaction.text.trim()
+        && !DECISION_EMOJI.has(reaction.text) && reaction.text === setting("waAskEmoji") && reaction.key?.id
         && admits(allowed(), reaction.key.remoteJid || m.key.remoteJid)) {
         askFor.run(m.key.id, reaction.key.remoteJid || m.key.remoteJid, reaction.key.id, Number(m.messageTimestamp || 0));
       }

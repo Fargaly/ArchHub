@@ -1481,3 +1481,14 @@ unlinkSync(file);
 console.log(JSON.stringify([first, set, settingFrom(file, defaults, 'waTriggerMin', {}, seen) === undefined]));
 """)
     assert out[0] == [30, 5, True]
+
+
+def test_the_migration_lists_his_channel_in_an_existing_choice(tmp_path, monkeypatch):
+    """His existing chosen list without his channel gets it on the first run after update, so the channel keeps
+    working now that only listed chats are kept."""
+    monkeypatch.setattr(whatsapp_link, "link_directory", lambda root=None: tmp_path)
+    monkeypatch.setattr(whatsapp_link, "_links", lambda root=None: {})
+    monkeypatch.setattr(whatsapp_link, "channel", lambda root=None: "ch@g.us")
+    (tmp_path / "allow.json").write_text(json.dumps({"chats": ["a@g.us"]}), encoding="utf-8")
+    whatsapp_link.migrate_number_choices()
+    assert json.loads((tmp_path / "allow.json").read_text(encoding="utf-8"))["chats"] == ["a@g.us", "ch@g.us"]

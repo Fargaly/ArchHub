@@ -4,7 +4,7 @@
 // 'approved' outbox rows (send, reply, react, mark read) that nodelang/whatsapp_link writes.
 // Usage: node link.mjs <state-dir>   (state-dir holds auth/, link.sqlite3, status.json, qr.png)
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
@@ -74,8 +74,15 @@ const PARAMS = NODE.params;
 // Settings › WhatsApp (ask emoji, request and Approve windows, notice limits): the app's owner file, read on each use.
 const SETTINGS = { file: process.env.ARCHHUB_WA_SETTINGS || "", defaults: JSON.parse(process.env.ARCHHUB_WA_DEFAULTS || "{}"),
   ranges: JSON.parse(process.env.ARCHHUB_WA_RANGES || "{}") };
-const settingsSeen = {};  // once the owner file was read, its loss refuses rather than falling back to defaults
-const setting = (key) => settingFrom(SETTINGS.file, SETTINGS.defaults, key, SETTINGS.ranges, settingsSeen);
+// Once the owner file was read, its loss refuses rather than falling back to defaults; settings.seen beside the link
+// keeps that across restarts (Codex release review 2a911340d18a).
+const seenMark = join(process.argv[2] || '.', 'settings.seen');
+const settingsSeen = { read: existsSync(seenMark) };
+const setting = (key) => {
+  const value = settingFrom(SETTINGS.file, SETTINGS.defaults, key, SETTINGS.ranges, settingsSeen);
+  if (settingsSeen.read && !existsSync(seenMark)) { try { writeFileSync(seenMark, '1'); } catch (error) { warn('settings.seen:', error.message); } }
+  return value;
+};
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
 console.log = console.info = console.warn = console.debug = console.error = () => {};

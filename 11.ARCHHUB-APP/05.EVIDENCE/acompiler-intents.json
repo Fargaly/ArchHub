@@ -14286,6 +14286,18 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "WACHOICE": {
+      "source": "Coordinator decision 2026-12-10 on Codex release review 452c41b78f89 (train 1): his WhatsApp chat choice never falls back to every chat once made (an allow.chosen mark beside allow.json; a missing file or an empty list with the mark keeps no chat; his existing pre-mark list is kept as a choice and marked), agreeing with the chat picker's rules; and an approved card binds its chat as well as its exact sent text on both sides.",
+      "scope": [
+        "01.APP/bridges/whatsapp/authorize.mjs",
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/telegram_link.py",
+        "01.APP/nodelang/social_surface.py",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "ROUTINEOFF": {
       "source": "Coordinator decision 2026-12-09 on the Codex exhaustive release review (20 blockers in exemptions added after build 0b5c1c3): the dry-run exemptions, the release standing yes, agent-sandbox deletes, measuring commands and the workbook documentation exemption ship off (one switch, ROUTINE_EXEMPTIONS=False; each asks as in 0b5c1c3) until each blocker is fixed and reviewed; the card-stop changes (own-channel texts, one group card per kind and asker, an approval binds to its asker, WhatsApp only for his own decisions) stay on.",
       "scope": [

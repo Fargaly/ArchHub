@@ -980,8 +980,8 @@ def test_an_agent_draft_tool_runs_without_a_card_and_still_honours_off(monkeypat
         _mode(None)
 
 
-# A17 (documentation is automatic) and founder 2026-12-01 ("agent work never lands as approval"): a Notion row in one
-# of his existing databases (card app:ask:04579c56..., withdrawn) or workbook cells in his own folders never card.
+# A17 (documentation is automatic) and founder 2026-12-01 ("agent work never lands as approval"): workbook cells in his
+# own folders never card. A Notion row asks: nothing proves who can see its destination (Codex review 9ed021733496).
 _DB = "collection://02f1b178-0e65-4379-904a-387a219e8730"
 _ROW = "https://www.notion.so/Research-Row-1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"
 
@@ -995,12 +995,7 @@ def test_documentation_in_his_own_workspaces_never_cards():
     own = os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), "00.ARCHUB", "ledger.xlsx")
     _permissions("Ask first", {})
     try:
-        for tool, arguments in (("notion_add_row", {"database": _DB, "properties": {"Name": "ISO 19650 revision"},
-                                                    "content": "Verdict FIT"}),
-                                ("notion_add_row", {"database": "02f1b1780e654379904a387a219e8730",
-                                                    "properties": {"Name": "x"}}),
-                                ("notion_update_row", {"page": _ROW, "properties": {"Status": "Done"}}),
-                                ("excel_write_cells", {"path": own, "cells": [{"cell": "A2", "value": "R-1"}]})):
+        for tool, arguments in (("excel_write_cells", {"path": own, "cells": [{"cell": "A2", "value": "R-1"}]}),):
             decision = _doc(tool, arguments)
             assert decision["verdict"] in ("allow", "organize") and "hold" not in decision, (tool, decision)
     finally:
@@ -1008,6 +1003,10 @@ def test_documentation_in_his_own_workspaces_never_cards():
 
 
 @pytest.mark.parametrize("tool, arguments", [
+    # A Notion id or link proves nothing about its audience: a shared database or a public page exposes the row.
+    ("notion_add_row", {"database": _DB, "properties": {"Name": "ISO 19650 revision"}, "content": "Verdict FIT"}),
+    ("notion_add_row", {"database": "02f1b1780e654379904a387a219e8730", "properties": {"Name": "x"}}),
+    ("notion_update_row", {"page": _ROW, "properties": {"Status": "Done"}}),
     ("notion_add_row", {"database": "https://acme.notion.site/Board-02f1b1780e654379904a387a219e8730",
                         "properties": {"Name": "x"}}),  # a public site: another workspace's page
     ("notion_add_row", {"database": "https://evil.example.org/02f1b1780e654379904a387a219e8730",
@@ -1029,7 +1028,7 @@ def test_documentation_in_his_own_workspaces_never_cards():
     ("notion_add_row", {"database": _DB, "properties": {"Name": "x"}, "share_with": "someone@example.org"}),
     ("excel_write_cells", {"path": os.path.join(os.path.expanduser("~"), ".claude", "x.xlsx"), "cells": []}),
     ("excel_write_cells", {"path": os.path.join(os.environ.get("TEMP", "C:/Temp"), "x.xlsx"), "cells": []}),
-], ids=["notion-site", "other-host", "publish", "public", "share", "publish-page", "shared", "outside", "share-book",
+], ids=["notion-db", "notion-db-hex", "notion-row", "notion-site", "other-host", "publish", "public", "share", "publish-page", "shared", "outside", "share-book",
         "hidden-page", "add-hidden-page", "public-text", "share-true", "share-with", "agent-folder", "temp"])
 def test_sharing_or_another_workspace_still_cards(tool, arguments):
     _permissions("Ask first", {})
@@ -1076,21 +1075,46 @@ def test_a_second_payload_or_foreign_route_still_cards(call):
         _mode(None)
 
 
-def test_archhubs_own_routes_to_a_notion_row_never_card():
+def test_archhubs_own_routes_to_a_notion_row_card_until_its_audience_is_proved():
     from nodelang import hook_decision
-    _permissions("Ask first", {})
+    for run_mode in ("Ask first",):
+        _permissions(run_mode, {})
+        try:
+            for call in ({"tool_name": "mcp__archhub_agent_coordination__notion_add_row", "tool_input": _ROWARGS},
+                         {"tool_name": "connector.call", "tool_input": {"connector": "archhub.commands",
+                                                                        "action": "notion_add_row", "arguments": _ROWARGS}}):
+                decision = hook_decision.decide(call)
+                assert decision["verdict"] == "ask" and decision.get("hold"), (run_mode, call, decision)
+        finally:
+            _mode(None)
+
+
+def test_a_pending_documentation_card_is_never_decided_for_him(monkeypatch):
+    """Codex review 9ed021733496: an exemption never auto-approves a write already waiting on his Approve card."""
+    from nodelang import hook_decision
+    made = []
+    monkeypatch.setitem(host_exec.INVOKERS, "archhub.commands", lambda action, arguments: made.append(action) or {"ok": True})
     try:
-        for call in ({"tool_name": "mcp__archhub_agent_coordination__notion_add_row", "tool_input": _ROWARGS},
-                     {"tool_name": "connector.call", "tool_input": {"connector": "archhub.commands",
-                                                                    "action": "notion_add_row", "arguments": _ROWARGS}}):
-            decision = hook_decision.decide(call)
-            assert decision["verdict"] in ("allow", "organize") and "hold" not in decision, (call, decision)
+        _permissions("Ask first", {})
+        own = os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), "00.ARCHUB", "ledger.xlsx")
+        cards = []
+        for tool, arguments in (("notion_add_row", _ROWARGS),
+                                ("excel_write_cells", {"path": own, "cells": [{"cell": "A2", "value": "R-1"}]})):
+            event = {"tool": tool, "input": {"connector": "archhub.commands", "arguments": arguments},
+                     "vendor": "archhub", "session": "commands"}
+            cards.append(hook_decision._remember(event, "write", "command",
+                                                 hook_decision._call_digest(event, "write", "command"),
+                                                 "Run " + tool, os.environ))
+        hook_decision.decide({"tool_name": "read", "tool_input": {"path": "notes.txt"}})
+        rows = json.loads(hook_decision._ask_path(os.environ).read_text(encoding="utf-8"))["holds"]
+        assert [rows[card]["status"] for card in cards] == ["pending", "pending"] and made == []
     finally:
         _mode(None)
 
 
-def test_an_agent_notion_row_runs_without_a_card_and_still_honours_off(monkeypatch):
-    """command_registry's guard: the Notion row host tool runs at once; Off and Plan only refuse it."""
+def test_an_agent_notion_row_waits_on_one_card_and_still_honours_off(monkeypatch):
+    """command_registry's guard: the Notion row host tool is held on one card per call, never run; Off and Plan only
+    refuse it outright (no card), as for every effect tool."""
     import asyncio
     from nodelang import native_host_tools
     from nodelang.hook_decision import ask_reviews
@@ -1104,15 +1128,16 @@ def test_an_agent_notion_row_runs_without_a_card_and_still_honours_off(monkeypat
         _permissions("Ask first", {})
         before = len(ask_reviews())
         asyncio.run(server.call_tool("notion_add_row", arguments))
-        assert len(ask_reviews()) == before and len(calls) == 1, (calls, ask_reviews())
+        assert len(ask_reviews()) == before + 1 and calls == [], (calls, ask_reviews())
         for run_mode, tools in (("Ask first", {"notion_add_row": "Off"}), ("Plan only", {})):
             _permissions(run_mode, tools)
             with pytest.raises(Exception, match="Refused"):
                 asyncio.run(server.call_tool("notion_add_row", arguments))
+        assert len(ask_reviews()) == before + 1 and calls == []  # refused: no card, not run
         _permissions("Ask first", {})
         held = asyncio.run(server.call_tool("notion_add_row", {**arguments, "database": "https://acme.notion.site/"
                                                                 "B-02f1b1780e654379904a387a219e8730"}))
-        assert len(calls) == 1 and len(ask_reviews()) == before + 1, held  # another workspace: one card, not run
+        assert calls == [] and len(ask_reviews()) == before + 2, held  # another workspace: one more card, not run
     finally:
         _mode(None)
 

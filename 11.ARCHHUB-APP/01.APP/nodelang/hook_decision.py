@@ -2358,7 +2358,9 @@ def _release_code_clean(top: str) -> bool:
     """No working-tree change to any tracked file the script runs, and no untracked code file beside them (one
     could shadow a module it imports). A git that cannot answer is not clean."""
     try:
-        seen = subprocess.run(["git", "-C", top, "-c", "core.longpaths=true", "status", "--porcelain=v1", "-z",
+        # core.fsmonitor=false: a repository-local fsmonitor hook would run code before the decision is made
+        seen = subprocess.run(["git", "-C", top, "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "status",
+                               "--porcelain=v1", "-z",
                                "--untracked-files=all", "--", *_RELEASE_CODE],
                               capture_output=True, text=True, creationflags=_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
@@ -3151,6 +3153,8 @@ def _remote_word(name: str, word: str) -> bool:
     # (Win32_Process, CommandLine, fl * / select *) print secrets into the agent's context.
     if re.match(r"[a-z]{2,}:", low.split(":", 1)[1] if low.startswith("-") and ":" in low else low):
         return True  # Env:, or -Path:Env: in the colon form
+    if "::" in low:
+        return True  # a provider-qualified path (Microsoft.PowerShell.Core\Environment::, Registry::HKLM)
     return "commandline" in low or "win32_process" in low or low == "*"
 
 
@@ -3752,7 +3756,8 @@ def _payload_sources(data) -> list:
 
 def _git(folder, *arguments) -> str:
     try:
-        done = subprocess.run(["git", "-C", folder or ".", *arguments], capture_output=True, text=True,
+        # core.fsmonitor=false: a repository-local fsmonitor hook would run code inside the policy decision
+        done = subprocess.run(["git", "-C", folder or ".", "-c", "core.fsmonitor=false", *arguments], capture_output=True, text=True,
                               creationflags=_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return ""

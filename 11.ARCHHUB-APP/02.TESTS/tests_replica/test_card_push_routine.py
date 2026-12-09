@@ -99,7 +99,8 @@ def test_a_command_that_changes_something_still_asks_in_ask_me_outside_his_folde
                     "Get-Process -cn h", "Get-Counter -Comp:h", "tasklist /S h",  # another machine: NTLM leak
                     "ls Env:", "Get-ChildItem -Path:Env:", "dir variable:", "Get-CimInstance Win32_Process",
                     "Get-Process | fl *", "Get-Process | select CommandLine",  # secrets into the agent's context
-                    "ls $env:SECRET", "dir %TOKEN%"):
+                    "ls $env:SECRET", "dir %TOKEN%",
+                    r"Get-ChildItem Microsoft.PowerShell.Core\Environment::", r"dir Registry::HKLM\SOFTWARE"):
         assert _bash(command, elsewhere).get("hold"), command
 
 

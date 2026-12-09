@@ -14200,6 +14200,15 @@
         "02.TESTS/tests_replica/test_local_openai_route_base_url.py"
       ]
     },
+    "NOTIONAUDIENCE": {
+      "source": "Founder rule F1/A14 (the permission system stays at real boundaries: other people, the public) and Codex release effects review 9ed021733496: the A17 documentation exemption let a Notion row write skip the Approve card on an id alone, though nothing proves who can see the destination (a shared database or a public page exposes the row), and released an already-pending documentation card by itself. Notion rows ask until the connector can prove a private destination (fail closed); workbook cells in his own folders stay automatic; a pending card is never decided for him; the agent tool guard refuses an Off tool and Plan only before any card.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/command_registry.py",
+        "02.TESTS/tests/test_host_exec.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PROVENANCE": {
       "source": "Founder decision 2026-12-08 (\"عاوز قرارات\", I want decisions) on research report icpcgraviton-001 section 2: every agent answer carries a provenance parameter (training with the model's published cutoff / fetched URL plus fetch date / workspace file paths / mixed), shown as a small badge on the answer. The broker fills it from the agent's actual tool calls (acp_client dialects for Claude Code and Codex, native ACP for Gemini CLI and OpenCode, goose_adapter for Goose/BABOOM), never from the model's own claim, and keeps it on the answer's own Workshop message evidence (no second store). \"Check fresh source\" only fills the composer; it never runs by itself.",
       "scope": [

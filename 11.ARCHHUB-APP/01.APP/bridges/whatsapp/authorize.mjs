@@ -58,7 +58,7 @@ export const nextRow = (db) => db.prepare(
   "SELECT seq, chat, text, kind, ref, ref_from_me, trigger, created FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1").get();
 
 export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS, followups = false,
-  noticePerHour, noticeDedupeS, channelNow = channel }) {  // notice limits: Settings › WhatsApp; missing = refused
+  noticePerHour, noticeDedupeS, channelNow = channel, revoke = false }) {  // notice limits: Settings › WhatsApp; missing = refused
   if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
   const trigger = row.trigger || '';
   if (!trigger) return false;
@@ -66,6 +66,7 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   // these; send() never does). Only that message, held in this bridge's own store as from_me in his channel as it is
   // set now (channelNow, read per row), and only a text this bridge itself sent: never his own words.
   if (row.kind === 'delete' || trigger.startsWith('revoke:')) {
+    if (!revoke) return false;  // off in train 1 (whatsapp.link revoke_enabled): nothing shows he authorized it
     const chan = channelNow;
     if (row.kind !== 'delete' || !chan || row.chat !== chan || !row.ref || trigger !== 'revoke:' + row.ref) return false;
     const held = db.prepare('SELECT chat, from_me, text FROM messages WHERE id = ?').get(row.ref);

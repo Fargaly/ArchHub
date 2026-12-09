@@ -1231,6 +1231,7 @@ def test_delete_revokes_only_an_agent_message_in_his_channel(tmp_path, monkeypat
     now = int(time.time())
     group = _authority_store(tmp_path, now)
     monkeypatch.setattr(whatsapp_link, "status", lambda root=None: {"state": "linked"})
+    monkeypatch.setitem(whatsapp_link._P, "revoke_enabled", True)  # ships off (train 2); the verb itself judged here
     store = tmp_path / "whatsapp" / "link.sqlite3"
     with sqlite3.connect(store) as db:
         db.executemany("INSERT INTO messages (id, chat, sender, name, from_me, ts, text) VALUES (?,?,?,?,?,?,?)", [
@@ -1278,6 +1279,28 @@ def test_delete_revokes_only_an_agent_message_in_his_channel(tmp_path, monkeypat
     assert whatsapp_link.send(group, "", kind="delete", ref="bot", trigger="revoke:bot", root=tmp_path)["state"] == "refused"
 
 
+def test_the_revoke_verb_ships_off_on_both_sides(tmp_path, monkeypatch):
+    """Codex release review 5f6947b2c56e: nothing shows he authorized a revoke, so train 1 refuses it in whatsapp_link
+    and in the bridge."""
+    monkeypatch.setattr(whatsapp_link, "status", lambda root=None: {"state": "linked"})
+    assert whatsapp_link.delete("g1@g.us", "bot", wait=0, root=tmp_path)["state"] == "refused"
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { authorize } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec("CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT)");
+db.exec("CREATE TABLE outbox (seq INTEGER PRIMARY KEY, chat TEXT, text TEXT, state TEXT, message_id TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)");
+db.exec("CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER)");
+const CH = 'g1@g.us';
+db.prepare("INSERT INTO messages VALUES ('s', ?, 'me', 1, 990, 'plain', NULL)").run(CH);
+db.prepare("INSERT INTO outbox (seq, chat, text, state, message_id, created, kind) VALUES (1, ?, 'plain', 'sent', 's', 0, 'text')").run(CH);
+console.log(JSON.stringify(authorize({ db, channelDb: db, row: { seq: 9, created: 1000, text: '', chat: CH, kind: 'delete',
+  ref: 's', ref_from_me: 1, trigger: 'revoke:s' }, founderIds: new Set(), channel: CH, now: 1000, triggerWindowS: 1800,
+  cardWindowS: 60 })));
+""")
+    assert out[0] is False
+
+
 def test_bridge_revokes_with_a_fake_socket_only_what_authorize_admits():
     """The bridge side: authorize admits a 'revoke:' row only for a text this bridge sent in his channel as set now,
     and the admitted row reaches sock.sendMessage as Baileys' { delete: key } with fromMe."""
@@ -1295,7 +1318,7 @@ add.run('his', CH, 'me', 1, 990, 'his words'); add.run('other', CH, 'x', 0, 990,
 add.run('dm', 'p@s.whatsapp.net', 'me', 1, 990, '🤖 dm');
 db.prepare("INSERT INTO outbox (seq, chat, text, state, message_id, created, kind) VALUES (1, ?, 'plain', 'sent', 'sentbybridge', 0, 'text')").run(CH);
 const ok = (row, channelNow = CH) => authorize({ db, channelDb: db, row: { seq: 9, created: now, text: '', ...row },
-  founderIds: new Set(), channel: CH, channelNow, now, triggerWindowS: 1800, cardWindowS: 60 });
+  founderIds: new Set(), channel: CH, channelNow, now, triggerWindowS: 1800, cardWindowS: 60, revoke: true });
 const del = (ref, extra = {}) => ({ chat: CH, kind: 'delete', ref, ref_from_me: 1, trigger: 'revoke:' + ref, ...extra });
 const S = 'sentbybridge';
 console.log(JSON.stringify([ok(del(S)), ok(del('bot')), ok(del('his')), ok(del('other')), ok(del('missing')),

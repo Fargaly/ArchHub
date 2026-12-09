@@ -26,7 +26,9 @@ WHATSAPP_LINK_NODE = {"id": "whatsapp.link", "params": {
     "notice_chars": 500,
     # Talk-only answers (D-072): room for a reasoning model to think and still answer; a short fixed reply when no
     # model answers, so a followup never fails silently.
-    "talk_max_tokens": 2000, "talk_fallback": "تمام، وصلت."}}
+    "talk_max_tokens": 2000, "talk_fallback": "تمام، وصلت.",
+    # Delete-for-everyone of an agent message (train 2: off until the revoke carries his own approval).
+    "revoke_enabled": False}}
 _P = WHATSAPP_LINK_NODE["params"]
 
 
@@ -635,6 +637,8 @@ def delete(chat_id: str, message_id: str, wait: float = 30.0, root: Optional[Pat
     duplicate bot message). Routine, so no Approve card, and only this: the chat is his channel, the store holds
     the message as from_me there, and this bridge sent it as a text (outbox), never his own words. The bridge checks all of it again. WhatsApp honours a revoke only inside its own time
     window; the answer is the bridge's real result, never assumed."""
+    if not _P["revoke_enabled"]:  # Codex release review 5f6947b2c56e: nothing shows he authorized a revoke
+        return {"ok": False, "state": "refused", "reason": "Delete for everyone is switched off in this build; nothing was deleted."}
     chan = channel(root)
     if not chan or chat_id != chan:
         return {"ok": False, "state": "refused", "reason": "Only agent messages in his own channel chat can be deleted; nothing was deleted."}

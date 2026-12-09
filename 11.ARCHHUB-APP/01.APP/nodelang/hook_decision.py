@@ -2454,8 +2454,22 @@ def _release_code_clean(top: str, commit: str) -> bool:
     committed = _committed_release_code(top, commit)
     if not committed or _RELEASE_SCRIPT not in committed:
         return False
+    seen = set()
+
+    def unreadable(error):
+        raise error  # a folder that cannot be listed is never clean
+
+    try:
+        return _release_files_match(top, committed, seen, unreadable) and seen == set(committed)  # every file checked
+    except OSError:
+        return False
+
+
+def _release_files_match(top: str, committed: dict, seen: set, onerror) -> bool:
     for folder in _RELEASE_CODE:
-        for here, folders, names in os.walk(os.path.join(top, folder)):
+        if not os.path.lexists(os.path.join(top, folder)):
+            continue  # nothing there runs; a committed file missing from it fails the caller's every-file check
+        for here, folders, names in os.walk(os.path.join(top, folder), onerror=onerror):
             for name in folders:  # os.walk does not enter a link or junction: one is never clean
                 inner = os.path.join(here, name)
                 if os.path.normcase(os.path.realpath(inner)) != os.path.normcase(os.path.abspath(inner)):
@@ -2478,6 +2492,7 @@ def _release_code_clean(top: str, commit: str) -> bool:
                 digest = hashlib.sha1 if len(oid) == 40 else hashlib.sha256
                 if digest(b"blob %d\0" % len(data) + data).hexdigest() != oid:
                     return False
+                seen.add(os.path.relpath(full, top).replace(os.sep, "/"))
     return True
 
 

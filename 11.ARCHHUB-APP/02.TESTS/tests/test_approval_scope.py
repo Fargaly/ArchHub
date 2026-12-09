@@ -425,6 +425,13 @@ def test_an_ignored_module_beside_the_script_cards(tmp_path, monkeypatch):
     assert _carded(_release_decision(tmp_path, monkeypatch, build))
 
 
+def test_a_committed_file_missing_from_the_checkout_cards(tmp_path, monkeypatch):
+    """Confirm review of this fix: clean means every committed file was read and matched, not only those found."""
+    build = _release_build(tmp_path, monkeypatch)
+    os.replace(os.path.join(build, _HELPER), str(tmp_path / "moved-helper.py"))
+    assert _carded(_release_decision(tmp_path, monkeypatch, build))
+
+
 def test_a_git_filter_never_runs_and_never_hides_a_change(tmp_path, monkeypatch):
     """Blocker 7: a repository clean filter runs inside git status and can report modified code as clean."""
     build = _release_build(tmp_path, monkeypatch)

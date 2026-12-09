@@ -1913,6 +1913,8 @@ _APPLICATION_SETTING_SPECS = {
     "stale_claim_after_idle_minutes": ("number", {"min": 1, "max": 1440, "step": 1}),
     "archive_after_idle_days": ("number", {"min": 1, "max": 3650, "step": 1}),
     "tick_cadence_minutes": ("number", {"min": 1, "max": 1440, "step": 1}),
+    "auto_resume": ("boolean", {"min": 0, "max": 1, "step": 1}),
+    "resume_max_attempts": ("number", {"min": 1, "max": 10, "step": 1}),
     "backup_count": ("number", {"min": 1, "max": 100, "step": 1}),
     "backup_budget_bytes": ("number", {"min": 1048576, "max": 1099511627776, "step": 1048576}),
     "recovery_timeout_seconds": ("number", {"min": 1, "max": 3600, "step": 1}),

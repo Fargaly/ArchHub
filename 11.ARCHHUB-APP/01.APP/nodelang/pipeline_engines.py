@@ -85,6 +85,8 @@ def tool_settings(params: Mapping[str, object], feeds: Mapping[str, object]):
             'stale_claim_after_idle_minutes': params.get('stale_claim_after_idle_minutes'),
             'archive_after_idle_days': params.get('archive_after_idle_days'),
             'tick_cadence_minutes': params.get('tick_cadence_minutes'),
+            'auto_resume': params.get('auto_resume'),
+            'resume_max_attempts': params.get('resume_max_attempts'),
             'backup_count': params.get('backup_count'),
             'backup_budget_bytes': params.get('backup_budget_bytes'),
             'recovery_timeout_seconds': params.get('recovery_timeout_seconds'),

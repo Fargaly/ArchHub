@@ -614,10 +614,11 @@ def claim(history, task, owner, label, lease_seconds=None, revision=None):
                 "write_open=CASE WHEN owner=? THEN write_open ELSE 0 END, handover_route=NULL, "
                 "updated_at=?, revision=revision+1 WHERE id=? AND revision=? "
                 "AND status!='done' AND IFNULL(archived,0)=0 AND (parent_id IS NULL OR owner IS NULL OR owner=?) "
-                "AND (json_extract(handover_route,'$.previous') IS NOT ? OR owner=? "
+                # A resume route on a shared session never keeps its members out; only a child task is exclusive.
+                "AND (parent_id IS NULL OR json_extract(handover_route,'$.previous') IS NOT ? OR owner=? "
                 "OR (COALESCE(outcome,'') NOT IN ('unknown','reconciled_applied') "
                 "AND COALESCE(json_extract(handover_route,'$.reason'),'') NOT IN ('paused','quota','quota_exhausted'))) "
-                "AND (json_extract(handover_route,'$.offered') IS NULL OR json_extract(handover_route,'$.offered')=?)",
+                "AND (parent_id IS NULL OR json_extract(handover_route,'$.offered') IS NULL OR json_extract(handover_route,'$.offered')=?)",
                 (owner, label, lease, json.dumps(members), owner, _now(), task, expected, owner, owner, owner, owner))
     return _update(history, task, revision, statement)
 
@@ -833,6 +834,8 @@ def restore_archived(history, task, revision):
         members = [{**member, 'lease_until':None} for member in row['members']]
         def restore(expected):
             return ("UPDATE workshop_tasks SET archived=0,archive_previous=NULL,archive_revision=NULL,status=?,members=?,"
+                    # a supervisor's exhausted route ends with the archive: a restored task starts fresh
+                    "handover_route=CASE WHEN json_extract(handover_route,'$.stale') IS NOT NULL THEN NULL ELSE handover_route END,"
                     "owner=CASE WHEN ?='done' THEN owner END,owner_label=CASE WHEN ?='done' THEN owner_label END,"
                     "lease_until=NULL,write_open=0,updated_at=?,revision=revision+1 "
                     "WHERE id=? AND archived=1 AND revision=?", (previous, json.dumps(members), previous, previous, _now(), task, expected))
@@ -1786,26 +1789,104 @@ def _declaration_for(row, declarations, index=None):
     return (current or matched or [None])[0]
 
 
-def offer_handovers(history, declarations, paused=None):
-    """Offer the existing piece to one of its named agents through ordinary Workshop delivery."""
-    from .workshop_mailbox import _send
+_NO_SELF_RESUME = frozenset({"paused", "quota", "quota_exhausted"})
+
+
+def _supervisor_settings():
+    """Settings > Workshop: Resume stopped work (auto_resume), Resume attempts (resume_max_attempts) and the
+    interrupted-session age (archive_interrupted_hours); one owner each, the tool.workshop node parameters."""
+    from .application_update import saved_application_settings
+    from .library_engines import LIBRARY_ITEM_ENGINES
+    params, saved = LIBRARY_ITEM_ENGINES["tool_workshop"]["params"], saved_application_settings()
+    # shortcut: archive_interrupted_hours is that Settings row once it lands; until then the task stale_hours.
+    hours = saved.get("archive_interrupted_hours") or params.get("archive_interrupted_hours") or TASKS_NODE["params"]["stale_hours"]
+    return (saved.get("auto_resume", params["auto_resume"]), int(saved.get("resume_max_attempts", params["resume_max_attempts"])),
+            float(hours))
+
+
+def _seed_interrupted_sessions(history, since, now):
+    """A top-level session whose lease lapsed between writes (outcome interrupted, every member gone) gets a route
+    naming its last member, so the supervisor below resumes it like a child task. Older than `since`: left to the
+    archiver. An unknown write outcome is never resumed here: a shared session has no reconcile step to stop a repeat."""
+    found = history._db.execute(
+        "SELECT id, revision, outcome, members FROM workshop_tasks WHERE parent_id IS NULL AND status='open' "
+        "AND IFNULL(archived,0)=0 AND handover_route IS NULL AND outcome='interrupted' "
+        "AND session_path IS NOT NULL AND id NOT LIKE 'declared-%' AND id!=? AND updated_at>=? AND json_valid(members) "
+        "AND NOT EXISTS (SELECT 1 FROM json_each(members) WHERE json_extract(value,'$.lease_until')>=?)",
+        (COORDINATOR_SEAT_ID, since, now)).fetchall()
+    for task, revision, outcome, members in found:
+        last = max(json.loads(members or "[]") or [{}], key=lambda m: m.get("seen") or 0).get("owner")
+        if last:
+            with history._transaction(write=True):
+                history._db.execute("UPDATE workshop_tasks SET handover_route=?, revision=revision+1 WHERE id=? AND revision=? "
+                                    "AND handover_route IS NULL AND status='open'",
+                                    (json.dumps({"previous": last, "reason": outcome, "revision": revision}), task, revision))
+
+
+def offer_handovers(history, declarations, paused=None, *, now=None):
+    """The session supervisor (founder: sessions must run on their own; nobody pushes them). Through ordinary
+    Workshop delivery, for each stopped piece of work (lease expired, owner dead, released, interrupted):
+    1. its owner, when still live and allowed to claim again, is asked to resume it, with the reason;
+    2. else its nominated successor, a named agent, then any live agent of any vendor in its project;
+    3. after resume_max_attempts offers nobody claimed (each waits one lease), it is archived as stale with the
+       reason on its card (archive is a move; Restore brings it back).
+    Each offer is one compare-and-set on the row revision, so parallel supervisors send exactly one. Resuming
+    re-runs agent work only: effects still pass the Approve card. With auto_resume off only step 2's named
+    successors are offered, as before."""
+    from .workshop_mailbox import _send, record_activity
+    now = time.time() if now is None else float(now)
+    auto, most, hours = _supervisor_settings()
+    since = datetime.fromtimestamp(now - hours * 3600, timezone.utc).isoformat()
+    if auto:
+        _seed_interrupted_sessions(history, since, now)
+    window = TASKS_NODE["params"]["lease_seconds"]
+    live = {r["session"]: r for r in declarations if r.get("current") and r.get("session")}
     pending = history._db.execute(
-        "SELECT id,project,session_path,revision,handover_route FROM workshop_tasks "
+        "SELECT id,project,session_path,revision,handover_route,outcome,updated_at FROM workshop_tasks "
         "WHERE handover_route IS NOT NULL AND status='open' AND IFNULL(archived,0)=0 "
         "ORDER BY updated_at").fetchall()
-    for task, project, path, revision, raw in pending:
+    for task, project, path, revision, raw, outcome, updated in pending:
         route = json.loads(raw)
-        if not project or not path:
+        if not path or (not auto and not project):
             continue
+        if auto and not route.get("tried") and (updated or "") < since:
+            continue  # older than the interrupted-session age when first seen: the archiver's, never woken here
         context = _session_context(path, task_row={"id": task, "project": project})
         if context.get("removedFromCanvas"):
             continue
+        if auto and route.get("offered") and now - float(route.get("offered_at") or 0) < window:
+            continue  # the offered agent has one lease to claim it
+        tried = [t.get("to") for t in route.get("tried") or []]
+        reason = route.get("reason") or "stopped"
+        if auto and len(tried) >= most:
+            stale = "Archived as stale: nobody resumed it after %d attempts (%s)." % (len(tried), reason)
+            route.update(stale=stale)
+            route.pop("offered", None)
+            with history._transaction(write=True):   # archive(), its reason and the activity: one revision check
+                won = history._db.execute(
+                    "UPDATE workshop_tasks SET archive_previous=status, archive_revision=revision+1, status='done', "
+                    "archived=1, lease_until=NULL, handover_route=?, result=?, updated_at=?, revision=revision+1 "
+                    "WHERE id=? AND revision=? AND status='open' AND archived=0",
+                    (json.dumps(route), stale, _now(), task, revision)).rowcount == 1
+                if won:
+                    record_activity(history, "system", "archive_stale", task, reason=reason, attempts=len(tried))
+            if won:
+                _file_state(get(history, task), 'archived')
+            continue
         nominated = (context.get("handover") or {}).get("successor")
-        names = [nominated] if nominated else context.get("agents") or []
-        candidates = sorted((r for r in declarations if r.get("current") and r.get("project") == project
-                             and r.get("session") != route["previous"]
-                             and (r.get("session") in names or r.get("agent") in names)),
-                            key=lambda r: r["session"])
+        names = context.get("agents") or []
+        previous = live.get(route["previous"])
+        owner_may = (auto and previous is not None and (previous.get("project") or "") == (project or "")
+                     and outcome not in ("unknown", "reconciled_applied") and reason not in _NO_SELF_RESUME)
+        # Ranked: the owner, the nominated successor, the session's named agents, then any live agent in the project
+        # (auto only); without auto, the nominee or the named agents only, as before.
+        ranks = lambda r: (0 if r is previous else 1 if nominated in (r.get("session"), r.get("agent"))
+                           else 2 if (r.get("session") in names or r.get("agent") in names) else 3)
+        candidates = sorted((r for r in live.values()
+                             if (r is previous and owner_may) or (r is not previous and project and r.get("project") == project
+                                                                  and r["session"] != route["previous"])),
+                            key=lambda r: (ranks(r), r["session"]))
+        candidates = [r for r in candidates if auto or ranks(r) == (1 if nominated else 2)]
         if candidates:
             from .session_files import read_document
             try:
@@ -1819,14 +1900,18 @@ def offer_handovers(history, declarations, paused=None):
         if paused:
             candidates = [r for r in candidates if r.get("runtime") and r.get("native_session_id")
                           and not paused(r["runtime"], r["native_session_id"])]
-        if any(r["session"] == route.get("offered") for r in candidates):
+        if not auto and any(r["session"] == route.get("offered") for r in candidates):
             continue
+        # Untried recipients first; an eligible one already tried is asked again while attempts remain.
+        candidates.sort(key=lambda r: r["session"] in tried)
         with history._transaction(write=True):
             candidate = candidates[0] if candidates else None
             if not candidate and not route.get("offered"):
                 continue
             if candidate:
-                route["offered"] = candidate["session"]
+                route.update(offered=candidate["session"], offered_at=now)
+                if auto:
+                    route["tried"] = (route.get("tried") or []) + [{"to": candidate["session"], "at": now}]
             else:
                 route.pop("offered", None)
             changed = history._db.execute(
@@ -1834,12 +1919,20 @@ def offer_handovers(history, declarations, paused=None):
                 "AND status='open' AND archived=0", (json.dumps(route), task, revision)).rowcount
             if not changed or not candidate:
                 continue
-            _send(history, {"to": candidate["agent"],
-                            "text": "Workshop handover for task " + task + ". Read its handover and claim the same task "
-                                    "before resuming. Reconcile any unknown external result before another effect.",
+            attempt = " (attempt %d of %d)" % (len(route["tried"]), most) if auto else ""
+            if candidate is previous:
+                text = ("Resume task %s%s: it stopped (%s). Claim the same task again and continue from its session "
+                        "file. Effects still wait for the Approve card." % (task, attempt, reason))
+            else:
+                text = ("Workshop handover for task " + task + attempt + ": it stopped (" + reason + "). Read its handover "
+                        "and claim the same task before resuming. Reconcile any unknown external result before another effect.")
+            _send(history, {"to": candidate["agent"], "text": text,
                             "idempotency_key": "task-handover-" + task + "-" + str(revision)},
                   {"sender": "Workshop", "sender_key": "workshop", "sender_label": "Workshop"},
-                  queued=(task,), explicit=[candidate], sender_binding={"project": project})
+                  queued=(task,), explicit=[candidate], sender_binding={"project": project} if project else None)
+            if auto:
+                record_activity(history, "system", "resume", task, to=candidate["session"], reason=reason,
+                                attempt=len(route["tried"]), owner=candidate is previous)
 
 
 def maintain_tasks(history, paused=None):
@@ -1965,6 +2058,8 @@ def _column_entry(row, session, declaration, project, state, last, threads, live
         activity = [{"id": row["id"], "status": shown, "output": row.get("result") or ""}]
     if row.get("handover_route") and shown == "PLANNED":
         waiting = "Handover offered" if row["handover_route"].get("offered") else "Waiting for a successor"
+    elif shown == "ARCHIVED" and (row.get("handover_route") or {}).get("stale"):
+        waiting = row["handover_route"]["stale"]   # the supervisor's reason, on the card
     return ({'id': row['id'], 'title': short_title(session.get('anchorTitle') or row['title']), 'description': session.get('anchorTitle') or row['title'],
          'owner': owner, 'revision': row.get('revision') or 0,
          'status': shown, 'rowState': waiting, 'outcome': row.get('outcome') or '',

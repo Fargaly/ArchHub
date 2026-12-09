@@ -191,6 +191,8 @@
       ["autoTo"],
       ["wsRelease", "Release a silent claim after", "A task an agent claimed and went quiet on goes back to the queue", "range", ""],
       ["wsArchive", "Archive quiet threads after", "Archived threads stay searchable", "range", ""],
+      ["auto_resume", "Resume stopped work", "A stopped session goes back to its agent, or to another live one; approvals still apply", "bool", ""],
+      ["resume_max_attempts", "Resume attempts", "After this many unanswered tries it is archived as stale, with the reason", "range", ""],
       ["wsTick", "Housekeeping every", "Releases claims and archives threads on this beat", "range", "", true],
     ]},
     {area:"Agents", id:"auto", title:"Automations", icon:"clock", family:"effect", wide:false, rows:[
@@ -349,7 +351,7 @@
   // written by readApplicationSettings / setApplicationSetting): [owner key, unit, factor from the stored value, min, max, step].
   const APP_SETTING_ROWS = {
     wsRelease: ['stale_claim_after_idle_minutes', 'min', 1, 1, 1440, 1], wsArchive: ['archive_after_idle_days', 'days', 1, 1, 3650, 1],
-    wsTick: ['tick_cadence_minutes', 'min', 1, 1, 1440, 1], voiceHold: ['voice_hold_ms', 'ms', 1, 100, 5000, 50],
+    wsTick: ['tick_cadence_minutes', 'min', 1, 1, 1440, 1], auto_resume: ['auto_resume'], resume_max_attempts: ['resume_max_attempts', '', 1, 1, 10, 1], voiceHold: ['voice_hold_ms', 'ms', 1, 100, 5000, 50],
     toastSecs: ['toast_visible_ms', 's', 1000, 1, 60, 1], updCheck: ['update_check_interval_minutes', 'min', 1, 1, 1440, 1],
     updIdle: ['update_idle_minutes', 'min', 1, 1, 1440, 1], backups: ['backup_count', '', 1, 1, 100, 1],
     backupLimit: ['backup_budget_bytes', 'GB', 1073741824, 1, 1024, 1], tray: ['keep_running_in_tray'], updChannel: ['update_preview_channel'],

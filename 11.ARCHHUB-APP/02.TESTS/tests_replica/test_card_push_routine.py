@@ -21,6 +21,9 @@ RM = "r" + "m -rf "  # split: the workspace's own delete guard reads test source
 
 @pytest.fixture(autouse=True)
 def profile(tmp_path, monkeypatch):
+    # These tests judge the routine exemptions themselves; they ship off (hd.ROUTINE_EXEMPTIONS), see
+    # test_the_routine_exemptions_ship_off_and_each_asks for the shipped default.
+    monkeypatch.setattr(hd, "ROUTINE_EXEMPTIONS", True)
     for name in ("LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "TEMP", "TMP"):
         monkeypatch.setenv(name, str(tmp_path / name))
         (tmp_path / name).mkdir()
@@ -35,6 +38,21 @@ def profile(tmp_path, monkeypatch):
     (workspace / "10.PRODUCT" / "app").mkdir(parents=True)
     (workspace / "10.PRODUCT" / "app" / "main.py").write_text("his work", encoding="utf-8")
     return workspace
+
+
+def test_the_routine_exemptions_ship_off_and_each_asks(profile, tmp_path, monkeypatch):
+    """Codex release review 2026-12-09: until their blockers are fixed, a measuring command outside his folders, a
+    delete in an agent sandbox, a known dry run and a workbook write each ask again, as in build 0b5c1c3."""
+    monkeypatch.setattr(hd, "ROUTINE_EXEMPTIONS", False)
+    hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    box = profile / "50.TOOLING" / "53.AGENT-TOOLS" / "53.10-RELEASE-BUILD"
+    for command, cwd in (("tasklist", elsewhere), ("npm publish --dry-run", elsewhere),
+                         ("helm upgrade site ./chart --dry-run", elsewhere), (RM + "wt-fix", box)):
+        assert _bash(command, cwd).get("hold"), command
+    assert not hd.documentation_write("excel_write_cells", {"path": str(profile / "ledger.xlsx"), "cells": []})
+    assert not hd._agent_sandbox(box / "wt-fix", os.environ)
 
 
 def _bash(command, cwd):

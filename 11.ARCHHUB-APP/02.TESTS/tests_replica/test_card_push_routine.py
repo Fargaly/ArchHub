@@ -167,13 +167,15 @@ def test_a_delete_path_the_shells_read_differently_is_judged_both_ways(tmp_path)
 
 def test_both_readings_reach_the_elsewhere_check_and_e_personal_stays_named(tmp_path):
     """Codex release review aed0e64d3d82: PowerShell's reading of a /c/ operand is judged outside his folders too, and
-    E:/01.PERSONAL stays protected (with its ancestors) even when it is not a registered workspace."""
+    a folder holding an NN.PERSONAL area stays protected even when that area is not a registered workspace."""
     drive = os.path.splitdrive(os.path.abspath(os.sep))[0]
     home = drive + "/home"
     environment = {**os.environ, "USERPROFILE": home, "LOCALAPPDATA": home + "/AppData/Local"}
     operand = "/" + drive[0].lower() + "/home/00.ARCHUB/tmp"  # Git Bash: inside 00.ARCHUB; PowerShell: <drive>/c/...
     assert hd._deletes_elsewhere({"command": RM + operand}, str(tmp_path), environment)
-    assert hd._founder_targets(RM + "E:" + "/", str(tmp_path), environment)
+    holder = tmp_path / "drive"
+    (holder / "01.PERSONAL" / "cv").mkdir(parents=True)          # an unregistered personal area, found by its name
+    assert hd._founder_targets(RM + str(holder), str(tmp_path), environment)
 
 
 def test_a_sandbox_holding_a_link_or_a_private_folder_is_not_routine(profile, tmp_path):
@@ -296,3 +298,12 @@ def test_a_card_made_in_the_day_gets_no_morning_header(channel):
     noon = _at(13)
     assert wa.post_cards([_card("app:ask:x", "Delete", noon)], lambda _id: True, base=channel, now=noon) == ["app:ask:x"]
     assert not [t for t, trig in _outbox(channel) if (trig or "").startswith("notice:")]
+
+
+@pytest.mark.parametrize("key", ["waAskEmoji", "waTriggerMin", "waCardS"])
+def test_an_agent_settings_write_cannot_widen_his_whatsapp_authority(profile, key):
+    """Codex release review 0342f0f0a6b7: what counts as his request and how long it stays valid are his alone."""
+    target = str(profile / "settings" / "settings.json")
+    decision = hd.decide({"tool_name": "Write", "cwd": str(profile),
+                          "tool_input": {"file_path": target, "content": '{"%s": 1440}' % key}}, "claude-code")
+    assert decision["verdict"] == "refuse" and "approval-store-write" in decision["rules"], decision

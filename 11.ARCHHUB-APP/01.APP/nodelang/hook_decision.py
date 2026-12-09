@@ -347,8 +347,16 @@ def _founder_roots(environment):
     home = Path(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
     local = Path(environment.get("LOCALAPPDATA") or home / "AppData" / "Local")
     return [home / "00.ARCHUB", home / ".archhub", home / ".claude", home / ".codex", home / "Documents",
-            home / "Desktop", local / "ArchHub-Test", local / "ArchHub", Path("G:/My Drive"), Path("E:/01.PERSONAL"),
-            *_personal_roots(environment)]  # E:/01.PERSONAL stays named even unregistered (its ancestors count too)
+            home / "Desktop", local / "ArchHub-Test", local / "ArchHub", Path("G:/My Drive"), *_personal_roots(environment)]
+
+
+def _holds_personal(path: Path) -> bool:
+    """A folder that directly holds a personal area (an NN.PERSONAL folder, registered or not): deleting it deletes
+    that area too (Codex release review aed0e64d3d82). Unreadable = held (fail closed)."""
+    try:
+        return path.is_dir() and any(_PERSONAL_AREA.fullmatch(child.name) for child in path.iterdir() if child.is_dir())
+    except OSError:
+        return True
 
 
 def _strings(value):
@@ -1660,7 +1668,7 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
                 path == _resolve_target(raw, cwd, environment) and _agent_sandbox(path, environment)):
             continue
         inside = _personal(path) or any(_same_tree(path, root) for root in roots)  # personal: even with no registry
-        contains = any(_same_tree(root, path) for root in roots)
+        contains = any(_same_tree(root, path) for root in roots) or _holds_personal(path)
         # A cache that sits inside a client or project folder is still his data.
         if _is_free(path, disposable, allowlist) and not inside and not contains:
             continue
@@ -3458,7 +3466,11 @@ def _record_trace(path, event, action, facts, environment):
 # ---- the one function ----------------------------------------------------------------
 
 # An agent write naming his permission keys (or the Settings actions that set them) in his settings file or route.
-_SETTINGS_OWNER_WRITE = re.compile(r"(?i)(?<![\w-])(?:host_effects|tool_policies|setHostEffect|setPermissions)(?![\w-])")
+# The WhatsApp authority rows (what counts as his request, how long a request or an Approve stays valid, notice
+# limits) are his alone too: an agent's settings write cannot widen them (Codex release review 0342f0f0a6b7).
+_SETTINGS_OWNER_WRITE = re.compile(r"(?i)(?<![\w-])(?:host_effects|tool_policies|setHostEffect|setPermissions|"
+                                   r"waAskEmoji|waTriggerMin|waCardS|waNoticePerHour|waNoticeDedupeMin|waUrgent|"
+                                   r"waResponder)(?![\w-])")
 _SETTINGS_OWNER_TARGET = re.compile(r"(?i)(?<![\w.-])settings(?:\.json|-action)(?![\w.-])")
 
 def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):

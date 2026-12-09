@@ -14252,6 +14252,18 @@
         "02.TESTS/tests_replica/test_local_openai_route_base_url.py"
       ]
     },
+    "SUPERVISOR": {
+      "source": "Founder 2026-12-09 (\"السيشنز دي مبتشتغلش ليه لوحدها... هدخل أزقها انا؟\", why don't these sessions run on their own, do I have to push them myself?): the existing Workshop handover offer (workshop_tasks.offer_handovers, run on the existing Workshop tick by maintain_tasks, no new loop or scheduler) becomes the session supervisor. A stopped task or interrupted session is offered first to its live owner with the failure reason, else its nominated successor, a named agent, then any live agent of any vendor in its project; each offer is one revision compare-and-set (parallel supervisors send exactly one) and is recorded on the row and as Workshop activity; after resume_max_attempts unanswered offers it is archived as stale (a move, Restore brings it back) with the reason on its card. Resume re-runs agent work only; effects still pass the Approve card. Settings rows and tool.workshop parameters: auto_resume (default on), resume_max_attempts (default 2); the interrupted-session age reuses archive_interrupted_hours.",
+      "scope": [
+        "01.APP/nodelang/workshop_tasks.py",
+        "01.APP/nodelang/library_engines.py",
+        "01.APP/nodelang/pipeline_engines.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "02.TESTS/tests_replica/test_session_supervisor.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "WEBOUTLINE": {
       "source": "Founder decision 2026-12-09 (\"عاوز قرارات\", I want decisions) on research report webcli-001 (only-cli dropped: it spoofs browser TLS/HTTP2 fingerprints; the idea is adopted, not the tool): the existing web_fetch tool and web node get mode=outline, a numbered view with main content first and navigation pushed down, numbered links with their real resolved URLs, a token budget (default 500) and read <n> / follow <n> / find <text> steps. Same admission, URL check, redaction and honest ArchHub user agent; no fingerprint spoofing, no bot-protection evasion. browse_read reuses the same renderer on its rendered DOM for JS-only pages (no second browser). Mode and budget are typed node parameters. No new store.",
       "scope": [

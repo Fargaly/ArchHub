@@ -72,8 +72,9 @@ async function useSealedAuthState(folder) {
 const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, gapMinS: 120, activeDays: 30, historyPerHour: 20, historySpacingS: 30 } };  // voice limits: VOICE in voice.mjs
 const PARAMS = NODE.params;
 // Settings › WhatsApp (ask emoji, request and Approve windows, notice limits): the app's owner file, read on each use.
-const SETTINGS = { file: process.env.ARCHHUB_WA_SETTINGS || "", defaults: JSON.parse(process.env.ARCHHUB_WA_DEFAULTS || "{}") };
-const setting = (key) => settingFrom(SETTINGS.file, SETTINGS.defaults, key);
+const SETTINGS = { file: process.env.ARCHHUB_WA_SETTINGS || "", defaults: JSON.parse(process.env.ARCHHUB_WA_DEFAULTS || "{}"),
+  ranges: JSON.parse(process.env.ARCHHUB_WA_RANGES || "{}") };
+const setting = (key) => settingFrom(SETTINGS.file, SETTINGS.defaults, key, SETTINGS.ranges);
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
 console.log = console.info = console.warn = console.debug = console.error = () => {};
@@ -155,8 +156,10 @@ function textOf(m) {
 
 // The user's chosen chats, read on every use so a change in Settings applies at once (authorize.allowedIn).
 // One choice for every linked number: the first number's folder holds allow.json (whatsapp_link.keep_only).
-const policyDir = process.env.ARCHHUB_WA_MAIN_DB ? join(process.env.ARCHHUB_WA_MAIN_DB, '..') : dir;
-const allowed = () => allowedIn(policyDir, warn);
+// Each number reads its own allow.json (whatsapp_link.keep_only writes every number's); a further number with no
+// file of its own keeps no chat (Codex release review 9422fb5c98ed).
+const furtherNumber = Boolean(process.env.ARCHHUB_WA_MAIN_DB) && process.env.ARCHHUB_WA_MAIN_DB !== join(dir, 'link.sqlite3');
+const allowed = () => allowedIn(dir, warn, furtherNumber);
 // His ArchHub channel is always kept: his approvals and orders arrive there.
 const admits = (only, chat) => { const chan = channelNow(); return Boolean(chat) && ((chan && chat === chan) || !only || only.has(chat)); };
 

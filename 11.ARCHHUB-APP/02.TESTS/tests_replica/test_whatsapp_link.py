@@ -190,6 +190,61 @@ console.log(JSON.stringify([ok(T), ok('other@s.whatsapp.net')]));
     assert out[0] == [True, False]
 
 
+def test_a_further_number_keeps_its_own_choice_and_a_new_one_keeps_nothing(tmp_path, monkeypatch):
+    """Codex release review 9422fb5c98ed: each number reads its own allow.json. On the first run after this, an existing
+    further number gets the first number's exact choice in its own file (nothing it kept is dropped); a number linked
+    later has no file and keeps no chat until he picks; his picks are written to every number's file."""
+    main, eg, new = tmp_path / "main", tmp_path / "eg", tmp_path / "new"
+    folders = {"main": main, "eg": eg}
+    monkeypatch.setattr(whatsapp_link, "link_directory", lambda root=None: main if root is None else root)
+    monkeypatch.setattr(whatsapp_link, "_links", lambda root=None: {k: v for k, v in folders.items()})
+    monkeypatch.setattr(whatsapp_link, "channel", lambda root=None: "")
+    main.mkdir()
+    (main / "allow.json").write_text(json.dumps({"mode": "chosen", "chats": ["a@g.us"]}), encoding="utf-8")
+    (main / "allow.chosen").write_text("1", encoding="utf-8")
+    assert whatsapp_link.migrate_number_choices() == [eg]
+    assert json.loads((eg / "allow.json").read_text(encoding="utf-8"))["chats"] == ["a@g.us"] and (eg / "allow.chosen").exists()
+    folders["new"] = new
+    assert whatsapp_link.migrate_number_choices() == []      # once only: a number linked later is not given a list
+    choice_js = lambda folder: (
+        "import { allowedIn } from 'BRIDGE/authorize.mjs';\n"
+        "const v = allowedIn(" + json.dumps(str(folder)) + ", () => {}, true);\n"
+        "console.log(JSON.stringify(v === null ? 'all' : [...v].sort()));\n")
+    assert _bridge_node(choice_js(eg))[0] == ["a@g.us"]         # the existing further number: today's behaviour
+    assert _bridge_node(choice_js(new))[0] == []                # a new further number: no chat until he picks
+    whatsapp_link.keep_only(None)                            # "every chat": explicit in every further number's file
+    assert _bridge_node(choice_js(eg))[0] == "all" and _bridge_node(choice_js(new))[0] == "all"
+
+
+def test_unreadable_settings_refuse_and_ranges_hold():
+    """Codex release review 9422fb5c98ed: an unreadable settings file gives no value (every send that needs it is
+    refused), a value outside its range counts as unset, and a missing or NaN window refuses the reply."""
+    out = _bridge_node("""
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { authorize, settingFrom } from 'BRIDGE/authorize.mjs';
+const file = join(mkdtempSync(join(tmpdir(), 'wa-')), 'settings.json');
+const defaults = { waTriggerMin: 30 }, ranges = { waTriggerMin: [1, 1440] };
+const seen = [settingFrom(file, defaults, 'waTriggerMin', ranges)];
+writeFileSync(file, '{broken'); seen.push(settingFrom(file, defaults, 'waTriggerMin', ranges) === undefined);
+writeFileSync(file, JSON.stringify({ waTriggerMin: 99999 })); seen.push(settingFrom(file, defaults, 'waTriggerMin', ranges));
+writeFileSync(file, JSON.stringify({ waTriggerMin: 5 })); seen.push(settingFrom(file, defaults, 'waTriggerMin', ranges));
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY, chat TEXT, text TEXT, state TEXT, message_id TEXT, created INTEGER,
+                              kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
+db.prepare('INSERT INTO asks VALUES (?, ?, ?, ?)').run('ask', 't@s.whatsapp.net', 'm', 990);
+const ok = (w) => authorize({ db, channelDb: db, row: { seq: 9, chat: 't@s.whatsapp.net', kind: 'text', text: 'x',
+  created: 1000, trigger: 'ask' }, founderIds: new Set(), channel: '', now: 1000, triggerWindowS: w, cardWindowS: 60 });
+seen.push(ok(1800), ok(undefined), ok(NaN));
+console.log(JSON.stringify(seen));
+""")
+    assert out[0] == [30, True, 30, 5, True, False, False]
+
+
 def test_robot_reaction_asks_are_listed_and_closed(tmp_path):
     _store(tmp_path)
     with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:

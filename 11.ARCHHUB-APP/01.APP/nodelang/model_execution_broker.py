@@ -510,13 +510,11 @@ _CODEX_CHAT_FEATURES_OFF = (
 
 
 def opencode_session_model(model: object = "") -> str:
-    """A session stand-in may use OpenCode's free models (its own '-free' Zen models and big-pickle,
-    approved free OpenRouter ids) or the person's GitHub Copilot subscription; never a paid key."""
+    """A session stand-in uses only the exact approved free model ids (OPENCODE_FREE_MODEL_IDS): no prefix or name
+    pattern widens it (Codex release review 9422fb5c98ed: a pattern let a transcript reach other routes or quota)."""
     text = str(model or "").strip()
     if any(ch.isspace() for ch in text):
         raise ValueError("invalid OpenCode model")
-    if text.startswith("github-copilot/") or (text.startswith("opencode/") and (text.endswith("-free") or text == "opencode/big-pickle")):
-        return text
     return opencode_free_cli_model(text)
 
 

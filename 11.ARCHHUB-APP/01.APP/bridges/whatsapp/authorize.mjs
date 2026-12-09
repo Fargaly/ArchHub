@@ -23,11 +23,19 @@ export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
 
 // One Settings › WhatsApp value (settings_owner owns it in settings.json), read on every use so an edit applies at
 // once; a row he never set takes the default the app handed over. Nothing here holds a value of its own.
-export function settingFrom(file, defaults, key) {
+// Fail closed (Codex release review 9422fb5c98ed): a settings file that exists but cannot be read gives no value
+// (undefined: every send and notice that needs it is refused), never the defaults; a number outside its declared
+// range (ranges, from the row) counts as unset; a default that is missing or out of range is no value either.
+export function settingFrom(file, defaults, key, ranges = {}) {
+  const fits = (value) => typeof value === typeof defaults[key] && (typeof value !== 'number' || (Number.isFinite(value)
+    && (!ranges[key] || (value >= ranges[key][0] && value <= ranges[key][1]))));
   let held = {};
-  try { held = JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, '')); } catch { held = {}; }
-  const value = held && typeof held === 'object' && key in held ? held[key] : defaults[key];
-  return typeof value === typeof defaults[key] && (typeof value !== 'number' || Number.isFinite(value)) ? value : defaults[key];
+  try { held = JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, '')); }
+  catch (error) { if (file && error?.code !== 'ENOENT') return undefined; held = {}; }
+  if (!held || typeof held !== 'object') return undefined;
+  const value = key in held ? held[key] : defaults[key];
+  if (fits(value)) return value;
+  return fits(defaults[key]) ? defaults[key] : undefined;
 }
 
 // Every text the bridge sends, with link previews off: Baileys 7 builds a preview (fetching the URL and
@@ -60,6 +68,8 @@ export const nextRow = (db) => db.prepare(
 export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS, followups = false,
   noticePerHour, noticeDedupeS, channelNow = channel, revoke = false }) {  // notice limits: Settings › WhatsApp; missing = refused
   if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
+  // A window or limit that is missing or not a number refuses the send (fail closed): never a NaN compare.
+  if (![triggerWindowS, cardWindowS].every((n) => Number.isFinite(n) && n > 0)) return false;
   const trigger = row.trigger || '';
   if (!trigger) return false;
   // "revoke:<message id>": delete for everyone one agent message in his channel chat (whatsapp_link.delete writes
@@ -77,6 +87,7 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   const sentBy = (store) => store.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND state = 'sent'").get(trigger);
   if (sentBy(db) || (channelDb !== db && sentBy(channelDb))) return false;
   if (trigger.startsWith('notice:')) {
+    if (![noticePerHour, noticeDedupeS].every((n) => Number.isFinite(n) && n > 0)) return false;
     const text = createHash('sha256').update(String(row.text), 'utf8').digest('hex');
     const repeat = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND COALESCE(state, '') != 'failed' AND created > ?")
       .get(trigger, row.seq, now - noticeDedupeS);
@@ -223,12 +234,14 @@ export const askAnchors = (db) => db.prepare(
 // whatsapp.keep_chats node). No file = every chat (null); an empty list = no chat; unreadable = no chat (fail closed).
 // allow.chosen beside it marks that he made a choice: with the mark, a missing file or an empty list is no chat, never
 // every chat (Codex release reviews). A non-empty list from before the mark existed is a choice too: the mark is written.
-export function allowedIn(folder, warn = () => {}) {
+// strict: a further linked number. Its own file decides; with none it keeps no chat (the first number's chat ids mean
+// nothing on another account), never every chat. {"mode": "all"} is his explicit every-chat choice.
+export function allowedIn(folder, warn = () => {}, strict = false) {
   const marked = existsSync(join(folder, 'allow.chosen'));
   let found;
   try { found = JSON.parse(readFileSync(join(folder, 'allow.json'), 'utf8')); }
   catch (error) {
-    if (error?.code === 'ENOENT') return marked ? new Set() : null;
+    if (error?.code === 'ENOENT') return marked || strict ? new Set() : null;
     warn('allow.json unreadable:', error.message); return new Set();
   }
   // Any entry that is not a chat id makes the whole list unreadable: no chat (never partly used).

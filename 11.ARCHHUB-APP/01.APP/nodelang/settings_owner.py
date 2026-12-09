@@ -1786,6 +1786,12 @@ def whatsapp_bridge_settings():
             {spec['storageKey']: spec['default'] for spec in DECLARED_ROWS if spec['group'] == 'WhatsApp'})
 
 
+def whatsapp_bridge_ranges():
+    """The WhatsApp number rows' declared ranges ({storageKey: [min, max]}): the bridge refuses a value outside them."""
+    return {spec['storageKey']: [spec['min'], spec['max']] for spec in DECLARED_ROWS
+            if spec['group'] == 'WhatsApp' and 'min' in spec and 'max' in spec}
+
+
 def whatsapp_settings():
     """The WhatsApp rows' User values in one read, keyed by storageKey (the whatsapp_* owners)."""
     try:  # a read only: no settings file is created for it

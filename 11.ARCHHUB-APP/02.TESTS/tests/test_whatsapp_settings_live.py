@@ -107,6 +107,13 @@ def test_answer_by_itself_off_stops_whatsapp_only(tmp_path, monkeypatch):
     assert asked == ['whatsapp', 'telegram', 'telegram']
 
 
+def test_the_bridge_is_handed_the_declared_ranges():
+    """The bridge refuses a value outside the row's range (Codex release review 9422fb5c98ed)."""
+    from nodelang import whatsapp_link
+    ranges = json.loads(whatsapp_link._bridge_settings()["ARCHHUB_WA_RANGES"])
+    assert ranges["waTriggerMin"] == [1, 1440] and ranges["waCardS"] == [10, 3600]
+
+
 def test_the_bridge_reads_the_same_owner_value_live():
     node = shutil.which("node")
     if node is None:

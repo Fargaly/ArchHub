@@ -313,3 +313,15 @@ def test_local_host_stops_a_child_when_stdout_exceeds_its_memory_ceiling(monkeyp
     assert result.error_code == "output_too_large"
     assert len(result.stdout) == broker_module._MAX_OUTPUT_BYTES
     assert process.terminated is True
+
+
+def test_an_opencode_stand_in_takes_only_the_exact_approved_free_ids():
+    """Codex release review 9422fb5c98ed: no prefix or name pattern (github-copilot/, -free, big-pickle) widens the
+    approved zero-price ids, so a transcript never reaches another route or spends quota."""
+    import pytest
+    from nodelang import model_execution_broker as broker
+    for model in ("github-copilot/gpt-6", "opencode/anything-free", "opencode/big-pickle", "openrouter/paid/model"):
+        with pytest.raises(ValueError):
+            broker.opencode_session_model(model)
+    approved = "openrouter/" + broker.OPENCODE_FREE_MODEL_IDS[0]
+    assert broker.opencode_session_model(approved) == approved

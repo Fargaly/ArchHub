@@ -40,9 +40,10 @@ def _live() -> dict:
 
 def _bridge_settings() -> dict:
     """What the bridge needs to read the same Settings › WhatsApp values itself: the owner file and its defaults."""
-    from .settings_owner import whatsapp_bridge_settings
+    from .settings_owner import whatsapp_bridge_ranges, whatsapp_bridge_settings
     file, defaults = whatsapp_bridge_settings()
-    return {"ARCHHUB_WA_SETTINGS": file, "ARCHHUB_WA_DEFAULTS": json.dumps(defaults)}
+    return {"ARCHHUB_WA_SETTINGS": file, "ARCHHUB_WA_DEFAULTS": json.dumps(defaults),
+            "ARCHHUB_WA_RANGES": json.dumps(whatsapp_bridge_ranges())}
 
 
 def link_directory(root: Optional[Path] = None) -> Path:
@@ -167,6 +168,7 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
         return {"state": "failed", "error": "Node.js for the WhatsApp link could not be prepared: " + str(failed)[:200]}
     bridge = home / "bridge"
     bridge.mkdir(parents=True, exist_ok=True)
+    migrate_number_choices()  # once: further numbers keep today's choice in their own files
     import os
     env = {**os.environ, "ARCHHUB_WA_KEY": link_key(home),  # handed to the bridge only; never on a command line
            "ARCHHUB_WA_FOUNDER_IDS": ",".join(sorted(founder_jids())),
@@ -778,6 +780,48 @@ def _chat_list(value) -> Optional[list]:
     return None
 
 
+def _write_choice(folder: Path, choice: dict) -> None:
+    """One number's allow.json, replaced whole (a unique temporary file and an atomic replace)."""
+    import tempfile
+    folder.mkdir(parents=True, exist_ok=True)
+    # shortcut: no cross-process lock; the last save wins whole.
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=folder, prefix="allow.", suffix=".tmp", delete=False) as out:
+        out.write(json.dumps(choice))
+    Path(out.name).replace(folder / "allow.json")
+
+
+def _further_folders(root: Optional[Path] = None) -> list:
+    """The link folders of every number except the first."""
+    home = link_directory(root)
+    return [folder for folder in (link_directory(r) for r in _links(root).values()) if folder != home]
+
+
+def migrate_number_choices(root: Optional[Path] = None) -> list:
+    """Once, on the first run after each number reads only its own choice: a further number that read the first
+    number's file gets that exact choice (or the every-chat state) in its own file, so nothing it kept is dropped.
+    A number linked after this run has no file and keeps nothing until he picks."""
+    import shutil
+    home = link_directory(root)
+    done = home / "allow.numbers-migrated"
+    if done.exists():
+        return []
+    moved = []
+    for folder in _further_folders(root):
+        if (folder / "allow.json").exists():
+            continue
+        if (home / "allow.json").exists():
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(home / "allow.json", folder / "allow.json")
+            if (home / "allow.chosen").exists():
+                (folder / "allow.chosen").write_text("1", encoding="utf-8")
+        else:
+            _write_choice(folder, {"mode": "all", "chats": []})
+        moved.append(folder)
+    home.mkdir(parents=True, exist_ok=True)
+    done.write_text("1", encoding="utf-8")
+    return moved
+
+
 def keep_only(chat_ids: Optional[list], root: Optional[Path] = None) -> dict:
     """The user's choice of chats (Settings > WhatsApp and the whatsapp.keep_chats node; one file, allow.json in the
     first number's folder, read by every number's bridge on every message).
@@ -787,23 +831,23 @@ def keep_only(chat_ids: Optional[list], root: Optional[Path] = None) -> dict:
     The phone keeps every chat either way.
     """
     import shutil
-    import tempfile
     home = link_directory(root)
     allow = home / "allow.json"
     mark = home / "allow.chosen"  # a choice was made: a missing or empty allow.json then keeps no chat (bridge)
+    further = _further_folders(root)  # every further number gets the same choice in its own file
     if chat_ids is None:
         allow.unlink(missing_ok=True)  # the list goes first: between the two, the bridge keeps no chat (fail closed),
         mark.unlink(missing_ok=True)   # never re-marks a list being cleared; then every chat
+        for folder in further:  # a further number has no every-chat default: his choice is written explicitly
+            _write_choice(folder, {"mode": "all", "chats": []})
+            (folder / "allow.chosen").unlink(missing_ok=True)
         return {"ok": True, "all": True, "chats": [], "dropped": 0}
     wanted = _chat_list(chat_ids)
     if wanted is None:
         raise ValueError("chat_ids is a list of WhatsApp chat ids")
-    home.mkdir(parents=True, exist_ok=True)
-    # shortcut: a unique temporary file and an atomic replace, no cross-process lock; the last save wins whole.
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=home, prefix="allow.", suffix=".tmp", delete=False) as out:
-        out.write(json.dumps({"mode": "chosen", "chats": wanted}))
-    Path(out.name).replace(allow)
-    mark.write_text("1", encoding="utf-8")  # after the list: a choice never reads as a missing one
+    for folder in [home, *further]:
+        _write_choice(folder, {"mode": "chosen", "chats": wanted})
+        (folder / "allow.chosen").write_text("1", encoding="utf-8")  # after the list: never reads as a missing one
     keep = sorted(set(wanted) | ({channel(root)} - {""}))
     marks = ",".join("?" * len(keep))
     dropped = 0

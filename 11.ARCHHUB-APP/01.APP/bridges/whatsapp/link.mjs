@@ -176,7 +176,8 @@ function keep(list, live = false) {
       }
       // The user's own 🤖 reaction on any message asks ArchHub to answer that message in its chat.
       // An ask emoji that is unavailable (unreadable settings) or empty matches nothing: a removed reaction is never an ask.
-      else if (m.key?.fromMe && typeof reaction.text === 'string' && reaction.text.trim()
+      // Only a live reaction asks: one replayed by history sync may have meant something else under an earlier emoji.
+      else if (live && m.key?.fromMe && typeof reaction.text === 'string' && reaction.text.trim()
         && !DECISION_EMOJI.has(reaction.text) && reaction.text === setting("waAskEmoji") && reaction.key?.id
         && admits(allowed(), reaction.key.remoteJid || m.key.remoteJid)) {
         askFor.run(m.key.id, reaction.key.remoteJid || m.key.remoteJid, reaction.key.id, Number(m.messageTimestamp || 0));

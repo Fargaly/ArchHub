@@ -177,6 +177,7 @@ fn run() -> Result<bool, String> {
     };
     let mut pending = BTreeMap::new();
     let authority = intent::repository_authority(&root, revision.as_deref().unwrap_or("HEAD"))?;
+    let committed = revision.clone().unwrap_or_else(|| "HEAD".into());
     let mut failures: Vec<(String, String)> = vec![];
     let removed: BTreeSet<_> = overrides
         .iter()
@@ -327,6 +328,19 @@ fn run() -> Result<bool, String> {
     let sources = pending.into_iter().collect::<Vec<_>>();
     let context = context.as_deref().map(source_context).transpose()?;
     let mut report = compile_with_entrypoints(&sources, None, &entrypoints);
+    // The choice allowlist may only shrink against the committed list (the scanned revision, or HEAD).
+    // Only a confirmed absent list is the initial one (a revision from before the app folder move has none).
+    let allowlist = archhub_compiler::choices::ALLOWLIST;
+    let listed = Command::new("git").arg("-C").arg(&root).args(["ls-tree", "--name-only", &committed, "--", allowlist])
+        .output().map_err(|e| e.to_string())?;
+    if !listed.status.success() { return Err("cannot read the committed choice allowlist".into()); }
+    let baseline = if listed.stdout.is_empty() { None } else {
+        let shown = Command::new("git").arg("-C").arg(&root).args(["show", &format!("{committed}:./{allowlist}")])
+            .output().map_err(|e| e.to_string())?;
+        if !shown.status.success() { return Err("cannot read the committed choice allowlist".into()); }
+        Some(String::from_utf8(shown.stdout).map_err(|e| e.to_string())?)
+    };
+    report.extend(archhub_compiler::choices::growth(&sources, baseline.as_deref()));
     for (file, message) in failures {
         let language = language_name(&file).to_string();
         report.files.push(SourceFile {

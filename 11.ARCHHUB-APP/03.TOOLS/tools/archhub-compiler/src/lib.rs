@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::{Language, Node, Parser};
+pub mod choices;
 pub mod deviation;
 pub mod intent;
 pub mod semantics;
@@ -20,7 +21,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0002"=>"Unused: a declared parameter, route or module has no resolved runtime reader or shipped entrypoint. Test imports and prose do not count.",
         "E0003"=>"States: an async screen must render loaded, empty, error and waiting branches for one request state; runtime placeholders are refused.",
         "E0004"=>"Failure: discarded exceptions and actions without actionable failure UI hide unsuccessful work. Return a typed failure and offer retry.",
-        "E0005"=>"Bindings: controls must name registered actions and Settings must bind real catalogue parameters.",
+        "E0005"=>"Bindings: controls must name registered actions and Settings must bind real catalogue parameters; a user choice is one value in one owner file, shown as a Settings row and a node parameter.",
         "E0006"=>"Lifetime: a retired route or replaced path is still referenced. Remove it in the same change as its replacement.",
         "E0007"=>"Configuration: a behaviour-shaping literal must be a visible, editable node parameter with a typed socket.",
         "E0008"=>"Parameters: every node parameter needs an input socket of the same name. A local dictionary named params is insufficient.",
@@ -148,6 +149,7 @@ pub fn compile_with_entrypoints(sources: &[(String, String)], context: Option<&V
             file.file = physical.clone();
         }
     }
+    report.extend(choices::check(sources));
     if let Some(context) = context {
         apply_context(&mut report, context, sources);
     }

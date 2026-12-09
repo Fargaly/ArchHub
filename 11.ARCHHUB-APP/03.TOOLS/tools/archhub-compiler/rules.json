@@ -449,5 +449,11 @@
       "fit": "pattern, message, severity and fix fields in compiler policy data; no Semgrep code copied"
     }
   ],
-  "intent_registration": "F62/F76 compiler ledger rows are registered by evidence/acompiler-intents.json; ACOMPILER remains a legacy session-record identity."
+  "intent_registration": "F62/F76 compiler ledger rows are registered by evidence/acompiler-intents.json; ACOMPILER remains a legacy session-record identity.",
+  "privacy_literals": {
+    "source": "Coordinator 2026-12-09: personal paths and the founder's name are read from the private-roots / Display name setting, never written into product code. The name is held as FNV-1a 64 hashes of its spellings so this public file never carries it.",
+    "paths": ["01.PERSONAL", "20.CLIENTS", "60.PERSONAL"],
+    "name_fnv1a64": ["cdb5a1d9e7b07772", "62f9bcb81a31fe0c"],
+    "owners": ["01.APP/nodelang/hook_decision.py"]
+  }
 }

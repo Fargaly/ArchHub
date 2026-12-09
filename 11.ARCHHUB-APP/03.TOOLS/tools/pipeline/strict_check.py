@@ -43,6 +43,7 @@ RUNTIME_FILES = ("tools/__init__.py", "tools/ratchet.py", "tools/pipeline/__init
 COMPILER_SOURCES = ("NOTICE", "tools/archhub-compiler/Cargo.toml", "tools/archhub-compiler/Cargo.lock",
     "tools/archhub-compiler/rules.json", "tools/archhub-compiler/src/lib.rs", "tools/archhub-compiler/src/main.rs",
     "tools/archhub-compiler/src/semantics.rs", "tools/archhub-compiler/src/intent.rs", "tools/archhub-compiler/src/deviation.rs",
+    "tools/archhub-compiler/src/choices.rs",
     "tools/archhub-compiler/THIRD_PARTY.md",
     "tools/archhub-compiler/licenses/tree-sitter-html-0.23.2-LICENSE.txt",
     "tools/archhub-compiler/licenses/tree-sitter-json-0.24.8-LICENSE.txt",

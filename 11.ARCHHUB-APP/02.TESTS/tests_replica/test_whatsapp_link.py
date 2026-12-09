@@ -153,7 +153,41 @@ console.log(JSON.stringify(out));
     run = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8",
                          timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert run.returncode == 0, run.stderr[-800:]
-    assert json.loads(run.stdout) == ["all", ["a@g.us"], [], "all", [], [], [], "all"]
+    # Once a list was read, allow.chosen marks the choice: a later empty legacy list or a missing file keeps no chat
+    # (Codex release reviews 452c41b78f89, 6a181b61c917); before any choice, a missing file is every chat.
+    assert json.loads(run.stdout) == ["all", ["a@g.us"], [], [], [], [], [], []]
+    assert (tmp_path / "allow.chosen").is_file()  # his existing one-chat list from before the mark is kept as a choice
+
+
+def test_all_chats_again_clears_the_choice_and_its_mark(tmp_path, monkeypatch):
+    """keep_only(None) removes the list, then the mark: every chat again; a list writes the list, then the mark."""
+    monkeypatch.setattr(whatsapp_link, "link_directory", lambda root=None: tmp_path)
+    monkeypatch.setattr(whatsapp_link, "_links", lambda root=None: {})
+    monkeypatch.setattr(whatsapp_link, "channel", lambda root=None: "")
+    whatsapp_link.keep_only(["a@g.us"], tmp_path)
+    assert (tmp_path / "allow.json").is_file() and (tmp_path / "allow.chosen").is_file()
+    whatsapp_link.keep_only(None, tmp_path)
+    assert not (tmp_path / "allow.json").exists() and not (tmp_path / "allow.chosen").exists()
+
+
+def test_a_card_binds_its_chat_at_dispatch():
+    """Codex release review 452c41b78f89: a card row moved to another chat after its check never reaches it."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { authorize } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+                              error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
+const now = 1000000, R = String.fromCodePoint(0x1F916), T = 't@s.whatsapp.net';
+const card = 'card:social-post:c1:' + createHash('sha256').update(T + String.fromCharCode(10) + R + ' words').digest('hex');
+const ok = (chat) => authorize({ db, channelDb: db, row: { seq: 9, chat, kind: 'text', text: 'words', created: now,
+  trigger: card }, founderIds: new Set(), channel: '', now, triggerWindowS: 1800, cardWindowS: 60 });
+console.log(JSON.stringify([ok(T), ok('other@s.whatsapp.net')]));
+""")
+    assert out[0] == [True, False]
 
 
 def test_robot_reaction_asks_are_listed_and_closed(tmp_path):
@@ -307,10 +341,10 @@ def test_a_card_approves_only_its_exact_text_once_and_briefly(tmp_path, monkeypa
     import nodelang.social_surface as surface
     monkeypatch.setattr(surface.SocialSurface, "__init__", lambda self, *a, **k: None)
     monkeypatch.setattr(surface.SocialSurface, "_post", lambda self, card_id: row if card_id == "social-post:c1" else (_ for _ in ()).throw(ValueError()))
-    good = whatsapp_link.card_trigger("social-post:c1", "approved words")
+    good = whatsapp_link.card_trigger("social-post:c1", "approved words", chat=chat)
     assert whatsapp_link.authorized(good, chat, tmp_path, now=now, text="approved words")
     assert not whatsapp_link.authorized(good, chat, tmp_path, now=now, text="other words")      # bound to its text
-    assert not whatsapp_link.authorized(whatsapp_link.card_trigger("social-post:c1", "other words"), chat,
+    assert not whatsapp_link.authorized(whatsapp_link.card_trigger("social-post:c1", "other words", chat=chat), chat,
                                         tmp_path, now=now, text="other words")                # digest must match the card
     assert not whatsapp_link.authorized(good, "x@g.us", tmp_path, now=now, text="approved words")  # its chat only
     assert not whatsapp_link.authorized(good, chat, tmp_path, now=now + 120, text="approved words")  # expires in 60 s
@@ -346,7 +380,7 @@ db.prepare('INSERT INTO asks VALUES (?, ?, ?, ?)').run('selfreact', T, 'm', now 
 db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, '🤖', 'sent', 'selfreact', 0, 'react')").run(T);
 const base = {{ db, channelDb: db, founderIds: new Set(['me@lid']), channel: G, now, triggerWindowS: 1800, cardWindowS: 60 }};
 const ok = (trigger, extra = {{}}) => authorize({{ ...base, row: {{ seq: 99, chat: T, kind: 'text', text: 'hi', created: now, trigger, ...extra }} }});
-const card = 'card:social-post:c1:' + createHash('sha256').update(String.fromCodePoint(0x1F916) + ' hi').digest('hex');
+const card = 'card:social-post:c1:' + createHash('sha256').update(T + String.fromCharCode(10) + String.fromCodePoint(0x1F916) + ' hi').digest('hex');
 console.log(JSON.stringify([ok('own'), ok('stranger'), ok('echo'), ok('selfreact'), ok(''),
   ok(card), ok(card, {{ text: 'changed' }}), ok(card, {{ created: now - 120 }})]));
 db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'hi', 'sent', 0, 'text', ?)").run(T, card);
@@ -980,7 +1014,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
          CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
                               error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
 const now = 1000000, T = 't@s.whatsapp.net';
-const card = 'card:social-post:c1:' + createHash('sha256').update(String.fromCodePoint(0x1F916) + ' approved words').digest('hex');
+const card = 'card:social-post:c1:' + createHash('sha256').update(T + String.fromCharCode(10) + String.fromCodePoint(0x1F916) + ' approved words').digest('hex');
 const check = (at) => authorize({ db, channelDb: db, row: nextRow(db), founderIds: new Set(), channel: '', now: at,
                                   triggerWindowS: 1800, cardWindowS: 60 });
 db.prepare("INSERT INTO outbox (chat, text, state, created, kind) VALUES (?, 'held words', 'held', ?, 'text')").run(T, now);
@@ -1004,7 +1038,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
                               error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
 const now = 1000000, T = 't@s.whatsapp.net', R = String.fromCodePoint(0x1F916);
 const sha = (t) => createHash('sha256').update(t).digest('hex');
-const sent = 'card:social-post:c1:' + sha(R + ' approved words'), bare = 'card:social-post:c2:' + sha('approved words');
+const sent = 'card:social-post:c1:' + sha(T + String.fromCharCode(10) + R + ' approved words'), bare = 'card:social-post:c2:' + sha(T + String.fromCharCode(10) + 'approved words');
 const ok = (trigger) => authorize({ db, channelDb: db, row: { seq: 99, chat: T, kind: 'text', text: 'approved words',
   created: now, trigger }, founderIds: new Set(), channel: '', now, triggerWindowS: 1800, cardWindowS: 60 });
 const first = [ok(sent), ok(bare)];

@@ -453,10 +453,15 @@ def agent_text(text) -> str:
     return text if text.lstrip().startswith("🤖") else "🤖 " + text
 
 
-def card_trigger(card_id: str, text: str) -> str:
-    """The trigger for one approved card: bound to the sha256 of the exact text that is sent, robot included."""
+def card_digest(chat: str, text: str) -> str:
+    """What one card approves: this chat and the exact text that is sent there, robot included."""
     import hashlib
-    return f"card:{card_id}:{hashlib.sha256(agent_text(text).encode('utf-8')).hexdigest()}"
+    return hashlib.sha256(("%s\n%s" % (chat, agent_text(text))).encode("utf-8")).hexdigest()
+
+
+def card_trigger(card_id: str, text: str, chat: str = "") -> str:
+    """The trigger for one approved card: bound to its chat and the sha256 of the exact text sent (see authorized)."""
+    return f"card:{card_id}:{card_digest(chat, text)}"
 
 
 def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Optional[float] = None,
@@ -473,7 +478,6 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
       with no tools (D-070, "anyone: talk only").
     Nothing this bridge itself sent (outbox message ids) can be a trigger, so agent output can never renew
     its own permission."""
-    import hashlib
     import time
     if not trigger:
         return False
@@ -497,7 +501,7 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
             row = SocialSurface()._post(card_id)
         except (KeyError, ValueError, OSError):
             return False
-        sha = lambda value: hashlib.sha256(agent_text(value).encode("utf-8")).hexdigest()  # the bytes sent
+        sha = lambda value: card_digest(chat_id, value)  # this chat and the bytes sent
         reused = any(queried(s, "SELECT 1 FROM outbox WHERE trigger = ? AND COALESCE(state, '') != 'failed'",
                              (trigger,)) for s in stores)
         return (row.get("operation") == "whatsapp.reply" and row.get("status") == "dispatching"
@@ -786,8 +790,10 @@ def keep_only(chat_ids: Optional[list], root: Optional[Path] = None) -> dict:
     import tempfile
     home = link_directory(root)
     allow = home / "allow.json"
+    mark = home / "allow.chosen"  # a choice was made: a missing or empty allow.json then keeps no chat (bridge)
     if chat_ids is None:
-        allow.unlink(missing_ok=True)
+        allow.unlink(missing_ok=True)  # the list goes first: between the two, the bridge keeps no chat (fail closed),
+        mark.unlink(missing_ok=True)   # never re-marks a list being cleared; then every chat
         return {"ok": True, "all": True, "chats": [], "dropped": 0}
     wanted = _chat_list(chat_ids)
     if wanted is None:
@@ -797,6 +803,7 @@ def keep_only(chat_ids: Optional[list], root: Optional[Path] = None) -> dict:
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=home, prefix="allow.", suffix=".tmp", delete=False) as out:
         out.write(json.dumps({"mode": "chosen", "chats": wanted}))
     Path(out.name).replace(allow)
+    mark.write_text("1", encoding="utf-8")  # after the list: a choice never reads as a missing one
     keep = sorted(set(wanted) | ({channel(root)} - {""}))
     marks = ",".join("?" * len(keep))
     dropped = 0

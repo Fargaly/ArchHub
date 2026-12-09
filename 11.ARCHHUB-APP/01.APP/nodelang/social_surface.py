@@ -738,7 +738,7 @@ class SocialSurface:
                 owner = import_module("%s.%s_link" % (__package__, row["operation"].split(".")[0]))
                 self._set_post(root, status="dispatching", dispatched_at=time.time())
                 text = row["inputs"]["text"]
-                sent = owner.send(row["inputs"]["chat"], text, trigger=owner.card_trigger(root, text))
+                sent = owner.send(row["inputs"]["chat"], text, trigger=owner.card_trigger(root, text, chat=row["inputs"]["chat"]))
                 if sent.get("ok"):
                     self._set_post(root, status="posted", receipt={"message_id": sent["id"]})
                 else:

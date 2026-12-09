@@ -400,7 +400,7 @@ setInterval(async () => {
   busy = true;
   try {
     const key = row.ref ? { remoteJid: row.chat, id: row.ref, fromMe: !!row.ref_from_me } : null;
-    if (row.kind === 'history' && !chosen(allowed(), row.chat)) {
+    if (row.kind === 'history' && !admits(allowed(), row.chat)) {
       // His chat choice is read again at dispatch: a request queued before he dropped the chat never reaches the phone.
       finish.run('failed', null, 'chat is not in the chosen chats', row.seq);
     } else if (row.kind === 'history') {

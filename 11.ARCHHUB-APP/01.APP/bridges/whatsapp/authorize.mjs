@@ -16,7 +16,7 @@
 // Anything this bridge itself sent (its outbox message ids) can never be a trigger, so agent output
 // cannot renew its own permission. Identity is the sender WhatsApp reports, never message text.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
@@ -95,7 +95,8 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   }
   if (trigger.startsWith('card:')) {
     const digest = trigger.split(':').pop();
-    const text = createHash('sha256').update(agentText(row.text), 'utf8').digest('hex');
+    // his Approve covers this chat and these exact sent words (whatsapp_link.card_digest)
+    const text = createHash('sha256').update(String(row.chat) + '\n' + agentText(row.text), 'utf8').digest('hex');
     const reused = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND COALESCE(state, '') != 'failed'")
       .get(trigger, row.seq);
     return digest === text && !reused && now - Number(row.created) <= cardWindowS;
@@ -220,14 +221,23 @@ export const askAnchors = (db) => db.prepare(
 
 // The user's chosen chats (allow.json, written by nodelang/whatsapp_link.keep_only from Settings > WhatsApp or the
 // whatsapp.keep_chats node). No file = every chat (null); an empty list = no chat; unreadable = no chat (fail closed).
+// allow.chosen beside it marks that he made a choice: with the mark, a missing file or an empty list is no chat, never
+// every chat (Codex release reviews). A non-empty list from before the mark existed is a choice too: the mark is written.
 export function allowedIn(folder, warn = () => {}) {
+  const marked = existsSync(join(folder, 'allow.chosen'));
   let found;
   try { found = JSON.parse(readFileSync(join(folder, 'allow.json'), 'utf8')); }
-  catch (error) { if (error?.code === 'ENOENT') return null; warn('allow.json unreadable:', error.message); return new Set(); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return marked ? new Set() : null;
+    warn('allow.json unreadable:', error.message); return new Set();
+  }
   // Any entry that is not a chat id makes the whole list unreadable: no chat (never partly used).
   if (!Array.isArray(found?.chats) || !found.chats.every((c) => typeof c === 'string' && c.includes('@'))) {
     warn('allow.json has no valid chat list'); return new Set();
   }
-  if (!found.chats.length && found.mode !== 'chosen') return null;  // a file from before the picker: every chat
+  if (!found.chats.length && found.mode !== 'chosen' && !marked) return null;  // a file from before the picker: every chat
+  if (found.chats.length && !marked) {
+    try { writeFileSync(join(folder, 'allow.chosen'), '1'); } catch (error) { warn('allow.chosen not written:', error.message); }
+  }
   return new Set(found.chats);
 }

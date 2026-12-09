@@ -249,7 +249,7 @@ def channel(root: Optional[Path] = None) -> str:
     return str(ids[0]) if ids else ""
 
 
-def card_trigger(card_id: str, text: str) -> str:
+def card_trigger(card_id: str, text: str, chat: str = "") -> str:  # chat: the shared interface (WhatsApp binds it)
     """The trigger for one approved card: bound to the sha256 of its exact text (see authorized)."""
     import hashlib
     return f"card:{card_id}:{hashlib.sha256(str(text).encode('utf-8')).hexdigest()}"

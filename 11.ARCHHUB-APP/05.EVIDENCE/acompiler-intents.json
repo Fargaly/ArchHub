@@ -14295,6 +14295,26 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "WASETTINGS": {
+      "source": "Founder 2026-12-09 (\"كل حاجة كستومايزابل وبراميتريك وبروباجيتيد\", everything customizable, parametric and propagated; \"كل حاجة تبقى كوديد؟\", does everything have to be hard-coded?): the WhatsApp user choices become Settings › Connections › WhatsApp rows and From Settings nodes, one owner value each (spec §4.3): his channel and the follow-up grant in channel.json, who answers in router.json agents.Responder.routes, the rest in settings.json; quiet hours read from Settings › Notifications (the duplicate removed); the bridge reads the same owner values live. Defaults keep today's behaviour.",
+      "scope": [
+        "01.APP/bridges/whatsapp/authorize.mjs",
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/nodelang/canvas_documents.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/studio/ui.jsx",
+        "01.APP/nodelang/whatsapp_approvals.py",
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/whatsapp_responder.py",
+        "02.TESTS/tests/test_settings_declared_rows.py",
+        "02.TESTS/tests/test_whatsapp_settings_live.py",
+        "02.TESTS/tests_replica/test_card_push_routine.py",
+        "02.TESTS/tests_replica/test_whatsapp_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "WAREVOKE": {
       "source": "Founder 2026-12-09 (\"امسحه\", delete it) about a duplicate bot message in his own WhatsApp channel group: the linked device gets a delete-for-everyone verb, whatsapp.delete(chat_id, message_id), for a text the bridge itself sent and holds as from_me in his channel chat only. Routine (write-own, no Approve card); the bridge re-checks a revoke:<id> outbox row against its own outbox and the live channel setting and returns WhatsApp's real result (D-081).",
       "scope": [

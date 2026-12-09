@@ -759,8 +759,10 @@ def classify(event: dict, environment) -> tuple[str, dict]:
         return "send", facts  # create_event with attendees, any call that names an outside address: a send
     from .integrations import decision_action
     action = decision_action(tool) or "other"  # a declared ArchHub tool: its class; unclassified = a send
-    if action == "read" and tool.casefold() in _MODEL_BOUND:
-        return "send", facts  # its content goes to a model route off this PC: never a plain read, whatever the label
+    if action == "read":
+        # The registry's "read" label is never trusted (as in build 0b5c1c3): a labelled read can still write
+        # (social.whatsapp_messages) or send content to a model (meeting.minutes). Codex release reviews.
+        return ("send" if tool.casefold() in _MODEL_BOUND else "other"), facts
     return action, facts
 
 

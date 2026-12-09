@@ -146,6 +146,15 @@ def test_a_tool_that_sends_content_to_a_model_is_never_a_plain_read(profile, too
     assert asked["verdict"] == "ask" and asked.get("hold"), asked
 
 
+def test_a_registry_read_label_is_never_trusted_in_plan_only(profile):
+    """Codex release review bfbb61da9730: social.whatsapp_messages is labelled read yet writes founder requests to the
+    Workshop; the label never makes a call a read, so Plan only does not run it."""
+    call = {"tool_name": "social.whatsapp_messages", "cwd": str(profile), "tool_input": {"limit": 5}}
+    hd.write_permissions({"runMode": "Plan only"}, writer=hd.SETTINGS_WRITER)
+    assert hd.classify({"tool": call["tool_name"], "input": call["tool_input"]}, os.environ)[0] != "read"
+    assert hd.decide(call, "claude-code")["verdict"] != "allow"
+
+
 def test_a_delete_path_the_shells_read_differently_is_judged_both_ways(tmp_path):
     """Codex release review 49da38f1d1c2: Git Bash reads /c/x as C:\\x, PowerShell as C:\\c\\x on the current drive. If
     either reading is his data, the delete is his data."""

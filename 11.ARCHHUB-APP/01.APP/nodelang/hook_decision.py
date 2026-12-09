@@ -1610,33 +1610,35 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
     roots = _founder_roots(environment)
     targets, link_only = [], set()
     for raw in _delete_targets(command, cwd):
-        path = _resolve_target(raw, cwd, environment)
-        # Only target ancestors affect resolution, not junctions contained in a folder.
-        try:
-            existing = None
-            linked = parent_linked = False
-            for component in (path, *path.parents):
-                try:
-                    stat = component.lstat()
-                except FileNotFoundError:
-                    continue
-                if existing is None:
-                    existing = component
-                is_link = component.is_symlink() or bool(getattr(stat, 'st_file_attributes', 0) & 0x400)
-                linked |= is_link
-                parent_linked |= is_link and component != path
-            if linked and existing == path and not parent_linked and not _recursive_delete(command):
-                link_only.add(len(targets))  # the link itself goes; what it points to stays
-            elif linked:
-                resolved = existing.resolve(strict=True) / path.relative_to(existing)
-                targets.append((raw, resolved))
-        except (OSError, ValueError, RuntimeError):
-            return [None]
-        targets.append((raw, path))
+        paths = [_resolve_target(raw, cwd, environment)]
         if os.name == "nt" and re.match(r"^/(?:mnt/)?[a-zA-Z](?:/|$)", str(raw).strip()):
-            # Git Bash reads /c/x as C:\x, PowerShell as C:\c\x on the current drive: both readings are judged, so a
-            # delete the shells read differently is his data if either reading is (fail closed)
-            targets.append((raw, Path(os.path.abspath(str(raw).strip()))))
+            # Git Bash reads /c/x as C:\x, PowerShell as C:\c\x on the command's own drive: both readings get every
+            # check below (links included), so a delete the shells read differently is his data if either reading is.
+            drive = Path(cwd).drive if cwd and Path(cwd).drive else os.path.splitdrive(os.path.abspath(os.sep))[0]
+            paths.append(Path(drive + str(raw).strip()))
+        for path in paths:
+            # Only target ancestors affect resolution, not junctions contained in a folder.
+            try:
+                existing = None
+                linked = parent_linked = False
+                for component in (path, *path.parents):
+                    try:
+                        stat = component.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if existing is None:
+                        existing = component
+                    is_link = component.is_symlink() or bool(getattr(stat, 'st_file_attributes', 0) & 0x400)
+                    linked |= is_link
+                    parent_linked |= is_link and component != path
+                if linked and existing == path and not parent_linked and not _recursive_delete(command):
+                    link_only.add(len(targets))  # the link itself goes; what it points to stays
+                elif linked:
+                    resolved = existing.resolve(strict=True) / path.relative_to(existing)
+                    targets.append((raw, resolved))
+            except (OSError, ValueError, RuntimeError):
+                return [None]
+            targets.append((raw, path))
     plot = _plot_publish_override(command, cwd, environment)
     # A lexical log exception cannot authorize a different, resolved target.
     if any(path != _resolve_target(raw, cwd, environment) for raw, path in targets):

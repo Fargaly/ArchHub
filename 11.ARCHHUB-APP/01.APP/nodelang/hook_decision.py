@@ -347,7 +347,8 @@ def _founder_roots(environment):
     home = Path(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
     local = Path(environment.get("LOCALAPPDATA") or home / "AppData" / "Local")
     return [home / "00.ARCHUB", home / ".archhub", home / ".claude", home / ".codex", home / "Documents",
-            home / "Desktop", local / "ArchHub-Test", local / "ArchHub", Path("G:/My Drive"), *_personal_roots(environment)]
+            home / "Desktop", local / "ArchHub-Test", local / "ArchHub", Path("G:/My Drive"), Path("E:/01.PERSONAL"),
+            *_personal_roots(environment)]  # E:/01.PERSONAL stays named even unregistered (its ancestors count too)
 
 
 def _strings(value):
@@ -874,7 +875,8 @@ def _junction(path) -> bool:
 
 def _same_tree(path: Path, root: Path) -> bool:
     left, right = _norm(path), _norm(root)
-    return bool(left) and bool(right) and (left == right or left.startswith(right + os.sep))
+    prefix = right if right.endswith(os.sep) else right + os.sep  # a drive root (E:\) already ends with the separator
+    return bool(left) and bool(right) and (left == right or left.startswith(prefix))
 
 
 def _tokenize(command: str) -> list[str]:
@@ -1588,6 +1590,10 @@ def _deletes_elsewhere(data, cwd: str, environment) -> bool:
     command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
     roots = _founder_roots(environment) + _registered_workspaces(environment) + _disposable_roots(environment)
     targets = [_resolve_target(raw, cwd, environment) for raw in _delete_targets(command, cwd)]
+    for raw in _delete_targets(command, cwd):  # PowerShell's reading of a /c/x operand (C:\c\x on the command's drive)
+        if os.name == "nt" and re.match(r"^/(?:mnt/)?[a-zA-Z](?:/|$)", str(raw).strip()):
+            drive = Path(cwd).drive if cwd and Path(cwd).drive else os.path.splitdrive(os.path.abspath(os.sep))[0]
+            targets.append(Path(drive + str(raw).strip()))
     try:
         return not targets or any(not any(_same_tree(path, root) for root in roots)
                                   for target in targets for path in (target, target.resolve()))

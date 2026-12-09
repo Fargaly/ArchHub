@@ -73,11 +73,11 @@ def _sandbox(workspace):
 
 def test_a_delete_inside_an_agent_sandbox_never_makes_a_card(profile):
     box = _sandbox(profile)
-    for command in (RM + _git_bash(box / "_WIP-trial" / "uvcache"),             # the night's exact shape
-                    RM + str(box / "_WIP-trial" / "uvcache"),
+    # A Git Bash /c/ operand now asks: PowerShell reads it as a different folder (Codex release review aed0e64d3d82).
+    for command in (RM + str(box / "_WIP-trial" / "uvcache"),
                     RM + "_WIP-trial/uvcache",
-                    RM + _git_bash(box / "wt-fix"),                              # a landed worktree
-                    RM + _git_bash(box / "_WIP-trial" / "uvcache")
+                    RM + str(box / "wt-fix"),                                    # a landed worktree
+                    RM + str(box / "_WIP-trial" / "uvcache")
                     + " && powershell -NoProfile -Command \"Get-CimInstance Win32_OperatingSystem\""):  # + free RAM
         decision = _bash(command, box)
         assert decision["verdict"] == "allow" and not decision.get("hold"), (command, decision)
@@ -163,6 +163,17 @@ def test_a_delete_path_the_shells_read_differently_is_judged_both_ways(tmp_path)
     environment = {**os.environ, "USERPROFILE": home, "LOCALAPPDATA": home + "/AppData/Local"}
     found = hd._founder_targets(RM + "/c/home/00.ARCHUB/10.PRODUCT", str(tmp_path), environment)
     assert found, found
+
+
+def test_both_readings_reach_the_elsewhere_check_and_e_personal_stays_named(tmp_path):
+    """Codex release review aed0e64d3d82: PowerShell's reading of a /c/ operand is judged outside his folders too, and
+    E:/01.PERSONAL stays protected (with its ancestors) even when it is not a registered workspace."""
+    drive = os.path.splitdrive(os.path.abspath(os.sep))[0]
+    home = drive + "/home"
+    environment = {**os.environ, "USERPROFILE": home, "LOCALAPPDATA": home + "/AppData/Local"}
+    operand = "/" + drive[0].lower() + "/home/00.ARCHUB/tmp"  # Git Bash: inside 00.ARCHUB; PowerShell: <drive>/c/...
+    assert hd._deletes_elsewhere({"command": RM + operand}, str(tmp_path), environment)
+    assert hd._founder_targets(RM + "E:" + "/", str(tmp_path), environment)
 
 
 def test_a_sandbox_holding_a_link_or_a_private_folder_is_not_routine(profile, tmp_path):

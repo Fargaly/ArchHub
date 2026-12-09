@@ -307,7 +307,6 @@
 {"file": "01.APP/nodelang/whatsapp_approvals.py", "choice": "whatsapp.approvals.store_timeout", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/whatsapp_approvals owner"},
 {"file": "01.APP/nodelang/whatsapp_approvals.py", "choice": "whatsapp.approvals.tick", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/whatsapp_approvals owner"},
 {"file": "01.APP/nodelang/whatsapp_approvals.py", "choice": "whatsapp.approvals.urgent", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/whatsapp_approvals owner"},
-{"file": "01.APP/nodelang/whatsapp_link.py", "choice": "keep_only", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/whatsapp_link owner"},
 {"file": "01.APP/nodelang/whatsapp_link.py", "choice": "whatsapp.link.card_window", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/whatsapp_link owner"},
 {"file": "01.APP/nodelang/whatsapp_link.py", "choice": "whatsapp.link.download_timeout", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/whatsapp_link owner"},
 {"file": "01.APP/nodelang/whatsapp_link.py", "choice": "whatsapp.link.install_timeout", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/whatsapp_link owner"},

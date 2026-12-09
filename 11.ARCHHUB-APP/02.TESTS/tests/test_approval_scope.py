@@ -12,6 +12,13 @@ import pytest
 
 from nodelang import hook_decision
 
+
+@pytest.fixture(autouse=True)
+def _routine_exemptions_on(monkeypatch):
+    """These tests judge the dry-run and release standing-yes exemptions themselves; they ship off
+    (hook_decision.ROUTINE_EXEMPTIONS, test_card_push_routine checks the shipped default)."""
+    monkeypatch.setattr(hook_decision, "ROUTINE_EXEMPTIONS", True)
+
 STORE = "perm" + "issions.json"
 UP_FRONT = {"mode": hook_decision.APPROVED_UP_FRONT, "level": "Project", "project": "p1", "session": ""}
 HOST_CALL = {"tool_name": "mcp__archhub__revit_execute_csharp", "tool_input": {"code": "return 1;"}}

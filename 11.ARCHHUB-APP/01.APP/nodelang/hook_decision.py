@@ -468,8 +468,17 @@ _DOC_ACTIONS = {"excel_write_cells": ("path", {"path", "cells", "retry_count", "
 _WORKBOOK = re.compile(r"\.(xlsx|xlsm|csv)$", re.I)
 
 
+# Open item (Codex release review 2026-12-09, 20 blockers): the routine exemptions added after build 0b5c1c3 - known
+# dry runs, the release standing yes, agent-sandbox deletes, measuring commands and workbook documentation - each still
+# let code run or data leave without a card. Off by default, so each asks as in 0b5c1c3; turned on again per item
+# once its blockers are fixed and reviewed.
+ROUTINE_EXEMPTIONS = False
+
+
 def documentation_write(name, arguments, environment=None) -> bool:
     """A documentation write that stays in his own workspaces: routine, never a card (like a draft)."""
+    if not ROUTINE_EXEMPTIONS:
+        return False
     from .native_workshop_profile import SERVER_NAME
     name = str(name or "").casefold()
     if "__" in name and not name.startswith("mcp__%s__" % SERVER_NAME.casefold()):
@@ -1454,6 +1463,8 @@ def _agent_sandbox(path: Path, environment) -> bool:
     """An agent's own sandbox under a workspace's 50.TOOLING: a _WIP* trial folder or a wt-* worktree, or inside one
     (founder 2026-12-08: "agent work never lands as approval"). The lexical and the real path both lie there; no
     wildcard, link or client/personal folder on the way or inside (a link could reach his data)."""
+    if not ROUTINE_EXEMPTIONS:
+        return False
     if not _delete_path_safe(path, environment):
         return False
     try:
@@ -2437,6 +2448,8 @@ def _standing_release(token: str, args: list, cwd: str) -> bool:
     -ExpectedSourceRevision exactly the checkout's HEAD (a commit on main, so the script refuses bytes built from
     anything else) and -ReleaseDirectory a build folder nograph-out-<id> directly in his temp folder (where the
     release build writes). Anything else fails closed."""
+    if not ROUTINE_EXEMPTIONS:
+        return False
     norm = token.replace("\\", "/")
     if norm != _RELEASE_SCRIPT and not norm.endswith("/" + _RELEASE_SCRIPT):
         return False
@@ -2706,6 +2719,8 @@ def _dry_run(name: str, low: list) -> bool:
     abbreviation or negation (--dry, --no-dry-run) last, or a bare flag before a plain word (npm --dry-run false),
     is not trusted. npm-family publish must be the first plain word (npm run publish is a script). A script's own
     -DryRun is never trusted: only the governed release script's is, through _standing_release."""
+    if not ROUTINE_EXEMPTIONS:
+        return False
     low = low[:low.index("--")] if "--" in low else low  # after a bare --, words belong to the launched program
     words = [(index, arg) for index, arg in enumerate(low)
              if len(stem := re.sub(r"^--?(no-?)?", "", arg).split("=")[0]) >= 2
@@ -3111,7 +3126,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         return None
     if action in _ROUTINE and own_folder(event, environment):
         return None  # F1/A14: his own agents' routine work in his folders never prompts
-    if action == "shell" and _measuring(str(data.get("command") or "") if isinstance(data, dict) else ""):
+    if action == "shell" and ROUTINE_EXEMPTIONS and _measuring(str(data.get("command") or "") if isinstance(data, dict) else ""):
         return None  # reading and measuring the machine changes nothing (founder 2026-12-08)
     return "ask", "ask-first"
 

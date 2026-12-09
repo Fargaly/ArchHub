@@ -991,7 +991,9 @@ def _doc(tool, arguments):
     return hook_decision.decide({"tool_name": tool, "tool_input": {"connector": "archhub.commands", "arguments": arguments}})
 
 
-def test_documentation_in_his_own_workspaces_never_cards():
+def test_documentation_in_his_own_workspaces_never_cards(monkeypatch):
+    from nodelang import hook_decision
+    monkeypatch.setattr(hook_decision, "ROUTINE_EXEMPTIONS", True)  # ships off; judged here as the exemption itself
     own = os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), "00.ARCHUB", "ledger.xlsx")
     _permissions("Ask first", {})
     try:

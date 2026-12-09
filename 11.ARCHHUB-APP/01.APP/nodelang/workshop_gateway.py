@@ -154,8 +154,9 @@ def apply(runtime, current):
     line = ('%s joined - %s (%d rules, %d hooks, stamp %s)' % (runtime, said[:300], rules, hooks, current[:12]) if ok
             else '%s joined - governance failed: %s' % (runtime, reason[:160]))
     from .workshop_mailbox import application_history, ROOM, CATEGORY
+    from .settings_owner import display_name
     with application_history() as history:
-        history.append(ROOM, author='Workshop gateway', content='To Ahmed:\n' + line, category=CATEGORY, recipients=(),
+        history.append(ROOM, author='Workshop gateway', content='To %s:\n' % display_name() + line, category=CATEGORY, recipients=(),
                        reply_principal='Workshop gateway', idempotency_key='gateway:%s:%s:%s' % (runtime, current, int(time.time())))
 
 

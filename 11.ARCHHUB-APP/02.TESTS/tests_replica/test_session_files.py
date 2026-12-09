@@ -112,7 +112,7 @@ def test_every_engine_has_one_declared_category_and_unavailable_cards_have_reaso
 
 def test_external_filename_survives_open_autosave_save_and_reopen(tmp_path):
     owner = SessionFiles()
-    path = tmp_path / 'bbc4-af-wfl-all-001-2026-11-08.archhub'
+    path = tmp_path / 'proja-af-wfl-all-001-2026-11-08.archhub'
     document = new_document('Different document title')
     document['nodes'] = [{'id': 'effect', 'type': 'thing.file.write', 'params': {},
                           'position': {'x': 0, 'y': 0}}]

@@ -1103,7 +1103,7 @@ def _archive_if_empty(task):
 
 def _route_to_agents(prompt, handles, reply_to=None, task=None, on_delta=lambda text: None, on_step=lambda step: None,
                      cancelled=lambda: False):
-    """@mentions: one Workshop message from Ahmed, pushed live to joined agents; an installed agent that is not
+    """@mentions: one Workshop message from the user, pushed live to joined agents; an installed agent that is not
     running is started over ACP for this thread and its answer streams back. A profiling row per recipient."""
     from .acp_client import agent_for
     from .workshop_live import live_agents
@@ -1175,7 +1175,7 @@ def _ask_installed(agent, prompt, task, on_delta, on_step, cancelled=lambda: Fal
 
 
 def _inject(prompt, handles, reply_to=None, task=None, *, task_peer=False):
-    """Joined agents: one Workshop message from Ahmed, pushed live (direct injection, as before)."""
+    """Joined agents: one Workshop message from the user, pushed live (direct injection, as before)."""
     import uuid
     from .model_router import request_profiles
     from .workshop_live import send_as_founder
@@ -2192,7 +2192,7 @@ def _list_messages(before=None):
         message['delivery'] = []
         if baboom and message.get('sender_key') == baboom:
             message['who'] = 'BABOOM'
-        if message.get('author') == FOUNDER:
+        if message.get('author') == FOUNDER or message.get('sender_key') in ('founder', 'app:founder'):
             message.update(who=FOUNDER, sender_key='app:founder', viewer_key='app:founder')
     return page
 

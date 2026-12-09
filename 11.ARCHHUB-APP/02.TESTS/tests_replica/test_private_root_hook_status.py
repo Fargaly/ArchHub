@@ -43,7 +43,7 @@ def test_app_write_authority_dispatches_private_root_grant_status(authority_modu
         {
             "vendor": "codex",
             "session_id": "court-session",
-            "path": "workspace-roots/bbc4/__grant_status__",
+            "path": "workspace-roots/proja/__grant_status__",
             "operation": "write_file",
         },
         timeout=7.0,
@@ -52,7 +52,7 @@ def test_app_write_authority_dispatches_private_root_grant_status(authority_modu
     assert seen == {
         "runtime": "codex",
         "session_id": "court-session",
-        "path": "workspace-roots/bbc4/__grant_status__",
+        "path": "workspace-roots/proja/__grant_status__",
         "operation": "write_file",
         "response_timeout_seconds": 7.0,
     }

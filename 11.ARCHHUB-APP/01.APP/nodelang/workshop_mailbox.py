@@ -66,14 +66,15 @@ def _arabic_only(text):
 
 
 def _addresses_founder(target, reply, history):
-    names = {"ahmed", "founder", "you"}
+    from .settings_owner import user_handles
+    names = user_handles()
     if any(part.strip().casefold() in names for part in str(target).split(",")):
         return True
     if not reply:
         return False
     parent = history.get(ROOM, reply, principal=DELIVERY_AUTHOR)
     author = str((parent or {}).get("author") or "").casefold()
-    return author in names or author.startswith("ahmed")
+    return author in names
 
 
 @contextmanager
@@ -219,7 +220,13 @@ def _delivery_cursor(history, row):
 
 
 # Room posts are visible to every reader; injection requires an explicit addressee.
-_ROOM_TARGETS = {"", "*", "everyone", "all", "room", "workshop", "founder", "ahmed", "you"}
+_ROOM_TARGETS = {"", "*", "everyone", "all", "room", "workshop", "founder", "you", "owner"}
+
+
+def _room_targets():
+    """Room addresses plus every name that means the user (Settings › Account › Display name)."""
+    from .settings_owner import user_handles
+    return _ROOM_TARGETS | user_handles()
 _GENERIC_ALIASES = {"claude", "claude code", "codex", "opencode", "cursor", "copilot", "grok", "gemini",
                     "goose", "antigravity", "antigravity ide", "mcp"}
 
@@ -257,7 +264,7 @@ def _header_targets(message):
 
 def agent_addressed(message):
     """A named agent, or agents the sender chose explicitly (@everyone); plain room notes never inject."""
-    if any(target.casefold() not in _ROOM_TARGETS for target in _header_targets(message)):
+    if any(target.casefold() not in _room_targets() for target in _header_targets(message)):
         return True
     routing = _routing(message) if message.get("evidence") else None
     return bool(routing and routing.get("explicit") and routing.get("recipients"))
@@ -316,7 +323,7 @@ def _role(value):
 def _names(target, aliases, native, short_id=True):
     """One matcher for every path: an exact name, the session-<id> token under any folder, or a short id."""
     wanted = target.casefold()
-    if wanted in _ROOM_TARGETS:
+    if wanted in _room_targets():
         return False
     if wanted in aliases or (_session_tag(wanted) or wanted) in aliases:
         return True
@@ -549,7 +556,7 @@ class _Resolver:
         hits = set()
         for target in _header_targets(message):
             wanted = target.casefold()
-            if wanted in _ROOM_TARGETS:
+            if wanted in _room_targets():
                 continue
             hits.update(self.names.get(wanted, ()))
             hits.update(self.names.get(_session_tag(wanted) or wanted, ()))
@@ -576,7 +583,7 @@ def _recipient_rows(message, declarations):
     if not agent_addressed(message):
         return []
     resolver = _resolver(declarations)
-    targets = [value.casefold() for value in _header_targets(message) if value.casefold() not in _ROOM_TARGETS]
+    targets = [value.casefold() for value in _header_targets(message) if value.casefold() not in _room_targets()]
     ambiguous = {target for target in targets if re.fullmatch(r"[0-9a-f]{3,}", target) and resolver.ambiguous(target)}
     # F243: a bare tag shared by two live sessions names neither.
     ambiguous |= {target for target in targets if re.fullmatch(r"[0-9a-f]{12}", target) and resolver.shared(target)}
@@ -975,7 +982,7 @@ def _settle_waiting(history, message, declarations):
     """Keep a waiting address until every named holder has received it."""
     if not history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_waiting'").fetchone():
         return True
-    targets = [part for part in _header_targets(message) if part.casefold() not in _ROOM_TARGETS]
+    targets = [part for part in _header_targets(message) if part.casefold() not in _room_targets()]
     for target in targets:
         rows = _resolve(history, {**message, "content": "To " + target + ":\nx"}, declarations)
         if not rows or not all(_acknowledged(history, message, {"sender_key": row["session"],
@@ -2278,7 +2285,8 @@ def call(method, body, context, *, database=None, peer=None, history=None, accou
             result["delivery"] = returned
             return result
     # Push beside the sender; recording alone never proves arrival in a session.
-    if body["to"].strip().casefold() in ("ahmed", "founder", "you"):
+    from .settings_owner import user_handles
+    if body["to"].strip().casefold() in user_handles():
         result["delivery"] = []  # the founder reads the Workshop screen; nothing to push
         return result
     # Sender check: only a process running inside a real agent session (its observed runtime ancestor) pushes into
@@ -2496,9 +2504,10 @@ def _deliver_now(database, result, body, identity):
         if not recipients or not any(recipient_identity(row, current) in live or row["session"].startswith("native:")
                                      for row in recipients):
             recipients = _resolve(selected, message, current)
-        founder = body["to"].strip().casefold() in ("ahmed", "founder", "you")
+        from .settings_owner import user_handles
+        founder = body["to"].strip().casefold() in user_handles()
         parts = {part.strip().casefold() for part in body["to"].split(",") if part.strip()}
-        if parts and parts <= _ROOM_TARGETS and "*" not in parts:
+        if parts and parts <= _room_targets() and "*" not in parts:
             return []
         if not recipients and not founder:
             # Display names and @handles address agents too (the composer and agents use the same names).
@@ -2694,7 +2703,7 @@ def _send(history, body, identity, *, queued=(), sender_binding=None, resolve_li
              "reply_to": reply, "evidence": [ROUTING_EVIDENCE, json.dumps({"project": project})]}
     recipients = [dict(row) for row in explicit] if explicit else _resolve(history, probe, declarations)
     # Explicit recipients are already resolved: the header is display only (no waiting, no "no match" notice).
-    targets = [] if explicit else [part for part in _header_targets(probe) if part.casefold() not in _ROOM_TARGETS]
+    targets = [] if explicit else [part for part in _header_targets(probe) if part.casefold() not in _room_targets()]
 
     def names(part, row):
         # A name or a session token, never a short id: a short id does not wait for, or bind to, an ended session.
@@ -2763,7 +2772,7 @@ def _send(history, body, identity, *, queued=(), sender_binding=None, resolve_li
         history._db.execute("CREATE TABLE IF NOT EXISTS workshop_waiting(message_id TEXT PRIMARY KEY, target TEXT NOT NULL)")
         if waiting:
             history._db.execute("INSERT OR IGNORE INTO workshop_waiting VALUES(?,?)", (message["id"], target))
-        missing = [] if reply or explicit else [part for part in _header_targets(probe) if part.casefold() not in _ROOM_TARGETS and part not in waiting and part not in resolved
+        missing = [] if reply or explicit else [part for part in _header_targets(probe) if part.casefold() not in _room_targets() and part not in waiting and part not in resolved
                    and not _recipient_rows({"content": "To " + part + ":\nx", "category": CATEGORY,
                        "author": identity["sender"], "evidence": probe["evidence"]}, declarations)]
         if missing:
@@ -2800,7 +2809,8 @@ def _founder_brief(history, body, identity):
     body = dict(body)
     relayed = body.pop("founder", None)
     parts = {part.strip().lstrip("@").casefold() for part in body["to"].split(",") if part.strip()}
-    if not relayed and (body.get("reply_to") or parts <= {"ahmed", "founder", "you"}):
+    from .settings_owner import user_handles
+    if not relayed and (body.get("reply_to") or parts <= user_handles()):
         return body
     wanted = [founder_requests.capture(history, relayed, by=identity["sender_label"])["id"]] if relayed else []
     problem = founder_requests.brief_problem(history, body["text"], relayed=bool(relayed), request_ids=wanted)
@@ -2814,9 +2824,10 @@ def _founder_brief(history, body, identity):
 def _agent_send_rules(history, body, identity):
     """Settings › Agents › Workshop for an agent's send: Who may message whom, and Questions an agent may ask you a
     day. Over the cap a question waits in one daily digest to the founder and the agent decides by his rules."""
-    from .settings_owner import agent_setting
+    from .settings_owner import agent_setting, user_handles
+    handles = user_handles()
     parts = {part.strip().lstrip("@").casefold() for part in body["to"].split(",") if part.strip()}
-    founder = bool(parts) and parts <= {"ahmed", "founder", "you"}
+    founder = bool(parts) and parts <= handles
     who = agent_setting("wsWho")
     if (not founder and not body.get("reply_to") and who != "Anyone"
             and not (who == "Coordinator" and parts <= {"717", "coordinator"})):
@@ -2830,7 +2841,7 @@ def _agent_send_rules(history, body, identity):
     asked = sum(1 for (content,) in history._db.execute(
         "SELECT content FROM messages WHERE conversation_id=? AND author=? AND created_at>=?",
         (ROOM, identity["sender"], since))
-        if content.partition("\n")[0].removeprefix("To ").rstrip(":").strip().casefold() in ("ahmed", "founder", "you")
+        if content.partition("\n")[0].removeprefix("To ").rstrip(":").strip().casefold() in handles
         and _asks_founder(content.partition("\n")[2]))
     if asked < cap:
         return body

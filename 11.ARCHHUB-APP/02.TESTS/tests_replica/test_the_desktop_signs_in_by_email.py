@@ -104,7 +104,7 @@ def cloud(monkeypatch):
     server.me_accounts = None
     server.retire_on_exchange = None
     server.me_redirect = None
-    server.me_body = {"user_id": "u-42", "email": "Ahmed@Example.com", "plan": "studio"}
+    server.me_body = {"user_id": "u-42", "email": "Sam@Example.com", "plan": "studio"}
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -133,12 +133,12 @@ def test_google_sign_in_lands_the_account_in_cloud_json(cloud, tmp_path):
     attempt = cloud_signin.SignIn("google", base_url=base, path=record,
                                   opener=_browser_that_follows).start()
     state = _wait(attempt)
-    assert state["phase"] == "done" and state["email"] == "ahmed@example.com", state
+    assert state["phase"] == "done" and state["email"] == "sam@example.com", state
     held = cloud_signin.read_cloud_session(record)
     assert "token" not in json.loads(record.read_text(encoding="utf-8"))
-    assert held["token"].startswith("ah_") and held["email"] == "ahmed@example.com"
+    assert held["token"].startswith("ah_") and held["email"] == "sam@example.com"
     assert held["user_id"] == "u-42" and held["cloud_base_url"] == base
-    assert signed_in_cloud_account(record) == "ahmed@example.com"
+    assert signed_in_cloud_account(record) == "sam@example.com"
     kinds = [kind for kind, _ in cloud.seen]
     assert kinds == ["google/start", "exchange", "me"], kinds
     _, start_query = cloud.seen[0]
@@ -204,18 +204,18 @@ def test_sign_out_forgets_the_session_and_keeps_the_rest(tmp_path):
     """The bearer goes only to a pinned cloud host, never to the base the file names."""
     record = tmp_path / "cloud.json"
     cloud_signin.write_cloud_session(record, {
-        "token": "ah_" + "y" * 40, "email": "ahmed@example.com", "user_id": "u-42",
+        "token": "ah_" + "y" * 40, "email": "sam@example.com", "user_id": "u-42",
         "cloud_base_url": "https://api.archhub.io", "sync_cursor": "hlc-17",
         "expires_at": 4_000_000_000})
     seen = []
 
     def http(method, url, *, body=None, headers=None, timeout=15.0):
         seen.append((method, url, (headers or {}).get("Authorization")))
-        return (200, {"email": "ahmed@example.com", "founder": False}) if url.endswith("/v1/me") else (200, {})
+        return (200, {"email": "sam@example.com", "founder": False}) if url.endswith("/v1/me") else (200, {})
 
     summary = cloud_signin.session_summary(record, http=http)
     assert (summary["state"], summary["signed_in"], summary["email"]) == (
-        "signed_in", True, "ahmed@example.com")
+        "signed_in", True, "sam@example.com")
     out = cloud_signin.sign_out(record, wait=True, http=http)
     assert out == {"signed_in": False, "email": ""}
     held = json.loads(record.read_text(encoding="utf-8"))
@@ -401,7 +401,7 @@ def test_desktop_access_fails_closed_and_recovers_with_a_fresh_cloud_answer(clou
     assert gate.check()["state"] == "signed_out" and cloud.seen == []
     _saved_desktop_session(cloud, record)
     assert gate.check() == {"ok": True, "admitted": True, "state": "admitted",
-                            "subject": "u-42", "email": "ahmed@example.com"}
+                            "subject": "u-42", "email": "sam@example.com"}
     cloud.me_status = 503
     # A short outage keeps the same account admitted; past the grace it locks (founder 2026-11-25).
     assert gate.check()["state"] == "admitted"

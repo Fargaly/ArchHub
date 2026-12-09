@@ -29,7 +29,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 TRIGGER_NODE = {'id': 'canvas.triggers', 'params': {'min_every_seconds': 10, 'file_poll_floor_seconds': 1,
-                                                    'queue_cap': 25, 'workshop_to': 'Ahmed'}}
+                                                    'queue_cap': 25, 'workshop_to': 'founder'}}
 
 
 class TriggerService:
@@ -474,13 +474,13 @@ class TriggerService:
         from .workshop_live import send_as_founder
         from .workshop_mailbox import call
         path, node_id = key
-        from .settings_owner import agent_setting  # Settings › Agents › Automation messages go to
+        from .settings_owner import agent_setting, user_handles  # Settings › Agents › Automation messages go to
         to = str((trigger.get('params') or {}).get('to') or {'Coordinator': 'coordinator', 'BABOOM': 'baboom'}.get(
             agent_setting('autoTo'), TRIGGER_NODE['params']['workshop_to']))
         text = 'Routine %s (%s) fired, %s: %s' % (trigger.get('title') or node_id, Path(path).stem, reason, outcome)
         handles = [part.strip().lstrip('@').casefold() for part in to.split(',') if part.strip()]
         pushed = None
-        if not set(handles) <= {'ahmed', 'founder', 'you'}:
+        if not set(handles) <= user_handles():
             try:
                 sent = send_as_founder(text, handles)
                 return {'workshop': sent['message_id'], 'deliveries': sent['deliveries']}

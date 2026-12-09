@@ -52,7 +52,7 @@ TOKEN_TTL_SECONDS = 90 * 24 * 3600   # 90 days
 #
 # Precision matters: archhub.io is ArchHub's OWN domain, so a blanket
 # "@archhub.io is a test account" rule would wrongly flag a genuine staff
-# mailbox (e.g. ahmed@archhub.io). The synthetic accounts ALWAYS carry a
+# mailbox (e.g. staff@archhub.io). The synthetic accounts ALWAYS carry a
 # tell-tale local-part marker — a "+smoketest"/"+test" sub-address, or a
 # "reality+" / "smoketest" / "test" prefix — so we require BOTH the internal
 # domain AND a synthetic-looking local part before excluding on the domain
@@ -61,7 +61,7 @@ TOKEN_TTL_SECONDS = 90 * 24 * 3600   # 90 days
 # Gmail with no marker is never touched.
 #
 # The founder's own address (a plain mailbox) has no marker and a
-# non-internal domain → never matched. Genuine staff like ahmed@archhub.io →
+# non-internal domain → never matched. Genuine staff like staff@archhub.io →
 # no synthetic local-part marker → never matched.
 _TEST_ACCOUNT_INTERNAL_DOMAIN = "archhub.io"
 

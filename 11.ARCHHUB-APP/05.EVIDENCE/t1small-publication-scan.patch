@@ -43,7 +43,7 @@
 +    git(tmp_path, 'config', 'commit.gpgSign', 'false')
 +    git(tmp_path, 'remote', 'add', 'origin', 'https://example.invalid/public.git')
 +    # Already-published legacy material must not block unrelated new work.
-+    (tmp_path / 'bbc4-legacy.txt').write_text('published fixture')
++    (tmp_path / 'proja-legacy.txt').write_text('published fixture')
 +    git(tmp_path, 'add', '.')
 +    git(tmp_path, 'commit', '-qm', 'published fixture')
 +    base = git(tmp_path, 'rev-parse', 'HEAD')
@@ -82,12 +82,12 @@
 +
 +
 +def test_new_path_reusing_remote_blob_still_checks_privacy(repo):
-+    git(repo, 'mv', 'bbc4-legacy.txt', 'bbc4-new.txt')
++    git(repo, 'mv', 'proja-legacy.txt', 'proja-new.txt')
 +    git(repo, 'commit', '-qm', 'rename outgoing fixture')
 +    result = scan(repo)
 +    assert result.returncode == 1
 +    assert 'client-data-public' in result.stderr
-+    assert 'bbc4-new.txt' in result.stderr
++    assert 'proja-new.txt' in result.stderr
 +
 +
 +def test_secret_removed_before_tip_is_still_refused(repo):

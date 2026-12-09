@@ -527,7 +527,7 @@ def _decoded(text):
 
 def _client_folder_forms():
     """The client folders of this workspace, by name only, in every spelling a fact
-    might use: 22.BBC4 -> "22.bbc4", "22bbc4", "bbc4". None on a machine without
+    might use: 22.ACME -> "22.acme", "22acme", "acme". None on a machine without
     the client area. Names shorter than three characters are not matched alone."""
     from .resource_probe import _workspace_root
     try:

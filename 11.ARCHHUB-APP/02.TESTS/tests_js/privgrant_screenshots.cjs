@@ -11,7 +11,7 @@ async function main() {
   const session={app:'codex',runtime:'codex',session_id:'app:agent-session:runtime:isolated-court-august7',title:'codex Agent Session',issued_at:1792288800,connected:true,selectable:true};
   const state={ok:true,boot:'match',projection:'match',key_pinned:true,revision:1,
     built_in:{id:'archhub',path:'C:\\Isolated court\\ArchHub'},promise:'Removing a workspace only stops ArchHub from governing it. Your files are never deleted.',
-    roots:[{root_id:'bbc4-court',path:'D:\\Isolated court\\August 7 sheets',privacy:'private',writers:['codex'],state:'registered'}],
+    roots:[{root_id:'proja-court',path:'D:\\Isolated court\\August 7 sheets',privacy:'private',writers:['codex'],state:'registered'}],
     private_grant_defaults:{operations:['edit_file','apply_patch','write_file','create'],expires_after_seconds:2592000},
     private_grants:[],private_grant_sessions:{status:'ok',sessions:[session]}};
   const calls=[];
@@ -66,10 +66,10 @@ async function main() {
     await page.getByRole('button',{name:'Confirm grant',exact:true}).click();
     await page.locator('[data-private-grant]').waitFor();
     await page.screenshot({path:path.join(root,'05.EVIDENCE/privgrant/granted.png'),fullPage:true});
-    assert.deepEqual(calls.find(c=>c.action==='grant-private-root'),{action:'grant-private-root',id:'bbc4-court',runtime:'codex',session_id:session.session_id});
+    assert.deepEqual(calls.find(c=>c.action==='grant-private-root'),{action:'grant-private-root',id:'proja-court',runtime:'codex',session_id:session.session_id});
     await page.getByRole('button',{name:'Revoke',exact:true}).click();
     await page.locator('[data-private-grant]').waitFor({state:'detached'});
-    assert.deepEqual(calls.find(c=>c.action==='revoke-private-root'),{action:'revoke-private-root',id:'bbc4-court',runtime:'codex',session_id:session.session_id});
+    assert.deepEqual(calls.find(c=>c.action==='revoke-private-root'),{action:'revoke-private-root',id:'proja-court',runtime:'codex',session_id:session.session_id});
     await page.screenshot({path:path.join(root,'05.EVIDENCE/privgrant/revoked.png'),fullPage:true});
     fs.writeFileSync(path.join(root,'05.EVIDENCE/privgrant/screenshot-requests.json'),JSON.stringify(calls,null,2));
     console.log('PRIVGRANT screenshots: picker, confirmation, granted, revoked; isolated browser profile; exact grant/revoke payloads.');

@@ -68,7 +68,7 @@ def test_fifty_boot_opens_delete_nothing_and_take_no_write_lock(monkeypatch):
         writer.execute('ROLLBACK')
         writer.close()
     assert _expired_count() == 40
-    assert call('send', {'to': 'Ahmed', 'text': 'old rows stay'}, CONTEXT)['message_id']
+    assert call('send', {'to': 'founder', 'text': 'old rows stay'}, CONTEXT)['message_id']
     assert _expired_count() == 40
 
 
@@ -132,7 +132,7 @@ def test_a_send_waits_out_a_writer_holding_the_lock_for_three_seconds(monkeypatc
     assert holding.wait(5)
     monkeypatch.setattr(workshop_mailbox, 'application_history', counted)
     try:
-        sent = call('send', {'to': 'Ahmed', 'text': 'waited for the writer'}, CONTEXT)
+        sent = call('send', {'to': 'founder', 'text': 'waited for the writer'}, CONTEXT)
     finally:
         thread.join()
     assert sent['message_id']

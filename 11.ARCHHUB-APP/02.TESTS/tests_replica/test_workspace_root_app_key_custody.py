@@ -18,7 +18,7 @@ def test_app_signing_key_is_dpapi_protected_never_plaintext(tmp_path):
     assert b"PRIVATE KEY" not in raw and not raw.startswith(b"-----")
     assert not list(tmp_path.glob("*.pem")), "no plaintext key file is written"
     assert key_path.with_suffix(".pub").exists()
-    payload = b"register bbc4"
+    payload = b"register proja"
     assert roots._ecdsa_verify_blob(blob, payload, signer.sign(payload))
 
 

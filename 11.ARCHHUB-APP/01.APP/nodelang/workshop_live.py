@@ -23,7 +23,13 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-FOUNDER = 'Ahmed'
+def __getattr__(name):  # FOUNDER: Settings › Account › Display name, read live at every use
+    if name == 'FOUNDER':
+        from .settings_owner import display_name
+        return display_name()
+    raise AttributeError(name)
+
+
 # Live delivery node: its typed parameters.
 LIVE_NODE = {'id': 'workshop.live', 'params': {'discover_timeout_seconds': 10, 'list_cache_seconds': 30,
                                                  'sender_wait_seconds': 0.5,
@@ -385,7 +391,7 @@ def live_agents(with_status=False):
 
 
 def send_as_founder(text, handles, *, reply_to=None, task=None, task_peer=False):
-    """The composer's @mention path: one Workshop message from Ahmed, pushed live to each mentioned agent.
+    """The composer's @mention path: one Workshop message from the user, pushed live to each mentioned agent.
     Sent from a session's thread, the message is bound to that task (refs), so it and the replies show there."""
     from .workshop_mailbox import application_history, _send
     agents = live_agents()
@@ -407,7 +413,9 @@ def send_as_founder(text, handles, *, reply_to=None, task=None, task_peer=False)
     if not chosen:
         raise ValueError('No live agent matches %s. Mention one of: %s' % (
             ', '.join('@' + h for h in handles), ', '.join('@' + a['handle'] for a in agents) or 'none joined'))
-    identity = {'sender_key': 'founder', 'sender_label': FOUNDER, 'sender': FOUNDER}
+    from .settings_owner import display_name
+    founder = display_name()
+    identity = {'sender_key': 'founder', 'sender_label': founder, 'sender': founder}
     # The agents chosen now are stored on the one message (explicit routing), for @everyone and for named groups: a
     # joined label header can pass the 512-byte limit, a bare room header reached nobody, and a later joiner must not
     # receive it. The header is only the display: full labels when they fit, else the @handles typed.
@@ -420,8 +428,8 @@ def send_as_founder(text, handles, *, reply_to=None, task=None, task_peer=False)
         sent = _send(history, {'to': target, 'text': text, **({'reply_to': reply_to} if reply_to else {})}, identity,
                      queued=(task,) if task else (), sender_binding={'session': 'founder'}, explicit=picked)
         from .founder_requests import record
-        record(history, text, 'workshop', message_id=sent['message_id'], by=FOUNDER)   # his words, kept verbatim
-        rows = deliver(history, sent['message_id'], picked, FOUNDER, text, permission_mode='bypass')
+        record(history, text, 'workshop', message_id=sent['message_id'], by=founder)   # his words, kept verbatim
+        rows = deliver(history, sent['message_id'], picked, founder, text, permission_mode='bypass')
     return {'message_id': sent['message_id'], 'deliveries': rows, 'unknown': unknown}
 
 
@@ -430,13 +438,15 @@ def record_answer(question, answer, model, task=None, to='Router', evidence=()):
     `evidence`: the answer's provenance entries (provenance.to_evidence), kept on the answer's own message."""
     from .workshop_mailbox import application_history
     from .workshop_mailbox import ROOM, CATEGORY
+    from .settings_owner import display_name
+    founder = display_name()
     refs = (task,) if task else ()
     with application_history() as history:
         with history._transaction(write=True):
-            asked = history.append(ROOM, author=FOUNDER, content='To %s:\n' % to + question, category=CATEGORY, refs=refs,
-                                   recipients=(), reply_principal=FOUNDER, idempotency_key='composer:' + os.urandom(8).hex())
-            history.append(ROOM, author=model, content='To Ahmed:\n' + answer, category=CATEGORY, recipients=(), refs=refs,
+            asked = history.append(ROOM, author=founder, content='To %s:\n' % to + question, category=CATEGORY, refs=refs,
+                                   recipients=(), reply_principal=founder, idempotency_key='composer:' + os.urandom(8).hex())
+            history.append(ROOM, author=model, content='To %s:\n' % founder + answer, category=CATEGORY, recipients=(), refs=refs,
                            evidence=tuple(evidence or ()),
                            reply_to=asked['id'], reply_principal=model, idempotency_key='composer:' + os.urandom(8).hex())
         from .founder_requests import record
-        record(history, question, 'workshop', message_id=asked['id'], by=FOUNDER)   # his words, kept verbatim
+        record(history, question, 'workshop', message_id=asked['id'], by=founder)   # his words, kept verbatim

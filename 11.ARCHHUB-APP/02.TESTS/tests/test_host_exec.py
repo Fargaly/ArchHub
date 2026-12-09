@@ -855,15 +855,15 @@ def test_a_draft_never_asks_and_a_send_still_does():
     try:
         for tool in ("outlook_reply_draft", "outlook_forward_draft", "draft_email"):
             decision = hook_decision.decide({"tool_name": tool, "tool_input": {
-                "text": "Dear Ahmed", "connector": "archhub.commands",
-                "arguments": {"to": "client@example.com", "cc": "", "body": "Dear Ahmed"}}})
+                "text": "Dear Sam", "connector": "archhub.commands",
+                "arguments": {"to": "client@example.com", "cc": "", "body": "Dear Sam"}}})
             assert decision["verdict"] in ("allow", "organize") and "hold" not in decision, (tool, decision)
         inner = hook_decision.decide({"tool_name": "connector.call", "tool_input": {
-            "connector": "outlook", "action": "outlook_reply_draft", "text": "Dear Ahmed"}})
+            "connector": "outlook", "action": "outlook_reply_draft", "text": "Dear Sam"}})
         assert inner["verdict"] in ("allow", "organize") and "hold" not in inner, inner
         for tool in ("outlook_send_draft", "send_email", "submit_reply"):
             decision = hook_decision.decide({"tool_name": tool, "tool_input": {
-                "text": "Dear Ahmed", "connector": "archhub.commands", "arguments": {"body": "Dear Ahmed"}}})
+                "text": "Dear Sam", "connector": "archhub.commands", "arguments": {"body": "Dear Sam"}}})
             assert decision["verdict"] == "ask" and decision.get("hold"), (tool, decision)
     finally:
         _mode(None)
@@ -897,8 +897,8 @@ def _permissions(run_mode, tools):
 def test_a_draft_still_honours_plan_only_and_every_per_tool_setting():
     """Review repros: Plan only refuses a draft; Off on the action refuses it, also through connector.call; Ask holds it."""
     from nodelang import hook_decision
-    call = {"tool_name": "outlook_reply_draft", "tool_input": {"connector": "archhub.commands", "arguments": {"body": "Dear Ahmed"}}}
-    inner = {"tool_name": "connector.call", "tool_input": {"connector": "outlook", "action": "outlook_reply_draft", "text": "Dear Ahmed"}}
+    call = {"tool_name": "outlook_reply_draft", "tool_input": {"connector": "archhub.commands", "arguments": {"body": "Dear Sam"}}}
+    inner = {"tool_name": "connector.call", "tool_input": {"connector": "outlook", "action": "outlook_reply_draft", "text": "Dear Sam"}}
     try:
         _permissions("Plan only", {})
         assert hook_decision.decide(call)["verdict"] == "refuse"
@@ -965,7 +965,7 @@ def test_an_agent_draft_tool_runs_without_a_card_and_still_honours_off(monkeypat
     monkeypatch.setattr(native_host_tools, "_allow_effect", lambda host: None)
     monkeypatch.setattr(native_host_tools, "_run_engine", lambda engine, params: calls.append((engine, params)) or {"ok": True})
     server = build_server(mailbox_call=lambda *args, **kwargs: {})
-    arguments = {"to": "", "cc": "", "subject": "Re: sheets", "body": "Dear Ahmed", "reply_to": "msg-1"}
+    arguments = {"to": "", "cc": "", "subject": "Re: sheets", "body": "Dear Sam", "reply_to": "msg-1"}
     try:
         _permissions("Ask first", {})
         before = len(ask_reviews())
@@ -1134,7 +1134,7 @@ def test_connector_call_args_are_read_for_sends_and_public_targets():
             "args": {"send": True, "public": True, "url": "https://example.com/p", "body": "See " + client}}})
         assert leaking["verdict"] == "refuse" and leaking["rules"], leaking
         plain = hook_decision.decide({"tool_name": "connector.call", "tool_input": {
-            "connector": "outlook", "action": "outlook_reply_draft", "args": {"body": "Dear Ahmed"}}})
+            "connector": "outlook", "action": "outlook_reply_draft", "args": {"body": "Dear Sam"}}})
         assert plain["verdict"] in ("allow", "organize") and "hold" not in plain, plain
     finally:
         _mode(None)
@@ -1177,7 +1177,7 @@ def test_an_agent_draft_tool_that_asks_without_a_card_is_refused_not_held(monkey
         _permissions("Ask first", {"outlook_reply_draft": "Ask"})
         before = len(ask_reviews())
         with pytest.raises(Exception, match="Refused"):
-            asyncio.run(server.call_tool("outlook_reply_draft", {"subject": "Re: sheets", "body": "Dear Ahmed", "reply_to": "msg-1"}))
+            asyncio.run(server.call_tool("outlook_reply_draft", {"subject": "Re: sheets", "body": "Dear Sam", "reply_to": "msg-1"}))
         assert len(ask_reviews()) == before and calls == []
     finally:
         _mode(None)

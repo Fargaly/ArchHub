@@ -83,7 +83,7 @@ def test_a_run_started_inside_a_run_never_waits_for_its_own_slot(owner, monkeypa
 def test_workshop_rules_refuse_by_setting_and_hold_questions_over_the_cap(owner):
     from nodelang.workshop_mailbox import _agent_send_rules, application_history
     identity = {'sender': 'Agent [agent:1:2]', 'sender_key': 'agent:1:2', 'sender_label': 'Agent'}
-    question = {'to': 'ahmed', 'text': 'Which folder do you want?'}
+    question = {'to': 'founder', 'text': 'Which folder do you want?'}
     assert _agent_send_rules(None, {'to': 'codex', 'text': 'hi'}, identity)['to'] == 'codex'   # default: anyone
     owner('Who may message whom', 'Coordinator')
     with pytest.raises(ValueError, match='coordinator'):

@@ -99,7 +99,7 @@ def test_routine_one_second_schedule_fires_and_records_a_workshop_entry(profile,
         assert any(f['outcome'] == 'ran' and f.get('workshop') for f in service.fired), service.fired
     finally:
         service.close()
-    assert any(row.startswith('To Ahmed:\nRoutine Trigger (routine) fired, scheduled: ran') for row in workshop_rows())
+    assert any(row.startswith('To founder:\nRoutine Trigger (routine) fired, scheduled: ran') for row in workshop_rows())
     trigger = next(n for n in read_document(path)['nodes'] if n['id'] == 't')
     assert isinstance(trigger['result']['fired_at'], float)
 

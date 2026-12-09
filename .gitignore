@@ -35,7 +35,7 @@ test-results/
 /11.ARCHHUB-APP/60.PERSONAL/
 /11.ARCHHUB-APP/70.HANDOFFS/
 /11.ARCHHUB-APP/80.BABOOM/
-**/proof_bbc4/
+**/proof_proja/
 .env
 .env.*
 !.env.example

@@ -177,7 +177,7 @@ def _local_folder_path(text) -> bool:
 def root_id_from_name(name, path, roots):
     """A valid, unused root id derived from what the user typed (or the folder name).
 
-    Founder 2026-10-12: typing "BBC4" for E:\\01.PERSONAL\\BBC4 must register, not refuse.
+    Founder 2026-10-12: typing "ProjA" for D:\\Work\\ProjA must register, not refuse.
     """
     raw = name if type(name) is str and name.strip() else PureWindowsPath(str(path or "")).name
     slug = re.sub(r"[^a-z0-9]+", "-", str(raw).strip().lower()).strip("-")[:63].strip("-")

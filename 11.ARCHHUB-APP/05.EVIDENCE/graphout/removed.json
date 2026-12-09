@@ -9448,7 +9448,7 @@
       "test_addressed_message_reaches_only_its_addressee_and_unknown_returns",
       "test_one_declared_task_updates_and_old_offline_task_is_stale",
       "test_task_conversation_is_only_its_own_messages",
-      "test_bbc4_traffic_stays_out_of_the_archhub_room_unless_it_names_the_agent",
+      "test_proja_traffic_stays_out_of_the_archhub_room_unless_it_names_the_agent",
       "test_declare_returns_rules_and_arabic_reply_to_the_founder_is_corrected"
     ],
     "methods": {}
@@ -16492,8 +16492,8 @@
       "test_grant_on_retired_key_state_takes_one_lock_and_keeps_old_grants",
       "test_a_revoke_after_a_stale_retired_read_is_never_overwritten",
       "_unverifiable_store",
-      "_bbc4_grant",
-      "_bbc4_status",
+      "_proja_grant",
+      "_proja_status",
       "_set_aside",
       "test_an_unverifiable_document_refuses_reads_and_ordinary_grants_without_moving",
       "test_a_settings_grant_sets_the_unverifiable_document_aside_and_trusts_none_of_it",

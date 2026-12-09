@@ -148,13 +148,14 @@ class WatcherOwner:
         return self.read()
 
     def annotate(self, kind, values):
+        from .settings_owner import display_name
         state = self._state()
         source = self._source(state)
         if type(values) is not dict:
             raise ValueError("Annotation inputs must be named values")
         row = {"id":self.root + ":annotation:" + self.request_id, "kind":kind,
             "source":self._binding(source), "element":source["element"]["id"],
-            "revision":source["element"]["revision"], "anchorY":source["element"]["start"][1], "author":"Ahmed"}
+            "revision":source["element"]["revision"], "anchorY":source["element"]["start"][1], "author":display_name()}
         if kind == "dimension":
             if set(values) != {"from", "to"}:
                 raise ValueError("A dimension needs its two endpoints")

@@ -47,8 +47,8 @@ def test_a_thread_message_reaches_two_vendors_and_both_replies_land_in_that_thre
     task, other = _task('Review sheets'), _task('Other work')
     sent = _route_to_agents('@claude-a @codex-b how many sheets?', ['claude-a', 'codex-b'], task=task)
     assert sorted(pushed) == ['claude', 'codex']
-    call('send', {'to': 'Ahmed', 'text': 'Claude: 12 sheets', 'reply_to': sent['request_id']}, {'claude/sessionID': 'chat-claude'})
-    call('send', {'to': 'Ahmed', 'text': 'Codex: 12 sheets, 2 unnumbered', 'reply_to': sent['request_id']}, {'threadId': 'chat-codex'})
+    call('send', {'to': 'founder', 'text': 'Claude: 12 sheets', 'reply_to': sent['request_id']}, {'claude/sessionID': 'chat-claude'})
+    call('send', {'to': 'founder', 'text': 'Codex: 12 sheets, 2 unnumbered', 'reply_to': sent['request_id']}, {'threadId': 'chat-codex'})
     thread = '\n'.join(_thread(task))
     assert 'how many sheets?' in thread and 'Claude: 12 sheets' in thread and 'Codex: 12 sheets, 2 unnumbered' in thread
     assert not any('sheets' in text for text in _thread(other))
@@ -200,7 +200,7 @@ def test_reply_task_survives_open_and_busy_writer(monkeypatch):
     assert holding.wait(5)
     monkeypatch.setattr(workshop_mailbox, 'application_history', counted)
     try:
-        sent = call('send', {'to': 'Ahmed', 'text': 'Reply after the writer', 'reply_to': question}, context)
+        sent = call('send', {'to': 'founder', 'text': 'Reply after the writer', 'reply_to': question}, context)
     finally:
         thread.join()
     assert sent['message_id']

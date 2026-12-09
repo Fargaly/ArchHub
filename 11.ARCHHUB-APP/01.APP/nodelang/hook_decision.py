@@ -228,7 +228,7 @@ def _registered_repo(folder: str) -> bool:
     if not common or not _git(folder, "remote", "get-url", "origin"):
         return False
     checkout = Path(common).parent
-    if _PRIVATE_PATH.search(str(checkout)) or _same_tree(checkout, Path("E:/01.PERSONAL")):
+    if _PRIVATE_PATH.search(str(checkout)) or _personal(checkout):
         return False  # personal repositories are judged by GitHub's answer, never waved through
     return any(
         _same_tree(checkout, root) for root in _registered_workspaces(os.environ))
@@ -300,6 +300,18 @@ _PY_REMOVAL_PATH = re.compile(
     r"\s*\(\s*r?(?P<q>['\"])(?P<path>.*?)(?P=q)"
     r"|(?:pathlib\s*\.\s*)?Path\s*\(\s*r?(?P<q2>['\"])(?P<path2>.*?)(?P=q2)\s*\)\s*\.unlink\s*\(")
 _PRIVATE_PATH = re.compile(r"(20\.CLIENTS|60\.PERSONAL|62\.LIFE-AREAS)", re.I)
+# A personal area is any folder named NN.PERSONAL (Workspace Standard area names), judged on the path itself so an
+# unreadable workspace registry never lifts the protection (fail safe).
+_PERSONAL_AREA = re.compile(r"\d{2}\.PERSONAL", re.I)
+
+
+def _personal(path) -> bool:
+    return any(_PERSONAL_AREA.fullmatch(part) for part in Path(path).parts)
+
+
+def _personal_roots(environment) -> list:
+    """His registered workspaces (Settings > This PC) that are personal areas."""
+    return [root for root in _registered_workspaces(environment) if _personal(root)]
 # 60.PERSONAL is his identity and branding. Client project folders (20.CLIENTS)
 # and other people's records stay the data that must not go public.
 _OTHERS_PATH = re.compile(r"(20\.CLIENTS|62\.LIFE-AREAS)", re.I)
@@ -335,7 +347,7 @@ def _founder_roots(environment):
     home = Path(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
     local = Path(environment.get("LOCALAPPDATA") or home / "AppData" / "Local")
     return [home / "00.ARCHUB", home / ".archhub", home / ".claude", home / ".codex", home / "Documents",
-            home / "Desktop", local / "ArchHub-Test", local / "ArchHub", Path("G:/My Drive"), Path("E:/01.PERSONAL")]
+            home / "Desktop", local / "ArchHub-Test", local / "ArchHub", Path("G:/My Drive"), *_personal_roots(environment)]
 
 
 def _strings(value):
@@ -1207,9 +1219,8 @@ def _inside_protected_repo(path: Path, disposable: list[Path]) -> bool:
     return False
 
 
-# Plot-and-Publish CSVs are regenerable logs. The isolate profile and the
-# Autodesk local folder also hold PAT/hatch, settings, profiles, models, first90.
-_PLOT_LOG_ROOT = Path(r"E:\01.PERSONAL\BBC4\00-OUT\10.WIP-408\_STAGING\_CORE_PROFILE")
+# Plot-and-Publish CSVs are regenerable logs. The Autodesk local folder also
+# holds PAT/hatch, settings, profiles, models, first90.
 _KEEP_NEWEST_PLOT_LOGS = re.compile(
     r"sort-object\b[\s\S]{0,240}?lastwritetime\b[\s\S]{0,160}?-descending\b[\s\S]{0,160}?"
     r"select(?:-object)?\b[\s\S]{0,80}?-skip\b\s+3\b",
@@ -1229,7 +1240,7 @@ _FILTER_ARG = re.compile(r"-(?:filter|include)\b\s+[\"']?([^\s\"']+)", re.I)
 def _plot_log_roots(environment) -> list[Path]:
     home = Path(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
     local = Path(environment.get("LOCALAPPDATA") or home / "AppData" / "Local")
-    return [_PLOT_LOG_ROOT, local / "Autodesk"]
+    return [local / "Autodesk"]
 
 
 def _plot_publish_override(command: str, cwd: str, environment) -> bool | None:
@@ -1263,8 +1274,8 @@ def _delete_path_safe(path: Path, environment) -> bool:
     home = Path(environment.get('USERPROFILE') or environment.get('HOME') or Path.home())
     local = Path(environment.get('LOCALAPPDATA') or home / 'AppData' / 'Local')
     protected = [home / '.archhub', home / 'My Drive', local / 'ArchHub', local / 'ArchHub-Test',
-                 Path('G:/My Drive'), Path('E:/01.PERSONAL')]
-    if (any(char in str(path) for char in '*?[]') or _PRIVATE_PATH.search(str(path))
+                 Path('G:/My Drive'), *_personal_roots(environment)]
+    if (any(char in str(path) for char in '*?[]') or _PRIVATE_PATH.search(str(path)) or _personal(path)
             or any(parent.name.casefold() in ('my drive', 'onedrive', 'google drive') for parent in (path, *path.parents))):
         return False
     if any(_same_tree(path, root) or _same_tree(root, path) for root in protected):
@@ -1552,9 +1563,9 @@ def _registered_workspaces(environment) -> list:
 def _hard_delete(path, environment) -> bool:
     """A founder-data delete that never runs, even on his yes: client and personal folders, a registered workspace
     root itself, and anything outside his registered workspaces. None = a target that could not be judged."""
-    if path is None or _PRIVATE_PATH.search(str(path)) or _same_tree(path, Path("E:/01.PERSONAL")):
+    if path is None or _PRIVATE_PATH.search(str(path)) or _personal(path):
         return True
-    roots = [root for root in _registered_workspaces(environment) if not _same_tree(root, Path("E:/01.PERSONAL"))]
+    roots = [root for root in _registered_workspaces(environment) if not _personal(root)]
     return any(_norm(path) == _norm(root) for root in roots) or not any(_same_tree(path, root) for root in roots)
 
 
@@ -1624,7 +1635,7 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
         if _own_scratch_target(path, cwd, environment, session) or (
                 path == _resolve_target(raw, cwd, environment) and _agent_sandbox(path, environment)):
             continue
-        inside = any(_same_tree(path, root) for root in roots)
+        inside = _personal(path) or any(_same_tree(path, root) for root in roots)  # personal: even with no registry
         contains = any(_same_tree(root, path) for root in roots)
         # A cache that sits inside a client or project folder is still his data.
         if _is_free(path, disposable, allowlist) and not inside and not contains:

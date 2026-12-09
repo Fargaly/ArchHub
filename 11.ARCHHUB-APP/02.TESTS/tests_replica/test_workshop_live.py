@@ -23,8 +23,8 @@ def test_delivery_is_once_per_recipient(monkeypatch):
     from nodelang.workshop_mailbox import application_history
     row = {'session': 's1', 'agent': 'A', 'runtime': 'claude', 'native_session_id': 'abc'}
     with application_history() as history:
-        first = workshop_live.deliver(history, 'm1', [row], 'Ahmed', 'hi')
-        second = workshop_live.deliver(history, 'm1', [row], 'Ahmed', 'hi')
+        first = workshop_live.deliver(history, 'm1', [row], 'Sam', 'hi')
+        second = workshop_live.deliver(history, 'm1', [row], 'Sam', 'hi')
     assert len(pushes) == 1 and first[0]['state'] == 'delivered' and second[0]['repeat'] is True
 
 
@@ -510,7 +510,7 @@ def test_a_busy_store_between_recipients_never_repeats_an_earlier_push(monkeypat
     with application_history() as history:
         again = workshop_live.deliver(history, sent['message_id'], [
             {'session': s['session'], 'agent': s['name'], 'runtime': s['app'], 'native_session_id': s['native_session_id']}
-            for s in seats], 'Ahmed', 'hi')
+            for s in seats], 'Sam', 'hi')
     assert pushes == ['one-native', 'two-native']
     assert {row['recipient']: row.get('repeat', False) for row in again} == {'one-session': True, 'two-session': False}
 
@@ -575,7 +575,7 @@ def test_everyone_is_addressed_to_each_chosen_agent_not_the_room(monkeypatch):
     from nodelang.workshop_mailbox import _send
     with application_history() as history:
         note = _send(history, {'to': 'Everyone', 'text': 'room notice'},
-                     {'sender_key': 'founder', 'sender_label': 'Ahmed', 'sender': 'Ahmed'})
+                     {'sender_key': 'founder', 'sender_label': 'Sam', 'sender': 'Sam'})
         stored = history.get(ROOM, note['message_id'], principal=DELIVERY_AUTHOR)
     assert not agent_addressed(stored)
 

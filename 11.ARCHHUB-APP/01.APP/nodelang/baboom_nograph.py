@@ -272,7 +272,7 @@ def _answer(text, message_id):
     import re
     from .workshop_mailbox import call
     sender = re.search(r'\[ArchHub Workshop message from (.+?) · id', text)
-    to = sender.group(1) if sender else 'Ahmed'
+    to = sender.group(1) if sender else 'founder'
     try:
         result = _turn(text)
         reply = result['text']

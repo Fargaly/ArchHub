@@ -46,11 +46,11 @@ def _event(folder):
 
 def _binding(folder):
     import path_identity
-    return {"id": "bbc4", "path": str(folder), "identity": list(path_identity.identity(folder))}
+    return {"id": "proja", "path": str(folder), "identity": list(path_identity.identity(folder))}
 
 
 def test_private_root_hook_requests_owner_permit_without_work_claim(broker, tmp_path):
-    folder = tmp_path / "bbc4"
+    folder = tmp_path / "proja"
     (folder / "drawings").mkdir(parents=True)
     calls = []
 
@@ -58,7 +58,7 @@ def test_private_root_hook_requests_owner_permit_without_work_claim(broker, tmp_
         calls.append((name, dict(arguments)))
         assert name == "brain.universal_cde_write_permit"
         assert "work" not in arguments and "work_root" not in arguments
-        assert arguments["path"] == "workspace-roots/bbc4/drawings/synthetic.dwg"
+        assert arguments["path"] == "workspace-roots/proja/drawings/synthetic.dwg"
         return {
             "permit": "private-root-permit",
             "expires_at": time.time() + 60,
@@ -73,7 +73,7 @@ def test_private_root_hook_requests_owner_permit_without_work_claim(broker, tmp_
         _event(folder),
         vendor="codex",
         workspace_root=folder,
-        path_prefix="workspace-roots/bbc4/",
+        path_prefix="workspace-roots/proja/",
         root_binding=_binding(folder),
         pending_root=tmp_path / "pending",
         transport=transport,
@@ -85,7 +85,7 @@ def test_private_root_hook_requests_owner_permit_without_work_claim(broker, tmp_
 
 
 def test_private_root_hook_refuses_when_owner_denies_grant(broker, tmp_path):
-    folder = tmp_path / "bbc4"
+    folder = tmp_path / "proja"
     (folder / "drawings").mkdir(parents=True)
 
     def transport(name, arguments, *, timeout=25.0):
@@ -95,7 +95,7 @@ def test_private_root_hook_refuses_when_owner_denies_grant(broker, tmp_path):
         _event(folder),
         vendor="codex",
         workspace_root=folder,
-        path_prefix="workspace-roots/bbc4/",
+        path_prefix="workspace-roots/proja/",
         root_binding=_binding(folder),
         pending_root=tmp_path / "pending",
         transport=transport,

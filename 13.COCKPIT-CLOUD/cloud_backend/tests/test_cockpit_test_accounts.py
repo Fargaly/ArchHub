@@ -60,7 +60,7 @@ class TestPredicate:
         "founder@example.test",           # the founder — must NOT match
         "founder.desktop@example.test",
         "jane.doe@studio.com",              # a normal customer
-        "ahmed@archhub.io",                 # genuine staff @ internal domain
+        "staff@archhub.io",                 # genuine staff @ internal domain
         "support@archhub.io",               # genuine staff
         "info@archhub.io",
         "tester@gmail.com",                 # 'test' substring, no +tag, not internal
@@ -84,7 +84,7 @@ class TestPredicate:
             "smoketest9@archhub.io",
             "test+x@archhub.io",
             "founder@example.test",
-            "ahmed@archhub.io",
+            "staff@archhub.io",
             "support@archhub.io",
             "jane@studio.com",
             "tester@gmail.com",

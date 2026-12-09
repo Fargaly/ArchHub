@@ -1159,6 +1159,21 @@ def agent_setting(key, settings=None, environment=None):
     return value if type(value) is type(spec[3]) else spec[3]
 
 
+def display_name(environment=None):
+    """Settings › Account › Display name: how the app and agents name the user, read live; 'You' when unset."""
+    try:
+        held = json.loads((state_directory(environment) / 'settings' / 'settings.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        held = {}
+    name = held.get('profileName') if type(held) is dict else None
+    return name.strip() or 'You' if type(name) is str else 'You'
+
+
+def user_handles(environment=None):
+    """Every Workshop address that means the user: the fixed keys plus the current display name, casefolded."""
+    return {'founder', 'you', 'owner', display_name(environment).casefold()}
+
+
 def _agent_rows(function, args, settings):
     rows = []
     for key, label, card, default, limits in AGENT_SETTINGS:

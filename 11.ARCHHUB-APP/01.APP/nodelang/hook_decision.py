@@ -1192,7 +1192,7 @@ def _delete_targets(command: str, cwd: str) -> list[str]:
     return targets
 
 
-def _resolve_target(raw: str, cwd: str, environment) -> Path:
+def _resolve_target(raw: str, cwd: str, environment, *, bash: bool = True) -> Path:
     text = str(raw).strip()
 
     def repl(match):
@@ -1203,7 +1203,7 @@ def _resolve_target(raw: str, cwd: str, environment) -> Path:
     if text == "~" or text.startswith(("~/", "~\\")):
         home = environment.get("USERPROFILE") or environment.get("HOME") or str(Path.home())
         text = str(home) + text[1:]
-    if os.name == "nt":  # a Git Bash or WSL path (/c/Users/..., /mnt/c/...) is the Windows drive path it names
+    if os.name == "nt" and bash:  # a shell's Git Bash or WSL path (/c/Users/..., /mnt/c/...): the drive path it names
         text = re.sub(r"^/(?:mnt/)?([a-zA-Z])(?:/|$)", lambda m: m.group(1) + ":/", text)
     path = Path(text)
     if not path.is_absolute():
@@ -3445,7 +3445,8 @@ def _record_trace(path, event, action, facts, environment):
     written = {target for row in trace for target in row.pop('written_paths', [])}
     target = event['input'].get('file_path') or event['input'].get('path') or event['input'].get('filePath')
     if action == 'write' and isinstance(target, str) and target:
-        written.add(_norm(_resolve_target(target, event['cwd'], environment).resolve()))
+        # a file tool's own path is a native path: no Git Bash reading (Codex release review 2a911340d18a)
+        written.add(_norm(_resolve_target(target, event['cwd'], environment, bash=False).resolve()))
     key = hashlib.sha256((event["tool"] + "\0" + json.dumps(event["input"], sort_keys=True, default=str)).encode()).hexdigest()
     private = facts["private"] or any(t.get("private") for t in trace)
     untrusted = facts["untrusted"] or any(t.get("untrusted") for t in trace)

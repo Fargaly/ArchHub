@@ -34,7 +34,7 @@ $env:PYTHONPYCACHEPREFIX = Join-Path ([IO.Path]::GetTempPath()) ('archhub-publis
 $env:PYTHONNOUSERSITE = '1'
 # gh talks only to github.com with its own config: no other host, default repository or config folder.
 foreach ($name in 'PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONINSPECT', 'PYTHONUSERBASE',
-                  'GH_HOST', 'GH_REPO', 'GH_CONFIG_DIR', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN') {
+                  'GH_HOST', 'GH_REPO', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN') {  # GH_CONFIG_DIR kept: his chosen credential store
     [Environment]::SetEnvironmentVariable($name, $null, 'Process')
 }
 if (-not $PythonPath) {

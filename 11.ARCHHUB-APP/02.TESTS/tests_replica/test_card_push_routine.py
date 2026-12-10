@@ -216,6 +216,11 @@ def test_a_call_carrying_a_secret_is_refused_never_held_with_its_arguments(profi
     assert not path.exists() or marker not in path.read_text(encoding="utf-8")
     clean = _bash("cd " + str(profile) + " && ./build.sh", profile)
     assert clean["verdict"] == "ask" and clean.get("hold"), clean
+    # 6b3fa1d1f22e: a secret inside a path is never copied into the decision or the decision log
+    in_path = _bash("cd " + str(profile) + " && ./build.sh C:/keys/" + marker + "/x", profile)
+    assert in_path["verdict"] == "refuse" and not in_path.get("paths"), in_path
+    log = hd._decision_log_path(os.environ)
+    assert not log.exists() or marker not in log.read_text(encoding="utf-8")
 
 
 def test_a_registry_read_label_is_never_trusted_in_plan_only(profile):
@@ -289,6 +294,15 @@ def test_a_mixed_path_delete_keeps_the_autodesk_protection(tmp_path, monkeypatch
     command = RM + "/c/x/scratch " + str(hatch)
     assert hd._plot_publish_override(command, str(tmp_path), dict(os.environ)) is True
     assert hd._founder_targets(command, str(tmp_path), dict(os.environ)) == [None]
+
+
+def test_a_drive_relative_delete_on_another_drive_is_never_judged_routine(tmp_path):
+    """Codex release review 6b3fa1d1f22e: E:x names a path under that drive's own current folder (unknown here; it
+    could be a personal area). With the working folder on another drive it is never judged routine (fail closed)."""
+    here = os.path.splitdrive(str(tmp_path))[0].upper()
+    other = "Q:" if here != "Q:" else "R:"
+    assert hd._founder_targets(RM + other + "01.PERSONAL", str(tmp_path), dict(os.environ)) == [None]
+    assert hd._founder_targets(RM + other + "stuff", str(tmp_path), dict(os.environ)) == [None]
 
 
 def test_a_delete_on_a_network_drive_is_never_probed(tmp_path, monkeypatch):

@@ -1697,6 +1697,8 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
             by_name.append(_resolve_target(raw, cwd, environment))
         if any(_remote_drive(path) for path in paths):
             return [None]  # a network drive is never probed before he decides: not judged (fail closed)
+        if any(Path(path).drive and not Path(path).root for path in [*paths, *by_name]):
+            return [None]  # drive-relative (E:x): that drive's own folder is unknown here, never judged (6b3fa1d1f22e)
         for path in paths:
             # Only target ancestors affect resolution, not junctions contained in a folder.
             try:
@@ -3698,7 +3700,8 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
                 "mode": (scope or {}).get("mode") or permissions["runMode"], "level": (scope or {}).get("level") or "Everywhere"}
     if hold_id:
         decision["hold"] = hold_id
-    if verdict == "refuse":
+    # a call carrying a secret never has its paths copied into the decision or its log (Codex 6b3fa1d1f22e)
+    if verdict == "refuse" and not secret:
         paths = _delete_targets(facts["command"], event["cwd"]) if action == "delete" else []
         for key in ("file_path", "path", "filePath"):
             if isinstance(event["input"], dict) and isinstance(event["input"].get(key), str):

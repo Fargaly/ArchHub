@@ -434,6 +434,24 @@ def _sent_by_bridge(root: Path, message_id: str, trigger: str = "") -> None:
                    "('x@s.whatsapp.net', 'ok', 'sent', ?, 0, 'text', ?)", (message_id, trigger or None))
 
 
+def test_his_message_used_as_a_read_anchor_never_authorizes_again(tmp_path, monkeypatch):
+    """Codex release review a7884cd51d9b: a read receipt keeps his message id as its anchor with state 'read'; that id
+    never authorizes another action here, before answer_reply() or any model call (the bridge guard matches)."""
+    import time
+    now = int(time.time())
+    group = _authority_store(tmp_path, now)
+    monkeypatch.setattr(whatsapp_link, "_links", lambda base=None: {"whatsapp-link/session.json": tmp_path})
+    target = "201000000001@s.whatsapp.net"
+    assert whatsapp_link.authorized("own", target, tmp_path, now=now)
+    with sqlite3.connect(tmp_path / "whatsapp" / "link.sqlite3") as db:
+        db.execute(whatsapp_link._OUTBOX)
+        for column in ("kind TEXT", "ref TEXT", "ref_from_me INTEGER", "trigger TEXT"):
+            db.execute("ALTER TABLE outbox ADD COLUMN " + column)
+        db.execute("INSERT INTO outbox (chat, text, state, message_id, created, kind, ref) VALUES (?, '', 'read', 'own', ?, 'read', 'own')",
+                   (group, now - 5))
+    assert not whatsapp_link.authorized("own", target, tmp_path, now=now)
+
+
 def test_agent_output_never_renews_its_own_permission(tmp_path, monkeypatch):
     """Broker review of 0801d3dd: a bridge-sent message (echoed back as from_me) and a bridge-sent 🤖 reaction
     (recorded as an ask) must never become triggers."""

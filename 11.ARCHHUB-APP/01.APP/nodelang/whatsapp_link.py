@@ -531,7 +531,9 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
             needed = {"outbox"} if "outbox" in sql else {"asks"} if "asks" in sql else {"messages"}
             return db.execute(sql, args).fetchone() if needed <= tables else None
 
-    if any(queried(s, "SELECT 1 FROM outbox WHERE message_id = ? AND state = 'sent'", (trigger,)) for s in stores):
+    # an id already used (a sent message, or a read receipt's anchor) never authorizes again, before any model call
+    # (Codex release review a7884cd51d9b; the bridge's own guard matches)
+    if any(queried(s, "SELECT 1 FROM outbox WHERE message_id = ? AND state IN ('sent', 'read')", (trigger,)) for s in stores):
         return False
     if trigger.startswith("card:"):
         digest = trigger.rsplit(":", 1)[-1]

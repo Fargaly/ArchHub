@@ -212,6 +212,9 @@ function backfill(list) {
   for (const a of askAnchors(db)) if (admits(only, a.chat)) queueBackfill(db, { ...a, now });
 }
 // At each connect: every active chat that already holds a message after its open gap is asked over the outage.
+// Open item (Codex release review a7884cd51d9b): reconnect backfill of inferred gaps re-delivers old channel messages as
+// new events before their age is checked. Off, as in 0b5c1c3; on once the responder checks age before any context leaves.
+const GAP_BACKFILL = false;
 function backfillGaps() {
   const only = allowed();
   const now = Date.now() / 1000;
@@ -356,7 +359,7 @@ async function connect() {
       status('linked', { me: sock.user?.name || '', me_ids: [...founderIds] }); live = sock;
       if (closedAt && Date.now() / 1000 - closedAt >= PARAMS.gapMinS) openGaps(db, Date.now() / 1000, PARAMS);
       closedAt = 0;
-      backfillGaps();
+      if (GAP_BACKFILL) backfillGaps();
       // Group subjects, so a chat can be found by its name.
       sock.groupFetchAllParticipating().then((groups) => keepNames(Object.values(groups), 'subject'))
         .catch((error) => warn('group names unavailable:', error?.message || error));

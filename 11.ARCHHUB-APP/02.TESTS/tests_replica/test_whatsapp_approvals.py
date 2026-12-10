@@ -195,6 +195,19 @@ def test_a_message_the_bridge_sent_never_decides(root):
     assert decide.calls == []
 
 
+def test_his_reply_already_used_as_a_read_anchor_never_decides(root):
+    """Codex release review 6b3fa1d1f22e: a read receipt keeps his message id as its anchor with state 'read'; that id
+    never decides a card (as 0b5c1c3, where receipts finished as 'sent')."""
+    _posted(root)
+    _say(root, "m1", "أيوة")
+    with _db(root) as db:
+        db.execute("INSERT INTO outbox (chat, text, state, message_id, created, kind, ref) VALUES (?, '', 'read', 'm1', 0, 'read', 'm1')",
+                   (GROUP,))
+    decide = Decider()
+    assert wa.apply_decisions([CARD], decide, base=root) == [("m1", "refused: sent by ArchHub")]
+    assert decide.calls == []
+
+
 def test_anything_but_a_bare_yes_or_no_is_not_a_decision(root):
     _posted(root)
     _say(root, "m1", "أيوة بس غير العنوان")

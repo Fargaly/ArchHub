@@ -85,6 +85,21 @@ def test_his_message_already_used_as_a_read_anchor_never_reaches_a_model(root):
     assert called == []
 
 
+def test_a_quote_of_a_read_anchor_is_never_a_follow_up_to_the_agent(root):
+    """Codex release review 6b3fa1d1f22e (staged review 3387235c2fcd): a follow-up quotes a text this bridge sent; a
+    read receipt's anchor is someone else's message, so quoting it is no follow-up and reaches no model."""
+    assert wr.tick({}, composer=lambda p, untrusted: ("a", "x")) == []  # first pass sets the cursor
+    with sqlite3.connect(_store(root)) as db:
+        for column in ("kind TEXT", "ref TEXT"):
+            db.execute("ALTER TABLE outbox ADD COLUMN " + column)
+        db.execute("INSERT INTO outbox (chat, text, state, message_id, created, kind, ref) VALUES (?, '', 'read', 'm0', ?, 'read', 'm0')",
+                   (OTHER, int(time.time())))
+    _say(root, "q1", "about that", chat=OTHER, from_me=0, quoted="m0")
+    called = []
+    assert wr.tick({}, composer=lambda p, untrusted: called.append(p) or ("a", "رد")) == []
+    assert called == []
+
+
 def test_n_parallel_passes_send_exactly_one_reply(root):
     wr.tick({}, composer=lambda p, untrusted: ("a", "x"))  # first pass sets the cursor
     _say(root, "m2", "رد عليا")

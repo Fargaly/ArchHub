@@ -206,6 +206,10 @@ def events(owner, name: str, root: Optional[Path], store: Path) -> list:
         # a sent message or a read receipt's anchor is never a new request (as 0b5c1c3, where receipts finished as 'sent';
         # Codex release review 3967e0f879d1)
         sent = {r[0] for r in db.execute("SELECT message_id FROM outbox WHERE state IN ('sent', 'read')")} if "outbox" in tables else set()
+        # a follow-up quotes a text this bridge sent; read and history rows keep someone else's id (Codex 6b3fa1d1f22e)
+        kinds = {r[1] for r in db.execute("PRAGMA table_info(outbox)")} if "outbox" in tables else set()
+        ours = {r[0] for r in db.execute("SELECT message_id FROM outbox WHERE state = 'sent'"
+                                         + (" AND COALESCE(kind, 'text') = 'text'" if "kind" in kinds else ""))} if "outbox" in tables else set()
         rows = db.execute(f"SELECT seq, id, chat, from_me, text, {quoted} FROM messages WHERE seq > ? ORDER BY seq",
                           (cursor[0],)).fetchall()
     found = []
@@ -216,7 +220,7 @@ def events(owner, name: str, root: Optional[Path], store: Path) -> list:
         if chan and str(chat) == str(chan) and mine:
             found.append({**base, "id": "channel:%s:%s" % (name, mid), "kind": "channel", "chat": chat,
                           "message_id": mid, "trigger": mid, "context": _recent(store, chat, seq)})
-        elif is_wa and not mine and quote and quote in sent:
+        elif is_wa and not mine and quote and quote in ours:
             found.append({**base, "id": "followup:%s:%s" % (name, mid), "kind": "followup", "chat": chat,
                           "message_id": mid, "trigger": mid})
     if is_wa:

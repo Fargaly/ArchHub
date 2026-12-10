@@ -213,7 +213,8 @@ def verdict(event: dict, *, chat: str, founders: set, store: Path, now: float):
     if not (event["from_me"] or _bare(event["sender"]) in founders):
         return None, "not the founder"
     with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["store_timeout"]) as db:
-        if db.execute("SELECT 1 FROM outbox WHERE message_id = ? AND state = 'sent'", (event["id"],)).fetchone():
+        # an id this bridge used (a sent message or a read receipt's anchor) never decides (Codex 6b3fa1d1f22e)
+        if db.execute("SELECT 1 FROM outbox WHERE message_id = ? AND state IN ('sent', 'read')", (event["id"],)).fetchone():
             return None, "sent by ArchHub"
         note = db.execute("SELECT chat, text, trigger, created, ref FROM outbox WHERE message_id = ? AND state = 'sent'",
                           (event["target"],)).fetchone()

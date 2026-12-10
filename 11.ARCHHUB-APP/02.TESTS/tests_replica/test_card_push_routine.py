@@ -182,6 +182,11 @@ def test_the_isolate_profile_folder_itself_raises_a_card_even_when_empty(tmp_pat
     profile = tmp_path / "01.PERSONAL" / "office" / "_STAGING" / "_CORE_PROFILE"
     (profile / "empty").mkdir(parents=True)
     assert hd._founder_targets(RM + str(profile), str(tmp_path), dict(os.environ)) == [None]
+    # 8e7b9dcb18cf: a log-style cleanup inside a same-named folder of another personal project is not exempt
+    logs = tmp_path / "01.PERSONAL" / "other" / "_CORE_PROFILE" / "Journals"
+    logs.mkdir(parents=True)
+    (logs / "PlotandPublish_1.log").write_text("x", encoding="utf-8")
+    assert hd._plot_publish_override(RM + str(logs / "PlotandPublish_1.log"), str(tmp_path), dict(os.environ)) is None
     elsewhere = tmp_path / "work" / "_CORE_PROFILE"   # outside a personal area the name means nothing special
     (elsewhere / "empty").mkdir(parents=True)
     assert hd._plot_publish_override(RM + str(elsewhere), str(tmp_path), dict(os.environ)) is None

@@ -1316,10 +1316,12 @@ def _plot_publish_override(command: str, cwd: str, environment) -> bool | None:
     or first90 under the isolate profile or the Autodesk local folder.
     """
     resolved = [_resolve_target(raw, cwd, environment) for raw in _delete_targets(command, cwd)]
-    # The isolate profile is found by name inside a personal area (no personal path literal in this public repo); the
-    # profile folder itself still raises a card as the base did (Codex release review 19dfced26ac8).
-    roots = _plot_log_roots(environment) + [parent for path in resolved for parent in (path, *path.parents)
-                                            if _PROFILE_NAME.fullmatch(parent.name) and _personal(parent)]
+    # The isolate profile folder itself, found by name inside a personal area (no personal path literal in this public
+    # repo), raises a card as the base did (19dfced26ac8). A name match never opens the log-cleanup exemption: deletes
+    # inside any such folder are judged like the rest of his data (8e7b9dcb18cf).
+    if any(_PROFILE_NAME.fullmatch(path.name) and _personal(path) for path in resolved):
+        return True
+    roots = _plot_log_roots(environment)
     under = [path for path in resolved if any(_same_tree(path, root) for root in roots)]
     if not under:
         return None

@@ -8,7 +8,7 @@ stdin (OpenCode's plugin calls the same file). For a tool call ``decide()`` retu
     rules     Cedar forbid ids or Settings mode ids that matched (refuse / ask)
     notes     plain-language guidance for organize / ask
     findings  [{kind: secret|pii|trace, rule, where}]  (values never included)
-    scanners  {secrets, pii, policy, trace}: ok | skipped | unavailable
+    scanners  {secrets, pii, policy, trace}: ok | skipped | unavailable | failed
     mode      the run mode from Settings
 
 Policy is Cedar (POLICY below, any forbid wins). Secrets: Betterleaks. PII:
@@ -3411,8 +3411,8 @@ def scan_secrets(text: str, environment, *, git_cwd: str | None = None):
         return "unavailable", [], ""
     try:
         return _scan_with(exe, text, git_cwd)
-    except OSError:  # the scanner could not start: a scan that did not run
-        return "unavailable", [], ""
+    except OSError:  # the scanner is there but could not start: refused for every scanned action, as the base did
+        return "failed", [], ""
 
 
 def _scan_with(exe: Path, text: str, git_cwd: str | None):
@@ -3433,8 +3433,8 @@ def _scan_with(exe: Path, text: str, git_cwd: str | None):
             return "unavailable", [], ""
         try:
             found = json.loads(report.read_text(encoding="utf-8") or "[]") or []
-        except (OSError, ValueError):  # an unreadable report is a scan that did not run
-            return "unavailable", [], ""
+        except (OSError, ValueError):  # an unreadable report: refused for every scanned action, as the base did
+            return "failed", [], ""
     return "ok", [{"kind": "secret", "rule": f.get("RuleID"), "where": f.get("File") or "input"} for f in found], scanner_version(exe)
 
 
@@ -3629,7 +3629,10 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
                      "a push carrying it will be refused." % action)
     if looping:
         notes.append("The same call has repeated 5 times; change approach instead of retrying.")
-    if scanners["secrets"] == "unavailable" and action in ("publish", "send"):
+    if scanners["secrets"] == "failed":  # the base raised here and the hook refused: still refused (a062e39ca7f5)
+        rules = [*rules, "secret-scan-unavailable"]
+        notes.append("Secret scan failed (Betterleaks could not run or its report was unreadable); this was not let out.")
+    elif scanners["secrets"] == "unavailable" and action in ("publish", "send"):
         # spec §11: a security check that cannot run never lets a send or publish out (fail closed)
         rules = [*rules, "secret-scan-unavailable"]
         notes.append("Secret scan unavailable (Betterleaks missing or failed); this send was not let out unscanned.")

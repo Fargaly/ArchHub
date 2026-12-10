@@ -122,7 +122,8 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   if (sentBy(db) || (channelDb !== db && sentBy(channelDb))) return false;
   if (trigger.startsWith('notice:')) {
     if (![noticePerHour, noticeDedupeS].every((n) => Number.isFinite(n) && n > 0)) return false;
-    const text = createHash('sha256').update(String(row.text), 'utf8').digest('hex');
+    // the digest is the text actually sent (robot included), so one notice with or without the robot dedupes (a062e39ca7f5)
+    const text = createHash('sha256').update(agentText(row.text), 'utf8').digest('hex');
     const repeat = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND COALESCE(state, '') != 'failed' AND created > ?")
       .get(trigger, row.seq, now - noticeDedupeS);
     const hour = db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE trigger LIKE 'notice:%' AND seq != ? AND state IN ('sending', 'sent') AND created > ?")

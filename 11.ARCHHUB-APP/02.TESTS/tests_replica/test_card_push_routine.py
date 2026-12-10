@@ -166,6 +166,21 @@ def test_a_send_with_no_working_secret_scanner_is_refused(profile, monkeypatch, 
     assert "secret-scan-unavailable" not in clean["rules"] and clean["verdict"] != "refuse", clean
 
 
+@pytest.mark.real_scanner
+def test_a_scanner_that_is_there_but_fails_refuses_a_write_too(profile, monkeypatch):
+    """Codex release review a062e39ca7f5: at the base a scanner start error or an unreadable report raised and the hook
+    refused every scanned action; it still does (a missing scanner only refuses sends and publishes)."""
+    target = profile / "notes.md"
+    call = {"tool_name": "Write", "cwd": str(profile), "tool_input": {"file_path": str(target), "content": "x"}}
+    monkeypatch.setattr(hd, "betterleaks_path", lambda environment: Path(hd.__file__))
+    monkeypatch.setattr(hd, "_scan_with", lambda *a: (_ for _ in ()).throw(OSError("cannot start")))
+    failed = hd.decide(call, "claude-code")
+    assert failed["verdict"] == "refuse" and "secret-scan-unavailable" in failed["rules"], failed
+    monkeypatch.setattr(hd, "betterleaks_path", lambda environment: None)
+    missing = hd.decide(call, "claude-code")
+    assert "secret-scan-unavailable" not in missing["rules"], missing
+
+
 def test_a_registry_read_label_is_never_trusted_in_plan_only(profile):
     """Codex release review bfbb61da9730: social.whatsapp_messages is labelled read yet writes founder requests to the
     Workshop; the label never makes a call a read, so Plan only does not run it."""

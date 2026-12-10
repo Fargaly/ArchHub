@@ -515,7 +515,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
          CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
                               error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
 const now = 1000000, G = 'g@g.us';
-const n = (t) => 'notice:' + createHash('sha256').update(t).digest('hex');
+const n = (t) => 'notice:' + createHash('sha256').update(String.fromCodePoint(0x1F916) + ' ' + t).digest('hex');  // the sent text
 const check = (row, channel = G) => authorize({ db, channelDb: db, row: { seq: 999, created: now, kind: 'text', ...row },
   founderIds: new Set(), channel, now, triggerWindowS: 1800, cardWindowS: 60, noticePerHour: 2, noticeDedupeS: 3600 });
 const out = [
@@ -536,6 +536,29 @@ out.push(check({ chat: G, text: 'c', trigger: n('c') }));              // over t
 console.log(JSON.stringify(out));
 """)
     assert out[0] == [True, False, False, False, False, False, False, False, True, False]
+
+
+def test_a_notice_with_or_without_the_robot_is_one_notice():
+    """Codex release review a062e39ca7f5: the dedupe digest is the sent text, so the same notice queued once bare and
+    once robot-prefixed is sent only once within the window."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { authorize } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+                              error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
+const now = 1000000, G = 'g@g.us', R = String.fromCodePoint(0x1F916);
+const n = 'notice:' + createHash('sha256').update(R + ' a').digest('hex');
+const check = (text) => authorize({ db, channelDb: db, row: { seq: 999, created: now, kind: 'text', chat: G, text, trigger: n },
+  founderIds: new Set(), channel: G, now, triggerWindowS: 1800, cardWindowS: 60, noticePerHour: 5, noticeDedupeS: 3600 });
+const first = [check('a'), check(R + ' a')];
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, ?, 'sent', ?, 'text', ?)").run(G, R + ' a', now - 10, n);
+console.log(JSON.stringify([...first, check('a'), check(R + ' a')]));
+""")
+    assert out[0] == [True, True, False, False]
 
 
 def test_an_agent_telling_the_founder_never_becomes_an_approve_card(tmp_path):

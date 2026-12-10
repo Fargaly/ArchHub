@@ -72,6 +72,19 @@ def test_first_pass_replays_nothing_then_answers_his_channel_message_once(root):
     assert len(_outbox(root)) == 1
 
 
+def test_his_message_already_used_as_a_read_anchor_never_reaches_a_model(root):
+    """Codex release review 3967e0f879d1: read receipts record their anchor as 'read'; if a receipt completes before
+    the responder reads his channel message, that message is skipped like a sent one (as 0b5c1c3): no model call."""
+    assert wr.tick({}, composer=lambda p, untrusted: ("a", "x")) == []  # first pass sets the cursor
+    _say(root, "m1", "ازيك؟")
+    with sqlite3.connect(_store(root)) as db:
+        db.execute("INSERT INTO outbox (chat, text, state, message_id, created) VALUES (?, '', 'read', 'm1', ?)",
+                   (GROUP, int(time.time())))
+    called = []
+    assert wr.tick({}, composer=lambda p, untrusted: called.append(p) or ("a", "رد")) == []
+    assert called == []
+
+
 def test_n_parallel_passes_send_exactly_one_reply(root):
     wr.tick({}, composer=lambda p, untrusted: ("a", "x"))  # first pass sets the cursor
     _say(root, "m2", "رد عليا")

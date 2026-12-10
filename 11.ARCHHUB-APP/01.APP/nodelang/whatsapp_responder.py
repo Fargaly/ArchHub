@@ -203,7 +203,9 @@ def events(owner, name: str, root: Optional[Path], store: Path) -> list:
             return []
         columns = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
         quoted = "quoted" if "quoted" in columns else "NULL"
-        sent = {r[0] for r in db.execute("SELECT message_id FROM outbox WHERE state = 'sent'")} if "outbox" in tables else set()
+        # a sent message or a read receipt's anchor is never a new request (as 0b5c1c3, where receipts finished as 'sent';
+        # Codex release review 3967e0f879d1)
+        sent = {r[0] for r in db.execute("SELECT message_id FROM outbox WHERE state IN ('sent', 'read')")} if "outbox" in tables else set()
         rows = db.execute(f"SELECT seq, id, chat, from_me, text, {quoted} FROM messages WHERE seq > ? ORDER BY seq",
                           (cursor[0],)).fetchall()
     found = []

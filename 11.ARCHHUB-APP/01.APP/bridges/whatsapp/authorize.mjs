@@ -16,7 +16,17 @@
 // Anything this bridge itself sent (its outbox message ids) can never be a trigger, so agent output
 // cannot renew its own permission. Identity is the sender WhatsApp reports, never message text.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, lstatSync, openSync, readFileSync } from 'node:fs';
+
+// A marker is present when anything is at its path, a dangling link included (lstat, never followed).
+const present = (path) => { try { lstatSync(path); return true; } catch { return false; } };
+// A marker is written only as a new plain file (exclusive create): never through a link to a place outside.
+// Anything already there (a link included, checked without following it) is never written through.
+const markOnce = (path) => {
+  if (present(path)) return !lstatSync(path).isSymbolicLink();
+  try { closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY)); return true; }
+  catch (error) { return error?.code === 'EEXIST' && !lstatSync(path).isSymbolicLink(); }
+};
 import { join } from 'node:path';
 
 export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
@@ -47,12 +57,10 @@ export function settingFrom(file, defaults, key, ranges = {}, seen = {}) {
 // held.mark (optional): a file kept beside the link once the owner file was read, so a restart with the owner file
 // missing refuses (undefined) instead of returning the fixed value; a mark that cannot be written refuses too.
 export function stricterSetting(held, key, fixed, scale, longerIsStricter = false) {
-  if (held.mark && held.seen.read === undefined) held.seen.read = existsSync(held.mark) || undefined;
+  if (held.mark && held.seen.read === undefined) held.seen.read = present(held.mark) || undefined;
   const read = settingFrom(held.file, held.defaults, key, held.ranges, held.seen);
   // The mark is kept the moment the owner file was read, whatever its values (Codex release review 23b6dcfdca20).
-  if (held.mark && held.seen.read && !existsSync(held.mark)) {
-    try { writeFileSync(held.mark, '1'); } catch { return undefined; }
-  }
+  if (held.mark && held.seen.read && !markOnce(held.mark)) return undefined;  // a mark that cannot be kept refuses
   // Unknown restriction (unreadable file, a rejected value, a file gone after it was read): refused, never a fallback.
   if (!(Number.isFinite(read) && read > 0)) return undefined;
   return longerIsStricter ? Math.max(fixed, read * scale) : Math.min(fixed, read * scale);
@@ -257,7 +265,7 @@ export const askAnchors = (db) => db.prepare(
 // strict: a further linked number. Its own file decides; with none it keeps no chat (the first number's chat ids mean
 // nothing on another account), never every chat. {"mode": "all"} is his explicit every-chat choice.
 export function allowedIn(folder, warn = () => {}, strict = false) {
-  const marked = existsSync(join(folder, 'allow.chosen'));
+  const marked = present(join(folder, 'allow.chosen'));  // anything there counts (fail closed: no chat widening)
   let found;
   try { found = JSON.parse(readFileSync(join(folder, 'allow.json'), 'utf8')); }
   catch (error) {
@@ -272,7 +280,7 @@ export function allowedIn(folder, warn = () => {}, strict = false) {
   if (strict && !found.chats.length) return new Set();  // a further number: an empty list without mode "all" is no chat
   if (!found.chats.length && found.mode !== 'chosen' && !marked) return null;  // a file from before the picker: every chat
   if (found.chats.length && !marked) {
-    try { writeFileSync(join(folder, 'allow.chosen'), '1'); } catch (error) { warn('allow.chosen not written:', error.message); }
+    if (!markOnce(join(folder, 'allow.chosen'))) warn('allow.chosen not written');
   }
   return new Set(found.chats);
 }

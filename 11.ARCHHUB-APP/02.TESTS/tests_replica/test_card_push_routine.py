@@ -155,6 +155,15 @@ def test_a_registry_read_label_is_never_trusted_in_plan_only(profile):
     assert hd.decide(call, "claude-code")["verdict"] != "allow"
 
 
+def test_the_native_reading_follows_the_shells_own_expansion(tmp_path):
+    """Codex release review 5fcc50450be9: an operand that expands to a drive-style path gets its PowerShell reading."""
+    drive = os.path.splitdrive(str(tmp_path))[0]
+    environment = {**os.environ, "TARGET": "/c/home/x"}
+    assert hd._native_reading("%TARGET%", str(tmp_path), environment) == Path(drive + "/c/home/x")
+    assert hd._native_reading("$env:TARGET", str(tmp_path), environment) == Path(drive + "/c/home/x")
+    assert hd._native_reading("plain/relative", str(tmp_path), environment) is None
+
+
 def test_an_empty_personal_area_is_still_his_data_and_a_link_is_never_opened(tmp_path, monkeypatch):
     """Codex release review a651d2a43e74: an unregistered NN.PERSONAL folder is his data even when it holds only empty
     folders, and the personal-area scan never opens a link (it could reach a share)."""

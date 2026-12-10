@@ -1218,7 +1218,8 @@ def _delete_targets(command: str, cwd: str) -> list[str]:
     return targets
 
 
-def _resolve_target(raw: str, cwd: str, environment, *, bash: bool = True) -> Path:
+def _expanded(raw: str, environment) -> str:
+    """The operand as the shell expands it (%VAR%, $env:VAR, ~): every reading is judged on this text."""
     text = str(raw).strip()
 
     def repl(match):
@@ -1229,6 +1230,21 @@ def _resolve_target(raw: str, cwd: str, environment, *, bash: bool = True) -> Pa
     if text == "~" or text.startswith(("~/", "~\\")):
         home = environment.get("USERPROFILE") or environment.get("HOME") or str(Path.home())
         text = str(home) + text[1:]
+    return text
+
+
+def _native_reading(raw: str, cwd: str, environment):
+    """PowerShell's reading of a Git Bash style operand (/c/x is C:\\c\\x on the command's drive), after the shell's own
+    expansion (Codex release review 5fcc50450be9); None when the operand is not drive-style."""
+    text = _expanded(raw, environment)
+    if os.name != "nt" or not re.match(r"^/(?:mnt/)?[a-zA-Z](?:/|$)", text):
+        return None
+    drive = Path(cwd).drive if cwd and Path(cwd).drive else os.path.splitdrive(os.path.abspath(os.sep))[0]
+    return Path(drive + text)
+
+
+def _resolve_target(raw: str, cwd: str, environment, *, bash: bool = True) -> Path:
+    text = _expanded(raw, environment)
     if os.name == "nt" and bash:  # a shell's Git Bash or WSL path (/c/Users/..., /mnt/c/...): the drive path it names
         text = re.sub(r"^/(?:mnt/)?([a-zA-Z])(?:/|$)", lambda m: m.group(1) + ":/", text)
     path = Path(text)
@@ -1628,9 +1644,9 @@ def _deletes_elsewhere(data, cwd: str, environment) -> bool:
     roots = _founder_roots(environment) + _registered_workspaces(environment) + _disposable_roots(environment)
     targets = [_resolve_target(raw, cwd, environment) for raw in _delete_targets(command, cwd)]
     for raw in _delete_targets(command, cwd):  # PowerShell's reading of a /c/x operand (C:\c\x on the command's drive)
-        if os.name == "nt" and re.match(r"^/(?:mnt/)?[a-zA-Z](?:/|$)", str(raw).strip()):
-            drive = Path(cwd).drive if cwd and Path(cwd).drive else os.path.splitdrive(os.path.abspath(os.sep))[0]
-            targets.append(Path(drive + str(raw).strip()))
+        native = _native_reading(raw, cwd, environment)  # PowerShell reads /c/x as C:\c\x: judged too
+        if native is not None:
+            targets.append(native)
     if any(_remote_drive(target) for target in targets):
         return True  # a network drive is never probed: the delete is judged as elsewhere (his card)
     try:
@@ -1656,11 +1672,9 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
     targets, link_only = [], set()
     for raw in _delete_targets(command, cwd):
         paths = [_resolve_target(raw, cwd, environment)]
-        if os.name == "nt" and re.match(r"^/(?:mnt/)?[a-zA-Z](?:/|$)", str(raw).strip()):
-            # Git Bash reads /c/x as C:\x, PowerShell as C:\c\x on the command's own drive: both readings get every
-            # check below (links included), so a delete the shells read differently is his data if either reading is.
-            drive = Path(cwd).drive if cwd and Path(cwd).drive else os.path.splitdrive(os.path.abspath(os.sep))[0]
-            paths.append(Path(drive + str(raw).strip()))
+        native = _native_reading(raw, cwd, environment)  # PowerShell reads /c/x as C:\c\x: judged too
+        if native is not None:
+            paths.append(native)
         if any(_remote_drive(path) for path in paths):
             return [None]  # a network drive is never probed before he decides: not judged (fail closed)
         for path in paths:
@@ -3933,9 +3947,9 @@ def _delete_payload(command: str, cwd: str) -> dict:
     """What a held delete removes: its paths, how many items and how many bytes (walk bounded like _generated_shell)."""
     paths = [_resolve_target(raw, cwd, os.environ) for raw in _delete_targets(command, cwd)]
     for raw in _delete_targets(command, cwd):  # the card shows PowerShell's reading of a /c/x operand too
-        if os.name == "nt" and re.match(r"^/(?:mnt/)?[a-zA-Z](?:/|$)", str(raw).strip()):
-            drive = Path(cwd).drive if cwd and Path(cwd).drive else os.path.splitdrive(os.path.abspath(os.sep))[0]
-            paths.append(Path(drive + str(raw).strip()))
+        native = _native_reading(raw, cwd, os.environ)  # PowerShell reads /c/x as C:\c\x: judged too
+        if native is not None:
+            paths.append(native)
     if not paths:
         return {}
     limit, seconds = _SHELL_WALK

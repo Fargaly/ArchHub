@@ -158,7 +158,6 @@ const run2 = {{ ...held, seen: {{}}, last: {{}}, mark }};
 seen.push(stricterSetting(run2, 'waNoticePerHour', 6, 1) === undefined);
 console.log(JSON.stringify(seen));
 """
-    done = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
     # an invalid saved value still leaves the mark (the file was read), so a later restart with it missing refuses
     check = subprocess.run([node, "--input-type=module", "-e", f"""
 import {{ mkdtempSync, writeFileSync, existsSync }} from 'node:fs';
@@ -172,7 +171,36 @@ console.log(JSON.stringify([stricterSetting(held, 'waNoticePerHour', 6, 1) === u
 """], capture_output=True, text=True, timeout=60)
     assert json.loads(check.stdout) == [True, True], check.stderr
     # gone after a read (same run): refused (null), never back to six
+    done = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
     assert json.loads(done.stdout) == [6, 2, 1800, None, 2, True], done.stderr
+
+
+def test_a_settings_mark_that_is_a_link_is_never_written_through():
+    """Codex release review 5fcc50450be9: a dangling link at settings.seen is never written through; the read refuses."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js not on PATH")
+    from nodelang import whatsapp_link
+    module = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "authorize.mjs").as_uri()
+    linked = subprocess.run([node, "--input-type=module", "-e", f"""
+import {{ mkdtempSync, writeFileSync, symlinkSync, existsSync }} from 'node:fs';
+import {{ join }} from 'node:path';
+import {{ tmpdir }} from 'node:os';
+import {{ stricterSetting }} from '{module}';
+const dir = mkdtempSync(join(tmpdir(), 'wa-')), file = join(dir, 'settings.json'), mark = join(dir, 'settings.seen');
+const outside = join(dir, 'outside.txt');
+try {{ symlinkSync(outside, mark); }} catch (error) {{
+  if (error.code === 'EPERM' || error.code === 'EACCES') {{ console.log(JSON.stringify('skip')); process.exit(0); }}
+  throw error;
+}}
+writeFileSync(file, JSON.stringify({{ waNoticePerHour: 2 }}));
+const held = {{ file, defaults: {{ waNoticePerHour: 6 }}, ranges: {{}}, seen: {{}}, last: {{}}, mark }};
+console.log(JSON.stringify([stricterSetting(held, 'waNoticePerHour', 6, 1) === undefined, existsSync(outside)]));
+"""], capture_output=True, text=True, timeout=60)
+    result = json.loads(linked.stdout)
+    if result == 'skip':
+        pytest.skip('no symlink privilege on this PC')
+    assert result == [True, False], linked.stderr
 
 
 def test_the_bridge_reads_the_same_owner_value_live():

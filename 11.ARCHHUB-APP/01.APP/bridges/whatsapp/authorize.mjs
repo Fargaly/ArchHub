@@ -303,7 +303,11 @@ const plainFolder = (folder) => {
     return chain.every((at) => !lstatSync(at).isSymbolicLink() && realpathSync.native(at).toLowerCase() === at.toLowerCase());
   } catch { return false; }
 };
-export function allowedIn(folder, warn = () => {}, strict = false) {
+// Open item (Codex release reviews 54afeecb2fa4, cbc53a46ea43): marking a legacy list chosen from the bridge is a write
+// on a read path that a swapped parent folder can redirect. Off: the bridge only reads, as in 0b5c1c3; his picks are
+// still marked by the app (whatsapp_link.keep_only). On once the mark is written through an opened folder handle.
+export const CHOICE_MARK = false;
+export function allowedIn(folder, warn = () => {}, strict = false, { mark = CHOICE_MARK } = {}) {
   const marked = present(join(folder, 'allow.chosen'));  // anything there counts (fail closed: no chat widening)
   let found;
   try { found = JSON.parse(readFileSync(join(folder, 'allow.json'), 'utf8')); }
@@ -318,7 +322,7 @@ export function allowedIn(folder, warn = () => {}, strict = false) {
   if (strict && found.mode === 'all' && !found.chats.length && !marked) return null;  // explicit every-chat choice
   if (strict && !found.chats.length) return new Set();  // a further number: an empty list without mode "all" is no chat
   if (!found.chats.length && found.mode !== 'chosen' && !marked) return null;  // a file from before the picker: every chat
-  if (found.chats.length && !marked) {
+  if (found.chats.length && !marked && mark) {
     // a choice whose mark cannot be kept admits no chat: a later missing allow.json must never read as every chat.
     // The mark is written only in the link folder itself: a folder reached through a junction or link is never
     // written through (Codex release review 54afeecb2fa4), and that choice admits no chat.

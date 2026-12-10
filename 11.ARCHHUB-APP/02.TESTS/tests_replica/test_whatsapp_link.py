@@ -127,6 +127,7 @@ def test_settings_route_round_trip_saves_the_one_file(tmp_path, monkeypatch):
 
 
 def test_bridge_reads_the_choice_on_every_use_and_fails_closed(tmp_path):
+    """Behaviour with CHOICE_MARK on (it ships off in train 1; see the OFF case below)."""
     import shutil
     import subprocess
     import pytest
@@ -140,14 +141,14 @@ import {{ writeFileSync, unlinkSync }} from 'node:fs';
 import {{ join }} from 'node:path';
 import {{ allowedIn }} from '{bridge}';
 const dir = {folder}, show = (v) => v === null ? 'all' : [...v].sort();
-const out = [show(allowedIn(dir))];
-writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ chats: ['a@g.us'] }})); out.push(show(allowedIn(dir)));
-writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ mode: 'chosen', chats: [] }})); out.push(show(allowedIn(dir)));
-writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ chats: [] }})); out.push(show(allowedIn(dir)));
-writeFileSync(join(dir, 'allow.json'), '{{broken'); out.push(show(allowedIn(dir)));
-writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ other: 1 }})); out.push(show(allowedIn(dir)));
-writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ chats: ['a@g.us', null] }})); out.push(show(allowedIn(dir)));
-unlinkSync(join(dir, 'allow.json')); out.push(show(allowedIn(dir)));
+const out = [show(allowedIn(dir, undefined, false, {{ mark: true }}))];
+writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ chats: ['a@g.us'] }})); out.push(show(allowedIn(dir, undefined, false, {{ mark: true }})));
+writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ mode: 'chosen', chats: [] }})); out.push(show(allowedIn(dir, undefined, false, {{ mark: true }})));
+writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ chats: [] }})); out.push(show(allowedIn(dir, undefined, false, {{ mark: true }})));
+writeFileSync(join(dir, 'allow.json'), '{{broken'); out.push(show(allowedIn(dir, undefined, false, {{ mark: true }})));
+writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ other: 1 }})); out.push(show(allowedIn(dir, undefined, false, {{ mark: true }})));
+writeFileSync(join(dir, 'allow.json'), JSON.stringify({{ chats: ['a@g.us', null] }})); out.push(show(allowedIn(dir, undefined, false, {{ mark: true }})));
+unlinkSync(join(dir, 'allow.json')); out.push(show(allowedIn(dir, undefined, false, {{ mark: true }})));
 console.log(JSON.stringify(out));
 """
     run = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8",
@@ -180,7 +181,7 @@ def test_a_choice_whose_mark_cannot_be_written_admits_no_chat(tmp_path):
     try:
         out = _bridge_node("""
 import { allowedIn } from 'BRIDGE/authorize.mjs';
-const v = allowedIn(%s, () => {});
+const v = allowedIn(%s, () => {}, false, { mark: true });
 console.log(JSON.stringify([v === null ? 'all' : [...v]]));
 """ % json.dumps(str(tmp_path)))
     finally:
@@ -202,10 +203,33 @@ def test_a_link_folder_reached_through_a_junction_is_never_written_through(tmp_p
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     out = _bridge_node("""
 import { allowedIn } from 'BRIDGE/authorize.mjs';
-const v = allowedIn(%s, () => {});
+const v = allowedIn(%s, () => {}, false, { mark: true });
 console.log(JSON.stringify([v === null ? 'all' : [...v]]));
 """ % json.dumps(str(link)))
     assert out[0] == [[]] and not (real / "allow.chosen").exists()
+
+
+def test_with_choice_mark_off_the_bridge_only_reads_and_his_pick_still_holds(tmp_path, monkeypatch):
+    """Codex release review cbc53a46ea43: train 1 ships CHOICE_MARK off, so the bridge only reads allow.json as in
+    0b5c1c3 (a legacy list from before the picker is read as is, nothing is written; a missing file with no mark is
+    every chat, as there). A list he picks is marked by the app (keep_only), so a later missing file keeps no chat."""
+    monkeypatch.setattr(whatsapp_link, "link_directory", lambda root=None: tmp_path)
+    monkeypatch.setattr(whatsapp_link, "_links", lambda root=None: {})
+    monkeypatch.setattr(whatsapp_link, "channel", lambda root=None: "")
+    reads = """
+import { existsSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { allowedIn, CHOICE_MARK } from 'BRIDGE/authorize.mjs';
+const dir = %s, show = (v) => v === null ? 'all' : [...v];
+const listed = show(allowedIn(dir, () => {}));
+const wrote = existsSync(join(dir, 'allow.chosen'));
+unlinkSync(join(dir, 'allow.json'));
+console.log(JSON.stringify([CHOICE_MARK, listed, wrote, show(allowedIn(dir, () => {}))]));
+""" % json.dumps(str(tmp_path))
+    (tmp_path / "allow.json").write_text(json.dumps({"chats": ["a@g.us"]}), encoding="utf-8")
+    assert _bridge_node(reads)[0] == [False, ["a@g.us"], False, "all"]           # legacy list: as in 0b5c1c3
+    whatsapp_link.keep_only(["a@g.us"], tmp_path)                                 # his pick in the app
+    assert _bridge_node(reads)[0] == [False, ["a@g.us"], True, []]               # marked by the app: no chat
 
 
 def test_a_card_binds_its_chat_at_dispatch():

@@ -279,6 +279,21 @@ def test_whatsapp_first_wins_and_the_receipt_is_kept(root, profile):
         hook_decision.ask_apply(hold, digest, "deny", os.environ)
 
 
+def test_a_second_reaction_after_his_decision_does_nothing(root, profile):
+    """Coordinator check on 637e7e63: one card, one decision. A later ✅ or ❌ (new reaction ids, card still listed as
+    pending) is closed and changes neither the decision nor its receipt."""
+    hold, digest = _hold()
+    card = {"id": hold, "input_digest": digest, "approvalKind": "ask", "status": "pending", "title": "Send"}
+    _posted(root, card)
+    _react(root, "r1", "✅")
+    assert wa.apply_decisions([card], _ask_decide, base=root) == [("r1", "approve")]
+    _react(root, "r2", "✅")
+    _react(root, "r3", "❌")
+    assert sorted(wa.apply_decisions([card], _ask_decide, base=root)) == [("r2", "closed"), ("r3", "closed")]
+    row = _row(hold)
+    assert row["status"] == "approved" and row["receipt"]["message"] == "r1"
+
+
 def test_app_first_wins_and_whatsapp_runs_nothing_again(root, profile):
     from nodelang import hook_decision
     hold, digest = _hold()

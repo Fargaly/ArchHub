@@ -14299,6 +14299,7 @@
         "02.TESTS/tests/test_whatsapp_settings_live.py",
         "01.APP/nodelang/model_execution_broker.py",
         "02.TESTS/tests_replica/test_model_execution_broker.py",
+        "01.APP/nodelang/studio/ui.jsx",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },

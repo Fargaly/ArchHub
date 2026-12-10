@@ -1506,3 +1506,6 @@ def test_a_further_number_needs_an_explicit_every_chat_choice(tmp_path):
         "const v = allowedIn(" + json.dumps(str(folder)) + ", () => {}, true);\n"
         "console.log(JSON.stringify(v === null ? 'all' : [...v].sort()));\n")
     assert _bridge_node(probe(tmp_path / "empty"))[0] == [] and _bridge_node(probe(tmp_path / "all"))[0] == "all"
+    (tmp_path / "listed").mkdir()  # mode "all" with chats listed is still that list (Codex release review 11d48022002f)
+    (tmp_path / "listed" / "allow.json").write_text(json.dumps({"mode": "all", "chats": ["a@g.us"]}), encoding="utf-8")
+    assert _bridge_node(probe(tmp_path / "listed"))[0] == ["a@g.us"]

@@ -42,21 +42,19 @@ export function settingFrom(file, defaults, key, ranges = {}, seen = {}) {
 }
 
 // Train 1: a WhatsApp window or limit is fixed at its installed value; a stricter value he saved before still holds
-// (smaller, or larger where longer is stricter), never a wider one. held = { file, defaults, ranges, seen, last } for the
-// bridge's life: once the file was read, a missing or unreadable file keeps the last stricter value, never the defaults.
+// (smaller, or larger where longer is stricter), never a wider one. held = { file, defaults, ranges, seen } for the
+// bridge's life: once the file was read, a missing or unreadable file refuses (undefined), never the defaults.
 // held.mark (optional): a file kept beside the link once the owner file was read, so a restart with the owner file
 // missing refuses (undefined) instead of returning the fixed value; a mark that cannot be written refuses too.
 export function stricterSetting(held, key, fixed, scale, longerIsStricter = false) {
   if (held.mark && held.seen.read === undefined) held.seen.read = existsSync(held.mark) || undefined;
   const read = settingFrom(held.file, held.defaults, key, held.ranges, held.seen);
-  if (Number.isFinite(read) && read > 0) {
-    held.last[key] = longerIsStricter ? Math.max(fixed, read * scale) : Math.min(fixed, read * scale);
-    if (held.mark && held.seen.read && !existsSync(held.mark)) {
-      try { writeFileSync(held.mark, '1'); } catch { return undefined; }
-    }
+  // Unknown restriction (unreadable file, a rejected value, a file gone after it was read): refused, never a fallback.
+  if (!(Number.isFinite(read) && read > 0)) return undefined;
+  if (held.mark && held.seen.read && !existsSync(held.mark)) {
+    try { writeFileSync(held.mark, '1'); } catch { return undefined; }
   }
-  if (held.last[key] !== undefined) return held.last[key];
-  return held.seen.read ? undefined : fixed;  // read once (this run or an earlier one) and now gone: refused
+  return longerIsStricter ? Math.max(fixed, read * scale) : Math.min(fixed, read * scale);
 }
 
 // Every text the bridge sends, with link previews off: Baileys 7 builds a preview (fetching the URL and
@@ -269,7 +267,7 @@ export function allowedIn(folder, warn = () => {}, strict = false) {
   if (!Array.isArray(found?.chats) || !found.chats.every((c) => typeof c === 'string' && c.includes('@'))) {
     warn('allow.json has no valid chat list'); return new Set();
   }
-  if (strict && found.mode === 'all' && !marked) return null;  // a further number's explicit every-chat choice
+  if (strict && found.mode === 'all' && !found.chats.length && !marked) return null;  // explicit every-chat choice
   if (strict && !found.chats.length) return new Set();  // a further number: an empty list without mode "all" is no chat
   if (!found.chats.length && found.mode !== 'chosen' && !marked) return null;  // a file from before the picker: every chat
   if (found.chats.length && !marked) {

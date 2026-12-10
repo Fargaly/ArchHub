@@ -159,7 +159,8 @@ seen.push(stricterSetting(run2, 'waNoticePerHour', 6, 1) === undefined);
 console.log(JSON.stringify(seen));
 """
     done = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
-    assert json.loads(done.stdout) == [6, 2, 1800, 2, 2, True], done.stderr
+    # gone after a read (same run): refused (null), never back to six
+    assert json.loads(done.stdout) == [6, 2, 1800, None, 2, True], done.stderr
 
 
 def test_the_bridge_reads_the_same_owner_value_live():

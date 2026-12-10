@@ -172,6 +172,7 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
     import os
     env = {**os.environ, "ARCHHUB_WA_KEY": link_key(home),  # handed to the bridge only; never on a command line
            "ARCHHUB_WA_FOUNDER_IDS": ",".join(sorted(founder_jids())),
+           "ARCHHUB_WA_CHANNEL": channel(),  # the bridge pins this at start (as in 0b5c1c3); a change restarts it
            "ARCHHUB_WA_MAIN_DB": str(link_directory() / "link.sqlite3"), **_whisper(), **_video_tools()}
     # Settings › WhatsApp: the bridge re-reads the owner file on each use (live); these defaults stand in for rows he
     # never set, so no value is written twice.

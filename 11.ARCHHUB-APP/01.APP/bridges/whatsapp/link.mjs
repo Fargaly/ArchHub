@@ -397,7 +397,9 @@ const followups = () => { try { return Boolean(JSON.parse(readFileSync(channelFi
 // His channel, pinned when the bridge starts (as before): a change in Settings › WhatsApp restarts the bridge through
 // whatsapp_link.set_channel, so no live edit of channel.json redirects notices or triggers (Codex release review
 // 98f156a3d02e). Unreadable = no channel, so channel-bound sends are refused.
-const PINNED_CHANNEL = (() => { try { return String(JSON.parse(readFileSync(channelFile, 'utf8')).chat || ''); } catch { return ''; } })();
+// The launcher hands it over (whatsapp_link.link, as in 0b5c1c3): no launcher channel = no channel, whatever the file
+// says (Codex release review 396231c50639).
+const PINNED_CHANNEL = process.env.ARCHHUB_WA_CHANNEL || '';
 const channelNow = () => PINNED_CHANNEL;
 const authorized = (row) => authorize({ db, channelDb, row, founderIds, channel: channelNow(), now: Date.now() / 1000,
   triggerWindowS: FIXED.triggerWindowS, cardWindowS: FIXED.cardWindowS, followups: followups(),

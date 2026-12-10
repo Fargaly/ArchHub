@@ -155,6 +155,18 @@ def test_a_registry_read_label_is_never_trusted_in_plan_only(profile):
     assert hd.decide(call, "claude-code")["verdict"] != "allow"
 
 
+def test_registry_classes_ship_off_and_work_under_the_switch(monkeypatch):
+    """Codex release review 396231c50639: the D-076 registry class ships off (a declared tool classifies as in build
+    0b5c1c3); under the switch it applies; model-bound content is a send either way."""
+    from nodelang.integrations import decision_action
+    event = {"tool": "file.edit", "input": {"path": "notes.txt"}}
+    monkeypatch.setattr(hd, "REGISTRY_CLASSES", False)
+    assert hd.classify(event, os.environ)[0] == "other"
+    assert hd.classify({"tool": "meeting.minutes", "input": {"source": "x"}}, os.environ)[0] == "send"
+    monkeypatch.setattr(hd, "REGISTRY_CLASSES", True)
+    assert hd.classify(event, os.environ)[0] == (decision_action("file.edit") or "other")
+
+
 def test_a_delete_path_the_shells_read_differently_is_judged_both_ways(tmp_path):
     """Codex release review 49da38f1d1c2: Git Bash reads /c/x as C:\\x, PowerShell as C:\\c\\x on the current drive. If
     either reading is his data, the delete is his data."""

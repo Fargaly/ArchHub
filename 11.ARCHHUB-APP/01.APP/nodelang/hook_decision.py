@@ -489,6 +489,10 @@ ROUTINE_EXEMPTIONS = False
 # Open item (train 2): following cd/pushd to judge a relative script where it runs (979c3a09, 34e6e275) is off; each
 # command is judged in the hook's cwd, as in build 0b5c1c3.
 CD_FOLLOWING = False
+# Open item (train 2, Codex release review 396231c50639): classifying declared tools by their integrations registry
+# class (D-076) made some calls writes that are traced, and their paths resolved, before the policy decides. Off: a
+# declared tool classifies as in build 0b5c1c3 (its own guard still holds it); only model-bound content is a send.
+REGISTRY_CLASSES = False
 # Declared ArchHub tools labelled "read" whose engine sends the content (a transcript, an image, video frames) to a
 # model route that may be remote: the label never makes them a read (Codex release review cf31411ef3d0).
 _MODEL_BOUND = frozenset(("meeting.minutes", "read_image", "watch_video"))
@@ -771,6 +775,10 @@ def classify(event: dict, environment) -> tuple[str, dict]:
            for value in _strings(part.get(key))):
         return "send", facts  # create_event with attendees, any call that names an outside address: a send
     from .integrations import decision_action
+    if tool.casefold() in _MODEL_BOUND and decision_action(tool):
+        return "send", facts  # its content goes to a model route: never a plain read
+    if not REGISTRY_CLASSES:
+        return "other", facts  # as in build 0b5c1c3; the registry class (D-076) ships off in train 1
     action = decision_action(tool) or "other"  # a declared ArchHub tool: its class; unclassified = a send
     if action == "read":
         # The registry's "read" label is never trusted (as in build 0b5c1c3): a labelled read can still write

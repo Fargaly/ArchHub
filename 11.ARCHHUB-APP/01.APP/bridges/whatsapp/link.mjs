@@ -4,11 +4,11 @@
 // 'approved' outbox rows (send, reply, react, mark read) that nodelang/whatsapp_link writes.
 // Usage: node link.mjs <state-dir>   (state-dir holds auth/, link.sqlite3, status.json, qr.png)
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, settingFrom, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
+import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, stricterSetting, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
   nextRow, nextSend, openGaps, outboxMessage, outboxResult, queueBackfill, settleHistory } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
@@ -71,18 +71,17 @@ async function useSealedAuthState(folder) {
 // The link node's typed parameters (milliseconds).
 const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, gapMinS: 120, activeDays: 30, historyPerHour: 20, historySpacingS: 30 } };  // voice limits: VOICE in voice.mjs
 const PARAMS = NODE.params;
-// Settings › WhatsApp (ask emoji, request and Approve windows, notice limits): the app's owner file, read on each use.
+// Train 1: the request and Approve windows, notice limits and ask emoji are fixed at the installed values (WhatsApp
+// owner decision; Settings › WhatsApp shows them inert). Train 2 makes them persisted owner values (authorize.settingFrom).
+// A stricter value he saved before still holds (a shorter window, fewer notices); nothing can widen past the fixed one.
 const SETTINGS = { file: process.env.ARCHHUB_WA_SETTINGS || "", defaults: JSON.parse(process.env.ARCHHUB_WA_DEFAULTS || "{}"),
   ranges: JSON.parse(process.env.ARCHHUB_WA_RANGES || "{}") };
-// Once the owner file was read, its loss refuses rather than falling back to defaults; settings.seen beside the link
-// keeps that across restarts (Codex release review 2a911340d18a).
-const seenMark = join(process.argv[2] || '.', 'settings.seen');
-const settingsSeen = { read: existsSync(seenMark) };
-const setting = (key) => {
-  const value = settingFrom(SETTINGS.file, SETTINGS.defaults, key, SETTINGS.ranges, settingsSeen);
-  if (settingsSeen.read && !existsSync(seenMark)) { try { writeFileSync(seenMark, '1'); } catch (error) { warn('settings.seen:', error.message); } }
-  return value;
-};
+// One read state for the bridge's life; settings.seen beside the link carries "it was read" across restarts.
+const HELD = { ...SETTINGS, seen: {}, last: {}, mark: join(process.argv[2] || '.', 'settings.seen') };
+const FIXED = { askEmoji: '🤖', get triggerWindowS() { return stricterSetting(HELD, 'waTriggerMin', 1800, 60); },
+  get cardWindowS() { return stricterSetting(HELD, 'waCardS', 60, 1); },
+  get noticePerHour() { return stricterSetting(HELD, 'waNoticePerHour', 6, 1); },
+  get noticeDedupeS() { return stricterSetting(HELD, 'waNoticeDedupeMin', 3600, 60, true); } };
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
 console.log = console.info = console.warn = console.debug = console.error = () => {};
@@ -187,7 +186,7 @@ function keep(list, live = false) {
       // An ask emoji that is unavailable (unreadable settings) or empty matches nothing: a removed reaction is never an ask.
       // Only a live reaction asks: one replayed by history sync may have meant something else under an earlier emoji.
       else if (live && m.key?.fromMe && typeof reaction.text === 'string' && reaction.text.trim()
-        && !DECISION_EMOJI.has(reaction.text) && reaction.text === setting("waAskEmoji") && reaction.key?.id
+        && !DECISION_EMOJI.has(reaction.text) && reaction.text === FIXED.askEmoji && reaction.key?.id
         && admits(allowed(), reaction.key.remoteJid || m.key.remoteJid)) {
         askFor.run(m.key.id, reaction.key.remoteJid || m.key.remoteJid, reaction.key.id, Number(m.messageTimestamp || 0));
       }
@@ -401,8 +400,8 @@ const followups = () => { try { return Boolean(JSON.parse(readFileSync(channelFi
 const PINNED_CHANNEL = (() => { try { return String(JSON.parse(readFileSync(channelFile, 'utf8')).chat || ''); } catch { return ''; } })();
 const channelNow = () => PINNED_CHANNEL;
 const authorized = (row) => authorize({ db, channelDb, row, founderIds, channel: channelNow(), now: Date.now() / 1000,
-  triggerWindowS: setting("waTriggerMin") * 60, cardWindowS: setting("waCardS"), followups: followups(),
-  noticePerHour: setting("waNoticePerHour"), noticeDedupeS: setting("waNoticeDedupeMin") * 60, channelNow: channelNow() });
+  triggerWindowS: FIXED.triggerWindowS, cardWindowS: FIXED.cardWindowS, followups: followups(),
+  noticePerHour: FIXED.noticePerHour, noticeDedupeS: FIXED.noticeDedupeS, channelNow: channelNow() });
 
 // One outbox action at a time, at human pace, and only for an authorized row.
 let live = null;

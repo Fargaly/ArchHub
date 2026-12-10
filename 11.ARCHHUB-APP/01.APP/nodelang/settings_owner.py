@@ -1669,18 +1669,21 @@ DECLARED_ROWS = (
     # WhatsApp: whatsapp_link, whatsapp_responder, whatsapp_approvals and the bridge read these (one owner value each).
     # ownFile: User values only (the link runs outside any session), never a Workspace or Session scope.
     _declared('Connections', 'WhatsApp', 'Answer by itself', 'waResponder', 'boolean', True, ownFile=True),
+    # Fixed in this update at the installed values (WhatsApp owner decision): shown inert, never saved; train 2 makes
+    # them persisted owner values.
     _declared('Connections', 'WhatsApp', 'Ask emoji', 'waAskEmoji', 'text', '\U0001F916', ownFile=True,
+              fixed='\U0001F916 (fixed in this update)',
               pattern=r'(?![✅❌])[^\s\x00-\x1f]{1,8}'),  # the two approval-decision emoji stay reserved
     _declared('Connections', 'WhatsApp', 'Approvals that still go in quiet hours', 'waUrgent', 'text', 'Send', ownFile=True,
               pattern=r'[^\x00-\x1f]{0,200}'),
     _declared('Connections', 'WhatsApp', 'Notices to you per hour', 'waNoticePerHour', 'number', 6, ownFile=True,
-              control='range', min=1, max=60),
+              control='range', min=1, max=60, fixed='6 (fixed in this update)'),
     _declared('Connections', 'WhatsApp', 'Same notice again after (minutes)', 'waNoticeDedupeMin', 'number', 60,
-              ownFile=True, control='range', min=1, max=1440),
+              ownFile=True, control='range', min=1, max=1440, fixed='60 minutes (fixed in this update)'),
     _declared('Connections', 'WhatsApp', 'Your request stays valid for (minutes)', 'waTriggerMin', 'number', 30,
-              ownFile=True, control='range', min=1, max=1440),
+              ownFile=True, control='range', min=1, max=1440, fixed='30 minutes (fixed in this update)'),
     _declared('Connections', 'WhatsApp', 'An Approve stays valid for (seconds)', 'waCardS', 'number', 60,
-              ownFile=True, control='range', min=10, max=3600),
+              ownFile=True, control='range', min=10, max=3600, fixed='60 seconds (fixed in this update)'),
     _choices('Projects', 'Project register', 'Stage', 'projStage', ('Concept', 'Schematic', 'Detailed design', 'Construction documents', 'Tender', 'Construction')),
     _declared('Projects', 'Office standard', 'Office standard folder', 'stdFolder', 'text', '', pattern=r'[^\x00-\x1f]{0,400}'),
     _declared('Projects', 'Office standard', 'Standard website', 'stdSite', 'text', '', pattern=r'[^\s]{0,300}'),
@@ -1713,6 +1716,8 @@ def declared_value(spec, value):
     kind = spec['type']
     if spec.get('unavailable'):
         raise ValueError(spec['label'] + ': ' + spec['unavailable'] + '.')
+    if spec.get('fixed'):  # held at the installed value in this update: refused, so the default stands
+        raise ValueError(spec['label'] + ': ' + spec['fixed'] + '.')
     if kind == 'boolean' and type(value) is bool:
         return value
     if kind == 'choice' and value in spec.get('disabledOptions', {}):
@@ -1800,6 +1805,14 @@ def whatsapp_settings():
         held = {}
     held = held if isinstance(held, dict) else {}
     def checked(spec, value):  # a hand-edited value outside the row's type or range counts as unset
+        if spec.get('fixed') and spec['type'] == 'number':
+            # Held at the installed value in this update: a stricter value he saved before still holds, never a wider one
+            # (fewer notices, shorter windows; for the dedupe minutes, a longer gap).
+            try:
+                saved = declared_value({**spec, 'fixed': ''}, value)
+            except ValueError:
+                return spec['default']
+            return max(saved, spec['default']) if spec['storageKey'] == 'waNoticeDedupeMin' else min(saved, spec['default'])
         try:
             return declared_value(spec, value)
         except ValueError:

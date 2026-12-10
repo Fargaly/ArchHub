@@ -631,6 +631,8 @@
     const changed = settingOverridden(row);
     // A row whose owner service is not built is a plain status, never a control that saves and does nothing.
     if (row.unavailable) return <span className="muted" role="status" data-setting={row.id}>{row.unavailable}</span>;
+    // A row held at its installed value in this update: shown inert with the Coming soon look, never a control.
+    if (row.fixed) return <Soon label={row.label}><span className="muted" data-setting={row.id}>{row.fixed}</span></Soon>;
     return <div className="setting-row" data-setting={row.id}><label htmlFor={'setting-' + row.id} style={{
         display: 'grid',
         gap: 3

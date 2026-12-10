@@ -36,15 +36,29 @@ def test_numbers_and_switches_take_effect_live_in_their_consumers(tmp_path, monk
     assert whatsapp_link._live() == {'waResponder': True, 'waAskEmoji': '\U0001F916', 'waUrgent': 'Send',
                                      'waNoticePerHour': 6, 'waNoticeDedupeMin': 60, 'waTriggerMin': 30, 'waCardS': 60}
     assert responder_routes() == list(RESPONDER_ROUTES)
-    preference_settings('setAppearance', ['Connections.Notices to you per hour', 2], settings)
+    # Train 1 (WhatsApp owner decision): the notice limit, windows and ask emoji are held at the installed values and
+    # refused as edits; the switch rows still take effect live.
+    with pytest.raises(ValueError):
+        preference_settings('setAppearance', ['Connections.Notices to you per hour', 2], settings)
     preference_settings('setAppearance', ['Connections.Answer by itself', False], settings)
-    assert whatsapp_link._live()['waNoticePerHour'] == 2 and whatsapp_link._live()['waResponder'] is False
-    # tell_founder now stops at two notices an hour, with no restart.
+    assert whatsapp_link._live()['waNoticePerHour'] == 6 and whatsapp_link._live()['waResponder'] is False
+    # tell_founder keeps the installed limit of six notices an hour.
     root = tmp_path / 'link'
     (root / 'whatsapp').mkdir(parents=True)
     whatsapp_link.set_channel(CHAT, root)
     monkeypatch.setattr(whatsapp_link, 'status', lambda base=None: {'state': 'linked', 'me_ids': []})
-    assert [whatsapp_link.tell_founder('note %d' % n, root)['state'] for n in range(3)] == ['queued', 'queued', 'refused']
+    assert [whatsapp_link.tell_founder('note %d' % n, root)['state'] for n in range(7)] == ['queued'] * 6 + ['refused']
+    # A stricter limit he saved before this update still holds (never raised to six), and a wider one never applies.
+    from nodelang.settings_owner import whatsapp_bridge_settings
+    owner_file = Path(whatsapp_bridge_settings()[0])
+    held = json.loads(owner_file.read_text(encoding='utf-8-sig')) if owner_file.exists() else {}
+    owner_file.parent.mkdir(parents=True, exist_ok=True)
+    owner_file.write_text(json.dumps({**held, 'waNoticePerHour': 2, 'waTriggerMin': 600}), encoding='utf-8')
+    assert whatsapp_link._live()['waNoticePerHour'] == 2 and whatsapp_link._live()['waTriggerMin'] == 30
+    fresh = tmp_path / 'link2'
+    (fresh / 'whatsapp').mkdir(parents=True)
+    whatsapp_link.set_channel(CHAT, fresh)
+    assert [whatsapp_link.tell_founder('again %d' % n, fresh)['state'] for n in range(3)] == ['queued', 'queued', 'refused']
     with pytest.raises(ValueError):
         preference_settings('setAppearance', ['Connections.Notices to you per hour', 0], settings)
     # Who answers lives in router.json agents.Responder (the Models owner), read on every pass.
@@ -112,6 +126,40 @@ def test_the_bridge_is_handed_the_declared_ranges():
     from nodelang import whatsapp_link
     ranges = json.loads(whatsapp_link._bridge_settings()["ARCHHUB_WA_RANGES"])
     assert ranges["waTriggerMin"] == [1, 1440] and ranges["waCardS"] == [10, 3600]
+
+
+def test_the_bridge_holds_a_stricter_saved_limit_even_after_the_file_goes():
+    """Train 1 fixes the bridge limits at the installed values; a stricter saved value holds, a wider one never does,
+    and once read it survives the owner file going missing (never back to the default)."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js not on PATH")
+    from nodelang import whatsapp_link
+    module = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "authorize.mjs").as_uri()
+    script = f"""
+import {{ mkdtempSync, writeFileSync, unlinkSync }} from 'node:fs';
+import {{ join }} from 'node:path';
+import {{ tmpdir }} from 'node:os';
+import {{ stricterSetting }} from '{module}';
+const file = join(mkdtempSync(join(tmpdir(), 'wa-')), 'settings.json');
+const held = {{ file, defaults: {{ waNoticePerHour: 6, waTriggerMin: 30 }}, ranges: {{}}, seen: {{}}, last: {{}} }};
+const seen = [stricterSetting(held, 'waNoticePerHour', 6, 1)];
+writeFileSync(file, JSON.stringify({{ waNoticePerHour: 2, waTriggerMin: 600 }}));
+seen.push(stricterSetting(held, 'waNoticePerHour', 6, 1), stricterSetting(held, 'waTriggerMin', 1800, 60));
+unlinkSync(file);
+seen.push(stricterSetting(held, 'waNoticePerHour', 6, 1));
+// a restart (fresh state) with a mark from the earlier run and the owner file still missing: refused, never six
+const mark = join(mkdtempSync(join(tmpdir(), 'wa-')), 'settings.seen');
+const run1 = {{ ...held, seen: {{}}, last: {{}}, mark }};
+writeFileSync(file, JSON.stringify({{ waNoticePerHour: 2 }}));
+seen.push(stricterSetting(run1, 'waNoticePerHour', 6, 1));
+unlinkSync(file);
+const run2 = {{ ...held, seen: {{}}, last: {{}}, mark }};
+seen.push(stricterSetting(run2, 'waNoticePerHour', 6, 1) === undefined);
+console.log(JSON.stringify(seen));
+"""
+    done = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert json.loads(done.stdout) == [6, 2, 1800, 2, 2, True], done.stderr
 
 
 def test_the_bridge_reads_the_same_owner_value_live():

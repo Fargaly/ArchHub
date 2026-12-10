@@ -1492,3 +1492,17 @@ def test_the_migration_lists_his_channel_in_an_existing_choice(tmp_path, monkeyp
     (tmp_path / "allow.json").write_text(json.dumps({"chats": ["a@g.us"]}), encoding="utf-8")
     whatsapp_link.migrate_number_choices()
     assert json.loads((tmp_path / "allow.json").read_text(encoding="utf-8"))["chats"] == ["a@g.us", "ch@g.us"]
+
+
+def test_a_further_number_needs_an_explicit_every_chat_choice(tmp_path):
+    """Codex release review 60306a566a3b: on a further number an empty list without mode "all" keeps no chat (and so
+    no history is asked for it); {"mode": "all"} is the explicit every-chat choice."""
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "empty" / "allow.json").write_text(json.dumps({"chats": []}), encoding="utf-8")
+    (tmp_path / "all").mkdir()
+    (tmp_path / "all" / "allow.json").write_text(json.dumps({"mode": "all", "chats": []}), encoding="utf-8")
+    probe = lambda folder: (
+        "import { allowedIn } from 'BRIDGE/authorize.mjs';\n"
+        "const v = allowedIn(" + json.dumps(str(folder)) + ", () => {}, true);\n"
+        "console.log(JSON.stringify(v === null ? 'all' : [...v].sort()));\n")
+    assert _bridge_node(probe(tmp_path / "empty"))[0] == [] and _bridge_node(probe(tmp_path / "all"))[0] == "all"

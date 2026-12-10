@@ -175,6 +175,28 @@ console.log(JSON.stringify([stricterSetting(held, 'waNoticePerHour', 6, 1) === u
     assert json.loads(done.stdout) == [6, 2, 1800, None, 2, True], done.stderr
 
 
+def test_with_live_settings_off_the_bridge_opens_no_settings_file():
+    """Codex release review edc47a96888b: reading saved settings ships off; the bridge then uses the installed limits
+    and never opens the settings file (a link to a share could send his authentication); on, the stricter value holds."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js not on PATH")
+    from nodelang import whatsapp_link
+    module = (Path(whatsapp_link.__file__).resolve().parent.parent / "bridges" / "whatsapp" / "authorize.mjs").as_uri()
+    done = subprocess.run([node, "--input-type=module", "-e", f"""
+import {{ mkdtempSync, writeFileSync }} from 'node:fs';
+import {{ join }} from 'node:path';
+import {{ tmpdir }} from 'node:os';
+import {{ installedOrStricter }} from '{module}';
+const dir = mkdtempSync(join(tmpdir(), 'wa-')), file = join(dir, 'settings.json');
+writeFileSync(file, JSON.stringify({{ waNoticePerHour: 2 }}));
+const held = {{ file, defaults: {{ waNoticePerHour: 6 }}, ranges: {{}}, seen: {{}}, last: {{}} }};
+const off = installedOrStricter(false, held, 'waNoticePerHour', 6, 1);
+console.log(JSON.stringify([off, held.seen.read === undefined, installedOrStricter(true, held, 'waNoticePerHour', 6, 1)]));
+"""], capture_output=True, text=True, timeout=60)
+    assert json.loads(done.stdout) == [6, True, 2], done.stderr
+
+
 def test_a_settings_mark_that_is_a_link_is_never_written_through():
     """Codex release review 5fcc50450be9: a dangling link at settings.seen is never written through; the read refuses."""
     node = shutil.which("node")

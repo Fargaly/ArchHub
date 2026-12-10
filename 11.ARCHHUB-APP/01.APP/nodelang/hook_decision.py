@@ -1642,16 +1642,20 @@ def _deletes_elsewhere(data, cwd: str, environment) -> bool:
     command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
     command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
     roots = _founder_roots(environment) + _registered_workspaces(environment) + _disposable_roots(environment)
-    targets = [_resolve_target(raw, cwd, environment) for raw in _delete_targets(command, cwd)]
-    for raw in _delete_targets(command, cwd):  # PowerShell's reading of a /c/x operand (C:\c\x on the command's drive)
-        native = _native_reading(raw, cwd, environment)  # PowerShell reads /c/x as C:\c\x: judged too
+    probed, by_name = [], []
+    for raw in _delete_targets(command, cwd):
+        # As in _founder_targets: the native reading is probed (as the base did); the Git Bash reading by name only.
+        native = _native_reading(raw, cwd, environment)
+        probed.append(native if native is not None else _resolve_target(raw, cwd, environment))
         if native is not None:
-            targets.append(native)
-    if any(_remote_drive(target) for target in targets):
+            by_name.append(_resolve_target(raw, cwd, environment))
+    if any(_remote_drive(target) for target in probed):
         return True  # a network drive is never probed: the delete is judged as elsewhere (his card)
+    if any(not any(_same_tree(path, root) for root in roots) for path in by_name):
+        return True
     try:
-        return not targets or any(not any(_same_tree(path, root) for root in roots)
-                                  for target in targets for path in (target, target.resolve()))
+        return not probed or any(not any(_same_tree(path, root) for root in roots)
+                                 for target in probed for path in (target, target.resolve()))
     except (OSError, RuntimeError):
         return True
 
@@ -1669,12 +1673,14 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
     disposable = _disposable_roots(environment)
     allowlist = _allowlist_entries(environment, cleanup_candidates)
     roots = _founder_roots(environment)
-    targets, link_only = [], set()
+    targets, link_only, by_name = [], set(), []
     for raw in _delete_targets(command, cwd):
-        paths = [_resolve_target(raw, cwd, environment)]
-        native = _native_reading(raw, cwd, environment)  # PowerShell reads /c/x as C:\c\x: judged too
+        # One path is probed, the one the base probed (for a /c/x operand its native reading, C:\c\x); the Git Bash
+        # reading (C:\x) is judged by its name only, never opened (Codex release review edc47a96888b).
+        native = _native_reading(raw, cwd, environment)
+        paths = [native if native is not None else _resolve_target(raw, cwd, environment)]
         if native is not None:
-            paths.append(native)
+            by_name.append(_resolve_target(raw, cwd, environment))
         if any(_remote_drive(path) for path in paths):
             return [None]  # a network drive is never probed before he decides: not judged (fail closed)
         for path in paths:
@@ -1726,6 +1732,10 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
                 continue
             if not _trace_cleanup_target(path, cwd, environment, session):
                 found.append(path)
+    for path in by_name:  # the Git Bash reading, by name only: in or over his data = his data (no exemption, no probe)
+        if _personal(path) or _personal_area_root(path) or _PRIVATE_PATH.search(str(path)) or any(
+                _same_tree(path, root) or _same_tree(root, path) for root in roots):
+            found.append(path)
     return found
 
 
@@ -3945,18 +3955,20 @@ def _git_push_payload(command: str, cwd: str, git=True) -> dict:
 
 def _delete_payload(command: str, cwd: str) -> dict:
     """What a held delete removes: its paths, how many items and how many bytes (walk bounded like _generated_shell)."""
-    paths = [_resolve_target(raw, cwd, os.environ) for raw in _delete_targets(command, cwd)]
-    for raw in _delete_targets(command, cwd):  # the card shows PowerShell's reading of a /c/x operand too
-        native = _native_reading(raw, cwd, os.environ)  # PowerShell reads /c/x as C:\c\x: judged too
+    paths, by_name = [], []
+    for raw in _delete_targets(command, cwd):  # the card lists both readings; only the native one is measured
+        native = _native_reading(raw, cwd, os.environ)
+        paths.append(native if native is not None else _resolve_target(raw, cwd, os.environ))
         if native is not None:
-            paths.append(native)
+            by_name.append(_resolve_target(raw, cwd, os.environ))
+    paths += by_name
     if not paths:
         return {}
     limit, seconds = _SHELL_WALK
     deadline, items, size, whole = time.monotonic() + seconds, 0, 0, True
     folders = []
     for path in paths:
-        if _remote_drive(path):  # never probed: listed by name only, size unknown
+        if path in by_name or _remote_drive(path):  # never probed: listed by name only, size unknown
             whole = False
             continue
         try:

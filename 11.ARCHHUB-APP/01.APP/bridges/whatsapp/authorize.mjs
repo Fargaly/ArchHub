@@ -66,6 +66,12 @@ export function stricterSetting(held, key, fixed, scale, longerIsStricter = fals
   return longerIsStricter ? Math.max(fixed, read * scale) : Math.min(fixed, read * scale);
 }
 
+// The bridge's limit: the installed value when reading saved settings is off (no settings file is opened at all),
+// else the stricter of it and the saved value (stricterSetting). Codex release review edc47a96888b.
+export function installedOrStricter(liveSettings, held, key, fixed, scale, longerIsStricter = false) {
+  return liveSettings ? stricterSetting(held, key, fixed, scale, longerIsStricter) : fixed;
+}
+
 // Every text the bridge sends, with link previews off: Baileys 7 builds a preview (fetching the URL and
 // attaching its thumbnail) unless linkPreview is given; null skips generateLinkPreviewIfRequired entirely.
 // A reply someone else induced can therefore never make this PC fetch a URL.

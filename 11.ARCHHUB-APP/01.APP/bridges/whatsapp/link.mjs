@@ -8,7 +8,7 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, stricterSetting, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
+import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, installedOrStricter, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
   nextRow, nextSend, openGaps, outboxMessage, outboxResult, queueBackfill, settleHistory } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
@@ -78,10 +78,12 @@ const SETTINGS = { file: process.env.ARCHHUB_WA_SETTINGS || "", defaults: JSON.p
   ranges: JSON.parse(process.env.ARCHHUB_WA_RANGES || "{}") };
 // One read state for the bridge's life; settings.seen beside the link carries "it was read" across restarts.
 const HELD = { ...SETTINGS, seen: {}, last: {}, mark: join(process.argv[2] || '.', 'settings.seen') };
-const FIXED = { askEmoji: '🤖', get triggerWindowS() { return stricterSetting(HELD, 'waTriggerMin', 1800, 60); },
-  get cardWindowS() { return stricterSetting(HELD, 'waCardS', 60, 1); },
-  get noticePerHour() { return stricterSetting(HELD, 'waNoticePerHour', 6, 1); },
-  get noticeDedupeS() { return stricterSetting(HELD, 'waNoticeDedupeMin', 3600, 60, true); } };
+// Reading the saved Settings values at all ships off (the launcher sets no ARCHHUB_WA_LIVE_SETTINGS): the bridge opens no
+// settings file and uses exactly the installed values (Codex release review edc47a96888b). Train 2 turns it on.
+const limit = (key, fixed, scale, longer = false) => installedOrStricter(process.env.ARCHHUB_WA_LIVE_SETTINGS === '1', HELD, key, fixed, scale, longer);
+const FIXED = { askEmoji: '🤖', get triggerWindowS() { return limit('waTriggerMin', 1800, 60); },
+  get cardWindowS() { return limit('waCardS', 60, 1); }, get noticePerHour() { return limit('waNoticePerHour', 6, 1); },
+  get noticeDedupeS() { return limit('waNoticeDedupeMin', 3600, 60, true); } };
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
 console.log = console.info = console.warn = console.debug = console.error = () => {};

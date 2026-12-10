@@ -4368,9 +4368,15 @@ def expire_approval(environment, hold_id, who="clock"):
     return _close_approval(environment, hold_id, "expired", who)
 
 
+# Open item (Codex release review 989d4ee2325a): a social-post reply card records no asking agent, so any agent could
+# withdraw another's card. Off: a social-post id is never withdrawn here (as in build 0b5c1c3); on once rows record
+# their asker and withdraw checks it.
+SOCIAL_WITHDRAW = False
+
+
 def withdraw_approval(environment, hold_id, who, reason=""):
     """The asker takes the approval back. Nothing runs. A social-post card is withdrawn by its owner, with a reason."""
-    if type(hold_id) is str and hold_id.startswith("social-post:"):
+    if SOCIAL_WITHDRAW and type(hold_id) is str and hold_id.startswith("social-post:"):
         from .social_surface import SocialSurface
         return SocialSurface().withdraw(hold_id, who, reason)
     return _close_approval(environment, hold_id, "withdrawn", who)

@@ -635,8 +635,22 @@ def _surface(tmp_path, monkeypatch):
     return SocialSurface, sent
 
 
-def test_withdrawing_a_social_reply_card_is_not_a_deny_and_runs_nothing(tmp_path, monkeypatch):
+def test_with_social_withdraw_off_no_agent_can_close_a_reply_card(tmp_path, monkeypatch):
+    """Codex release review 989d4ee2325a: the reply rows record no asker, so train 1 ships social withdraw off: a
+    social-post id passed to withdraw_approval never reaches the social store and the card stays pending."""
     from nodelang import hook_decision
+    assert hook_decision.SOCIAL_WITHDRAW is False
+    SocialSurface, sent = _surface(tmp_path, monkeypatch)
+    card = SocialSurface().prepare_whatsapp_reply(GROUP, "🤖 someone else's note", "Channel")
+    with pytest.raises((KeyError, ValueError, OSError)):
+        hook_decision.withdraw_approval(os.environ, card["id"], "Another agent", "not mine")
+    assert SocialSurface().card(card["id"])["status"] == "pending" and sent == []
+
+
+def test_withdrawing_a_social_reply_card_is_not_a_deny_and_runs_nothing(tmp_path, monkeypatch):
+    """Behaviour with social withdraw switched on (it ships off in train 1; see the OFF case above)."""
+    from nodelang import hook_decision
+    monkeypatch.setattr(hook_decision, "SOCIAL_WITHDRAW", True)
     SocialSurface, sent = _surface(tmp_path, monkeypatch)
     card = SocialSurface().prepare_whatsapp_reply(GROUP, "🤖 duplicate note", "Channel")
     with pytest.raises(ValueError):  # a withdraw needs a reason

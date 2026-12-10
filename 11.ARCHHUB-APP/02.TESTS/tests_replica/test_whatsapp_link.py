@@ -210,6 +210,35 @@ console.log(JSON.stringify([ok(T), ok('other@s.whatsapp.net')]));
     assert out[0] == [True, False]
 
 
+def test_a_card_used_by_an_older_release_and_a_read_anchor_never_authorize_again():
+    """Codex release review 453858463ae3: a card is used once by its id, whatever digest an older release wrote; and a
+    founder-channel message used as a read receipt's anchor never authorizes another action."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { authorize } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+                              error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
+const now = 1000000, R = String.fromCodePoint(0x1F916), T = 't@s.whatsapp.net', G = 'g@g.us';
+const sha = (t) => createHash('sha256').update(t).digest('hex');
+const card = 'card:social-post:c1:' + sha(T + String.fromCharCode(10) + R + ' words');
+const base = { founderIds: new Set(['f@s.whatsapp.net']), channel: G, now, triggerWindowS: 1800, cardWindowS: 60 };
+const ok = (row) => authorize({ db, channelDb: db, row: { seq: 9, created: now, kind: 'text', ...row }, ...base });
+const fresh = ok({ chat: T, text: 'words', trigger: card });
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'words', 'sent', ?, 'text', ?)")
+  .run(T, now - 5, 'card:social-post:c1:' + sha('words'));                     // the same card as an older release wrote it
+const afterOld = ok({ chat: T, text: 'words', trigger: card });
+db.prepare("INSERT INTO messages VALUES ('m1', ?, 'f@s.whatsapp.net', 0, ?, 'go', NULL)").run(G, now - 5);
+const anchor = ok({ chat: G, text: 'x', trigger: 'm1' });
+db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind, ref) VALUES (?, '', 'read', 'm1', ?, 'read', 'm1')").run(G, now - 3);
+console.log(JSON.stringify([fresh, afterOld, anchor, ok({ chat: G, text: 'x', trigger: 'm1' })]));
+""")
+    assert out[0] == [True, False, True, False]
+
+
 def test_a_card_approves_only_a_plain_text_reply():
     """Codex release review dac62223f513: the digest covers the robot-marked text, so a reaction (raw text) or a quoted
     row with the same trigger never passes."""

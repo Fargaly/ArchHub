@@ -118,7 +118,8 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
       .get(row.ref, chan);
     return Boolean(held && held.chat === chan && held.from_me && ours);
   }
-  const sentBy = (store) => store.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND state = 'sent'").get(trigger);
+  // an id this bridge used (a sent message, or a read receipt's anchor) never authorizes again (453858463ae3)
+  const sentBy = (store) => store.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND state IN ('sent', 'read')").get(trigger);
   if (sentBy(db) || (channelDb !== db && sentBy(channelDb))) return false;
   if (trigger.startsWith('notice:')) {
     if (![noticePerHour, noticeDedupeS].every((n) => Number.isFinite(n) && n > 0)) return false;
@@ -148,8 +149,10 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
     const digest = trigger.split(':').pop();
     // his Approve covers this chat and these exact sent words (whatsapp_link.card_digest)
     const text = createHash('sha256').update(String(row.chat) + '\n' + agentText(row.text), 'utf8').digest('hex');
-    const reused = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND COALESCE(state, '') != 'failed'")
-      .get(trigger, row.seq);
+    // one card is used once whatever digest an older release wrote for it: the reuse check is by card id (453858463ae3)
+    const card = trigger.slice(0, trigger.length - digest.length);
+    const reused = db.prepare("SELECT 1 FROM outbox WHERE substr(trigger, 1, ?) = ? AND seq != ? AND COALESCE(state, '') != 'failed'")
+      .get(card.length, card, row.seq);
     return digest === text && !reused && now - Number(row.created) <= cardWindowS;
   }
   const ask = db.prepare('SELECT chat, ts FROM asks WHERE id = ?').get(trigger);

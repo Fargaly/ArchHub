@@ -14389,7 +14389,10 @@
         "03.TOOLS/tools/pipeline/integrity_gate.py",
         "03.TOOLS/tools/pipeline/strict_check.py",
         "05.EVIDENCE/acompiler-intents.json",
-        "05.EVIDENCE/choice-allowlist.json"
+        "05.EVIDENCE/choice-allowlist.json",
+        "02.TESTS/conftest.py",
+        "02.TESTS/tests_replica/test_approval_store.py",
+        "02.TESTS/tests_replica/test_betterleaks_payload.py"
       ]
     },
     "WACHOICE": {

@@ -635,6 +635,27 @@ def _surface(tmp_path, monkeypatch):
     return SocialSurface, sent
 
 
+def test_a_card_pending_across_the_update_is_fingerprinted_only_when_he_approves(tmp_path, monkeypatch):
+    """Coordinator check on fc00eb03: a pending reply card stores no fingerprint, only its exact inputs. His Approve
+    after the update makes the trigger then, in the current card-v2 format, for the exact text he saw: it sends
+    once, never an older-format fingerprint, and a changed text is refused visibly ("Review the exact post shown")."""
+    import hashlib
+    from nodelang.social_surface import SocialSurface
+    _surface(tmp_path, monkeypatch)
+    sent = []
+    monkeypatch.setattr(whatsapp_link, "send", lambda chat, text, **kw: sent.append((chat, text, kw.get("trigger")))
+                        or {"ok": True, "id": "WA1"})
+    card = SocialSurface().prepare_whatsapp_reply(GROUP, "🤖 x", "Channel")       # made by the installed release
+    assert "card:" not in json.dumps(SocialSurface().card(card["id"]))            # no fingerprint is stored
+    with pytest.raises(ValueError, match="exact"):
+        SocialSurface().apply(card["id"], "changed-digest", "approve")           # a changed card: refused, nothing sent
+    assert sent == []
+    done = SocialSurface().apply(card["id"], card["input_digest"], "approve")      # his Approve after the update
+    old = "card:%s:%s" % (card["id"], hashlib.sha256("🤖 x".encode()).hexdigest())  # 0b5c1c3 format
+    assert done["status"] == "posted" and len(sent) == 1
+    assert sent[0][2] == whatsapp_link.card_trigger(card["id"], "🤖 x", chat=GROUP) != old
+
+
 def test_with_social_withdraw_off_no_agent_can_close_a_reply_card(tmp_path, monkeypatch):
     """Codex release review 989d4ee2325a: the reply rows record no asker, so train 1 ships social withdraw off: a
     social-post id passed to withdraw_approval never reaches the social store and the card stays pending."""

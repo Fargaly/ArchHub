@@ -4894,8 +4894,14 @@ def group_apply(group_id, decision, environment=None, decided_by="founder", rece
             _write_holds(file_path, stored)
         _with_ask_file(environment, note)
     results = []
+    rows = _read_holds(_ask_path(environment))["holds"]
     for member in group["members"]:
         snapshot = {"group": group_id, "id": member["id"], "digest": member["input_digest"]}
+        live = rows.get(member["id"]) or {}
+        # an id reused by a request made after this group was shown is not the member he saw (17fdb01b2ed4)
+        if float(live.get("at") or 0) > float(group.get("at") or 0):
+            results.append({"id": member["id"], "outcome": "skipped", "reason": "made after this group was shown"})
+            continue
         try:
             card = ask_apply(member["id"], member["input_digest"], "approve" if decision == "approve_all" else "deny",
                              environment, decided_by=decided_by, receipt=receipt, snapshot=snapshot)

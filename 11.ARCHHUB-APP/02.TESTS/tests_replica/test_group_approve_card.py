@@ -446,3 +446,23 @@ def test_a_group_is_decided_only_in_its_own_profile(tmp_path):
         hd.decide({'approval': 'group', 'id': group['id'], 'digest': hd._members_sha(group['members']),
                    'decision': 'deny'}, environment=other)
     assert {row['status'] for row in _rows().values()} == {'pending'}
+
+
+def test_an_old_group_never_decides_a_request_made_after_it_was_shown():
+    """Codex release review 17fdb01b2ed4: a pruned request's id can be reused by a new identical request; a group shown
+    before that new request never decides it (Deny all skips it, it stays pending for its own decision)."""
+    hd = _hd()
+    first = _delete('a')[0]
+    for name in ('b', 'c'):
+        _delete(name)
+    [group] = hd.ask_groups()
+
+    def newer(path):  # the same id and inputs, made again after the group was shown
+        held = hd._read_holds(path)
+        held['holds'][first]['at'] = time.time() + 60
+        hd._write_holds(path, held)
+    hd._with_ask_file(os.environ, newer)
+    hd.group_apply(group['id'], 'deny_all', os.environ)
+    rows = _rows()
+    assert rows[first]['status'] == 'pending'
+    assert {rows[m['id']]['status'] for m in group['members'] if m['id'] != first} == {'declined'}

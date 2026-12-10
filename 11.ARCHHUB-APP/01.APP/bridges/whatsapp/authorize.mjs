@@ -124,8 +124,11 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
     if (![noticePerHour, noticeDedupeS].every((n) => Number.isFinite(n) && n > 0)) return false;
     // the digest is the text actually sent (robot included), so one notice with or without the robot dedupes (a062e39ca7f5)
     const text = createHash('sha256').update(agentText(row.text), 'utf8').digest('hex');
-    const repeat = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND COALESCE(state, '') != 'failed' AND created > ?")
-      .get(trigger, row.seq, now - noticeDedupeS);
+    // a notice stored by an older release carries the digest of its bare text: it still counts (50d717688dfe)
+    const bare = 'notice:' + createHash('sha256').update(String(row.text ?? ''), 'utf8').digest('hex');
+    const older = 'notice:' + createHash('sha256').update(String(row.text ?? '').replace(/^\s*🤖\s?/u, ''), 'utf8').digest('hex');
+    const repeat = db.prepare("SELECT 1 FROM outbox WHERE trigger IN (?, ?, ?) AND seq != ? AND COALESCE(state, '') != 'failed' AND created > ?")
+      .get(trigger, bare, older, row.seq, now - noticeDedupeS);
     const hour = db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE trigger LIKE 'notice:%' AND seq != ? AND state IN ('sending', 'sent') AND created > ?")
       .get(row.seq, now - 3600).n;
     return Boolean(channel) && row.chat === channel && row.kind === 'text' && !row.ref && trigger === 'notice:' + text

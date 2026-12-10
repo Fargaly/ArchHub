@@ -556,9 +556,14 @@ const check = (text) => authorize({ db, channelDb: db, row: { seq: 999, created:
   founderIds: new Set(), channel: G, now, triggerWindowS: 1800, cardWindowS: 60, noticePerHour: 5, noticeDedupeS: 3600 });
 const first = [check('a'), check(R + ' a')];
 db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, ?, 'sent', ?, 'text', ?)").run(G, R + ' a', now - 10, n);
-console.log(JSON.stringify([...first, check('a'), check(R + ' a')]));
+const afterSend = [check('a'), check(R + ' a')];
+// 50d717688dfe: a bare-text notice sent by an older release still dedupes after the upgrade
+db.exec("DELETE FROM outbox");
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'a', 'sent', ?, 'text', ?)")
+  .run(G, now - 10, 'notice:' + createHash('sha256').update('a').digest('hex'));
+console.log(JSON.stringify([...first, ...afterSend, check('a'), check(R + ' a')]));
 """)
-    assert out[0] == [True, True, False, False]
+    assert out[0] == [True, True, False, False, False, False]
 
 
 def test_an_agent_telling_the_founder_never_becomes_an_approve_card(tmp_path):

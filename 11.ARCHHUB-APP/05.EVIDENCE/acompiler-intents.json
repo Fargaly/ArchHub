@@ -14392,7 +14392,8 @@
         "05.EVIDENCE/choice-allowlist.json",
         "02.TESTS/conftest.py",
         "02.TESTS/tests_replica/test_approval_store.py",
-        "02.TESTS/tests_replica/test_betterleaks_payload.py"
+        "02.TESTS/tests_replica/test_betterleaks_payload.py",
+        "02.TESTS/tests_replica/test_group_approve_card.py"
       ]
     },
     "WACHOICE": {

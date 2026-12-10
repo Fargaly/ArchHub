@@ -176,6 +176,17 @@ def test_an_empty_personal_area_is_still_his_data_and_a_link_is_never_opened(tmp
     assert hd._holds_personal(tmp_path / "drive") is False and opened == []
 
 
+def test_the_isolate_profile_folder_itself_raises_a_card_even_when_empty(tmp_path):
+    """Codex release review 19dfced26ac8: the base refused deleting the Revit isolate profile folder itself; it is now
+    found by name inside a personal area (no personal path literal), so an empty one is never swept as a shell."""
+    profile = tmp_path / "01.PERSONAL" / "office" / "_STAGING" / "_CORE_PROFILE"
+    (profile / "empty").mkdir(parents=True)
+    assert hd._founder_targets(RM + str(profile), str(tmp_path), dict(os.environ)) == [None]
+    elsewhere = tmp_path / "work" / "_CORE_PROFILE"   # outside a personal area the name means nothing special
+    (elsewhere / "empty").mkdir(parents=True)
+    assert hd._plot_publish_override(RM + str(elsewhere), str(tmp_path), dict(os.environ)) is None
+
+
 def test_a_delete_on_a_network_drive_is_never_probed(tmp_path, monkeypatch):
     """Codex release review 23b6dcfdca20: a mapped network drive is not probed before he decides; the delete is not
     judged routine (fail closed)."""

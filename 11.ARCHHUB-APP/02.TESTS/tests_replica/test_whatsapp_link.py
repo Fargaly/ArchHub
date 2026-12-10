@@ -170,6 +170,26 @@ def test_all_chats_again_clears_the_choice_and_its_mark(tmp_path, monkeypatch):
     assert not (tmp_path / "allow.json").exists() and not (tmp_path / "allow.chosen").exists()
 
 
+def test_a_choice_whose_mark_cannot_be_written_admits_no_chat(tmp_path):
+    """Codex release review 19dfced26ac8: if allow.chosen cannot be written for a chosen list, the bridge admits no chat
+    (a later missing allow.json can never read as every chat, so no backfill reaches an excluded chat)."""
+    import subprocess
+    (tmp_path / "allow.json").write_text(json.dumps({"chats": ["a@g.us"]}), encoding="utf-8")
+    deny = ["icacls", str(tmp_path), "/deny", "*S-1-1-0:(AD,WD)"]  # no new file in the folder, for everyone
+    subprocess.run(deny, check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        out = _bridge_node("""
+import { allowedIn } from 'BRIDGE/authorize.mjs';
+const v = allowedIn(%s, () => {});
+console.log(JSON.stringify([v === null ? 'all' : [...v]]));
+""" % json.dumps(str(tmp_path)))
+    finally:
+        subprocess.run(["icacls", str(tmp_path), "/remove:d", "*S-1-1-0"], check=True, capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert not (tmp_path / "allow.chosen").exists()
+    assert out[0] == [[]]
+
+
 def test_a_card_binds_its_chat_at_dispatch():
     """Codex release review 452c41b78f89: a card row moved to another chat after its check never reaches it."""
     out = _bridge_node("""

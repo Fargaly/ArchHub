@@ -288,7 +288,8 @@ export function allowedIn(folder, warn = () => {}, strict = false) {
   if (strict && !found.chats.length) return new Set();  // a further number: an empty list without mode "all" is no chat
   if (!found.chats.length && found.mode !== 'chosen' && !marked) return null;  // a file from before the picker: every chat
   if (found.chats.length && !marked) {
-    if (!markOnce(join(folder, 'allow.chosen'))) warn('allow.chosen not written');
+    // a choice whose mark cannot be kept admits no chat: a later missing allow.json must never read as every chat
+    if (!markOnce(join(folder, 'allow.chosen'))) { warn('allow.chosen not written'); return new Set(); }
   }
   return new Set(found.chats);
 }

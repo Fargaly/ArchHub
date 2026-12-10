@@ -303,6 +303,7 @@ _PRIVATE_PATH = re.compile(r"(20\.CLIENTS|60\.PERSONAL|62\.LIFE-AREAS)", re.I)
 # A personal area is any folder named NN.PERSONAL (Workspace Standard area names), judged on the path itself so an
 # unreadable workspace registry never lifts the protection (fail safe).
 _PERSONAL_AREA = re.compile(r"\d{2}\.PERSONAL", re.I)
+_PROFILE_NAME = re.compile(r"_CORE_PROFILE", re.I)  # the Revit isolate profile whose PlotandPublish logs rotate
 
 
 def _personal(path) -> bool:
@@ -1314,8 +1315,11 @@ def _plot_publish_override(command: str, cwd: str, environment) -> bool | None:
     True when the delete hits PAT/hatch, settings, an active profile, a model,
     or first90 under the isolate profile or the Autodesk local folder.
     """
-    roots = _plot_log_roots(environment)
     resolved = [_resolve_target(raw, cwd, environment) for raw in _delete_targets(command, cwd)]
+    # The isolate profile is found by name inside a personal area (no personal path literal in this public repo); the
+    # profile folder itself still raises a card as the base did (Codex release review 19dfced26ac8).
+    roots = _plot_log_roots(environment) + [parent for path in resolved for parent in (path, *path.parents)
+                                            if _PROFILE_NAME.fullmatch(parent.name) and _personal(parent)]
     under = [path for path in resolved if any(_same_tree(path, root) for root in roots)]
     if not under:
         return None

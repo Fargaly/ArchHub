@@ -431,3 +431,18 @@ def test_a_numbered_yes_posts_that_requests_own_note_and_approves_only_when_he_q
     assert wa.apply_decisions(_cards(), _decide, base=root) == [("r2", "approve")]
     rows = _rows()
     assert [rows[m['id']]['status'] for m in group['members']] == ['pending', 'approved', 'pending']
+
+
+def test_a_group_is_decided_only_in_its_own_profile(tmp_path):
+    """Codex release review 6bab86be9887: the group handler read the process-default approval store, so a Deny all
+    sent with another profile's environment could close this profile's cards. It now reads the caller's store."""
+    hd = _hd()
+    for name in ('a', 'b', 'c'):
+        _delete(name)
+    [group] = hd.ask_groups()
+    other = {**os.environ, 'LOCALAPPDATA': str(tmp_path / 'other'), 'APPDATA': str(tmp_path / 'other')}
+    (tmp_path / 'other').mkdir()
+    with pytest.raises(ValueError):
+        hd.decide({'approval': 'group', 'id': group['id'], 'digest': hd._members_sha(group['members']),
+                   'decision': 'deny'}, environment=other)
+    assert {row['status'] for row in _rows().values()} == {'pending'}

@@ -3756,7 +3756,8 @@ def _decide_approval(request: dict, environment):
         raise ValueError("Always allow is offered on an Approve of a held action only, for its project or session.")
     if remember:
         _check_rememberable(request.get("id"), request.get("digest"), remember, environment)
-    result = APPROVALS[kind](request, decision)
+    # a group card is read and decided in the caller's own approval store, never the process default (6bab86be9887)
+    result = _group(request, decision, environment) if kind == "group" else APPROVALS[kind](request, decision)
     if remember and isinstance(result, dict) and result.get("status") in ("approved", "failed"):
         remember_rule(request["id"], remember, environment)
     return result
@@ -5147,14 +5148,15 @@ def _ask(request, decision):
 APPROVALS["ask"] = _ask
 
 
-def _group(request, decision):
+def _group(request, decision, environment=None):
     """Approve all / Deny all on a group card, for exactly the frozen members shown (digest = their pairs' hash)."""
-    group = (_read_holds(_ask_path(os.environ)).get("groups") or {}).get(request.get("id"))
+    environment = os.environ if environment is None else environment
+    group = (_read_holds(_ask_path(environment)).get("groups") or {}).get(request.get("id"))
     if not group or request.get("digest") != _members_sha(group["members"]):
         raise ValueError("Decide the exact group shown.")
     receipt = request.get("receipt")
-    return group_apply(request["id"], decision + "_all", decided_by="founder (WhatsApp)" if receipt else "founder",
-                       receipt=receipt)
+    return group_apply(request["id"], decision + "_all", environment,
+                       decided_by="founder (WhatsApp)" if receipt else "founder", receipt=receipt)
 
 
 APPROVALS["group"] = _group

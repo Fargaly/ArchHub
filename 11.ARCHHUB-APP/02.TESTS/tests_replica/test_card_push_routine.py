@@ -155,6 +155,18 @@ def test_a_registry_read_label_is_never_trusted_in_plan_only(profile):
     assert hd.decide(call, "claude-code")["verdict"] != "allow"
 
 
+def test_a_delete_on_a_network_drive_is_never_probed(tmp_path, monkeypatch):
+    """Codex release review 23b6dcfdca20: a mapped network drive is not probed before he decides; the delete is not
+    judged routine (fail closed)."""
+    probed = []
+    monkeypatch.setattr(hd, "_remote_drive", lambda path: True)
+    monkeypatch.setattr(Path, "lstat", lambda self: probed.append(self) or (_ for _ in ()).throw(FileNotFoundError()))
+    operand = "/z/share/project"
+    assert hd._founder_targets(RM + operand, str(tmp_path), dict(os.environ)) == [None]
+    assert hd._deletes_elsewhere({"command": RM + operand}, str(tmp_path), dict(os.environ))
+    assert probed == []
+
+
 def test_registry_classes_ship_off_and_work_under_the_switch(monkeypatch):
     """Codex release review 396231c50639: the D-076 registry class ships off (a declared tool classifies as in build
     0b5c1c3); under the switch it applies; model-bound content is a send either way."""

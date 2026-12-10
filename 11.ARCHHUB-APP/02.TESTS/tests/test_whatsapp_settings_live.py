@@ -159,6 +159,18 @@ seen.push(stricterSetting(run2, 'waNoticePerHour', 6, 1) === undefined);
 console.log(JSON.stringify(seen));
 """
     done = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    # an invalid saved value still leaves the mark (the file was read), so a later restart with it missing refuses
+    check = subprocess.run([node, "--input-type=module", "-e", f"""
+import {{ mkdtempSync, writeFileSync, existsSync }} from 'node:fs';
+import {{ join }} from 'node:path';
+import {{ tmpdir }} from 'node:os';
+import {{ stricterSetting }} from '{module}';
+const dir = mkdtempSync(join(tmpdir(), 'wa-')), file = join(dir, 'settings.json'), mark = join(dir, 'settings.seen');
+writeFileSync(file, JSON.stringify({{ waNoticePerHour: 'many' }}));
+const held = {{ file, defaults: {{ waNoticePerHour: 6 }}, ranges: {{}}, seen: {{}}, last: {{}}, mark }};
+console.log(JSON.stringify([stricterSetting(held, 'waNoticePerHour', 6, 1) === undefined, existsSync(mark)]));
+"""], capture_output=True, text=True, timeout=60)
+    assert json.loads(check.stdout) == [True, True], check.stderr
     # gone after a read (same run): refused (null), never back to six
     assert json.loads(done.stdout) == [6, 2, 1800, None, 2, True], done.stderr
 

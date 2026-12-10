@@ -49,11 +49,12 @@ export function settingFrom(file, defaults, key, ranges = {}, seen = {}) {
 export function stricterSetting(held, key, fixed, scale, longerIsStricter = false) {
   if (held.mark && held.seen.read === undefined) held.seen.read = existsSync(held.mark) || undefined;
   const read = settingFrom(held.file, held.defaults, key, held.ranges, held.seen);
-  // Unknown restriction (unreadable file, a rejected value, a file gone after it was read): refused, never a fallback.
-  if (!(Number.isFinite(read) && read > 0)) return undefined;
+  // The mark is kept the moment the owner file was read, whatever its values (Codex release review 23b6dcfdca20).
   if (held.mark && held.seen.read && !existsSync(held.mark)) {
     try { writeFileSync(held.mark, '1'); } catch { return undefined; }
   }
+  // Unknown restriction (unreadable file, a rejected value, a file gone after it was read): refused, never a fallback.
+  if (!(Number.isFinite(read) && read > 0)) return undefined;
   return longerIsStricter ? Math.max(fixed, read * scale) : Math.min(fixed, read * scale);
 }
 

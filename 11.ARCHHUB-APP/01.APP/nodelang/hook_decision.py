@@ -887,6 +887,18 @@ def _norm(path: Path) -> str:
     return text
 
 
+def _remote_drive(path) -> bool:
+    """A path on a mapped network drive (asked of Windows by drive type, no file lookup): probing it could send his
+    authentication to that server before he decides (Codex release review 23b6dcfdca20)."""
+    if os.name != "nt":
+        return False
+    drive = Path(path).drive
+    if len(drive) != 2 or drive[1] != ":":
+        return drive.startswith(("\\\\", "//"))
+    import ctypes
+    return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4  # DRIVE_REMOTE
+
+
 def _junction(path) -> bool:
     """path.is_junction(), or True where Python (before 3.12) cannot tell: an unknown link is never walked as data."""
     check = getattr(path, "is_junction", None)
@@ -1613,6 +1625,8 @@ def _deletes_elsewhere(data, cwd: str, environment) -> bool:
         if os.name == "nt" and re.match(r"^/(?:mnt/)?[a-zA-Z](?:/|$)", str(raw).strip()):
             drive = Path(cwd).drive if cwd and Path(cwd).drive else os.path.splitdrive(os.path.abspath(os.sep))[0]
             targets.append(Path(drive + str(raw).strip()))
+    if any(_remote_drive(target) for target in targets):
+        return True  # a network drive is never probed: the delete is judged as elsewhere (his card)
     try:
         return not targets or any(not any(_same_tree(path, root) for root in roots)
                                   for target in targets for path in (target, target.resolve()))
@@ -1641,6 +1655,8 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
             # check below (links included), so a delete the shells read differently is his data if either reading is.
             drive = Path(cwd).drive if cwd and Path(cwd).drive else os.path.splitdrive(os.path.abspath(os.sep))[0]
             paths.append(Path(drive + str(raw).strip()))
+        if any(_remote_drive(path) for path in paths):
+            return [None]  # a network drive is never probed before he decides: not judged (fail closed)
         for path in paths:
             # Only target ancestors affect resolution, not junctions contained in a folder.
             try:
@@ -3919,6 +3935,9 @@ def _delete_payload(command: str, cwd: str) -> dict:
     deadline, items, size, whole = time.monotonic() + seconds, 0, 0, True
     folders = []
     for path in paths:
+        if _remote_drive(path):  # never probed: listed by name only, size unknown
+            whole = False
+            continue
         try:
             if path.is_dir() and not path.is_symlink() and not _junction(path):
                 folders.append(path)

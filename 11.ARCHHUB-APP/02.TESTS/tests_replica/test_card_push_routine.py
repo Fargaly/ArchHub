@@ -204,6 +204,20 @@ def test_a_permit_card_naming_private_data_is_judged_before_any_probe(monkeypatc
     assert hd._permit_rule(row, dict(os.environ), {}) == "private-path" and probed == []
 
 
+def test_a_call_carrying_a_secret_is_refused_never_held_with_its_arguments(profile, monkeypatch):
+    """Codex release review ff021c2bd9a2: a held call is saved with its arguments for his card; one carrying a secret
+    is refused instead, so no plaintext copy lands in the approval file. The same call with no secret is held."""
+    marker = "SCANNER-FLAGS-THIS"  # the stand-in scanner reports this word as a secret
+    monkeypatch.setattr(hd, "scan_secrets", lambda text, env, **kw: (
+        "ok", [{"kind": "secret", "rule": "stand-in", "where": "input"}] if marker in text else [], "test"))
+    held = _bash("cd " + str(profile) + " && ./build.sh --value " + marker, profile)
+    assert held["verdict"] == "refuse" and held["rules"] == ["secret-in-held-call"] and not held.get("hold"), held
+    path = hd._ask_path(os.environ)
+    assert not path.exists() or marker not in path.read_text(encoding="utf-8")
+    clean = _bash("cd " + str(profile) + " && ./build.sh", profile)
+    assert clean["verdict"] == "ask" and clean.get("hold"), clean
+
+
 def test_a_registry_read_label_is_never_trusted_in_plan_only(profile):
     """Codex release review bfbb61da9730: social.whatsapp_messages is labelled read yet writes founder requests to the
     Workshop; the label never makes a call a read, so Plan only does not run it."""

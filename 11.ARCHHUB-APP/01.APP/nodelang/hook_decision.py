@@ -3664,6 +3664,11 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
              if not rules and (action != "read" or permissions["tools"] or permissions["allow"]) else None)
     mode = None if rules else mode_verdict(event, action, permissions, environment, scope)  # a forbid wins
     hold_id = ""
+    if mode and mode[0] == "ask" and secret:
+        # A held call is saved with its arguments for his card: one carrying a secret is refused instead, so no
+        # plaintext copy is written (Codex release review ff021c2bd9a2).
+        mode = ("refuse", "secret-in-held-call")
+        notes.append("A secret is in this call; it was not held for approval (that would save it). Remove the secret.")
     if mode and mode[0] == "ask":
         # A release in progress, or a one-shot permit from Approve, runs this call.
         # Every other ask is one pending card in the approval file.

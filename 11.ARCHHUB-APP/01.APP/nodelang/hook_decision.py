@@ -1721,8 +1721,8 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
                 return [None]
             targets.append((raw, path))
     plot = _plot_publish_override(command, cwd, environment)
-    # A lexical log exception cannot authorize a different, resolved target.
-    if any(path != _resolve_target(raw, cwd, environment) for raw, path in targets):
+    # A lexical log exception cannot authorize a different, resolved target; a protection always stands (daf5c90208bd).
+    if plot is False and any(path != _resolve_target(raw, cwd, environment) for raw, path in targets):
         plot = None
     if plot is not None:
         return [None] if plot else []

@@ -241,6 +241,19 @@ def test_a_drive_root_is_his_data_even_when_nothing_can_be_read(tmp_path, monkey
     assert hd._drive_root(Path(drive)) and not hd._drive_root(tmp_path)
 
 
+def test_a_mixed_path_delete_keeps_the_autodesk_protection(tmp_path, monkeypatch):
+    """Codex release review daf5c90208bd: a Git Bash operand (whose native and Git Bash readings differ) beside a
+    protected Autodesk file never clears that file's unconditional refusal."""
+    local = tmp_path / "Local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    hatch = local / "Autodesk" / "Revit" / "hatch.pat"
+    hatch.parent.mkdir(parents=True)
+    hatch.write_text("x", encoding="utf-8")
+    command = RM + "/c/x/scratch " + str(hatch)
+    assert hd._plot_publish_override(command, str(tmp_path), dict(os.environ)) is True
+    assert hd._founder_targets(command, str(tmp_path), dict(os.environ)) == [None]
+
+
 def test_a_delete_on_a_network_drive_is_never_probed(tmp_path, monkeypatch):
     """Codex release review 23b6dcfdca20: a mapped network drive is not probed before he decides; the delete is not
     judged routine (fail closed)."""

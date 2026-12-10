@@ -350,11 +350,17 @@ def _founder_roots(environment):
             home / "Desktop", local / "ArchHub-Test", local / "ArchHub", Path("G:/My Drive"), *_personal_roots(environment)]
 
 
+def _personal_area_root(path) -> bool:
+    """The path is itself a personal area folder (its own name is NN.PERSONAL): never an empty shell to sweep."""
+    return bool(_PERSONAL_AREA.fullmatch(Path(path).name))
+
+
 def _holds_personal(path: Path) -> bool:
     """A folder that directly holds a personal area (an NN.PERSONAL folder, registered or not): deleting it deletes
     that area too (Codex release review aed0e64d3d82). Unreadable = held (fail closed)."""
     try:
-        if not path.is_dir():
+        # a link (removed itself, never through it) or a network drive is never opened (Codex release review a651d2a43e74)
+        if path.is_symlink() or _junction(path) or _remote_drive(path) or not path.is_dir():
             return False
         # names first, and no link is followed: a check never reaches a share through a directory link
         with os.scandir(path) as entries:
@@ -1695,7 +1701,8 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
                 path == _resolve_target(raw, cwd, environment) and _agent_sandbox(path, environment)):
             continue
         inside = _personal(path) or any(_same_tree(path, root) for root in roots)  # personal: even with no registry
-        contains = any(_same_tree(root, path) for root in roots) or _holds_personal(path)
+        # A personal area itself (an NN.PERSONAL folder, registered or not) is protected whatever it holds, like a root.
+        contains = any(_same_tree(root, path) for root in roots) or _personal_area_root(path) or _holds_personal(path)
         # A cache that sits inside a client or project folder is still his data.
         if _is_free(path, disposable, allowlist) and not inside and not contains:
             continue

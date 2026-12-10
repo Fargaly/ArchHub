@@ -155,6 +155,18 @@ def test_a_registry_read_label_is_never_trusted_in_plan_only(profile):
     assert hd.decide(call, "claude-code")["verdict"] != "allow"
 
 
+def test_an_empty_personal_area_is_still_his_data_and_a_link_is_never_opened(tmp_path, monkeypatch):
+    """Codex release review a651d2a43e74: an unregistered NN.PERSONAL folder is his data even when it holds only empty
+    folders, and the personal-area scan never opens a link (it could reach a share)."""
+    area = tmp_path / "drive" / "01.PERSONAL"
+    (area / "empty").mkdir(parents=True)
+    assert hd._founder_targets(RM + str(area), str(tmp_path), dict(os.environ))
+    opened = []
+    monkeypatch.setattr(hd.os, "scandir", lambda p: opened.append(p) or (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(Path, "is_symlink", lambda self: True)
+    assert hd._holds_personal(tmp_path / "drive") is False and opened == []
+
+
 def test_a_delete_on_a_network_drive_is_never_probed(tmp_path, monkeypatch):
     """Codex release review 23b6dcfdca20: a mapped network drive is not probed before he decides; the delete is not
     judged routine (fail closed)."""

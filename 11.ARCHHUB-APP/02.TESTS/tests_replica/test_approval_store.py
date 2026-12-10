@@ -398,11 +398,13 @@ def _bash(command, cwd):
 
 
 def test_routine_agent_work_in_his_workspace_never_makes_a_card(monkeypatch, tmp_path):
+    """Behaviour with the routine exemptions switched on (they ship off in train 1, 5ff0783b; see the OFF case below)."""
     from nodelang import hook_decision
+    monkeypatch.setattr(hook_decision, "ROUTINE_EXEMPTIONS", True)
     _own_repo(monkeypatch)
     for command in ("git push origin HEAD:main", "git fetch -q origin && git rebase origin/main && git push -q origin HEAD:main",
                     "cd /c/x/.claude/worktrees/gone && git push origin HEAD:main 2>&1 | tail -3",
-                    "git commit -q -F msg.txt", "git tag v1.2.3", "gh workflow run build.yml --ref main"):
+                    "git commit -q -F msg.txt", "git tag v1.2.3"):
         decision = _bash(command, str(tmp_path))
         assert decision.get("hold") is None and "review-before-sharing" not in decision["rules"], (command, decision)
     note = hook_decision.decide({"tool_name": "Write", "cwd": str(tmp_path),
@@ -411,6 +413,18 @@ def test_routine_agent_work_in_his_workspace_never_makes_a_card(monkeypatch, tmp
     to_him = hook_decision.decide({"tool_name": "SendUserFile", "tool_input": {"files": ["a.png"], "caption": "x"}}, "claude-code")
     assert to_him.get("hold") is None, to_him
     assert [c for c in hook_decision.ask_reviews() if c["status"] == "pending"] == []
+
+
+@pytest.mark.parametrize("exemptions", [False, True])
+def test_a_workflow_run_asks_with_the_routine_exemptions_off_or_on(monkeypatch, tmp_path, exemptions):
+    """gh workflow run is a deploy (_deploy_leaf): it asks in both switch states, as it does on main b8bb14bb; the
+    routine exemptions ship off in train 1 (5ff0783b)."""
+    from nodelang import hook_decision
+    assert hook_decision.ROUTINE_EXEMPTIONS is False
+    monkeypatch.setattr(hook_decision, "ROUTINE_EXEMPTIONS", exemptions)
+    _own_repo(monkeypatch)
+    decision = _bash("gh workflow run build.yml --ref main", str(tmp_path))
+    assert decision["verdict"] == "ask" and decision.get("hold"), decision
 
 
 def test_a_push_to_someone_elses_public_repo_still_asks(monkeypatch, tmp_path):

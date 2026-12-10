@@ -217,6 +217,15 @@ def test_the_isolate_profile_folder_itself_raises_a_card_even_when_empty(tmp_pat
     assert hd._plot_publish_override(RM + str(elsewhere), str(tmp_path), dict(os.environ)) is None
 
 
+def test_a_drive_root_is_his_data_even_when_nothing_can_be_read(tmp_path, monkeypatch):
+    """Codex release review 9705bae20127: a drive root holding an unregistered personal area is protected even when the
+    scan cannot tell (Python before 3.12 reports an unreadable reparse check as a junction)."""
+    monkeypatch.setattr(hd, "_holds_personal", lambda path: False)
+    drive = os.path.splitdrive(str(tmp_path))[0] + "\\"
+    assert hd._founder_targets(RM + drive, str(tmp_path), dict(os.environ))
+    assert hd._drive_root(Path(drive)) and not hd._drive_root(tmp_path)
+
+
 def test_a_delete_on_a_network_drive_is_never_probed(tmp_path, monkeypatch):
     """Codex release review 23b6dcfdca20: a mapped network drive is not probed before he decides; the delete is not
     judged routine (fail closed)."""

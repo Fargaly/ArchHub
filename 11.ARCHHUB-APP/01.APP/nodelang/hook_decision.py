@@ -356,6 +356,12 @@ def _personal_area_root(path) -> bool:
     return bool(_PERSONAL_AREA.fullmatch(Path(path).name))
 
 
+def _drive_root(path) -> bool:
+    """A drive or share root (a drive letter or a UNC share alone): never judged by what a scan of it can see."""
+    path = Path(path)
+    return bool(path.anchor) and path == Path(path.anchor)
+
+
 def _holds_personal(path: Path) -> bool:
     """A folder that directly holds a personal area (an NN.PERSONAL folder, registered or not): deleting it deletes
     that area too (Codex release review aed0e64d3d82). Unreadable = held (fail closed)."""
@@ -1730,7 +1736,9 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
             continue
         inside = _personal(path) or any(_same_tree(path, root) for root in roots)  # personal: even with no registry
         # A personal area itself (an NN.PERSONAL folder, registered or not) is protected whatever it holds, like a root.
-        contains = any(_same_tree(root, path) for root in roots) or _personal_area_root(path) or _holds_personal(path)
+        # A drive root holds whatever is on that drive (a personal area too) even when no check can read it (9705bae20127).
+        contains = (any(_same_tree(root, path) for root in roots) or _personal_area_root(path) or _holds_personal(path)
+                    or _drive_root(path))
         # A cache that sits inside a client or project folder is still his data.
         if _is_free(path, disposable, allowlist) and not inside and not contains:
             continue
@@ -1741,7 +1749,7 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
             if not _trace_cleanup_target(path, cwd, environment, session):
                 found.append(path)
     for path in by_name:  # the Git Bash reading, by name only: in or over his data = his data (no exemption, no probe)
-        if _personal(path) or _personal_area_root(path) or _PRIVATE_PATH.search(str(path)) or any(
+        if _personal(path) or _personal_area_root(path) or _drive_root(path) or _PRIVATE_PATH.search(str(path)) or any(
                 _same_tree(path, root) or _same_tree(root, path) for root in roots):
             found.append(path)
     return found

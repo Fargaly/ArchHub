@@ -16,7 +16,7 @@
 // Anything this bridge itself sent (its outbox message ids) can never be a trigger, so agent output
 // cannot renew its own permission. Identity is the sender WhatsApp reports, never message text.
 import { createHash } from 'node:crypto';
-import { closeSync, constants, lstatSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 
 // A marker is present when anything is at its path, a dangling link included (lstat, never followed).
 const present = (path) => { try { lstatSync(path); return true; } catch { return false; } };
@@ -27,7 +27,7 @@ const markOnce = (path) => {
   try { closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY)); return true; }
   catch (error) { return error?.code === 'EEXIST' && !lstatSync(path).isSymbolicLink(); }
 };
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
 
@@ -150,9 +150,10 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
     // his Approve covers this chat and these exact sent words (whatsapp_link.card_digest)
     const text = createHash('sha256').update(String(row.chat) + '\n' + agentText(row.text), 'utf8').digest('hex');
     // one card is used once whatever digest an older release wrote for it: the reuse check is by card id (453858463ae3)
+    // compared in JavaScript, never by a SQL length (a non-BMP id counts differently there; 54afeecb2fa4)
     const card = trigger.slice(0, trigger.length - digest.length);
-    const reused = db.prepare("SELECT 1 FROM outbox WHERE substr(trigger, 1, ?) = ? AND seq != ? AND COALESCE(state, '') != 'failed'")
-      .get(card.length, card, row.seq);
+    const reused = db.prepare("SELECT trigger FROM outbox WHERE trigger LIKE 'card:%' AND seq != ? AND COALESCE(state, '') != 'failed'")
+      .all(row.seq).some((r) => r.trigger === trigger || String(r.trigger).startsWith(card));
     return digest === text && !reused && now - Number(row.created) <= cardWindowS;
   }
   const ask = db.prepare('SELECT chat, ts FROM asks WHERE id = ?').get(trigger);
@@ -196,7 +197,7 @@ export const queueBackfill = (db, { chat, id, fromMe, ts, now }) => Boolean(chat
 // gap still open. A gap closes when a batch reaches a held message at or before its start, or after activeDays.
 // Rows from the earlier per-chat scheme (each chat's own last message, months back) are replaced once; that one
 // time, the start is the most recent store-wide silence longer than silenceS in the last day (the outage it missed).
-// The 0b5c1c3 gap rule, used while the store-wide gap rule above ships off (link.mjs GAP_BACKFILL): every chat's newest
+// The 0b5c1c3 gap rule, used while the store-wide gap rule below ships off (GAP_BACKFILL): every chat's newest
 // held message opens a gap there; INSERT OR IGNORE keeps an older gap that is still open (Codex release review
 // 3967e0f879d1: the new rule could move a gap start back and re-request closed history).
 export function openGapsPerChat(db) {
@@ -205,7 +206,12 @@ export function openGapsPerChat(db) {
     + " WHERE ts > 0 AND chat != 'status@broadcast' GROUP BY chat");
 }
 
-export function openGaps(db, now, { activeDays = 30, silenceS = 3600 } = {}) {
+// Open item (Codex release reviews a7884cd51d9b, 3967e0f879d1): the store-wide gap rule and reconnect backfill of
+// inferred gaps re-deliver old channel messages as new events before their age is checked. Off: openGaps keeps the
+// 0b5c1c3 per-chat rule and the bridge skips reconnect backfill; on once the responder checks age first.
+export const GAP_BACKFILL = false;
+export const openGaps = (db, now, params) => (GAP_BACKFILL ? openGapsStoreWide(db, now, params) : openGapsPerChat(db));
+export function openGapsStoreWide(db, now, { activeDays = 30, silenceS = 3600 } = {}) {
   db.exec('CREATE TABLE IF NOT EXISTS gaps (chat TEXT PRIMARY KEY, since INTEGER)');
   db.exec('CREATE TABLE IF NOT EXISTS link_state (key TEXT PRIMARY KEY, value INTEGER)');
   let since = Number(db.prepare("SELECT MAX(ts) AS t FROM messages WHERE chat != 'status@broadcast'").get().t || 0);
@@ -288,6 +294,15 @@ export const askAnchors = (db) => db.prepare(
 // every chat (Codex release reviews). A non-empty list from before the mark existed is a choice too: the mark is written.
 // strict: a further linked number. Its own file decides; with none it keeps no chat (the first number's chat ids mean
 // nothing on another account), never every chat. {"mode": "all"} is his explicit every-chat choice.
+// The folder and every folder above it are plain folders (no junction or link on the way), checked without
+// following any: a write there lands where the path says.
+const plainFolder = (folder) => {
+  const chain = [resolve(folder)];
+  while (dirname(chain.at(-1)) !== chain.at(-1)) chain.push(dirname(chain.at(-1)));
+  try {
+    return chain.every((at) => !lstatSync(at).isSymbolicLink() && realpathSync.native(at).toLowerCase() === at.toLowerCase());
+  } catch { return false; }
+};
 export function allowedIn(folder, warn = () => {}, strict = false) {
   const marked = present(join(folder, 'allow.chosen'));  // anything there counts (fail closed: no chat widening)
   let found;
@@ -304,8 +319,10 @@ export function allowedIn(folder, warn = () => {}, strict = false) {
   if (strict && !found.chats.length) return new Set();  // a further number: an empty list without mode "all" is no chat
   if (!found.chats.length && found.mode !== 'chosen' && !marked) return null;  // a file from before the picker: every chat
   if (found.chats.length && !marked) {
-    // a choice whose mark cannot be kept admits no chat: a later missing allow.json must never read as every chat
-    if (!markOnce(join(folder, 'allow.chosen'))) { warn('allow.chosen not written'); return new Set(); }
+    // a choice whose mark cannot be kept admits no chat: a later missing allow.json must never read as every chat.
+    // The mark is written only in the link folder itself: a folder reached through a junction or link is never
+    // written through (Codex release review 54afeecb2fa4), and that choice admits no chat.
+    if (!plainFolder(folder) || !markOnce(join(folder, 'allow.chosen'))) { warn('allow.chosen not written'); return new Set(); }
   }
   return new Set(found.chats);
 }

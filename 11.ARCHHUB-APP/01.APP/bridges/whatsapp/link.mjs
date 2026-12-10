@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
 import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
-  nextRow, nextSend, openGaps, openGapsPerChat, outboxMessage, outboxResult, queueBackfill, settleHistory } from './authorize.mjs';
+  nextRow, nextSend, GAP_BACKFILL, openGaps, outboxMessage, outboxResult, queueBackfill, settleHistory } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, fetchLatestWaWebVersion, initAuthCreds, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
@@ -198,12 +198,7 @@ function keep(list, live = false) {
 
 // Backfill (authorize.mjs): each chat's open gap is kept in the store (gaps), opened at start and after the socket
 // was closed for longer than gapMinS, so a restart never forgets it. Anchors become 'history' outbox rows.
-// Open item (Codex release reviews a7884cd51d9b, 3967e0f879d1): the store-wide gap rule and reconnect backfill of
-// inferred gaps re-deliver old channel messages as new events before their age is checked. Off: the 0b5c1c3 per-chat
-// gap rule; on once the responder checks age before any context leaves.
-const GAP_BACKFILL = false;
-const reopenGaps = () => (GAP_BACKFILL ? openGaps(db, Date.now() / 1000, PARAMS) : openGapsPerChat(db));
-reopenGaps();
+openGaps(db, Date.now() / 1000, PARAMS);  // GAP_BACKFILL off: the 0b5c1c3 per-chat rule (authorize.mjs)
 settleHistory(db);  // older history rows that ended 'sent' with their anchor as message_id
 let closedAt = 0;
 function backfill(list) {
@@ -359,7 +354,7 @@ async function connect() {
       // The founder's own identities, read from these credentials: only they can authorize an action.
       for (const jid of [sock.user?.id, sock.user?.lid]) if (jid) founderIds.add(bare(jid));
       status('linked', { me: sock.user?.name || '', me_ids: [...founderIds] }); live = sock;
-      if (closedAt && Date.now() / 1000 - closedAt >= PARAMS.gapMinS) reopenGaps();
+      if (closedAt && Date.now() / 1000 - closedAt >= PARAMS.gapMinS) openGaps(db, Date.now() / 1000, PARAMS);
       closedAt = 0;
       if (GAP_BACKFILL) backfillGaps();
       // Group subjects, so a chat can be found by its name.

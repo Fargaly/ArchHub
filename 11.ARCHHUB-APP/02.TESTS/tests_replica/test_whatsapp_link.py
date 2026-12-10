@@ -190,6 +190,24 @@ console.log(JSON.stringify([v === null ? 'all' : [...v]]));
     assert out[0] == [[]]
 
 
+def test_a_link_folder_reached_through_a_junction_is_never_written_through(tmp_path):
+    """Codex release review 54afeecb2fa4: the exclusive create guards only the final name; a link folder reached
+    through a junction would put allow.chosen somewhere else. Such a folder is never written and admits no chat."""
+    import subprocess
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "allow.json").write_text(json.dumps({"chats": ["a@g.us"]}), encoding="utf-8")
+    link = tmp_path / "link"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True, capture_output=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    out = _bridge_node("""
+import { allowedIn } from 'BRIDGE/authorize.mjs';
+const v = allowedIn(%s, () => {});
+console.log(JSON.stringify([v === null ? 'all' : [...v]]));
+""" % json.dumps(str(link)))
+    assert out[0] == [[]] and not (real / "allow.chosen").exists()
+
+
 def test_a_card_binds_its_chat_at_dispatch():
     """Codex release review 452c41b78f89: a card row moved to another chat after its check never reaches it."""
     out = _bridge_node("""
@@ -239,25 +257,56 @@ console.log(JSON.stringify([fresh, afterOld, anchor, ok({ chat: G, text: 'x', tr
     assert out[0] == [True, False, True, False]
 
 
-def test_while_gap_backfill_is_off_a_gap_opens_at_each_chats_newest_message_as_in_0b5c1c3():
-    """Codex release review 3967e0f879d1: the store-wide gap rule could move a chat's gap start back to an inferred
-    silence and re-request history the base had closed. With GAP_BACKFILL off the bridge uses the 0b5c1c3 rule: each
-    chat's gap opens at its own newest held message, and an older gap still open is kept, never moved back."""
+def test_while_gap_backfill_is_off_bridge_start_never_moves_a_gap_back_and_still_recovers_each_chat():
+    """Codex release review 3967e0f879d1, driven through openGaps(db, now, PARAMS): the call the bridge makes at start
+    and after a long drop. (1) A chat's gap never moves back past messages it already holds (the store-wide rule moved
+    it to an inferred silence and re-requested history the base had closed). (2) Missed messages are still recovered
+    per chat as in 0b5c1c3: a batch after the drop gives each chat with a gap its anchor (a history request), and a
+    batch that reaches a held message at or before the gap start closes that gap."""
     out = _bridge_node("""
 import { DatabaseSync } from 'node:sqlite';
-import { openGapsPerChat } from 'BRIDGE/authorize.mjs';
+import { gapAnchors, openGaps } from 'BRIDGE/authorize.mjs';
 const db = new DatabaseSync(':memory:');
 db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT)`);
-const add = db.prepare("INSERT INTO messages VALUES (?, ?, 'x', 0, ?, 't', NULL)");
-add.run('a1', 'a@g.us', 100); add.run('a2', 'a@g.us', 5000); add.run('b1', 'b@g.us', 300);
-openGapsPerChat(db);
-const first = db.prepare('SELECT chat, since FROM gaps ORDER BY chat').all().map((r) => [r.chat, r.since]);
-add.run('a3', 'a@g.us', 9000);
-openGapsPerChat(db);
-const kept = db.prepare('SELECT since FROM gaps WHERE chat = ?').get('a@g.us').since;
-console.log(JSON.stringify([first, kept]));
+const now = 100000, add = db.prepare("INSERT INTO messages VALUES (?, ?, 'x', 0, ?, 't', NULL)");
+add.run('a1', 'a@g.us', now - 80000); add.run('a2', 'a@g.us', now - 1000); add.run('b1', 'b@g.us', now - 500);
+const PARAMS = { activeDays: 30, silenceS: 3600 };
+openGaps(db, now, PARAMS);                                          // bridge start
+const gaps = () => db.prepare('SELECT chat, since FROM gaps ORDER BY chat').all().map((r) => [r.chat, r.since]);
+const atStart = gaps();
+add.run('a4', 'a@g.us', now + 300);                                 // a newer message held before the drop
+openGaps(db, now + 600, PARAMS);                                    // reconnect: the open gap is kept, not moved
+const afterReconnect = gaps();
+const msg = (id, chat, ts) => ({ key: { id, remoteJid: chat, fromMe: false }, messageTimestamp: ts });
+const anchors = gapAnchors(db, [msg('a3', 'a@g.us', now + 100), msg('b2', 'b@g.us', now + 200)]).map((a) => a.id).sort();  // a3 is older than held a4
+gapAnchors(db, [msg('a2', 'a@g.us', now - 1000)]);                 // the phone's batch reaches a held message: closed
+console.log(JSON.stringify([atStart, afterReconnect, anchors, gaps()]));
 """)
-    assert out[0] == [[["a@g.us", 5000], ["b@g.us", 300]], 5000]
+    assert out[0] == [[["a@g.us", 99000], ["b@g.us", 99500]], [["a@g.us", 99000], ["b@g.us", 99500]],
+                      ["a3", "b2"], [["b@g.us", 99500]]]
+
+
+def test_a_card_id_with_a_non_bmp_character_is_still_used_once():
+    """Codex release review 54afeecb2fa4: the reuse check by card id is compared in JavaScript; a SQL substr with a
+    JavaScript length cut a non-BMP id wrongly and missed the earlier send."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { authorize } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+                              error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
+const now = 1000000, R = String.fromCodePoint(0x1F916), T = 't@s.whatsapp.net', id = 'social-post:' + String.fromCodePoint(0x1F600) + '1';
+const card = 'card:' + id + ':' + createHash('sha256').update(T + String.fromCharCode(10) + R + ' words').digest('hex');
+const ok = () => authorize({ db, channelDb: db, row: { seq: 9, chat: T, kind: 'text', text: 'words', created: now, trigger: card },
+  founderIds: new Set(), channel: '', now, triggerWindowS: 1800, cardWindowS: 60 });
+const first = ok();
+db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'words', 'sent', ?, 'text', ?)").run(T, now - 5, card);
+console.log(JSON.stringify([first, ok()]));
+""")
+    assert out[0] == [True, False]
 
 
 def test_a_card_approves_only_a_plain_text_reply():
@@ -929,7 +978,7 @@ def test_an_outage_asks_every_active_chat_once_and_paces_the_phone(tmp_path):
     active chat holding a message after it is asked over it; requests are paced and never hold a real send."""
     out = _bridge_node("""
 import { DatabaseSync } from 'node:sqlite';
-import { gapRequests, historyTurn, nextRow, nextSend, openGaps, queueBackfill } from 'BRIDGE/authorize.mjs';
+import { gapRequests, historyTurn, nextRow, nextSend, openGapsStoreWide as openGaps, queueBackfill } from 'BRIDGE/authorize.mjs';  // the store-wide rule (GAP_BACKFILL on)
 const db = new DatabaseSync('STORE');
 db.exec(`CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, chat TEXT, sender TEXT, name TEXT,
            from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);

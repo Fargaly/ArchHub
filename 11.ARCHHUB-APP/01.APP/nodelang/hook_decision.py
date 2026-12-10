@@ -3597,6 +3597,10 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
             scanners["secrets"], found, seen = scan_secrets("", environment, git_cwd=git_cwd)
             secret_version = seen or secret_version
             findings += found
+    if scanners["secrets"] == "failed":  # stops here, before any trace or path probe, as the base's error did (f9a4a12429d0)
+        return {"verdict": "refuse", "vendor": vendor, "tool": event["tool"], "action": action,
+                "rules": ["secret-scan-unavailable"], "findings": [], "scanners": scanners,
+                "notes": ["Secret scan failed (Betterleaks could not run or its report was unreadable); this was not let out."]}
     # Presidio costs ~7 s to load per hook process; text with no @, + or digit run has no PII it finds.
     if action in ("publish", "send") and re.search(r"@|\+\d|\d{4,}", facts["text"]):
         scanners["pii"], found = scan_pii(facts["text"])
@@ -3629,10 +3633,7 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
                      "a push carrying it will be refused." % action)
     if looping:
         notes.append("The same call has repeated 5 times; change approach instead of retrying.")
-    if scanners["secrets"] == "failed":  # the base raised here and the hook refused: still refused (a062e39ca7f5)
-        rules = [*rules, "secret-scan-unavailable"]
-        notes.append("Secret scan failed (Betterleaks could not run or its report was unreadable); this was not let out.")
-    elif scanners["secrets"] == "unavailable" and action in ("publish", "send"):
+    if scanners["secrets"] == "unavailable" and action in ("publish", "send"):
         # spec §11: a security check that cannot run never lets a send or publish out (fail closed)
         rules = [*rules, "secret-scan-unavailable"]
         notes.append("Secret scan unavailable (Betterleaks missing or failed); this send was not let out unscanned.")
@@ -4445,8 +4446,10 @@ def _permit_rule(row, environment, permissions):
         action, facts = classify(event, environment)
         if action == "read":
             return ""
+        if facts["others"] or facts["private"]:  # judged before mode_verdict probes anything (f9a4a12429d0)
+            return "private-path"
         held = mode_verdict(event, action, permissions, environment, None)
-        return held[1] if held else "private-path" if facts["others"] or facts["private"] else ""
+        return held[1] if held else ""
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         return str(row.get("rule") or "unjudged")  # cannot be judged now: it keeps asking, for the rule it was held for
 

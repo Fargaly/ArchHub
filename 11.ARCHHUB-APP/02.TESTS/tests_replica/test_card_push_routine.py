@@ -181,6 +181,29 @@ def test_a_scanner_that_is_there_but_fails_refuses_a_write_too(profile, monkeypa
     assert "secret-scan-unavailable" not in missing["rules"], missing
 
 
+@pytest.mark.real_scanner
+def test_a_failed_scan_stops_before_any_trace_or_path_probe(profile, monkeypatch):
+    """Codex release review f9a4a12429d0: a scanner failure refuses at once, as the base's error did; trace_rules (which
+    resolves the written path and could reach a share) never runs."""
+    call = {"tool_name": "Write", "cwd": str(profile), "tool_input": {"file_path": str(profile / "n.md"), "content": "x"}}
+    monkeypatch.setattr(hd, "betterleaks_path", lambda environment: Path(hd.__file__))
+    monkeypatch.setattr(hd, "_scan_with", lambda *a: (_ for _ in ()).throw(OSError("cannot start")))
+    traced = []
+    monkeypatch.setattr(hd, "trace_rules", lambda *a, **k: traced.append(a) or (False, False, "ok"))
+    decision = hd.decide(call, "claude-code")
+    assert decision["verdict"] == "refuse" and decision["rules"] == ["secret-scan-unavailable"] and traced == []
+
+
+def test_a_permit_card_naming_private_data_is_judged_before_any_probe(monkeypatch):
+    """Codex release review f9a4a12429d0: rechecking a held request that names private or client data answers
+    private-path before mode_verdict (which can probe a script on a share) runs."""
+    monkeypatch.setattr(hd, "classify", lambda event, environment: ("shell", {"others": True, "private": False}))
+    probed = []
+    monkeypatch.setattr(hd, "mode_verdict", lambda *a, **k: probed.append(a) or ("ask", "risky-action"))
+    row = {"replay": {"kind": "permit", "tool": "Bash", "arguments": {"command": "x"}, "cwd": "C:/w"}}
+    assert hd._permit_rule(row, dict(os.environ), {}) == "private-path" and probed == []
+
+
 def test_a_registry_read_label_is_never_trusted_in_plan_only(profile):
     """Codex release review bfbb61da9730: social.whatsapp_messages is labelled read yet writes founder requests to the
     Workshop; the label never makes a call a read, so Plan only does not run it."""

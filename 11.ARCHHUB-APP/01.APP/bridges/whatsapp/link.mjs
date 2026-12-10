@@ -8,7 +8,7 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, installedOrStricter, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
+import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
   nextRow, nextSend, openGaps, outboxMessage, outboxResult, queueBackfill, settleHistory } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
@@ -73,17 +73,9 @@ const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1
 const PARAMS = NODE.params;
 // Train 1: the request and Approve windows, notice limits and ask emoji are fixed at the installed values (WhatsApp
 // owner decision; Settings › WhatsApp shows them inert). Train 2 makes them persisted owner values (authorize.settingFrom).
-// A stricter value he saved before still holds (a shorter window, fewer notices); nothing can widen past the fixed one.
-const SETTINGS = { file: process.env.ARCHHUB_WA_SETTINGS || "", defaults: JSON.parse(process.env.ARCHHUB_WA_DEFAULTS || "{}"),
-  ranges: JSON.parse(process.env.ARCHHUB_WA_RANGES || "{}") };
-// One read state for the bridge's life; settings.seen beside the link carries "it was read" across restarts.
-const HELD = { ...SETTINGS, seen: {}, last: {}, mark: join(process.argv[2] || '.', 'settings.seen') };
-// Reading the saved Settings values at all ships off (the launcher sets no ARCHHUB_WA_LIVE_SETTINGS): the bridge opens no
-// settings file and uses exactly the installed values (Codex release review edc47a96888b). Train 2 turns it on.
-const limit = (key, fixed, scale, longer = false) => installedOrStricter(process.env.ARCHHUB_WA_LIVE_SETTINGS === '1', HELD, key, fixed, scale, longer);
-const FIXED = { askEmoji: '🤖', get triggerWindowS() { return limit('waTriggerMin', 1800, 60); },
-  get cardWindowS() { return limit('waCardS', 60, 1); }, get noticePerHour() { return limit('waNoticePerHour', 6, 1); },
-  get noticeDedupeS() { return limit('waNoticeDedupeMin', 3600, 60, true); } };
+// The bridge reads no settings file (Codex release reviews edc47a96888b, dac62223f513): no environment switch can turn
+// reading on. Train 2 wires authorize.installedOrStricter (kept and tested) to persisted owner values.
+const FIXED = { askEmoji: '🤖', triggerWindowS: 1800, cardWindowS: 60, noticePerHour: 6, noticeDedupeS: 3600 };
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
 console.log = console.info = console.warn = console.debug = console.error = () => {};

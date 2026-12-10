@@ -190,6 +190,27 @@ console.log(JSON.stringify([ok(T), ok('other@s.whatsapp.net')]));
     assert out[0] == [True, False]
 
 
+def test_a_card_approves_only_a_plain_text_reply():
+    """Codex release review dac62223f513: the digest covers the robot-marked text, so a reaction (raw text) or a quoted
+    row with the same trigger never passes."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { authorize } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+                              error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
+const now = 1000000, R = String.fromCodePoint(0x1F916), T = 't@s.whatsapp.net';
+const card = 'card:social-post:c1:' + createHash('sha256').update(T + String.fromCharCode(10) + R + ' words').digest('hex');
+const ok = (kind, ref) => authorize({ db, channelDb: db, row: { seq: 9, chat: T, kind, ref, text: 'words', created: now,
+  trigger: card }, founderIds: new Set(), channel: '', now, triggerWindowS: 1800, cardWindowS: 60 });
+console.log(JSON.stringify([ok('text', null), ok(null, null), ok('react', 'm1'), ok('react', null), ok('text', 'm1')]));
+""")
+    assert out[0] == [True, True, False, False, False]
+
+
 def test_a_further_number_keeps_its_own_choice_and_a_new_one_keeps_nothing(tmp_path, monkeypatch):
     """Codex release review 9422fb5c98ed: each number reads its own allow.json. On the first run after this, an existing
     further number gets the first number's exact choice in its own file (nothing it kept is dropped); a number linked

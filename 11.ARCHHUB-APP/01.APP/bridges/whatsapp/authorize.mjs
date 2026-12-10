@@ -139,6 +139,8 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
       && now - Number(row.created) <= cardWindowS;
   }
   if (trigger.startsWith('card:')) {
+    // a card approves one text reply; the digest covers agentText, so any other kind (a reaction sends raw text) refuses
+    if ((row.kind || 'text') !== 'text' || row.ref) return false;
     const digest = trigger.split(':').pop();
     // his Approve covers this chat and these exact sent words (whatsapp_link.card_digest)
     const text = createHash('sha256').update(String(row.chat) + '\n' + agentText(row.text), 'utf8').digest('hex');

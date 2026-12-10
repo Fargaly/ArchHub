@@ -196,6 +196,15 @@ export const queueBackfill = (db, { chat, id, fromMe, ts, now }) => Boolean(chat
 // gap still open. A gap closes when a batch reaches a held message at or before its start, or after activeDays.
 // Rows from the earlier per-chat scheme (each chat's own last message, months back) are replaced once; that one
 // time, the start is the most recent store-wide silence longer than silenceS in the last day (the outage it missed).
+// The 0b5c1c3 gap rule, used while the store-wide gap rule above ships off (link.mjs GAP_BACKFILL): every chat's newest
+// held message opens a gap there; INSERT OR IGNORE keeps an older gap that is still open (Codex release review
+// 3967e0f879d1: the new rule could move a gap start back and re-request closed history).
+export function openGapsPerChat(db) {
+  db.exec('CREATE TABLE IF NOT EXISTS gaps (chat TEXT PRIMARY KEY, since INTEGER)');
+  db.exec("INSERT OR IGNORE INTO gaps (chat, since) SELECT chat, MAX(ts) FROM messages"
+    + " WHERE ts > 0 AND chat != 'status@broadcast' GROUP BY chat");
+}
+
 export function openGaps(db, now, { activeDays = 30, silenceS = 3600 } = {}) {
   db.exec('CREATE TABLE IF NOT EXISTS gaps (chat TEXT PRIMARY KEY, since INTEGER)');
   db.exec('CREATE TABLE IF NOT EXISTS link_state (key TEXT PRIMARY KEY, value INTEGER)');

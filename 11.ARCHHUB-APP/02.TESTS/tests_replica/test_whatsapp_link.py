@@ -239,6 +239,27 @@ console.log(JSON.stringify([fresh, afterOld, anchor, ok({ chat: G, text: 'x', tr
     assert out[0] == [True, False, True, False]
 
 
+def test_while_gap_backfill_is_off_a_gap_opens_at_each_chats_newest_message_as_in_0b5c1c3():
+    """Codex release review 3967e0f879d1: the store-wide gap rule could move a chat's gap start back to an inferred
+    silence and re-request history the base had closed. With GAP_BACKFILL off the bridge uses the 0b5c1c3 rule: each
+    chat's gap opens at its own newest held message, and an older gap still open is kept, never moved back."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { openGapsPerChat } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT)`);
+const add = db.prepare("INSERT INTO messages VALUES (?, ?, 'x', 0, ?, 't', NULL)");
+add.run('a1', 'a@g.us', 100); add.run('a2', 'a@g.us', 5000); add.run('b1', 'b@g.us', 300);
+openGapsPerChat(db);
+const first = db.prepare('SELECT chat, since FROM gaps ORDER BY chat').all().map((r) => [r.chat, r.since]);
+add.run('a3', 'a@g.us', 9000);
+openGapsPerChat(db);
+const kept = db.prepare('SELECT since FROM gaps WHERE chat = ?').get('a@g.us').since;
+console.log(JSON.stringify([first, kept]));
+""")
+    assert out[0] == [[["a@g.us", 5000], ["b@g.us", 300]], 5000]
+
+
 def test_a_card_approves_only_a_plain_text_reply():
     """Codex release review dac62223f513: the digest covers the robot-marked text, so a reaction (raw text) or a quoted
     row with the same trigger never passes."""

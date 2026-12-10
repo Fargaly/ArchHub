@@ -244,7 +244,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
          CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
                               error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
 const now = 1000000, R = String.fromCodePoint(0x1F916), T = 't@s.whatsapp.net';
-const card = 'card:social-post:c1:' + createHash('sha256').update(T + String.fromCharCode(10) + R + ' words').digest('hex');
+const card = 'card:social-post:c1:' + createHash('sha256').update('card-v2' + String.fromCharCode(10) + T + String.fromCharCode(10) + R + ' words').digest('hex');
 const ok = (chat) => authorize({ db, channelDb: db, row: { seq: 9, chat, kind: 'text', text: 'words', created: now,
   trigger: card }, founderIds: new Set(), channel: '', now, triggerWindowS: 1800, cardWindowS: 60 });
 console.log(JSON.stringify([ok(T), ok('other@s.whatsapp.net')]));
@@ -266,7 +266,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
                               error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
 const now = 1000000, R = String.fromCodePoint(0x1F916), T = 't@s.whatsapp.net', G = 'g@g.us';
 const sha = (t) => createHash('sha256').update(t).digest('hex');
-const card = 'card:social-post:c1:' + sha(T + String.fromCharCode(10) + R + ' words');
+const card = 'card:social-post:c1:' + sha('card-v2' + String.fromCharCode(10) + T + String.fromCharCode(10) + R + ' words');
 const base = { founderIds: new Set(['f@s.whatsapp.net']), channel: G, now, triggerWindowS: 1800, cardWindowS: 60 };
 const ok = (row) => authorize({ db, channelDb: db, row: { seq: 9, created: now, kind: 'text', ...row }, ...base });
 const fresh = ok({ chat: T, text: 'words', trigger: card });
@@ -323,7 +323,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
          CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
                               error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
 const now = 1000000, R = String.fromCodePoint(0x1F916), T = 't@s.whatsapp.net', id = 'social-post:' + String.fromCodePoint(0x1F600) + '1';
-const card = 'card:' + id + ':' + createHash('sha256').update(T + String.fromCharCode(10) + R + ' words').digest('hex');
+const card = 'card:' + id + ':' + createHash('sha256').update('card-v2' + String.fromCharCode(10) + T + String.fromCharCode(10) + R + ' words').digest('hex');
 const ok = () => authorize({ db, channelDb: db, row: { seq: 9, chat: T, kind: 'text', text: 'words', created: now, trigger: card },
   founderIds: new Set(), channel: '', now, triggerWindowS: 1800, cardWindowS: 60 });
 const first = ok();
@@ -331,6 +331,28 @@ db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUE
 console.log(JSON.stringify([first, ok()]));
 """)
     assert out[0] == [True, False]
+
+
+def test_a_base_card_digest_can_never_validate_a_changed_body():
+    """Codex release review c291d8dd188d: the card digest carries a format marker; a base card approved for the text
+    "<chat>
+🤖 x" (digest of its bare text) never validates a row that sends only "x" to that chat."""
+    out = _bridge_node("""
+import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
+import { authorize } from 'BRIDGE/authorize.mjs';
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER, ts INTEGER, text TEXT, quoted TEXT);
+         CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER);
+         CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
+                              error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
+const now = 1000000, R = String.fromCodePoint(0x1F916), T = 't@s.whatsapp.net', NL = String.fromCharCode(10);
+const base = 'card:social-post:c1:' + createHash('sha256').update(T + NL + R + ' x').digest('hex');  // 0b5c1c3 format
+const ok = authorize({ db, channelDb: db, row: { seq: 9, chat: T, kind: 'text', text: 'x', created: now, trigger: base },
+  founderIds: new Set(), channel: '', now, triggerWindowS: 1800, cardWindowS: 60 });
+console.log(JSON.stringify([ok]));
+""")
+    assert out[0] == [False]
 
 
 def test_a_card_approves_only_a_plain_text_reply():
@@ -346,7 +368,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
          CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
                               error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
 const now = 1000000, R = String.fromCodePoint(0x1F916), T = 't@s.whatsapp.net';
-const card = 'card:social-post:c1:' + createHash('sha256').update(T + String.fromCharCode(10) + R + ' words').digest('hex');
+const card = 'card:social-post:c1:' + createHash('sha256').update('card-v2' + String.fromCharCode(10) + T + String.fromCharCode(10) + R + ' words').digest('hex');
 const ok = (kind, ref) => authorize({ db, channelDb: db, row: { seq: 9, chat: T, kind, ref, text: 'words', created: now,
   trigger: card }, founderIds: new Set(), channel: '', now, triggerWindowS: 1800, cardWindowS: 60 });
 console.log(JSON.stringify([ok('text', null), ok(null, null), ok('react', 'm1'), ok('react', null), ok('text', 'm1')]));
@@ -619,7 +641,7 @@ db.prepare('INSERT INTO asks VALUES (?, ?, ?, ?)').run('selfreact', T, 'm', now 
 db.prepare("INSERT INTO outbox (chat, text, state, message_id, created, kind) VALUES (?, '🤖', 'sent', 'selfreact', 0, 'react')").run(T);
 const base = {{ db, channelDb: db, founderIds: new Set(['me@lid']), channel: G, now, triggerWindowS: 1800, cardWindowS: 60 }};
 const ok = (trigger, extra = {{}}) => authorize({{ ...base, row: {{ seq: 99, chat: T, kind: 'text', text: 'hi', created: now, trigger, ...extra }} }});
-const card = 'card:social-post:c1:' + createHash('sha256').update(T + String.fromCharCode(10) + String.fromCodePoint(0x1F916) + ' hi').digest('hex');
+const card = 'card:social-post:c1:' + createHash('sha256').update('card-v2' + String.fromCharCode(10) + T + String.fromCharCode(10) + String.fromCodePoint(0x1F916) + ' hi').digest('hex');
 console.log(JSON.stringify([ok('own'), ok('stranger'), ok('echo'), ok('selfreact'), ok(''),
   ok(card), ok(card, {{ text: 'changed' }}), ok(card, {{ created: now - 120 }})]));
 db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, 'hi', 'sent', 0, 'text', ?)").run(T, card);
@@ -1253,7 +1275,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
          CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, state TEXT, message_id TEXT,
                               error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
 const now = 1000000, T = 't@s.whatsapp.net';
-const card = 'card:social-post:c1:' + createHash('sha256').update(T + String.fromCharCode(10) + String.fromCodePoint(0x1F916) + ' approved words').digest('hex');
+const card = 'card:social-post:c1:' + createHash('sha256').update('card-v2' + String.fromCharCode(10) + T + String.fromCharCode(10) + String.fromCodePoint(0x1F916) + ' approved words').digest('hex');
 const check = (at) => authorize({ db, channelDb: db, row: nextRow(db), founderIds: new Set(), channel: '', now: at,
                                   triggerWindowS: 1800, cardWindowS: 60 });
 db.prepare("INSERT INTO outbox (chat, text, state, created, kind) VALUES (?, 'held words', 'held', ?, 'text')").run(T, now);
@@ -1277,7 +1299,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
                               error TEXT, created INTEGER, kind TEXT, ref TEXT, ref_from_me INTEGER, trigger TEXT)`);
 const now = 1000000, T = 't@s.whatsapp.net', R = String.fromCodePoint(0x1F916);
 const sha = (t) => createHash('sha256').update(t).digest('hex');
-const sent = 'card:social-post:c1:' + sha(T + String.fromCharCode(10) + R + ' approved words'), bare = 'card:social-post:c2:' + sha(T + String.fromCharCode(10) + 'approved words');
+const sent = 'card:social-post:c1:' + sha('card-v2' + String.fromCharCode(10) + T + String.fromCharCode(10) + R + ' approved words'), bare = 'card:social-post:c2:' + sha('card-v2' + String.fromCharCode(10) + T + String.fromCharCode(10) + 'approved words');
 const ok = (trigger) => authorize({ db, channelDb: db, row: { seq: 99, chat: T, kind: 'text', text: 'approved words',
   created: now, trigger }, founderIds: new Set(), channel: '', now, triggerWindowS: 1800, cardWindowS: 60 });
 const first = [ok(sent), ok(bare)];

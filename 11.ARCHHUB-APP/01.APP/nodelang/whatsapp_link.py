@@ -496,7 +496,8 @@ def agent_text(text) -> str:
 def card_digest(chat: str, text: str) -> str:
     """What one card approves: this chat and the exact text that is sent there, robot included."""
     import hashlib
-    return hashlib.sha256(("%s\n%s" % (chat, agent_text(text))).encode("utf-8")).hexdigest()
+    # "card-v2" marks this format: a card digest from an older release can never match it (c291d8dd188d)
+    return hashlib.sha256(("card-v2\n%s\n%s" % (chat, agent_text(text))).encode("utf-8")).hexdigest()
 
 
 def card_trigger(card_id: str, text: str, chat: str = "") -> str:

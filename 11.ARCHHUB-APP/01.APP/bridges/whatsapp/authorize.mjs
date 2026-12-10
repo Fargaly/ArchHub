@@ -148,7 +148,8 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
     if ((row.kind || 'text') !== 'text' || row.ref) return false;
     const digest = trigger.split(':').pop();
     // his Approve covers this chat and these exact sent words (whatsapp_link.card_digest)
-    const text = createHash('sha256').update(String(row.chat) + '\n' + agentText(row.text), 'utf8').digest('hex');
+    // 'card-v2' marks this format: a base card's digest of its bare text can never match it (c291d8dd188d)
+    const text = createHash('sha256').update('card-v2\n' + String(row.chat) + '\n' + agentText(row.text), 'utf8').digest('hex');
     // one card is used once whatever digest an older release wrote for it: the reuse check is by card id (453858463ae3)
     // compared in JavaScript, never by a SQL length (a non-BMP id counts differently there; 54afeecb2fa4)
     const card = trigger.slice(0, trigger.length - digest.length);

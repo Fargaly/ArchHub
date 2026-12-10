@@ -23,6 +23,7 @@ from test_state_isolation import _sessions_snapshot, _profile_leaks, _run_contex
 
 def pytest_configure(config):
     """Collection precedes fixtures, so prepare their guarded context before imports."""
+    config.addinivalue_line('markers', 'real_scanner: the test runs the real secret scanner (no stand-in)')
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Volatile Environment') as key:
         home = Path(winreg.QueryValueEx(key, 'USERPROFILE')[0])
@@ -79,6 +80,19 @@ def testiso_run(request):
     assert not log.exists() or not log.stat().st_size, 'Protected profile write attempts'
     request.config.pluginmanager.get_plugin('terminalreporter').write_line(
         'TESTISO final profile leaks: ' + json.dumps(leaks) + '; protected write attempts: 0')
+
+
+@pytest.fixture(autouse=True)
+def working_secret_scanner(request, monkeypatch):
+    """The installed app ships Betterleaks; a source checkout may not, and a send with no working scanner is refused
+    (spec §11). Every test gets a working scanner that finds nothing, except tests marked real_scanner."""
+    if request.node.get_closest_marker('real_scanner'):
+        return
+    try:
+        from nodelang import hook_decision
+    except ImportError:
+        return
+    monkeypatch.setattr(hook_decision, 'scan_secrets', lambda text, environment, **kw: ('ok', [], 'test'))
 
 
 @pytest.fixture(autouse=True)

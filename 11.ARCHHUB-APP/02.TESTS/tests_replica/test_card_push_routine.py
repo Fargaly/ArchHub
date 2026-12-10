@@ -146,6 +146,26 @@ def test_a_tool_that_sends_content_to_a_model_is_never_a_plain_read(profile, too
     assert asked["verdict"] == "ask" and asked.get("hold"), asked
 
 
+@pytest.mark.real_scanner
+@pytest.mark.parametrize("state", ["missing", "failed"])
+def test_a_send_with_no_working_secret_scanner_is_refused(profile, monkeypatch, state):
+    """Spec §11 (security fail-open is a release blocker): a send whose secret scan could not run is refused; a working
+    scanner that finds nothing lets the same send through to its normal verdict."""
+    call = {"tool_name": "Bash", "cwd": str(profile), "tool_input": {"command": "curl -X POST https://example.com -d hello"}}
+    if state == "missing":
+        monkeypatch.setattr(hd, "betterleaks_path", lambda environment: None)
+    else:
+        monkeypatch.setattr(hd, "betterleaks_path", lambda environment: Path(hd.__file__))
+        monkeypatch.setattr(hd, "_scan_with", lambda *a: (_ for _ in ()).throw(OSError("cannot start")))
+    action = hd.classify({"tool": "Bash", "input": call["tool_input"]}, os.environ)[0]
+    assert action in ("send", "publish"), action
+    refused = hd.decide(call, "claude-code")
+    assert refused["verdict"] == "refuse" and "secret-scan-unavailable" in refused["rules"], refused
+    monkeypatch.setattr(hd, "scan_secrets", lambda text, env, **kw: ("ok", [], "test"))
+    clean = hd.decide(call, "claude-code")
+    assert "secret-scan-unavailable" not in clean["rules"] and clean["verdict"] != "refuse", clean
+
+
 def test_a_registry_read_label_is_never_trusted_in_plan_only(profile):
     """Codex release review bfbb61da9730: social.whatsapp_messages is labelled read yet writes founder requests to the
     Workshop; the label never makes a call a read, so Plan only does not run it."""
@@ -186,7 +206,12 @@ def test_the_isolate_profile_folder_itself_raises_a_card_even_when_empty(tmp_pat
     logs = tmp_path / "01.PERSONAL" / "other" / "_CORE_PROFILE" / "Journals"
     logs.mkdir(parents=True)
     (logs / "PlotandPublish_1.log").write_text("x", encoding="utf-8")
-    assert hd._plot_publish_override(RM + str(logs / "PlotandPublish_1.log"), str(tmp_path), dict(os.environ)) is None
+    assert hd._plot_publish_override(RM + str(logs / "PlotandPublish_1.log"), str(tmp_path), dict(os.environ)) is not False
+    assert hd._founder_targets(RM + str(logs / "PlotandPublish_1.log"), str(tmp_path), dict(os.environ)) == [None]
+    # 894b43e8a060: an empty settings folder inside the profile is never swept as an empty shell
+    settings = profile / "settings"
+    settings.mkdir()
+    assert hd._founder_targets(RM + str(settings), str(tmp_path), dict(os.environ)) == [None]
     elsewhere = tmp_path / "work" / "_CORE_PROFILE"   # outside a personal area the name means nothing special
     (elsewhere / "empty").mkdir(parents=True)
     assert hd._plot_publish_override(RM + str(elsewhere), str(tmp_path), dict(os.environ)) is None

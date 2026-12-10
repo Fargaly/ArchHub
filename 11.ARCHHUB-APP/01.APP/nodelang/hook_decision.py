@@ -1318,8 +1318,10 @@ def _plot_publish_override(command: str, cwd: str, environment) -> bool | None:
     resolved = [_resolve_target(raw, cwd, environment) for raw in _delete_targets(command, cwd)]
     # The isolate profile folder itself, found by name inside a personal area (no personal path literal in this public
     # repo), raises a card as the base did (19dfced26ac8). A name match never opens the log-cleanup exemption: deletes
-    # inside any such folder are judged like the rest of his data (8e7b9dcb18cf).
-    if any(_PROFILE_NAME.fullmatch(path.name) and _personal(path) for path in resolved):
+    # inside any such folder are judged like the rest of his data (8e7b9dcb18cf), and the folder or anything in it
+    # (settings, PAT, an empty subfolder) is never swept as an empty shell (894b43e8a060).
+    if any(_PROFILE_NAME.fullmatch(parent.name) and _personal(parent)
+           for path in resolved for parent in (path, *path.parents)):
         return True
     roots = _plot_log_roots(environment)
     under = [path for path in resolved if any(_same_tree(path, root) for root in roots)]
@@ -3399,6 +3401,13 @@ def scan_secrets(text: str, environment, *, git_cwd: str | None = None):
     exe = betterleaks_path(environment)
     if exe is None:
         return "unavailable", [], ""
+    try:
+        return _scan_with(exe, text, git_cwd)
+    except OSError:  # the scanner could not start: a scan that did not run
+        return "unavailable", [], ""
+
+
+def _scan_with(exe: Path, text: str, git_cwd: str | None):
     with tempfile.TemporaryDirectory(prefix="archhub-hook-") as tmp:
         report = Path(tmp) / "report.json"
         base = [str(exe), "--no-banner", "-f", "json", "-r", str(report), "--redact"]
@@ -3414,7 +3423,10 @@ def scan_secrets(text: str, environment, *, git_cwd: str | None = None):
                                  capture_output=True, creationflags=_NO_WINDOW)
         if run.returncode not in (0, 1) or not report.exists():
             return "unavailable", [], ""
-        found = json.loads(report.read_text(encoding="utf-8") or "[]") or []
+        try:
+            found = json.loads(report.read_text(encoding="utf-8") or "[]") or []
+        except (OSError, ValueError):  # an unreadable report is a scan that did not run
+            return "unavailable", [], ""
     return "ok", [{"kind": "secret", "rule": f.get("RuleID"), "where": f.get("File") or "input"} for f in found], scanner_version(exe)
 
 
@@ -3610,7 +3622,9 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     if looping:
         notes.append("The same call has repeated 5 times; change approach instead of retrying.")
     if scanners["secrets"] == "unavailable" and action in ("publish", "send"):
-        notes.append("Secret scan unavailable (Betterleaks not found); nothing was refused for it.")
+        # spec §11: a security check that cannot run never lets a send or publish out (fail closed)
+        rules = [*rules, "secret-scan-unavailable"]
+        notes.append("Secret scan unavailable (Betterleaks missing or failed); this send was not let out unscanned.")
     elif secret_version and scanners["secrets"] == "ok":
         notes.append("Secret scan: Betterleaks %s." % secret_version)
     if facts["raw_outlook"]:

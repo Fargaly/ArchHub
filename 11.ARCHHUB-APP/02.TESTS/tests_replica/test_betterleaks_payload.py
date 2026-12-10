@@ -55,6 +55,7 @@ def _env(tmp_path, exe):
             "ARCHHUB_BETTERLEAKS": str(exe), 'APPDATA': str(home / "AppData" / "Local"), 'TMP': str(home / "AppData" / "Local")}
 
 
+@pytest.mark.real_scanner
 def test_real_scanner_flags_a_fake_aws_key_and_ignores_clean_text(staged, tmp_path):
     destination, manifest = staged
     exe = destination / "betterleaks.exe"

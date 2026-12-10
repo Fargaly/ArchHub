@@ -227,6 +227,7 @@ def test_stale_releasing_approval_has_unknown_outcome():
     assert "outcome unknown" in row["error"].lower()
 
 
+@pytest.mark.real_scanner
 def test_hook_scanner_reads_release_metadata_without_version_process(monkeypatch, tmp_path):
     from nodelang import hook_decision
 

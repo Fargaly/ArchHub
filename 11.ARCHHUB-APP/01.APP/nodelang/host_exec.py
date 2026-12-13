@@ -270,6 +270,25 @@ def host_exec(params, feeds=None, *, node=None, continuation=None):
         )
     except (OSError, ValueError) as exc:
         return {"result": None, "log": str(exc), "action": decision["action"]}, "Failed"
+    from .native_host_tools import effect_facts, effect_summary, held_effect
+    held = held_effect(result)
+    if held is not None and held.get("not_stopped"):  # done by the program, which cannot stop it: reported, never re-run
+        return {"result": None, "log": effect_summary(held), "action": decision["action"], "status": "Not stopped"}, "Failed"
+    if held is not None and node is not None:
+        # A canvas or workflow node: the node runner (session_files) makes the one Approve card from this held answer,
+        # carrying its effect facts, so Approve re-runs this exact node with the receipt.
+        return {"result": None, "log": effect_summary(held), "action": decision["action"], **held}, "Held"
+    if held is not None:  # a direct run (release replay, relay): this is its one card with the counts
+        summary = effect_summary(held)
+        held_replay = {**replay, "effects": effect_facts(held)}
+        event = hook_decision.normalize({"tool_name": "write", "tool_input": {
+            "code": code, "host": host, "path": document, "transaction_name": transaction_name}, "cwd": os.getcwd()}, "")
+        identity = hook_decision._remember(event, "write", "risky-action", hook_decision._call_digest(
+            event, "write", "risky-action", replay=held_replay), summary, os.environ, replay=held_replay)
+        if not identity:
+            raise ValueError("The approval could not be saved.")
+        return {"result": None, "log": summary, "preview": "", "action": decision["action"],
+                "action_class": decision["action"], "approvalId": identity}, "Waiting for you"
     if result is _TIMED_OUT or result is _UNCONFIRMED:
         if node is not None:
             note = log[:400] + " Check what the program changed before retrying." if log and log != UNCONFIRMED_HOST_MESSAGE else UNCONFIRMED_HOST_MESSAGE
@@ -308,6 +327,8 @@ def _dispatch(host, code, transaction_name, transaction, document, wired,
                 return _TIMED_OUT, _timeout_log(exc)
             if not isinstance(answer, Mapping):
                 return _UNCONFIRMED, UNCONFIRMED_HOST_MESSAGE
+            if answer.get("held") == "risky-action":
+                return dict(answer), "held"  # B11: rolled back whole by the bridge; host_exec makes its one card
             if answer.get("status") == "error" or answer.get("ok") is False and answer.get("reason"):
                 reason = str(answer.get("reason") or answer.get("error") or answer.get("message") or "")
                 if answer.get("http_status") in (401, 403, 413):

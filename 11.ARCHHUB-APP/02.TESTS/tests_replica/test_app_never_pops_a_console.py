@@ -79,9 +79,13 @@ def test_process_presence_probe_does_not_spawn(monkeypatch):
 def _installed(tmp_path):
     root = tmp_path / "ArchHub"
     for name in (".venv/Scripts/python.exe", ".venv/Scripts/pythonw.exe", "nodelang/native_stop_hook.py",
-                 "nodelang/hook_decision.py", "BUILD_METADATA.json"):
+                 "nodelang/hook_decision.py", "runtime/hooks/codex_hook_launcher.exe", "BUILD_METADATA.json"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text("{}", encoding="utf-8")
+    import hashlib  # the launcher is registered only when its bytes match the install's shipped manifest
+    (root / "source-manifest.tsv").write_text("ARCHHUB_INSTALLED_SOURCE_MANIFEST_V1\npath\tsha256\n"
+                                              "runtime/hooks/codex_hook_launcher.exe\t%s\n" % hashlib.sha256(b"{}").hexdigest(),
+                                              encoding="utf-8")
     return root
 
 
@@ -106,9 +110,12 @@ def test_every_shell_started_hook_runs_the_console_interpreter(tmp_path, monkeyp
         commands += _commands({"hooks": config.render_decision_hook(vendor, install_root=root)})
     monkeypatch.setattr(native_agent_hooks.sys, "executable", str(root / ".venv/Scripts/pythonw.exe"))
     commands.append(native_agent_hooks.cursor_hook_command())
-    assert len(commands) == 7
+    assert len(commands) == 9  # 3 end-of-turn, Claude and Gemini before+after tool, Codex's launcher, Cursor
     found = {command: _interpreter(command) for command in commands}
-    assert all(name == "python.exe" for name in found.values()), found
+    # every Python hook runs the console interpreter; the native console launcher is every vendor's pre-tool entry
+    # and Claude's/Gemini's after-tool entry
+    assert all(name in ("python.exe", "codex_hook_launcher.exe") for name in found.values()), found
+    assert list(found.values()).count("codex_hook_launcher.exe") == 5
 
 
 @pytest.mark.skipif(os.name != "nt", reason="console windows are a Windows behaviour")
@@ -132,7 +139,14 @@ def test_existing_pythonw_hook_entries_move_back_to_python(tmp_path, vendor, fol
     commands = _commands(merged)
     assert plan["changed"] and plan["stop_binding"] == "ours"
     assert [c for c in commands if "pythonw.exe" in c] == []
-    assert sum("hook_decision.py" in c for c in commands) == 1  # migrated, never doubled
+    # migrated, never doubled: every vendor's pre-tool decision runs through its fail-closed launcher
+    before_tool = [c for g in merged["hooks"][before] for c in _commands({"hooks": {before: [g]}})]
+    assert sum("codex_hook_launcher.exe" in c for c in before_tool) == 1
+    assert sum("hook_decision.py" in c for c in commands) == 0
+    if vendor == "claude-code":  # the migrated config keeps exactly one native after-tool entry
+        after_tool = [c for g in merged["hooks"].get("PostToolUse", []) for c in _commands({"hooks": {"PostToolUse": [g]}})]
+        assert [c for c in after_tool if "codex_hook_launcher.exe" in c and "--after claude-code" in c] == after_tool
+        assert len(after_tool) == 1
     assert sum("native_stop_hook.py" in c for c in commands) == 1
     assert theirs in [h for g in merged["hooks"][before] for h in g["hooks"]]
     (home / folder / file).write_text(plan["text"], encoding="utf-8")
@@ -262,7 +276,7 @@ def test_opencode_decision_hook_runs_the_console_interpreter(tmp_path):
     import hashlib
     from nodelang import workshop_config as config
     root = _installed(tmp_path)
-    (root / "runtime").mkdir()
+    (root / "runtime").mkdir(exist_ok=True)  # the install already carries runtime/hooks
     (root / "runtime" / "node.exe").write_bytes(b"node")
     module = root / "nodelang" / "workshop" / "opencode-governance.mjs"
     module.parent.mkdir(parents=True)

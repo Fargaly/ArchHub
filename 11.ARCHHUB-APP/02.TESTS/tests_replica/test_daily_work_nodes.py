@@ -358,7 +358,8 @@ def test_normal_bcf_entry_requires_file_write_approval_and_rejects_other_files(t
 def test_saved_bcf_node_run_creates_actionable_approval_and_reads_back(tmp_path,bcf_xml_site,legacy):
     import copy
     from nodelang import session_files as files
-    from nodelang.hook_decision import ask_apply,ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     version='2.1' if legacy else '3.0'
     source,target=tmp_path/'source.bcfzip',tmp_path/'approved.bcfzip';make_bcf_archive(source,version)
     item=next(row for row in files.catalogue() if row['id']=='daily:ifc_check_bcf')
@@ -386,7 +387,8 @@ def test_saved_bcf_node_run_creates_actionable_approval_and_reads_back(tmp_path,
 def test_bcf_approval_cannot_silently_change_inputs(tmp_path,bcf_xml_site,change):
     import copy
     from nodelang import session_files as files,settings_owner
-    from nodelang.hook_decision import ask_apply,ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     source,target=tmp_path/'source.bcfzip',tmp_path/'must-not-write.bcfzip';make_bcf_archive(source,'3.0')
     item=next(row for row in files.catalogue() if row['id']=='daily:ifc_check_bcf')
     node={'id':'exchange','item':item['id'],'type':item['engine'],'params':{**copy.deepcopy(item['params']),'bcf':str(source),'bcf_path':str(target)},'paramDefs':copy.deepcopy(item.get('paramDefs',[])),'position':{'x':0,'y':0}}
@@ -480,7 +482,8 @@ def test_generated_project_bcf_output(tmp_path, monkeypatch, pattern):
     from datetime import date
     from nodelang import daily_work_nodes as daily, session_files as files, settings_owner
     from nodelang.nograph_server import JsonFile
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     from nodelang.user_paths import state_directory
 
     monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path))
@@ -583,7 +586,8 @@ def test_generated_bcf_cannot_replace_a_racing_writer(tmp_path, bcf_xml_site, mo
 def test_assigned_bcf_uses_the_document_registers_and_one_approval(tmp_path, monkeypatch):
     from openpyxl import Workbook, load_workbook
     from nodelang import daily_work_nodes as daily, session_files as files
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     from nodelang.nograph_server import JsonFile
     from nodelang.user_paths import state_directory
     import os

@@ -38,6 +38,14 @@ def _sessions(service: str) -> dict:
     return {"ok": bool(rows), "sessions": rows}
 
 
+def _at(run, engine: str, params) -> Callable[[], dict]:
+    """A host call with the engine it runs and its arguments, for the effect boundary to bind and judge."""
+    def call():
+        return run()
+    call.engine, call.params = engine, dict(params or {})
+    return call
+
+
 def _allow_effect(host: str) -> None:
     from .hook_decision import host_switch, tool_allowed
     switch = host_switch(host)
@@ -53,6 +61,115 @@ def _allow_effect(host: str) -> None:
 
 # Set while a host command runs because his Settings > Hooks tool mode names it Allowed (his decision: no card).
 SETTING_ALLOWS = contextvars.ContextVar("archhub_setting_allows")
+
+
+def effect_card_released(tool: str) -> bool:
+    """This call is the Approve of an effect card effect_card made for this native command."""
+    from .hook_decision import _CLAIMED_ASK
+    row = (_CLAIMED_ASK.get() or {}).get("row") or {}
+    return row.get("rule") == "risky-action" and (row.get("replay") or {}).get("action") == tool
+
+
+def held_effect(answer):
+    """The bridge's held answer ({held: risky-action, counts}) inside a host answer, or None."""
+    if not isinstance(answer, dict):
+        return None
+    held = answer if answer.get("held") else answer.get("out") if isinstance(answer.get("out"), dict) else {}
+    return held if held.get("held") == "risky-action" else None
+
+
+_HOST_THING = {"AutoCAD": "drawing", "3ds Max": "scene"}  # what each program calls its open file; else "model"
+
+
+def effect_summary(held: dict) -> str:
+    """The one summary of a held host run, for every program (Revit, 3ds Max, Rhino, AutoCAD): it names the program
+    that answered, and never says "nothing was changed" when a change could not be undone."""
+    host = str(held.get("host") or "") or "the program"
+    thing = _HOST_THING.get(host, "model")
+    deleted = int(held.get("deleted_count") or 0)
+    # categories as rows ({name, count}) or plain names; attempted as names or a bare true (an engine's own shape)
+    kinds = ", ".join(("%s %s" % (row.get("name"), row.get("count")) if row.get("count") is not None else str(row.get("name")))
+                      if isinstance(row, dict) else str(row) for row in held.get("categories") or [])
+    raw = held.get("attempted")
+    attempted = [str(word) for word in raw] if isinstance(raw, (list, tuple)) else (
+        ["save, sync or close the %s" % thing] if raw else [])
+    parts = []
+    if deleted:
+        parts.append("delete %d element%s%s" % (deleted, "" if deleted == 1 else "s", " (%s)" % kinds if kinds else ""))
+    if attempted:
+        parts.append(" and ".join(attempted))
+    for word in held.get("failures") or []:
+        parts.append("raise a Revit warning (%s)" % word)
+    for word in held.get("dialogs") or []:
+        parts.append("open a Revit dialog (%s)" % word)
+    if held.get("other_documents"):
+        parts.append("change another open model (%s)" % ", ".join(map(str, held["other_documents"])))
+    if held.get("unverified"):
+        parts.append("change the model in a way ArchHub couldn't verify")
+    if held.get("not_stopped"):  # the program cannot stop these; they are done and are never re-run
+        rolled = "was rolled back" if held.get("rolled_back") is not False else "was NOT rolled back"
+        return ("This run already did something %s cannot stop: %s. The %s %s%s; the saved file keeps what was saved. "
+                "Nothing is re-run." % (host, ", ".join(map(str, held["not_stopped"])), thing, rolled,
+                                        " (" + "; ".join(parts) + ")" if parts else ""))
+    # What was left changed: a model with no group (Revit), or another drawing whose erase could not be undone.
+    left = list(held.get("not_undone") or []) or (
+        list(held.get("other_documents") or []) if held.get("rolled_back") is False else [])
+    if left:
+        return ("This run would %s; it was stopped, but its change to %s could not be undone: check %s. Nothing was "
+                "saved. Approve to run it again and keep it." % ("; ".join(parts) or "change the file",
+                                                                  ", ".join(map(str, left)),
+                                                                  "it" if len(left) == 1 else "them"))
+    summary = "This run would %s; it was stopped and nothing was changed. Approve to run it again and keep it." % (
+        "; ".join(parts) or "change the file")
+    # His earlier approval did not cover this run (another model, or it changed since he was asked): say why first.
+    return (str(held["reason"]).capitalize() + ". " + summary) if held.get("reason") else summary
+
+
+def effect_facts(held: dict) -> dict:
+    """What his Approve covers, sent back to the bridge as the receipt of that exact run: the code, the model, the
+    counts, and each save's exact target model (path, title, version), so Approve never saves another model."""
+    return {"code_sha256": str(held.get("code_sha256") or ""), "document": held.get("document") or {},
+            "deleted_count": int(held.get("deleted_count") or 0),
+            # an engine may answer attempted as names or a bare true; the receipt always carries names
+            "attempted": [str(word) for word in held.get("attempted")] if isinstance(held.get("attempted"), (list, tuple))
+            else (["attempted"] if held.get("attempted") else []),
+            "targets": [dict(t) for t in held.get("targets") or [] if isinstance(t, dict)],
+            # what the bridge binds an Approve to (per model element ids, scene, exact calls), sent back unchanged
+            "bound": dict(held["bound"]) if isinstance(held.get("bound"), dict) else {}}
+
+
+def effect_report(held: dict, summary: str) -> dict:
+    """A save the program could not stop: reported as done, with no card (Approve would re-run it)."""
+    return {'ok': False, 'status': 'Not stopped', 'confirmed': True, 'held': 'risky-action',
+            'not_stopped': held.get('not_stopped') or [], 'summary': summary}
+
+
+def effect_card(name: str, params: dict, answer):
+    """Native-command boundary: a run the host rolled back for a delete, save or reset becomes ONE Approve card
+    with its counts; any other answer passes through."""
+    held = held_effect(answer)
+    if held is None:
+        return answer
+    import json
+    import os
+    from hashlib import sha256
+    from .hook_decision import _remember
+    summary = effect_summary(held)
+    if held.get("not_stopped"):
+        return effect_report(held, summary)
+    # The same event the command card path uses, so Approve replays this exact call through invoke_approved; the
+    # replay carries the effect facts, which the release sends to the bridge as its receipt.
+    event = {'tool': name, 'input': {'connector': 'archhub.commands', 'arguments': params},
+             'vendor': 'archhub', 'session': 'commands'}
+    replay = {'kind': 'connector', 'connector': 'archhub.commands', 'action': name, 'arguments': params,
+              'effects': effect_facts(held)}
+    digest = sha256(json.dumps({**event, 'effects': replay['effects']}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    identity = _remember(event, 'write', 'risky-action', digest, summary, os.environ, replay=replay)
+    if not identity:
+        raise ValueError('The approval could not be saved.')
+    return {'ok': True, 'status': 'Waiting for approval', 'approvalId': identity, 'confirmed': False,
+            'held': 'risky-action', 'deleted_count': int(held.get('deleted_count') or 0),
+            'categories': held.get('categories') or [], 'attempted': held.get('attempted') or [], 'summary': summary}
 
 
 _HOST_STATE = {"value": None, "at": 0.0, "running": None}
@@ -92,7 +209,13 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
         _allow_effect(host)
         reason = None
         try:
-            result = run()
+            # The shared effect boundary (enforce.guard_effect) binds and judges every host engine, whatever route;
+            # the engine and its arguments ride on run (_at), so this callback keeps the release interface.
+            # A run the program held itself passes back as its answer: B11's one boundary (command_registry
+            # invoke_approved -> effect_card) makes it his one Approve card with its counts and receipt.
+            from .enforce import guard_effect
+            result, _shown = guard_effect(getattr(run, "engine", host + ".exec"), lambda _params, _feeds: (run(), ""),
+                                          dict(getattr(run, "params", None) or {}), {})
         except OSError:
             result = {"ok": False}
             reason = "%s did not answer. The command may have run; check the host. Do not run it again blindly." % host
@@ -127,23 +250,25 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
     def revit_open_document(path: str, activate: bool = True, view: str | None = None,
                             port: int | None = None) -> dict:
         """Open and activate a model (UNC supported), optionally a named view. Works at Home; no model write."""
-        return effect("revit", lambda: _broker("revit", "/open", {"path": path, "activate": activate, "view": view},
-                                    port, EXEC_WAIT_LIMIT))
+        return effect("revit", _at(lambda: _broker("revit", "/open", {"path": path, "activate": activate, "view": view},
+                                    port, EXEC_WAIT_LIMIT), "revit.open_document", {"path": path, "view": view}))
 
     @server.tool(name="revit_execute_csharp")
     def revit_execute_csharp(code: str, transaction_name: str = "ArchHub",
                              port: int | None = None, transaction: bool = True) -> dict:
         """C# with UIApp/UIDoc/Doc and result. Doc is null at Home; transaction:false for app calls. Needs local host effect permission."""
-        return effect("revit", lambda: _broker("revit", "/exec",
+        return effect("revit", _at(lambda: _broker("revit", "/exec",
                       {"code": code, "transaction_name": transaction_name,
-                       **({"transaction": False} if not transaction else {})}, port, EXEC_WAIT_LIMIT))
+                       **({"transaction": False} if not transaction else {})}, port, EXEC_WAIT_LIMIT),
+                      "revit.execute_csharp", {"code": code, "transaction_name": transaction_name}))
 
     @server.tool(name="revit_screenshot")
     def revit_screenshot(output_path: str = SCREENSHOT_PATH, width_px: int = 1920,
                          port: int | None = None) -> dict:
         """Export the active Revit view as PNG to output_path. Needs local revit effect permission."""
-        return effect("revit", lambda: _broker("revit", "/screenshot",
-                      {"output_path": output_path, "width_px": width_px}, port, EXEC_WAIT_LIMIT))
+        return effect("revit", _at(lambda: _broker("revit", "/screenshot",
+                      {"output_path": output_path, "width_px": width_px}, port, EXEC_WAIT_LIMIT),
+                      "revit.screenshot", {"output_path": output_path}))
 
     @server.tool(name="acad_ping")
     def acad_ping() -> dict:
@@ -159,8 +284,9 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
     def acad_execute_csharp(code: str, transaction_name: str = "ArchHub",
                             port: int | None = None) -> dict:
         """Execute C# live in AutoCAD (globals Doc, Db, Ed; set `result`). Needs local acad effect permission."""
-        return effect("acad", lambda: _broker("acad", "/exec",
-                      {"code": code, "transaction_name": transaction_name}, port, EXEC_WAIT_LIMIT))
+        return effect("acad", _at(lambda: _broker("acad", "/exec",
+                      {"code": code, "transaction_name": transaction_name}, port, EXEC_WAIT_LIMIT),
+                      "acad.execute_csharp", {"code": code, "transaction_name": transaction_name}))
 
     @server.tool(name="max_ping")
     def max_ping() -> dict:
@@ -175,12 +301,14 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
     @server.tool(name="max_execute_python")
     def max_execute_python(code: str) -> dict:
         """Execute Python in 3ds Max via pymxs (rt; set `result`). Needs local max effect permission."""
-        return effect("max", lambda: _engine("max.python", code=code, timeout_s=EXEC_WAIT_LIMIT))
+        return effect("max", _at(lambda: _engine("max.python", code=code, timeout_s=EXEC_WAIT_LIMIT),
+                      "max.python", {"code": code}))
 
     @server.tool(name="max_execute_maxscript")
     def max_execute_maxscript(script: str) -> dict:
         """Execute MAXScript in 3ds Max. Needs local max effect permission."""
-        return effect("max", lambda: _engine("max.exec", code=script, timeout_s=EXEC_WAIT_LIMIT))
+        return effect("max", _at(lambda: _engine("max.exec", code=script, timeout_s=EXEC_WAIT_LIMIT),
+                      "max.exec", {"code": script}))
 
     @server.tool(name="blender_ping")
     def blender_ping() -> dict:
@@ -190,7 +318,8 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
     @server.tool(name="blender_execute_python")
     def blender_execute_python(code: str) -> dict:
         """Execute Python with bpy in the open Blender (set `result`). Needs local blender effect permission."""
-        return effect("blender", lambda: _engine("blender.exec", code=code, timeout_s=EXEC_WAIT_LIMIT))
+        return effect("blender", _at(lambda: _engine("blender.exec", code=code, timeout_s=EXEC_WAIT_LIMIT),
+                      "blender.exec", {"code": code}))
 
     @server.tool(name="rhino_ping")
     def rhino_ping() -> dict:
@@ -200,7 +329,8 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
     @server.tool(name="rhino_execute_python")
     def rhino_execute_python(code: str) -> dict:
         """Run RhinoPython in the open Rhino model. Needs local rhino effect permission."""
-        return effect("rhino", lambda: _engine("rhino.exec", code=code, timeout_s=EXEC_WAIT_LIMIT))
+        return effect("rhino", _at(lambda: _engine("rhino.exec", code=code, timeout_s=EXEC_WAIT_LIMIT),
+                      "rhino.exec", {"code": code}))
 
     @server.tool(name="office_read")
     def office_read(operation: str, name: str = "") -> dict:
@@ -400,7 +530,7 @@ def _dispatch_broker(spec, arguments, read, effect):
     # A launch is admitted under the host it opens (host_effects), exactly like that host's other effects.
     effect_host = spec.get("effect_host") or (launch_effect_host(params.get("app")) if spec["op"] == "host.launch" else "")
     if spec["kind"] == "write" and effect_host:
-        return effect(effect_host, run)
+        return effect(effect_host, _at(run, spec["engine"], params))
     if spec["op"] == "host.launch":  # fail closed: a launch never runs as a read
         raise HostToolRefused("No host_effects key admits launching %r; the launch is refused." % params.get("app"))
     return read(run)

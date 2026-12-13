@@ -16,6 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import founder_decision
+
 _root = Path(tempfile.mkdtemp(prefix="hostexec-"))
 for _name in ("USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"):
     _path = _root / _name
@@ -54,7 +56,7 @@ def _mode(mode):
     # Saved as Settings > Hooks saves it: tool modes count only when the settings route signed them.
     host_exec.hook_decision.write_permissions({"runMode": "Accept edits" if mode is None else mode,
                                                "tools": {"write": "Allowed"} if mode is None else {}},
-                                              path=path, writer=host_exec.hook_decision.SETTINGS_WRITER)
+                                              path=path, capability=founder_decision.CAPABILITY)
 
 
 def _broker(monkeypatch, titles, *, outcome="ok"):
@@ -121,12 +123,84 @@ def test_fresh_settings_hold_host_code_and_replay_reviewed_inputs_once(tmp_path,
     assert not calls
     card = next(card for card in hook_decision.ask_reviews() if card["id"] == output["approvalId"])
     assert json.loads(card["text"]) == {"parameters": params, "inputs": {"width": 12}}
-    hook_decision.ask_apply(card["id"], card["input_digest"], "approve")
+    founder_decision.ask_apply(card["id"], card["input_digest"], "approve")
     assert [route for _service, route, _body in calls] == ["/info", "/info", "/exec"]
     assert calls[-1][2]["transaction"] is False
     assert "var width = 12;" in calls[-1][2]["code"]
-    hook_decision.ask_apply(card["id"], card["input_digest"], "approve")
+    founder_decision.ask_apply(card["id"], card["input_digest"], "approve")
     assert len(calls) == 3
+
+
+def _bridges(monkeypatch):
+    """Only the host sockets are faked: the bridge ports answer and every bridge call is recorded."""
+    from nodelang import host_brokers
+    calls = []
+    monkeypatch.setattr(host_brokers, "_port_open", lambda port, timeout=0.15: True)
+    monkeypatch.setattr(host_brokers, "_max_endpoint", lambda timeout=1.5: "http://127.0.0.1:48886/max-mcp")
+
+    def bridge(url, body=None, timeout=20.0):
+        calls.append((url, dict(body or {})))
+        if url.endswith(":9879/execute") and "BeginUndoRecord" in str((body or {}).get("code", "")):
+            return {"ok": True, "result": json.dumps({"baked": [{"id": "guid-1", "layer": "Facade", "kind": "line"}],
+                                                       "layer": "Facade", "undoRecord": 7})}
+        return {"ok": True, "result": "done"}
+    monkeypatch.setattr(host_brokers, "_bridge_call", bridge)
+    return calls
+
+
+@pytest.mark.parametrize("host,url,code", [("rhino", "http://127.0.0.1:9879/execute", "print(1)"),
+                                           ("blender", "http://127.0.0.1:9876/execute", "print(1)"),
+                                           ("max", "http://127.0.0.1:48886/max-mcp/exec_maxscript", "print 1")])
+def test_rhino_blender_and_max_code_runs_only_after_its_real_approval(tmp_path, monkeypatch, host, url, code):
+    """No runner or decision stub: hold -> Approve card -> one bridge call with the reviewed code; never twice."""
+    from nodelang import hook_decision
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path / "state"))
+    calls = _bridges(monkeypatch)
+    output, display = host_exec.host_exec(_params(host=host, code=code))
+    assert display == "Waiting for you" and calls == []
+    card = next(card for card in hook_decision.ask_reviews() if card["id"] == output["approvalId"])
+    founder_decision.ask_apply(card["id"], card["input_digest"], "approve")
+    (called, body), = calls
+    assert called == url and code in (body.get("code") or body.get("script"))
+    founder_decision.ask_apply(card["id"], card["input_digest"], "approve")
+    assert len(calls) == 1
+
+
+def test_rhino_bake_runs_only_after_its_real_canvas_approval(tmp_path, monkeypatch):
+    """No release stub: a Canvas run holds the bake, Approve releases it once into one undoable Rhino record."""
+    from nodelang import hook_decision, session_files
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path / "state"))
+    calls = _bridges(monkeypatch)
+    item = next(row for row in session_files.catalogue() if row["id"] == "rhino_bake_geometry")
+    document = session_files.new_document("Bake")
+    document["nodes"] = [{"id": "bake", "item": item["id"], "type": item["engine"],
+                          "params": {**copy.deepcopy(item["params"]), "Layer": "Facade",
+                                     "geometry": [{"x1": 0, "y1": 0, "x2": 1000, "y2": 0}]},
+                          "position": {"x": 0, "y": 0}}]
+    path = tmp_path / "bake.archhub"
+    session_files.write_document(path, document)
+    from nodelang.canvas_tools import canvas_run
+    summary = canvas_run(str(path))  # the canvas.run tool every agent and the Run button use
+    held = next(n for n in summary["nodes"] if n["id"] == "bake")
+    assert held["status"] == "Waiting for approval" and calls == [], held
+    card = next(card for card in hook_decision.ask_reviews() if card["id"] == held["output"]["approvalId"])
+    founder_decision.ask_apply(card["id"], card["input_digest"], "approve")
+    (called, body), = calls
+    assert called == "http://127.0.0.1:9879/execute"
+    assert "BeginUndoRecord" in body["code"] and '"Facade"' in body["code"] and "1000" in body["code"]
+    founder_decision.ask_apply(card["id"], card["input_digest"], "approve")
+    assert len(calls) == 1
+    saved = next(n for n in session_files.read_document(path)["nodes"] if n["id"] == "bake")["result"]
+    assert saved["status"] == "Done" and saved["output"]["out"][0]["id"] == "guid-1", saved
+    # The agent tool calls the engine directly: it holds itself, and its own card releases once too.
+    from nodelang import host_brokers
+    held, label = host_brokers.rhino_bake_geometry({"Layer": "Facade"}, {"geometry": [{"x1": 0, "y1": 0, "x2": 5, "y2": 0}]})
+    assert label == "Waiting for approval" and len(calls) == 1
+    direct = next(card for card in hook_decision.ask_reviews() if card["id"] == held["approvalId"])
+    founder_decision.ask_apply(direct["id"], direct["input_digest"], "approve")
+    assert len(calls) == 2 and "BeginUndoRecord" in calls[-1][1]["code"]
+    founder_decision.ask_apply(direct["id"], direct["input_digest"], "approve")
+    assert len(calls) == 2
 
 
 def test_hook_stdin_cannot_answer_app_approval(tmp_path, monkeypatch):
@@ -150,6 +224,7 @@ def test_hook_stdin_cannot_answer_app_approval(tmp_path, monkeypatch):
     request = SimpleNamespace(method='POST', body={
         'action': 'data-api', 'function': 'answerApproval',
         'args': ['ask', approval_id, digest, 'approve']})
+    founder_decision.server_started(monkeypatch)   # the route runs inside the started server
     outcome = r_workshop(None, request)
     assert outcome['result']['status'] == 'approved'
     assert hook_decision._take_permit(digest, os.environ, hook_decision._read_holds(hook_decision._ask_path(os.environ))["holds"][approval_id]['asker'])
@@ -179,7 +254,7 @@ def test_canvas_host_approval_resumes_the_same_saved_run(tmp_path, monkeypatch, 
     assert not before['attempts']
     card = next(card for card in hook_decision.ask_reviews() if card['id'] == waiting['approvalId'])
     assert card['approvalKind'] == 'canvas' and card['path'] == path
-    hook_decision.ask_apply(card['id'], card['input_digest'], 'approve')
+    founder_decision.ask_apply(card['id'], card['input_digest'], 'approve')
     saved = read_document(path)
     assert saved['properties']['canvasRun']['id'] == before['id']
     assert [route for _service, route, _body in calls] == ["/info", "/info", "/exec"]
@@ -229,7 +304,7 @@ def test_approving_an_outer_skill_does_not_approve_its_host_code(tmp_path, monke
     waiting = session_files.SessionFiles().dispatch({'action': 'run', 'path': path, 'document': doc}, invoke=guard_effect)
     original_run = waiting['run']['id']
     outer = next(card for card in hook_decision.ask_reviews() if card['id'] == waiting['approvalId'])
-    hook_decision.ask_apply(outer['id'], outer['input_digest'], 'approve')
+    founder_decision.ask_apply(outer['id'], outer['input_digest'], 'approve')
 
     saved = session_files.read_document(path)
     assert saved['nodes'][0]['result']['status'] == 'Waiting for approval'
@@ -241,7 +316,7 @@ def test_approving_an_outer_skill_does_not_approve_its_host_code(tmp_path, monke
     reviewed = json.loads(inner['text'])['parameters']
     assert (reviewed['code'], reviewed['transaction'], reviewed['width']) == ('result = width;', False, 12)
 
-    hook_decision.ask_apply(inner['id'], inner['input_digest'], decision)
+    founder_decision.ask_apply(inner['id'], inner['input_digest'], decision)
     finished = session_files.read_document(path)
     assert finished['properties']['canvasRun']['id'] == original_run
     if decision == 'approve':
@@ -486,9 +561,12 @@ def test_acad_core_stand_in_times_out_and_keeps_the_claim(monkeypatch, tmp_path)
         claims = list((folder / "claims").glob("*.claim"))
         assert len(claims) == 1
         claim_text = claims[0].read_text(encoding="utf-8")
-        replay_started = time.monotonic()
+        # The claim refuses before any console starts: counted at the launch itself, not by a wall clock that a
+        # loaded machine stretches (7.2 s against a 5 s window in a 320-test run).
+        launches = []
+        monkeypatch.setattr("nodelang.host_exec.launch_console", lambda *a, **k: launches.append(a) or ("", 0))
         replay, _display = host_exec.host_exec(params)
-        assert time.monotonic() - replay_started < 5
+        assert launches == []
         assert replay["result"] is None and "claim" in replay["log"]
         assert claims[0].is_file()
         assert claims[0].read_text(encoding="utf-8") == claim_text
@@ -991,7 +1069,9 @@ def _doc(tool, arguments):
     return hook_decision.decide({"tool_name": tool, "tool_input": {"connector": "archhub.commands", "arguments": arguments}})
 
 
-def test_documentation_in_his_own_workspaces_never_cards(monkeypatch):
+def test_a_spreadsheet_write_in_his_own_workspace_asks_as_the_installed_build_does(monkeypatch):
+    # The spreadsheet documentation exemption was dropped by ruling: the installed build 0b5c1c3 cards this write in
+    # Ask first, and the tip does the same even with the routine exemptions switched on.
     from nodelang import hook_decision
     monkeypatch.setattr(hook_decision, "ROUTINE_EXEMPTIONS", True)  # ships off; judged here as the exemption itself
     own = os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), "00.ARCHUB", "ledger.xlsx")
@@ -999,7 +1079,8 @@ def test_documentation_in_his_own_workspaces_never_cards(monkeypatch):
     try:
         for tool, arguments in (("excel_write_cells", {"path": own, "cells": [{"cell": "A2", "value": "R-1"}]}),):
             decision = _doc(tool, arguments)
-            assert decision["verdict"] in ("allow", "organize") and "hold" not in decision, (tool, decision)
+            assert decision["verdict"] == "ask" and decision.get("hold") and decision["rules"] == ["ask-first"], \
+                (tool, decision)
     finally:
         _mode(None)
 
@@ -1457,3 +1538,125 @@ def test_foreach_each_uses_grasshopper_longest_list():
     assert [row["item"] for row in plans] == ["a", "b", "c"]
     assert [row["extra"] for row in plans] == ["x", "x", "x"]
     assert [row["suffix"] for row in plans] == ["!", "!", "!"]
+
+
+# B11: the canvas host.exec route reaches the same always-on effect check; a held run is one card with counts.
+_HELD_REVIT = {"status": "held", "held": "risky-action", "deleted_count": 3, "attempted": [], "rolled_back": True,
+               "categories": [{"name": "Walls", "count": 2}, {"name": "Doors", "count": 1}],
+               "code_sha256": "c0de", "document": {"path": "", "title": "Sheet 1", "version": None}}
+
+
+def _bridge(monkeypatch, answer):
+    """The real broker_call over a fake wire: what the bridge receives, and what it answers."""
+    sent = []
+    monkeypatch.setattr("nodelang.host_brokers.broker_sessions",
+                        lambda service, include_document=False: [{"port": 48884, "pid": 1, "service": "revit-mcp"}])
+
+    def wire(port, route, body=None, timeout=None):
+        sent.append((route, body))
+        if route == "/info":
+            return {"status": "ok", "document": "Sheet 1"}
+        return answer(body or {})
+    monkeypatch.setattr("nodelang.clean_revit_adapter._call", wire)
+    return sent
+
+
+def _receipt_sent(body):
+    """The receipt a bridge would honour from this body: ArchHub's signed text whose MAC verifies, else None."""
+    import json
+    from nodelang.host_brokers import receipt_mac
+    text = (body or {}).get("effects_receipt")
+    if text is None:
+        return None
+    assert isinstance(text, str) and body.get("effects_receipt_mac") == receipt_mac(text), body
+    return json.loads(text)
+
+
+def test_a_canvas_revit_run_the_bridge_held_becomes_one_card_and_approve_sends_its_receipt(monkeypatch):
+    from nodelang import hook_decision
+    _mode(None)
+    sent = _bridge(monkeypatch, lambda body: {"status": "ok", "result": {"count": 1}}
+                   if (_receipt_sent(body) or {}).get("deleted_count") == 3 else dict(_HELD_REVIT))
+    produced, display = host_exec.host_exec(_params(document="Sheet 1"), {})
+    assert display == "Waiting for you" and produced["approvalId"], produced
+    assert "delete 3 elements (Walls 2, Doors 1)" in produced["log"]
+    first = [body for route, body in sent if route == "/exec"]
+    assert len(first) == 1 and "effects_receipt" not in first[0] and "hold_effects" not in first[0]
+    cards = [card for card in hook_decision.ask_reviews() if card["id"] == produced["approvalId"]]
+    assert len(cards) == 1
+    founder_decision.ask_apply(cards[0]["id"], cards[0]["input_digest"], "approve")
+    runs = [body for route, body in sent if route == "/exec"]
+    assert len(runs) == 2 and _receipt_sent(runs[1]) == {
+        "code_sha256": "c0de", "document": _HELD_REVIT["document"], "deleted_count": 3, "attempted": [], "targets": [], "bound": {},
+        "approval_id": cards[0]["id"], "attempt": ""}
+    assert len([card for card in hook_decision.ask_reviews() if card.get("status") == "pending"]) == 0
+
+
+def test_a_canvas_revit_plain_edit_makes_no_card(monkeypatch):
+    from nodelang import hook_decision
+    _mode(None)
+    _bridge(monkeypatch, lambda body: {"status": "ok", "result": {"count": 1}})
+    produced, display = host_exec.host_exec(_params(document="Sheet 1"), {})
+    assert produced["result"] == {"count": 1} and not produced.get("approvalId") and display != "Waiting for you"
+    assert hook_decision.ask_reviews() == []
+
+
+def test_a_canvas_node_the_bridge_held_is_one_card_through_the_shared_boundary_and_approve_sends_its_receipt(tmp_path, monkeypatch):
+    """The canvas route end to end: run_node through enforce.guard_effect (B8's one boundary); the held answer becomes
+    the node's one Approve card with the counts, and the release sends the bridge the receipt of exactly that run."""
+    from nodelang import hook_decision, session_files
+    from nodelang.enforce import guard_effect
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path / 'state'))
+    _mode(None)
+    sent = _bridge(monkeypatch, lambda body: {"status": "ok", "result": {"count": 1}}
+                   if (_receipt_sent(body) or {}).get("deleted_count") == 3 else dict(_HELD_REVIT))
+    path = str(tmp_path / 'held.archhub')
+    doc = session_files.new_document('Held write')
+    write = _card('host_exec', 'write', 0)
+    write['params'].update(_params(document='Sheet 1'))
+    doc['nodes'] = [write]
+    session_files.write_document(path, doc)
+    waiting = session_files.SessionFiles().dispatch({'action': 'run', 'path': path, 'document': doc}, invoke=guard_effect)
+    cards = [card for card in hook_decision.ask_reviews() if card['id'] == waiting['approvalId']]
+    assert len(cards) == 1 and 'delete 3 elements (Walls 2, Doors 1)' in cards[0]['summary'], cards
+    runs = [body for route, body in sent if route == "/exec"]
+    assert len(runs) == 1 and "effects_receipt" not in runs[0]
+    founder_decision.ask_apply(cards[0]['id'], cards[0]['input_digest'], 'approve')
+    runs = [body for route, body in sent if route == "/exec"]
+    assert len(runs) == 2 and _receipt_sent(runs[1])["deleted_count"] == 3
+    assert _receipt_sent(runs[1])["code_sha256"] == "c0de"
+    assert session_files.read_document(path)['nodes'][0]['result']['status'] == 'Done'
+    assert len(hook_decision.ask_reviews()) == 1  # one card for the node, no second one from host_exec
+
+
+def test_one_approval_lets_one_max_node_run_and_an_identical_downstream_node_gets_its_own_card(tmp_path, monkeypatch):
+    """Codex post-rebase review 1: two max nodes with the SAME code; approving the first's card sends its receipt once,
+    and the identical second node, reached in the same release, is judged afresh and becomes its own card."""
+    from nodelang import hook_decision, host_brokers, session_files
+    from nodelang.enforce import guard_effect
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path / 'state'))
+    _mode(None)
+    sent = []
+    held = {"status": "held", "held": "risky-action", "deleted_count": 1, "attempted": [], "rolled_back": True,
+            "categories": [{"name": "GeometryClass", "count": 1}], "code_sha256": "m4x", "not_stopped": []}
+    monkeypatch.setattr(host_brokers, '_max_endpoint', lambda timeout=1.5: 'http://max.fixture')
+    monkeypatch.setattr(host_brokers, '_bridge_call', lambda url, body=None, timeout=20.0: sent.append(dict(body or {})) or (
+        {"status": "ok", "result": None} if (body or {}).get("effects_receipt") else dict(held)))
+    path = str(tmp_path / 'two.archhub')
+    doc = session_files.new_document('Two identical deletes')
+    first, second = _card('host_exec', 'first', 0), _card('host_exec', 'second', 400)
+    for node in (first, second):
+        node['params'].update(_params(host='max', code='helper(rt)'))  # the same code in both
+    doc['nodes'] = [first, second]
+    # The wire only orders them: a control socket, so the second node's script stays byte-identical to the first's.
+    doc['wires'] = [{'id': 'order', 'from': {'node': 'first', 'socket': 'result'}, 'to': {'node': 'second', 'socket': 'isolate_user'}}]
+    session_files.write_document(path, doc)
+    waiting = session_files.SessionFiles().dispatch({'action': 'run', 'path': path, 'document': doc}, invoke=guard_effect)
+    [card] = [card for card in hook_decision.ask_reviews() if card['id'] == waiting['approvalId']]
+    assert [body.get('effects_receipt') for body in sent] == [None]
+    founder_decision.ask_apply(card['id'], card['input_digest'], 'approve')
+    assert len(sent) == 3 and sent[0]['script'] == sent[2]['script'], sent        # identical code, three runs
+    assert _receipt_sent(sent[1])['approval_id'] == card['id'] and _receipt_sent(sent[1])['attempt'] == 'first'
+    assert 'effects_receipt' not in sent[2]                                          # the receipt went out once
+    pending = [row for row in hook_decision.ask_reviews() if row.get('status') == 'pending']
+    assert len(pending) == 1 and pending[0]['id'] != card['id']                     # the second node's own card

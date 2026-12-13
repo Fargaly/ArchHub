@@ -44,8 +44,9 @@ def test_setup_commands_refresh_current_entries_without_rewriting_configs(machin
     from pathlib import Path
     package = machine.install / 'nodelang'
     (package / '__init__.py').touch()
+    # 2762bac7: migrate-connectors also refreshes connected hooks, which reads the hook adapters (runtime_hook_observer)
     for name in ('assistant_registration', 'client_mcp_installation', 'native_workshop_profile',
-                 'workshop_config', 'user_paths'):
+                 'workshop_config', 'user_paths', 'runtime_hook_observer'):
         shutil.copyfile(Path(registration.__file__).with_name(name + '.py'), package / (name + '.py'))
     env = dict(machine.env, ARCHHUB_TEST_STATE_DIR=str(machine.state),
                CODEX_HOME=str(machine.profile / '.codex'), SYSTEMROOT=os.environ['SYSTEMROOT'])
@@ -68,7 +69,9 @@ def test_setup_commands_refresh_current_entries_without_rewriting_configs(machin
     assert setup('preflight-connectors', str(machine.install), cwd=classifier) == ''
     registration.migrate_install_connectors(consent=False, environment=env)
     assert machine.supervisor.read_bytes() == b'# earlier runtime' and machine.supervisor.stat().st_mtime_ns == stamp
-    assert setup('migrate-connectors').splitlines() == ['codex: registered', 'gemini-cli: registered']
+    # 2762bac7: then one line per hook client; none was connected here, so every one is left unchanged
+    assert setup('migrate-connectors').splitlines() == ['codex: registered', 'gemini-cli: registered'] + [
+        client + ' hooks: left unchanged' for client in ('claude-code', 'codex', 'gemini-cli', 'antigravity')]
     assert machine.supervisor.read_bytes() == machine.source.read_bytes()
     assert [(p.read_bytes(), p.stat().st_mtime_ns) for p in (codex, gemini)] == original
     codex.unlink()

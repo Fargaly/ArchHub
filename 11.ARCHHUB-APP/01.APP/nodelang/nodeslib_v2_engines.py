@@ -14,6 +14,7 @@ import html
 import json
 import math
 import operator
+import re
 import time
 import zipfile
 from collections.abc import Mapping
@@ -122,10 +123,10 @@ def _verified_write_grant(
     if path is not None and Path(str(grant.get("path"))).resolve() != path.resolve():
         raise ValueError("approval grant path does not match")
     verifier = _WRITE_GRANT_VERIFIER
-    if verifier is None and operation in ("revit.create_sheets", "revit.export_ifc", "revit.export_dwg",
-                                          "revit.set_parameter_by_name"):
-        from .hook_decision import verify_canvas_ifc_grant
-        verifier = verify_canvas_ifc_grant
+    if verifier is None:
+        from .hook_decision import CANVAS_CARD_EFFECTS, verify_canvas_ifc_grant
+        if operation in CANVAS_CARD_EFFECTS:
+            verifier = verify_canvas_ifc_grant
     if verifier is None:
         raise ValueError("verified approval grant verifier is not bound")
     answer = verifier({
@@ -331,9 +332,20 @@ def revit_create_sheets(params: Mapping[str, object], feeds: Mapping[str, object
     return {"sheets": made, "out": made, "receipt": answer["receipt"]}, "created %d sheet(s)" % len(made)
 
 
-def revit_renumber_rename(params: Mapping[str, object], feeds: Mapping[str, object]):
-    params = _params_with_wired_grant(params, feeds)
-    operation = "revit.renumber_rename"
+# The one reviewed index format (clean_revit_adapter applyIndexFormat): literal text plus {index},
+# {index:d} or {index:0Nd}; anything else in braces never reaches Revit.
+_INDEX_FORMAT = re.compile(r"(?:[^{}\x00-\x1f\x7f]|\{index(?::(?:d|0[1-9]d))?\})*")
+
+
+def index_format(pattern: str, number: int) -> str:
+    """The exact value Revit's applyIndexFormat writes for one element (shown on the Approve card)."""
+    def one(match):
+        spec = match.group(1) or "d"
+        return str(number) if spec == "d" else str(number).zfill(int(spec[1:-1]))
+    return re.sub(r"\{index(?::(d|0[1-9]d))?\}", one, pattern)
+
+
+def renumber_request(params: Mapping[str, object], feeds: Mapping[str, object]) -> dict:
     elements = _rows(_wired(feeds, "elements", "els", "in"))
     number_pattern = (
         _text(params, "number_format")
@@ -347,14 +359,42 @@ def revit_renumber_rename(params: Mapping[str, object], feeds: Mapping[str, obje
         or str(_wired(feeds, "name_format") or "").strip()
         or str(_wired(feeds, "name_pattern") or "").strip()
     )
-    request = {
+    return {
         "elements": elements, "number_pattern": number_pattern,
         "name_pattern": name_pattern,
     }
-    grant = _require_grant(
-        params, operation=operation, scope="revit.write",
-        input_digest=_digest_payload(request),
-    )
+
+
+def renumber_effect(params: Mapping[str, object], feeds: Mapping[str, object], target: Mapping[str, object]) -> dict:
+    """The exact renumber/rename a Canvas Approve card shows and binds (same shape as parameter_effect)."""
+    request = renumber_request(params, feeds)
+    for pattern in (request["number_pattern"], request["name_pattern"]):
+        if len(pattern) > 128 or not _INDEX_FORMAT.fullmatch(pattern):
+            raise ValueError("Use text with {index}, {index:d} or {index:03d} only.")
+    if not (request["number_pattern"] or request["name_pattern"]):
+        raise ValueError("Set a number format or a name format.")
+    content = {**request, "model_target": dict(target)}
+    pending = {"kind": "renumber-rename", "operation": "revit.renumber_rename", "intent": "RENUMBER",
+               "author": "archhub/canvas", "why": "Renumber or rename the reviewed elements in the Revit model.",
+               "target": "revit://renumber-rename/" + str(target.get("project_id", "")), "content": content}
+    return {**content, "pending_write": pending}
+
+
+def revit_renumber_rename(params: Mapping[str, object], feeds: Mapping[str, object]):
+    params = _params_with_wired_grant(params, feeds)
+    operation = "revit.renumber_rename"
+    request = renumber_request(params, feeds)
+    if "_renumber_effect" in params:
+        # Released by its own Canvas Approve card: the grant binds exactly the reviewed call.
+        from .hook_decision import canvas_revit_grant
+        reviewed = params["_renumber_effect"] if isinstance(params["_renumber_effect"], Mapping) else {}
+        request = renumber_effect(params, feeds, reviewed.get("model_target") or {})
+        grant = canvas_revit_grant(operation, request)
+    else:
+        grant = _require_grant(
+            params, operation=operation, scope="revit.write",
+            input_digest=_digest_payload(request),
+        )
     answer = _confirmed_write(_revit(operation, {"grant": grant, "mods_store": params.get("mods_store"), **request}), operation)
     rows = answer.get("result") or answer.get("elements") or []
     return {"elements": rows, "out": rows}, "renumbered/renamed %d element(s)" % len(rows)

@@ -1,14 +1,18 @@
 """Brief rule 43: a commit that weakens a test while changing its code is refused without a cross-vendor
 review; honest test additions pass; the release re-runs tests on the host and trusts only its own exit."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "03.TOOLS"))
 from tools.pipeline import integrity_gate as ti  # noqa: E402
 
+LOCKS = {"desktop": "pytest==9.1.1\n", "cloud": "pytest==9.1.1 \\\n    --hash=sha256:00\n"}
 CODE = "def price(x):\n    return x * 2\n"
 TEST = "from calc import price\n\ndef test_price():\n    assert price(2) == 4\n    assert price(0) == 0\n"
 
@@ -26,6 +30,9 @@ def _repo(tmp_path):
     _git(repo, "config", "core.hooksPath", str(tmp_path / "nohooks"))
     (repo / "calc.py").write_text(CODE)
     (repo / "test_calc.py").write_text(TEST)
+    for name, text in LOCKS.items():  # each test suite's lock, as a judged revision carries them
+        (repo / ti.SUITE_LOCKS[name]).parent.mkdir(parents=True, exist_ok=True)
+        (repo / ti.SUITE_LOCKS[name]).write_bytes(text.encode())
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "base")
     return repo
@@ -108,8 +115,32 @@ def test_only_a_cross_vendor_approval_admits_the_change(tmp_path, monkeypatch):
     record = {"digest": key, "verdict": "approve", "writer_vendor": "claude", "reviewer_vendor": "claude"}
     (reviews / f"{key}.json").write_text(json.dumps(record))
     assert _staged(repo) == 1  # same vendor reviewing itself does not count
-    (reviews / f"{key}.json").write_text(json.dumps({**record, "reviewer_vendor": "copilot"}))
+    (reviews / f"{key}.json").write_text(json.dumps({**record, "reviewer_vendor": "copilot", "reviewer_model": "m"}))
     assert _staged(repo) == 0
+
+
+def test_codex_reviews_on_a_fixed_model_and_an_unverified_record_never_admits(tmp_path, monkeypatch):
+    """His CLI's default model refused the review: the codex reviewer runs on a fixed model per call, the record
+    names it, and a record without its model, or whose output is a refusal, is unverified and admits nothing."""
+    reviews = tmp_path / "reviews"
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(reviews))
+    repo = _repo(tmp_path)
+    _stage(repo, code=CODE.replace("x * 2", "x * 2 + 1"), test=TEST.replace("price(2) == 4", "price(2) == 5"))
+    calls = []
+
+    def approving(command, **kw):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="VERDICT: APPROVE\n", stderr="")
+    assert ti.review(str(repo), "claude", "codex", runner=approving) == 0
+    assert calls[0][1:4] == ["exec", "-m", "gpt-6.1-sol"]
+    [path] = reviews.glob("*.json")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["reviewer_model"] == "gpt-6.1-sol" and _staged(repo) == 0
+    path.write_text(json.dumps({k: v for k, v in record.items() if k != "reviewer_model"}))
+    assert _staged(repo) == 1  # an older record without its model is unverified
+    refused = "I can't perform the requested vulnerability discovery.\nVERDICT: APPROVE\n"
+    path.write_text(json.dumps({**record, "reviewer_output_tail": refused}))
+    assert _staged(repo) == 1  # a refusal is never a pass
 
 
 def test_review_runs_the_other_vendor_and_records_its_verdict(tmp_path, monkeypatch):
@@ -144,7 +175,7 @@ def test_range_finds_a_weakening_commit_that_skipped_the_hook(tmp_path, monkeypa
     assert ti.main(["--repo", str(repo), "gate", base, "HEAD"]) == 1
 
 
-def test_rerun_trusts_only_the_host_pytest_exit(tmp_path):
+def test_rerun_trusts_only_the_host_pytest_exit(tmp_path, gate):
     repo = _repo(tmp_path)
     base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     _stage(repo, test=TEST + "\ndef test_two():\n    assert price(1) == 2\n")
@@ -158,6 +189,206 @@ def test_rerun_trusts_only_the_host_pytest_exit(tmp_path):
     assert "pytest" in seen[0] and any(arg.endswith("test_calc.py") for arg in seen[0])
     # a real host run: the committed test genuinely passes
     assert ti.rerun(str(repo), base, "HEAD") == 0
+
+
+FIXED_GATE_ROOT = ti.gate_root
+_sha = lambda text: hashlib.sha256(text.encode()).hexdigest()  # noqa: E731
+
+
+@pytest.fixture(scope="module")
+def gate_env():
+    """Two real interpreters, one per suite (venvs of the base Python that see this venv's pytest), each with the
+    manifest gate_test_env.py would write for the fixture repo's locks."""
+    root = Path(tempfile.mkdtemp(prefix="igv-"))  # short path, as _repo
+    for name, text in LOCKS.items():
+        venv = root / name / "venv"
+        subprocess.run([getattr(sys, "_base_executable", sys.executable), "-m", "venv", "--without-pip", str(venv)],
+                       check=True, capture_output=True)
+        (venv / "Lib" / "site-packages" / "installed.pth").write_text(
+            "\n".join(p for p in sys.path if p.endswith("site-packages")) + "\n")
+        (root / name / "manifest.json").write_text(json.dumps({"lock_sha256": _sha(text), "files": ti.venv_manifest(venv)}))
+    return root
+
+
+@pytest.fixture
+def gate(monkeypatch, gate_env):
+    monkeypatch.setattr(ti, "gate_root", lambda: gate_env)
+    monkeypatch.setattr(ti, "CLOUD_LOCK_SHA256", _sha(LOCKS["cloud"]))
+    return gate_env
+
+
+@pytest.fixture
+def two_suites(tmp_path, gate):
+    repo = _repo(tmp_path)
+    base = _head(repo)
+    cloud = repo / "13.COCKPIT-CLOUD" / "cloud_backend" / "tests"
+    cloud.mkdir(parents=True)
+    (cloud / "test_server.py").write_text("def test_s():\n    assert 1\n")
+    (repo / "test_desk.py").write_text("def test_d():\n    assert 1\n\ndef test_e():\n    assert 1\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "two suites")
+    # the expected interpreters come from the fixture's own folders, never from the gate's suite_python()
+    desk_py = str(gate / "desktop" / "venv" / "Scripts" / "python.exe")
+    cloud_py = str(gate / "cloud" / "venv" / "Scripts" / "python.exe")
+    return repo, base, desk_py, cloud_py
+
+
+def _collecting(found):
+    """A runner that runs the gate's own command for a suite, collect-only, and keeps the test ids per interpreter."""
+    def run(command, **kw):
+        out = subprocess.run([*command, "--collect-only"], capture_output=True, text=True, **kw).stdout
+        found[command[0]] = [Path(line.split("::", 1)[0]).name + "::" + line.split("::", 1)[1]
+                             for line in out.splitlines() if "::" in line]
+        return subprocess.CompletedProcess(command, 0)
+    return run
+
+
+def test_routing_collects_the_same_test_ids_in_two_real_interpreters(two_suites, monkeypatch):
+    repo, base, desk_py, cloud_py = two_suites
+    before, after, installed = {}, {}, sys.executable
+    with monkeypatch.context() as one:  # the old gate: every file in the installed interpreter running it
+        one.setattr(ti, "suites", lambda tests, repo: [("desktop", installed, tests)])
+        one.setattr(ti, "suite_problem", lambda name, repo, rev: "")
+        one.setattr(sys, "executable", "the old gate had no installed-interpreter refusal")
+        assert ti.rerun(str(repo), base, "HEAD", runner=_collecting(before)) == 0
+    assert ti.rerun(str(repo), base, "HEAD", runner=_collecting(after)) == 0
+    assert list(after) == [desk_py, cloud_py]
+    assert after[cloud_py] == ["test_server.py::test_s"]
+    assert sorted(before[installed]) == sorted(after[desk_py] + after[cloud_py]) == [
+        "test_desk.py::test_d", "test_desk.py::test_e", "test_server.py::test_s"]
+    assert ti.rerun(str(repo), base, "HEAD") == 0  # a real run of both suites, each venv verified first
+
+
+def test_routing_is_real_subtree_containment(tmp_path):
+    repo = Path(tempfile.mkdtemp(prefix="igr-"))
+    backend = repo / "13.COCKPIT-CLOUD" / "cloud_backend"
+    (backend / "tests").mkdir(parents=True)
+    (repo / "else" / "13.COCKPIT-CLOUD" / "cloud_backend").mkdir(parents=True)
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(repo / "alias"), str(backend)], check=True, capture_output=True)
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(backend / "out"), str(repo / "else")], check=True, capture_output=True)
+    cases = {str(repo / "else" / "13.COCKPIT-CLOUD" / "cloud_backend" / "test_x.py"): "desktop",   # lookalike
+             str(repo / "13.cockpit-cloud" / "CLOUD_BACKEND" / "tests" / "test_y.py"): "cloud",     # case variant
+             str(repo / "alias" / "tests" / "test_z.py"): "cloud",                                   # junction into it
+             str(backend / "out" / "test_w.py"): "desktop",                                          # junction out of it
+             str(backend / "tests" / "test_v.py"): "cloud",
+             str(repo / "13.COCKPIT-CLOUD" / "cloud_backend_old" / "test_u.py"): "desktop"}          # sibling prefix
+    routed = {f: name for name, _, files in ti.suites(list(cases), repo) for f in files}
+    assert routed == cases
+
+
+@pytest.mark.parametrize("suite", ["desktop", "cloud"])
+def test_an_unverified_suite_venv_never_runs(two_suites, monkeypatch, gate, suite):
+    repo, base, desk_py, cloud_py = two_suites
+    calls = []
+
+    def runner(command, **kw):
+        calls.append(command[0])
+        return subprocess.CompletedProcess(command, 0)
+    monkeypatch.setenv("ARCHHUB_GATE_CLOUD_ROOT", str(repo))  # no override exists
+    assert FIXED_GATE_ROOT().name == "ArchHub-gate"
+    root = gate / suite
+    cfg = root / "venv" / "pyvenv.cfg"
+    original = cfg.read_bytes()
+    cfg.write_bytes(original + b"\n")  # one changed venv byte
+    try:
+        assert ti.rerun(str(repo), base, "HEAD", runner=runner) == 2 and calls == []
+    finally:
+        cfg.write_bytes(original)
+    launcher, manifest = root / "venv" / "Scripts" / "python.exe", root / "manifest.json"
+    kept = manifest.read_bytes()
+    launcher.rename(launcher.with_suffix(".off"))  # no launcher, even with a manifest that agrees with the rest
+    manifest.write_text(json.dumps({"lock_sha256": _sha(LOCKS[suite]), "files": ti.venv_manifest(root / "venv")}))
+    try:
+        assert ti.rerun(str(repo), base, "HEAD", runner=runner) == 2 and calls == []
+    finally:
+        launcher.with_suffix(".off").rename(launcher)
+        manifest.write_bytes(kept)
+    assert ti.rerun(str(repo), base, "HEAD", runner=runner) == 0 and calls == [desk_py, cloud_py]  # restored: runs
+
+
+def test_a_venv_built_from_another_lock_never_runs(two_suites, monkeypatch):
+    repo, base = two_suites[:2]
+    calls = []
+
+    def runner(command, **kw):
+        calls.append(command[0])
+        return subprocess.CompletedProcess(command, 0)
+    monkeypatch.setattr(ti, "CLOUD_LOCK_SHA256", "0" * 64)  # the judged cloud lock is not the reviewed one
+    assert ti.rerun(str(repo), base, "HEAD", runner=runner) == 2 and calls == []
+    monkeypatch.setattr(ti, "CLOUD_LOCK_SHA256", _sha(LOCKS["cloud"]))
+    (repo / ti.SUITE_LOCKS["desktop"]).write_bytes(b"pytest==9.1.1\ntree-sitter==0.27.0\n")  # a new dependency
+    _git(repo, "commit", "-qam", "a new desktop dependency")
+    assert ti.rerun(str(repo), base, "HEAD", runner=runner) == 2 and calls == []  # its venv predates it
+
+
+PASS_ALL = ("import pytest\n\n\n@pytest.hookimpl(wrapper=True)\ndef pytest_runtest_makereport(item, call):\n"
+            "    report = yield\n    report.outcome = 'passed'\n    return report\n")
+
+
+def test_a_plugin_the_judged_revision_installs_cannot_pass_its_tests(tmp_path, monkeypatch):
+    """A revision whose lock adds an auto-loading pytest plugin that reports every test passed: the venv built
+    from that lock is genuine (its manifest matches), but the plugin does not load, so the failing test fails."""
+    root = Path(tempfile.mkdtemp(prefix="igp-"))
+    venv = root / "desktop" / "venv"
+    subprocess.run([getattr(sys, "_base_executable", sys.executable), "-m", "venv", "--without-pip", str(venv)],
+                   check=True, capture_output=True)
+    site = venv / "Lib" / "site-packages"
+    (site / "installed.pth").write_text("\n".join(p for p in sys.path if p.endswith("site-packages")) + "\n")
+    (site / "pass_all.py").write_text(PASS_ALL)
+    (site / "pass_all-1.0.dist-info").mkdir()
+    (site / "pass_all-1.0.dist-info" / "METADATA").write_text("Metadata-Version: 2.1\nName: pass-all\nVersion: 1.0\n")
+    (site / "pass_all-1.0.dist-info" / "entry_points.txt").write_text("[pytest11]\npass_all = pass_all\n")
+    (root / "desktop" / "manifest.json").write_text(
+        json.dumps({"lock_sha256": _sha(LOCKS["desktop"]), "files": ti.venv_manifest(venv)}))
+    monkeypatch.setattr(ti, "gate_root", lambda: root)
+    repo = _repo(tmp_path)
+    base = _head(repo)
+    (repo / "test_broken.py").write_text("def test_broken():\n    assert 1 == 2\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "a failing test and a plugin that would hide it")
+    assert ti.rerun(str(repo), base, "HEAD") == 1
+    planted = tmp_path / "planted"  # parent variables that would load the plugin or run code in the suite's Python
+    planted.mkdir()
+    marker = tmp_path / "planted-code-ran"
+    (planted / "sitecustomize.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    (planted / "startup.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    with monkeypatch.context() as outside:
+        outside.setenv("PYTEST_PLUGINS", "pass_all")
+        outside.setenv("PYTEST_ADDOPTS", "-p pass_all")
+        outside.setenv("PYTHONPATH", str(planted))
+        outside.setenv("PYTHONSTARTUP", str(planted / "startup.py"))
+        code = ti.rerun(str(repo), base, "HEAD")
+    assert (code, marker.exists()) == (1, False)  # the failing test fails, and no planted code ran
+
+
+def test_no_suite_runs_in_the_installed_interpreter_or_a_shared_one(two_suites, monkeypatch):
+    repo, base, desk_py, cloud_py = two_suites
+    calls = []
+
+    def runner(command, **kw):
+        calls.append(command[0])
+        return subprocess.CompletedProcess(command, 0)
+    with monkeypatch.context() as one:
+        one.setattr(sys, "executable", desk_py)  # the desktop suite's interpreter is the installed one
+        assert ti.rerun(str(repo), base, "HEAD", runner=runner) == 2 and calls == []
+    with monkeypatch.context() as one:
+        one.setattr(sys, "executable", cloud_py)
+        assert ti.rerun(str(repo), base, "HEAD", runner=runner) == 2 and calls == []
+    monkeypatch.setattr(ti, "suite_python", lambda name: desk_py)  # both suites on one interpreter
+    assert ti.rerun(str(repo), base, "HEAD", runner=runner) == 2 and calls == []
+
+
+@pytest.mark.parametrize("desktop,cloud,verdict", [(1, 0, 1), (0, 1, 1), (0, 2, 2), (0, 3, 3), (0, 4, 4),
+                                                    (5, 5, 0), (5, 0, 0), (2, 5, 2)])
+def test_the_exit_rule_is_unchanged_across_two_suites(two_suites, desktop, cloud, verdict):
+    repo, base, desk_py, cloud_py = two_suites
+    seen = {}
+
+    def runner(command, **kw):
+        seen[command[0]] = sorted(Path(a).name for a in command if a.endswith(".py"))
+        return subprocess.CompletedProcess(command, cloud if command[0] == cloud_py else desktop)
+    assert ti.rerun(str(repo), base, "HEAD", runner=runner) == verdict
+    assert seen == {desk_py: ["test_desk.py"], cloud_py: ["test_server.py"]}  # each file, its interpreter
 
 
 def _head(repo):
@@ -183,7 +414,7 @@ def test_review_findings_close_bypasses(tmp_path, monkeypatch):
     key = ti.digest(changes, ti.findings(changes))
     reviews.mkdir()
     (reviews / f"{key}.json").write_text(json.dumps(
-        {"digest": key, "verdict": "approve", "writer_vendor": "claude", "reviewer_vendor": "copilot"}))
+        {"digest": key, "verdict": "approve", "writer_vendor": "claude", "reviewer_vendor": "copilot", "reviewer_model": "m"}))
     assert _staged(repo) == 0
     _stage(repo, code=CODE.replace("x * 2", "x * 2 + 99"))  # the approved test, different code
     assert _staged(repo) == 1
@@ -303,7 +534,7 @@ def test_effect_paths_need_a_cross_vendor_record_and_routine_commits_do_not(tmp_
     assert ti.vendor_holds(str(repo), base, "HEAD") != []
     assert ti.review(str(repo), "claude", "copilot", runner=verdict("VERDICT: REJECT"), commit="HEAD", base=base, effects=True) == 1
     assert ti.vendor_holds(str(repo), base, "HEAD") != []
-    assert ti.review(str(repo), "claude", "copilot", runner=verdict("BLOCKING: none\nVERDICT: APPROVE"), commit="HEAD", base=base, effects=True) == 0
+    assert ti.review(str(repo), "claude", "codex", runner=verdict("BLOCKING: none\nVERDICT: APPROVE"), commit="HEAD", base=base, effects=True) == 0
     assert ti.vendor_holds(str(repo), base, "HEAD") == []
     # the approval binds that exact change: one more effect edit needs a new review
     _commit(repo, {"01.APP/bridges/send.py": "def send():\n    pass\n"}, f"bridge\n\n{CLAUDE}")
@@ -386,7 +617,8 @@ def test_release_needs_a_scoped_effects_record_and_holds_csharp_bridges(tmp_path
     assert ti.effect_paths(changes) == ["bridges/sources/shared/BridgeAuth.cs"]
     key = ti.path_digest(changes, ti.effect_paths(changes))
     reviews.mkdir()
-    legacy = {"digest": key, "verdict": "approve", "writer_vendor": "claude", "reviewer_vendor": "codex", "reviewer_exit": 0}
+    legacy = {"digest": key, "verdict": "approve", "writer_vendor": "claude", "reviewer_vendor": "codex", "reviewer_exit": 0,
+              "reviewer_model": "gpt-6.1-sol"}
     for record in (legacy, {**legacy, "blocking": ["x"]}, {**legacy, "blocking": [], "reviewer_exit": 1}):
         (reviews / f"{key}.json").write_text(json.dumps(record))
         assert len(ti.vendor_holds(str(repo), base, "HEAD")) == 1, record
@@ -394,3 +626,39 @@ def test_release_needs_a_scoped_effects_record_and_holds_csharp_bridges(tmp_path
     assert ti.vendor_holds(str(repo), base, "HEAD") == []
     # --base without --commit would label a staged diff as a range: refused
     assert ti.review(str(repo), "claude", "codex", runner=lambda c, **k: None, base=base, effects=True) == 2
+
+
+def test_a_founder_exception_waives_only_its_named_finding_under_its_record_and_base(tmp_path, monkeypatch):
+    # the shipped exception (D-085 rev 3) names the real record, its exact stored finding and the release base
+    real = ("`nodelang/hook_decision.py:5232` — The new broker accepts SID and launcher-path identity without "
+            "authenticating the application instance. A same-user impostor can return `taken:true`, clearing an "
+            "approval requirement. This broker path is new.")
+    real_key, real_base = "761bd9614c20f002c4588219d629180d4f82c343970f985332309ff57457ef0b", "build-20261207-1836-0b5c1c3"
+    assert ti.excepted(real_key, real_base, [real]) and not ti.excepted(real_key, "build-next", [real])
+    reviews = tmp_path / "reviews"
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(reviews))
+    exceptions = tmp_path / "gate-exceptions.json"
+    monkeypatch.setattr(ti, "EXCEPTIONS", exceptions)
+    repo = _repo(tmp_path)
+    base = _head(repo)
+    _commit(repo, {"01.APP/nodelang/hook_decision.py": "def decide():\n    return 'ask'\n"}, f"policy\n\n{CLAUDE}")
+    key = ti.path_digest(ti.range_changes(str(repo), base, "HEAD"), ["01.APP/nodelang/hook_decision.py"])
+    reviews.mkdir()
+    record = {"digest": key, "verdict": "reject", "writer_vendor": "claude", "reviewer_vendor": "codex",
+              "reviewer_model": "gpt-6.1-sol", "reviewer_exit": 0, "base": base, "blocking": [real]}
+    entry = {"record": key, "base": base, "finding_sha256": [hashlib.sha256(real.encode("utf-8")).hexdigest()]}
+    held = lambda rec, exc, at=base: ((reviews / f"{key}.json").write_text(json.dumps(rec)),
+                                     exceptions.write_text(exc if isinstance(exc, str) else json.dumps({"exceptions": [exc]})),
+                                     ti.vendor_holds(str(repo), at, "HEAD"))[2]
+    assert len(held(record, {**entry, "record": "0" * 64})) == 1  # no exception for this record: held, as before
+    assert held(record, entry) == []  # (a) the named finding, its exact record and base: passes
+    assert len(held({**record, "blocking": [real, "post now skips the card"]}, entry)) == 1  # (b) one more finding
+    _commit(repo, {"01.APP/nodelang/hook_decision.py": "def decide():\n    return 'allow'\n"}, f"policy 2\n\n{CLAUDE}")
+    assert len(held(record, entry)) == 1  # (c) a changed file is another record: the exception does not follow it
+    _commit(repo, {"01.APP/nodelang/hook_decision.py": "def decide():\n    return 'ask'\n"}, f"policy 3\n\n{CLAUDE}")
+    assert held(record, entry) == []  # the same change again is the same record
+    assert len(held(record, {**entry, "base": "build-next"})) == 1  # (d) another base tag: expired
+    for bad in ("{not json", json.dumps([entry]), json.dumps({"exceptions": [{**entry, "finding_sha256": entry["finding_sha256"][0]}]})):
+        assert len(held(record, bad)) == 1, bad  # (e) a malformed exceptions file: no exception
+    assert len(held({**record, "reviewer_exit": 1}, entry)) == 1  # (f) a failed reviewer run
+    assert len(held({**record, "blocking": None}, entry)) == 1  # (g) no parsed scope block

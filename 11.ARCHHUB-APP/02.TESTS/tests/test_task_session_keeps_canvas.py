@@ -7,6 +7,8 @@ from types import SimpleNamespace
 def _isolate(monkeypatch, root):
     for name in ("USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"):
         monkeypatch.setenv(name, str(root / name))
+    # The account lookup asks Windows (SHGetFolderPathW), which fails closed unless the temp profile's Roaming exists.
+    (root / "USERPROFILE" / "AppData" / "Roaming").mkdir(parents=True, exist_ok=True)
     monkeypatch.delenv("ARCHHUB_TEST_STATE_DIR", raising=False)
 
 

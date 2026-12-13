@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -205,7 +206,7 @@ def _enqueue_and_wait(kind: str, payload: dict, timeout: float = 180.0) -> dict:
 # ---------------------------------------------------------------------------
 # Main-thread executor
 # ---------------------------------------------------------------------------
-def _run_kind(kind: str, payload: dict) -> dict:
+def _run_kind(kind: str, payload: dict, runtime: Any = None) -> dict:
     if kind == "ping":
         return {"status": "ok", "service": "max-mcp", "version": "0.2.0"}
 
@@ -223,7 +224,7 @@ def _run_kind(kind: str, payload: dict) -> dict:
         if not code:
             return {"status": "error", "error": "Missing 'code'."}
         ns: dict[str, Any] = {
-            "rt": rt,
+            "rt": runtime if runtime is not None else rt,
             "result": None,
             "__name__": "__mcp_exec__",
         }
@@ -260,6 +261,131 @@ def _run_kind(kind: str, payload: dict) -> dict:
     return {"status": "error", "error": f"Unknown kind: {kind}"}
 
 
+# ---------------------------------------------------------------------------
+# Effect check (B11: judge what an agent's run DID; it catches mistakes, not hostile code)
+# ---------------------------------------------------------------------------
+# ON BY DEFAULT for every exec: only an approval receipt for this exact code (sha256)
+# lifts it; a caller cannot switch it off.
+# 3ds Max cannot cancel a save or a reset: #filePreSave / #systemPreReset
+# (NOTIFY_FILE_PRE_SAVE, NOTIFY_SYSTEM_PRE_RESET) are notify-only. So:
+# - STOPPED (Python only): the agent's `rt` records saveMaxFile, saveNodes,
+#   resetMaxFile, loadMaxFile, fetchMaxFile and quitMax and never calls them.
+# - NOT STOPPABLE: MAXScript, rt.execute and a direct pymxs import reach the real
+#   functions; their save or reset is only SEEN (notify callbacks) and reported as
+#   done ("not_stopped"), never as cancelled, and Approve never re-runs it. ArchHub's
+#   words check must still ASK before those paths run (B8 owns that split).
+# - Deleted nodes are seen by #nodePreDelete; the run sits in theHold.SuperBegin and is
+#   rolled back with SuperCancel. Code that switches undo off or touches theHold is held
+#   before it runs, because SuperCancel cannot bring those deletes back.
+# Callbacks use a run-unique id, live only for this run's window (added in try, removed
+# in finally) and a second run while one is active is refused, so his own save or reset
+# at any other moment is never touched.
+_STOPPED = frozenset(name.lower() for name in (
+    "saveMaxFile", "saveNodes", "resetMaxFile", "loadMaxFile", "fetchMaxFile", "quitMax"))
+_EFFECT_ID = "archhubEffect"
+_effect_run: "str | None" = None
+_UNDO_ESCAPE = re.compile(r"theHold|\bundo\s*\(\s*False|\bundo\s+off\b|\bundoOff\b|disableUndo|clearUndoBuffer",
+                          re.IGNORECASE)
+
+
+def _code_sha256(text: str) -> str:
+    return _ah_hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+class _GuardedRuntime:
+    """The agent's `rt` inside a held run: the stopped names are recorded, never called."""
+
+    def __init__(self, real, window):
+        object.__setattr__(self, "_real", real)
+        object.__setattr__(self, "_window", window)
+
+    def __getattr__(self, name):
+        if name.lower() in _STOPPED:
+            def stopped(*args, **kwargs):
+                self._window["attempted"].append(name)  # stopped and reported; never replayed
+                return False
+            return stopped
+        return getattr(self._real, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._real, name, value)
+
+
+def _held(window: dict, code_sha: str, rolled_back: bool) -> dict:
+    counts: dict = {}
+    for name in window["deleted"]:
+        counts[name] = counts.get(name, 0) + 1
+    categories = [{"name": name, "count": count}
+                  for name, count in sorted(counts.items(), key=lambda row: (-row[1], row[0]))]
+    answer = {"status": "held", "held": "risky-action", "host": "3ds Max", "deleted_count": len(window["deleted"]),
+              "categories": categories, "attempted": sorted(set(window["attempted"])),
+              "not_stopped": sorted(set(window["not_stopped"])), "rolled_back": rolled_back,
+              "code_sha256": code_sha}
+    if answer["not_stopped"]:  # done already in Max: reported as done, never a card (as before)
+        return answer
+    # Design owner ruling: no approval carries over in Max, so an Approve card could only loop. The run is rolled back
+    # and refused with its reason, on the plain error route every failed bridge call takes: no card is made.
+    del answer["held"]
+    return {**answer, "status": "error", "error": _REFUSED}
+
+
+_REFUSED = "3ds Max can't undo this safely through ArchHub yet; do it in Max yourself or split the script"
+
+
+def _held_run(kind: str, payload: dict, runtime: Any = None) -> dict:
+    global _effect_run
+    import uuid
+    real = runtime if runtime is not None else rt
+    code = str(payload.get("code" if kind == "exec_python" else "script") or "")
+    code_sha = _code_sha256(code)
+    # No approval carries over in 3ds Max (Codex 853be2354b30, fail closed): Max names neither a scene version nor a
+    # stable object identity an approval could bind to, so a delete, save or reset is rolled back and refused (_held),
+    # and any receipt a caller sends is ignored. A run with none of these keeps its changes.
+    if _effect_run is not None:
+        return {"status": "error", "error": "Another agent run is still active in 3ds Max; this one was not run."}
+    window = {"deleted": [], "attempted": [], "not_stopped": []}
+    if _UNDO_ESCAPE.search(code):
+        window["attempted"].append("undo off")  # SuperCancel could not bring these deletes back: held, not run
+        return _held(window, code_sha, False)
+    run_id = uuid.uuid4().hex
+    effect_id = real.Name(_EFFECT_ID + "_" + run_id)
+
+    def live():
+        return _effect_run == run_id
+
+    def node_deleted():
+        if live():
+            window["deleted"].append(str(real.superClassOf(real.callbacks.notificationParam())))
+
+    def saved():
+        if live():
+            window["not_stopped"].append("save")
+
+    def reset():
+        if live():
+            window["not_stopped"].append("reset")
+
+    callbacks = (("nodePreDelete", node_deleted), ("filePreSave", saved), ("systemPreReset", reset),
+                 ("filePreOpen", reset))
+    real.theHold.SuperBegin()
+    try:
+        _effect_run = run_id
+        for event, handler in callbacks:
+            real.callbacks.addScript(real.Name(event), handler, id=effect_id)
+        answer = _run_kind(kind, payload, _GuardedRuntime(real, window) if kind == "exec_python" else None)
+    except Exception:
+        real.theHold.SuperCancel()
+        raise
+    finally:
+        _effect_run = None
+        real.callbacks.removeScripts(id=effect_id)
+    if not (window["deleted"] or window["attempted"] or window["not_stopped"]):
+        real.theHold.SuperAccept("ArchHub agent run")
+        return answer
+    real.theHold.SuperCancel()
+    return _held(window, code_sha, True)
+
+
 def _drain_queue() -> None:
     while True:
         try:
@@ -267,7 +393,10 @@ def _drain_queue() -> None:
         except queue.Empty:
             return
         try:
-            result = _run_kind(kind, payload)
+            if kind in ("exec_python", "exec_maxscript"):  # always judged; any hold_effects a caller sends is ignored
+                result = _held_run(kind, payload)
+            else:
+                result = _run_kind(kind, payload)
         except Exception as ex:
             result = {"status": "error", "error": f"Executor crash: {ex}"}
         try:

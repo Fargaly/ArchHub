@@ -764,6 +764,8 @@ async approve(id){const card=state.approvals.find(c=>c.id===id);if(card?.approva
  refreshApplicationUpdate,
  checkForUpdates:()=>updateAction('check'),
  acknowledgeUpdate:()=>updateAction('acknowledge'),
+ // Home's Reinstall ArchHub: the installed build again, verified, through the same restart and Setup as an update.
+ reinstallArchHub:()=>updateAction('repair'),
  async installUpdate(){
   // An explicit click asks the native guard again: a refusal from a moment ago (busy agents) may no longer hold.
   if(!state.update.available||state.update.restartRefusal)await refreshApplicationUpdate();
@@ -1355,10 +1357,15 @@ api.decideGroup=async(id,decision)=>{
  if(!result||result.ok===false||!Array.isArray(result.results))throw Error(result?.error||'The group was not decided.');
  await refreshApprovals();return result;
 };
+// His "These numbers are mine" on Home's WhatsApp-approvals-paused card; the server records them with the app's capability.
+api.confirmWhatsAppNumbers=async()=>{const result=await workshop('confirmWhatsAppNumbers',[]);if(result?.ok===false)throw Error(result.error);await refreshApprovals();return result;};
 api.seenGroupNotice=async id=>{const result=await workshop('seenGroupNotice',[id]);if(result?.ok===false)throw Error(result.error);await refreshApprovals();return result;};
+// The cards Approve all may decide: only those marked bulkApprove, i.e. members of a group the owner allows to be approved
+// at once (unsure, every member recoverable and not his data). A send, a real action or a lone card is approved on its own.
+api.bulkApprovable=(approvals=state.approvals)=>(approvals||[]).filter(card=>card.status==='pending'&&card.approvalKind!=='group'&&card.groupBulk===true).filter((card,index,all)=>all.findIndex(row=>(row.input_digest||row.id)===(card.input_digest||card.id))===index);
 api.approveAll=async()=>{
- // A card held in a group is approved only by picking it there, unless that group offers Approve all.
- const pending=state.approvals.filter(card=>card.status==='pending'&&card.approvalKind!=='group'&&(!card.group||card.groupBulk)).filter((card,index,all)=>all.findIndex(row=>(row.input_digest||row.id)===(card.input_digest||card.id))===index);
+ const pending=api.bulkApprovable();
+ if(!pending.length)throw Error('Nothing here can be approved all at once.');
  const failed=[];
  for(const card of pending){try{await api.approve(card.id);}catch(error){failed.push((card.payload?.what||card.title)+': '+error.message);}}
  if(failed.length)throw Error(failed.length+' of '+pending.length+' could not be approved. '+failed[0]);

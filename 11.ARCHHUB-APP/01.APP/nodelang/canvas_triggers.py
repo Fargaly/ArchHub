@@ -432,9 +432,18 @@ class TriggerService:
                 if not _schedule_matches(document, key, kind, expected['params']):
                     raise _Superseded()
             downstream = sorted(docs.downstream(document, [node_id]))
-            ran = run_document(document, invoke=invoke if admission is not None else guard_effect,
-                               roots=downstream, path=path, again=True,
-                               stopped=stopped if expected is not None else None, trigger_admission=admit_trigger)
+            from .hook_decision import RUN_ASKER
+            # His own automation asks like him: a held host effect is a card from "automation: <workflow>" (spec 1.5),
+            # never a refusal that would stop his scheduled workflow.
+            # The asker is {key, label} since B7 (one card per connection); an automation is its own asker by name.
+            label = 'automation: ' + str(document.get('title') or Path(path).stem)
+            asker = RUN_ASKER.set({'key': label, 'label': label})
+            try:
+                ran = run_document(document, invoke=invoke if admission is not None else guard_effect,
+                                   roots=downstream, path=path, again=True,
+                                   stopped=stopped if expected is not None else None, trigger_admission=admit_trigger)
+            finally:
+                RUN_ASKER.reset(asker)
             run['id'] = ran['run']['id']
             run.update(run_outcome(ran))
             for node in document['nodes']:

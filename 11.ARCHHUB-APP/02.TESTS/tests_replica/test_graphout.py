@@ -253,13 +253,20 @@ def test_native_registered_tools_equal_origin_main():
     from nodelang.native_agent_mcp import build_server
     from nodelang.native_host_tools import FOLDED_PROGRAMS, RESTORED_BROKERS, _program
     baseline = json.loads((ROOT / '05.EVIDENCE/graphout/origin-main-tools.json').read_text())
-    actual = sorted(tool.name for tool in asyncio.run(build_server().list_tools()))
+    server = build_server()
+    actual = sorted(tool.name for tool in asyncio.run(server.list_tools()))
+    # The public listing is exactly the catalogue test_command_registry bounds by name: no extra entry, no duplicate.
+    assert len(actual) == len(set(actual)) and set(actual) == {tool.name for tool in server._tool_manager.list_tools()}
     # R192: the folded Revit/AutoCAD verbs leave the list; one search + one run per program replaces them.
     folded = {spec['id'] for spec in RESTORED_BROKERS if _program(spec) in FOLDED_PROGRAMS}
     added = {program + suffix for program in FOLDED_PROGRAMS for suffix in ('_search', '_run')}
-    assert folded <= set(baseline['tools'])
-    assert actual == sorted((set(baseline['tools']) - folded) | added)
-    assert len(actual) == baseline['count'] - len(folded) + len(added) < baseline['count']
+    # 799adfbc added two Revit reads after origin main; they fold like the rest (reached through revit_run).
+    assert folded - set(baseline['tools']) == {'revit_list_double_tags', 'revit_count_untagged_doors'}
+    assert not folded & set(actual) and added <= set(actual)
+    # Nothing given up: every origin-main tool that was not folded is still served. Tools added since are bounded,
+    # by name, in test_command_registry::test_the_served_catalogue_is_build_0b5c1c3s_with_only_the_named_changes.
+    assert (set(baseline['tools']) - folded) <= set(actual), sorted(set(baseline['tools']) - folded - set(actual))
+    assert len(actual) < baseline['count']
 
 
 def test_graph_only_social_tools_remain_visible_open_items():

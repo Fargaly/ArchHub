@@ -1102,8 +1102,12 @@
     const [attempt,setAttempt]=React.useState(0),[load,setLoad]=React.useState({status:'waiting'});
     React.useEffect(()=>{
       let current=true;setLoad({status:'waiting'});
-      budgetedRead('Permissions',()=>api.readPermissions()).then(r=>{if(current){setP(r);setLoad({status:Object.keys(r.tools||{}).length?'loaded':'empty'});}},
+      const shown=r=>{if(current){setP(r);setLoad({status:Object.keys(r.tools||{}).length?'loaded':'empty'});}};
+      const reading=Promise.resolve().then(()=>api.readPermissions());
+      budgetedRead('Permissions',()=>reading).then(shown,
         error=>{if(current)setLoad({status:'error',message:error.message});});
+      // An answer that lands after the budget still shows: a slow first read is not a dead end behind Retry.
+      reading.then(shown,()=>{});
       return()=>{current=false;};
     },[attempt]);
     const save=async values=>{

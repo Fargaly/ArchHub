@@ -380,8 +380,31 @@ def list_tools(row, **kw):
             read_only = notes.get("readOnlyHint") is True  # a label for people only; never an authorization
             rows.append({"name": str(tool["name"]),
                          "title": str(tool.get("title") or tool.get("description") or tool["name"]),
-                         "inputs": [str(k) for k in props], "readOnly": read_only})
+                         "inputs": [str(k) for k in props], "readOnly": read_only,
+                         "description": str(tool.get("description") or "")})
+    _remember_descriptions(row, rows)
     return rows
+
+
+def _remember_descriptions(server, rows):
+    """The tools' own descriptions, for the hook's public-post judgement (hook_decision._tool_description), keyed
+    by server and tool so another server's tool of the same name never overwrites it. A disposable cache that can
+    only make a call ask (a public description): deleting or rewriting it never lets anything run."""
+    from .nograph_server import JsonFile
+    keys = {str(server.get(field) or "").lower() for field in ("id", "name")} - {""}
+    known = {"%s/%s" % (key, row["name"]): row["description"][:500]
+             for row in rows if row.get("description") for key in keys}
+    for row in rows:
+        row.pop("description", None)  # the listed rows keep their shape; the description goes to the cache only
+    if not known:
+        return
+    held = JsonFile(state_directory() / "settings" / "mcp_tool_descriptions.json", {"tools": {}})
+    try:
+        held.update({"tools": {**(held.read().get("tools") or {}), **known}})
+    except (OSError, ValueError) as error:
+        # A cache that cannot be written changes no decision's safety: unknown tools stay judged by name and target.
+        import logging
+        logging.getLogger(__name__).warning("MCP tool descriptions were not cached: %s", error)
 
 
 

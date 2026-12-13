@@ -443,6 +443,7 @@ namespace RevitMCPCore
         {
             string code = null, txName = "MCP exec";
             bool transaction = true;
+            EffectReceipt receipt;
             try
             {
                 using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
@@ -450,6 +451,7 @@ namespace RevitMCPCore
                 txName = doc.RootElement.TryGetProperty("transaction_name", out var t)
                             ? t.GetString() : "MCP exec";
                 if (doc.RootElement.TryGetProperty("transaction", out var mode)) transaction = mode.GetBoolean();
+                receipt = ReadReceipt(doc.RootElement);  // any "hold_effects" a caller sends is ignored: always on
             }
             catch (Exception ex) { return JsonError("Bad JSON: " + ex.Message); }
             if (string.IsNullOrEmpty(code)) return JsonError("Missing 'code'.");
@@ -458,8 +460,22 @@ namespace RevitMCPCore
                     System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                 return JsonError("Opening Revit templates (.rte/.rft) from scripts is refused.");
 
-            return await _submit(a => RunCSharpScript((UIApplication)a, code, txName, transaction))
-                              .ConfigureAwait(false);
+            var w = new EffectWindow();
+            var codeSha = CodeSha256(code);
+            var answer = await _submit(a =>
+            {
+                var ran = RunHeld((UIApplication)a, code, codeSha, txName, transaction, receipt, w);
+                Interlocked.CompareExchange(ref w.State, 1, 0);  // finished (any path) unless the watchdog already won
+                return ran;
+            }).ConfigureAwait(false);
+            // The 30 s watchdog answered while the script still runs: the run is marked unknown, and when it
+            // returns it is rolled back (RunHeld sees State 2). ArchHub gets one card instead of a silent commit.
+            if (Interlocked.CompareExchange(ref w.State, 2, 0) == 0)
+                return JsonSerializer.Serialize(new {
+                    status = "held", held = "risky-action", host = "Revit", deleted_count = 0, categories = new object[0],
+                    attempted = new string[0], unverified = true, abandoned = true, rolled_back = false,
+                    code_sha256 = codeSha, stalled = answer });
+            return answer;
         }
 
         private static List<string> SelectScriptReferences(
@@ -656,6 +672,484 @@ namespace RevitMCPCore
                     : "; rollback did not complete (" + rolledBack + "); the transaction outcome is unresolved";
             }
             catch (Exception rollback) { return "; rollback failed: " + rollback.Message; }
+        }
+
+        // ─── effect check (B11: judge what an agent's run DID; it catches mistakes, not hostile code) ───
+        // ON BY DEFAULT for every /exec. Only an approval receipt for this exact run (same code sha256, same model,
+        // within the approved counts) lifts it; a caller cannot switch it off.
+        // - Every open model gets a TransactionGroup; a held run rolls all of them back.
+        // - DocumentChanged collects deletes per model; a commit with no change signal is "unverified" and held.
+        // - Save, save-as, sync and close are attributed by CALL SITE: the Revit save method's caller frame is the
+        //   agent script's generated code (ArchHub.Generated_*). Only those are cancelled (pre-event) or recorded
+        //   (Revit itself refuses a save while a group is open; FirstChanceException sees that refusal). His own
+        //   save, sync or close, from any other origin and at any time, is never touched.
+        // - FailuresProcessing and DialogBoxShowing inside the window are always answered Cancel / roll back.
+        // - PostCommand, ExternalEvent and event subscriptions would run after the window: held up front, never run.
+        // A held run comes back as {held:"risky-action", ...}; ArchHub turns it into one card. No Revit dialog.
+        private static string _effectRun;
+
+        public sealed class EffectReceipt
+        {
+            public string CodeSha256, DocumentPath, DocumentTitle, DocumentVersion, DocumentIncarnation, ApprovalId;
+            public int DeletedCount;
+            public List<string> Attempted = new List<string>();
+            public List<SaveTarget> Targets = new List<SaveTarget>();  // the exact models his Approve covers
+            public List<BoundModel> Bound = new List<BoundModel>();    // the exact elements, per model, his card showed
+        }
+
+        // One model's deletes as the card showed them: the model (path, title, open object, version before the run)
+        // and the exact element ids. An approved run may delete only these, in only this model (Codex 712a6a8b959c).
+        public sealed class BoundModel
+        {
+            public string Path, Title, Incarnation, Version;
+            public HashSet<string> Ids = new HashSet<string>();
+        }
+
+        // A save the script itself attempted, with the model it targeted (Path null: Revit did not say which).
+        public sealed class SaveTarget
+        {
+            public string Kind, Path, Title, Version, Incarnation;
+            public Document Doc;
+            public bool Same(SaveTarget o) => o != null && Path != null && Kind == o.Kind && Path == o.Path && Title == o.Title;
+            public object Json() => new { kind = Kind, path = Path, title = Title, version = Version, incarnation = Incarnation };
+        }
+
+        public sealed class EffectWindow
+        {
+            public readonly string RunId = Guid.NewGuid().ToString("N");
+            public readonly List<KeyValuePair<Document, ElementId>> Deleted = new List<KeyValuePair<Document, ElementId>>();
+            public readonly List<string> Attempted = new List<string>();
+            public readonly List<SaveTarget> Targets = new List<SaveTarget>();
+            public readonly List<string> Failures = new List<string>();
+            public readonly List<string> Dialogs = new List<string>();
+            public int Changes;        // DocumentChanged events seen in the window
+            public bool Unverified;    // the run committed but Revit reported no change: the effect is unknown
+            public int State;          // 0 running, 1 decided by the run, 2 abandoned by the 30 s watchdog
+            public Func<Document, ElementId, bool> Approved = (doc, id) => false;  // a delete his card showed, exactly
+            public string Reason;      // why his approval did not cover this run, in plain words
+            public readonly List<string> NotUndone = new List<string>();  // models whose changes could not be undone
+            public readonly Dictionary<Document, string> FirstVersion = new Dictionary<Document, string>();
+            public readonly List<Document> OpenedMidRun = new List<Document>();   // no group: the run is held
+            public readonly HashSet<Document> ChangedDocs = new HashSet<Document>();
+            public bool Live => _effectRun == RunId;
+            public int DeletedCount => Deleted.Select(d => d.Value.ToString() + "@" + (d.Key?.PathName ?? "")).Distinct().Count();
+            public bool Held => Deleted.Any(d => !Approved(d.Key, d.Value)) || Attempted.Count > 0 || Failures.Count > 0
+                                || Dialogs.Count > 0 || Unverified;
+        }
+
+        private static readonly string[] SaveCalls = { "Save", "SaveAs", "SynchronizeWithCentral", "Close", "SaveAndClose" };
+
+        // The kind of save the agent script itself invoked on this stack, or null (any other origin is his or Revit's).
+        public static string ScriptSaveCall(System.Diagnostics.StackFrame[] frames)
+        {
+            for (int i = 0; i + 1 < frames.Length; i++)
+            {
+                var method = frames[i].GetMethod();
+                var type = method?.DeclaringType?.FullName;
+                if (type != "Autodesk.Revit.DB.Document" && type != "Autodesk.Revit.UI.UIDocument") continue;
+                if (Array.IndexOf(SaveCalls, method.Name) < 0) continue;
+                var caller = frames[i + 1].GetMethod()?.DeclaringType?.Namespace ?? "";
+                if (!caller.StartsWith("ArchHub.Generated_", StringComparison.Ordinal)) continue;
+                return method.Name == "SaveAs" ? "save-as" : method.Name == "SynchronizeWithCentral" ? "sync"
+                    : method.Name == "Save" ? "save" : "close";
+            }
+            return null;
+        }
+
+        private static string ScriptSaveCallHere() =>
+            ScriptSaveCall(new System.Diagnostics.StackTrace(false).GetFrames() ?? new System.Diagnostics.StackFrame[0]);
+
+        // Calls that run after the window closes (so outside its protection): held before the script runs.
+        public static string DeferredCall(string code) =>
+            System.Text.RegularExpressions.Regex.IsMatch(code ?? "",
+                @"\bPostCommand\b|\bExternalEvent\s*\.\s*Create\b|\b(?:Idling|DocumentChanged|DocumentOpened|DocumentClosing|"
+                + @"DocumentClosed|DocumentSaving|DocumentSaved|DocumentSavingAs|DocumentSavedAs|ViewActivated|ApplicationClosing|"
+                + @"FailuresProcessing|DialogBoxShowing|DocumentSynchronizingWithCentral)\s*\+=") ? "deferred call" : null;
+
+        public static string CodeSha256(string code)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(code ?? "")).Select(b => b.ToString("x2")));
+        }
+
+        // Revit 2023+: Document.GetDocumentVersion(doc).VersionGUID; older Revit has no version (null).
+        // Revit 2023+: GetDocumentVersion's VersionGUID plus NumberOfSaves (Autodesk: the GUID alone does not identify
+        // a version). Null when Revit has no version API or the lookup fails: a null never compares equal (fail closed).
+        private static string DocumentVersion(Document d)
+        {
+            try
+            {
+                var get = typeof(Document).GetMethod("GetDocumentVersion", BindingFlags.Public | BindingFlags.Static);
+                var version = get?.Invoke(null, new object[] { d });
+                var guid = version?.GetType().GetProperty("VersionGUID")?.GetValue(version)?.ToString();
+                var saves = version?.GetType().GetProperty("NumberOfSaves")?.GetValue(version)?.ToString();
+                return string.IsNullOrEmpty(guid) || string.IsNullOrEmpty(saves) ? null : guid + "#" + saves;
+            }
+            catch (Exception ex)
+            {   // a lookup error is null (it never compares equal, nothing is saved); its cause is kept for the log
+                VersionLookupError = ex.GetType().Name + ": " + ex.Message;
+                return null;
+            }
+        }
+        public static string VersionLookupError;
+        private static bool VersionApi =>
+            typeof(Document).GetMethod("GetDocumentVersion", BindingFlags.Public | BindingFlags.Static) != null;
+
+        // One token per open model OBJECT (per open, kept while it stays open): a close and reopen is a new token,
+        // so an approval never follows a model that was closed and opened again since the card.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Document, string> _incarnations =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Document, string>();
+        private static string Incarnation(Document d) => d == null ? null : _incarnations.GetValue(d, _ => Guid.NewGuid().ToString("N"));
+
+        // Approval ids the bridge has already honoured: a receipt is good for exactly one run.
+        private static readonly HashSet<string> _usedApprovals = new HashSet<string>();
+        private static bool SameVersion(string approved, string now) => approved != null && now != null && approved == now;
+
+        // A receipt is ArchHub's word that he approved one run: its exact JSON text plus hex HMAC-SHA256(bridge secret,
+        // "archhub-effects-receipt|" + text) (host_brokers.signed_receipt). The request signature only proves ArchHub
+        // sent the body, so a receipt without a MAC that verifies is no receipt: the run is judged and held as usual.
+        private const string ReceiptLabel = "archhub-effects-receipt|";
+
+        private static EffectReceipt ReadReceipt(JsonElement root)
+        {
+            if (!root.TryGetProperty("effects_receipt", out var signedText) || signedText.ValueKind != JsonValueKind.String ||
+                !root.TryGetProperty("effects_receipt_mac", out var given) || given.ValueKind != JsonValueKind.String)
+                return null;
+            var text = signedText.GetString();
+            var secret = BridgeAuth.SecretReader();
+            if (string.IsNullOrEmpty(secret)) return null;
+            string expected;
+            using (var mac = new System.Security.Cryptography.HMACSHA256(Encoding.UTF8.GetBytes(secret)))
+                expected = string.Concat(mac.ComputeHash(Encoding.UTF8.GetBytes(ReceiptLabel + text)).Select(b => b.ToString("x2")));
+            if (!BridgeAuth.FixedTimeEquals(given.GetString(), expected)) return null;
+            using var parsed = JsonDocument.Parse(text);
+            return ReadReceiptFields(parsed.RootElement.Clone());
+        }
+
+        private static EffectReceipt ReadReceiptFields(JsonElement r)
+        {
+            if (r.ValueKind != JsonValueKind.Object) return null;
+            string Text(JsonElement e, string key) =>
+                e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            var document = r.TryGetProperty("document", out var d) ? d : default;
+            var receipt = new EffectReceipt {
+                CodeSha256 = Text(r, "code_sha256"), DocumentPath = Text(document, "path"),
+                DocumentTitle = Text(document, "title"), DocumentVersion = Text(document, "version"),
+                DocumentIncarnation = Text(document, "incarnation"), ApprovalId = Text(r, "approval_id"),
+                DeletedCount = r.TryGetProperty("deleted_count", out var n) && n.ValueKind == JsonValueKind.Number ? n.GetInt32() : 0 };
+            if (r.TryGetProperty("attempted", out var a) && a.ValueKind == JsonValueKind.Array)
+                receipt.Attempted.AddRange(a.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()));
+            if (r.TryGetProperty("targets", out var ts) && ts.ValueKind == JsonValueKind.Array)
+                receipt.Targets.AddRange(ts.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object).Select(x =>
+                    new SaveTarget { Kind = Text(x, "kind"), Path = Text(x, "path"), Title = Text(x, "title"),
+                                     Version = Text(x, "version"), Incarnation = Text(x, "incarnation") }));
+            if (r.TryGetProperty("bound", out var bound) && bound.ValueKind == JsonValueKind.Object &&
+                bound.TryGetProperty("deleted", out var models) && models.ValueKind == JsonValueKind.Array)
+                foreach (var m in models.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object))
+                {
+                    var model = new BoundModel { Path = Text(m, "path"), Title = Text(m, "title"),
+                                                 Incarnation = Text(m, "incarnation"), Version = Text(m, "version") };
+                    if (m.TryGetProperty("ids", out var ids) && ids.ValueKind == JsonValueKind.Array)
+                        foreach (var id in ids.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String)) model.Ids.Add(id.GetString());
+                    receipt.Bound.Add(model);
+                }
+            return receipt;
+        }
+
+        // The receipt covers this exact script on this exact model (path, title and, where Revit has one, version).
+        // The receipt covers this exact script on this exact open model: the same model object (incarnation) and, where
+        // Revit reports one, the same version (GUID + saves). A Revit with no version API relies on the incarnation.
+        private static bool Covers(EffectReceipt receipt, string codeSha, Document doc)
+        {
+            if (receipt == null || receipt.CodeSha256 != codeSha || receipt.DocumentPath != (doc.PathName ?? "")
+                || receipt.DocumentTitle != doc.Title || receipt.DocumentIncarnation == null
+                || receipt.DocumentIncarnation != Incarnation(doc)) return false;
+            return !VersionApi || SameVersion(receipt.DocumentVersion, DocumentVersion(doc));
+        }
+
+        public const string ReplayRefused = "ArchHub does not repeat a held run in Revit; do it in Revit yourself or split the script";
+
+        private string RunHeld(UIApplication app, string code, string codeSha, string txName, bool transaction,
+                               EffectReceipt receipt, EffectWindow w)
+        {
+            var active = app.ActiveUIDocument?.Document;
+            if (active == null) return RunCSharpScript(app, code, txName, transaction);  // refuses: no model open
+            if (_effectRun != null)
+                return JsonError("Another agent run is still active in Revit; this one was not run.");
+            // Ruled revert (broker 6b62f088e): as in the installed build, ArchHub never replays a held run after his card.
+            // A model's version (GUID + NumberOfSaves) cannot prove it is unchanged since the card, so nothing is run.
+            if (receipt != null) return JsonError(ReplayRefused);
+            // A receipt is good for one run: it needs its approval id, and an id already honoured is no approval.
+            bool reused = receipt != null && (string.IsNullOrEmpty(receipt.ApprovalId) || _usedApprovals.Contains(receipt.ApprovalId));
+            bool approved = !reused && Covers(receipt, codeSha, active);
+            if (approved) _usedApprovals.Add(receipt.ApprovalId);  // consumed now, whatever this run then does
+            if (reused && receipt.CodeSha256 == codeSha)
+                w.Reason = "this approval was already used for one run; nothing more was done";
+            // What his Approve covers for this exact script on this model. An approved run is still judged in full:
+            // deletes beyond the approved count, or anything not approved, make a new card.
+            var approvedKinds = approved ? receipt.Attempted : new List<string>();
+            if (!approved && !reused && receipt != null && receipt.CodeSha256 == codeSha)
+                w.Reason = receipt.DocumentPath != (active.PathName ?? "") || receipt.DocumentTitle != active.Title
+                    ? "this is not the model you approved; nothing was saved"
+                    : receipt.DocumentIncarnation != Incarnation(active)
+                        ? "the model was closed and opened again since you were asked; nothing was saved"
+                    : VersionApi && DocumentVersion(active) == null
+                        ? "ArchHub could not read the model's version; nothing was saved"
+                    : "the model changed since you were asked; nothing was saved";
+            // A receipt that does not cover this exact run (another script, model or version, or already used) is no
+            // partial approval: nothing runs, so no change at all is kept under it (Codex 853be2354b30, fail closed).
+            if (receipt != null && !approved)
+            {
+                w.Reason = w.Reason ?? "this approval does not match this run; nothing was run";
+                w.State = 1;
+                return HeldJson(active, w, codeSha, false);
+            }
+            var deferred = approvedKinds.Contains("deferred call") ? null : DeferredCall(code);
+            if (deferred != null)
+            {
+                w.Attempted.Add(deferred);
+                w.State = 1;
+                return HeldJson(active, w, codeSha, false);
+            }
+            // An approved run may delete exactly the elements his card showed, each in the model it showed it in (the
+            // same open model object, the same version before the run); any other delete, or another model, is held.
+            if (approved)
+                w.Approved = (doc, id) => doc != null && receipt.Bound.Any(b => b.Incarnation != null
+                    && b.Incarnation == Incarnation(doc) && b.Path == (doc.PathName ?? "") && b.Title == doc.Title
+                    && (!VersionApi || SameVersion(b.Version, w.FirstVersion.TryGetValue(doc, out var v) ? v : null))
+                    && b.Ids.Contains(id.ToString()));
+            var groups = new List<KeyValuePair<Document, TransactionGroup>>();
+            try
+            {
+                // Fail closed: every open model gets its group, or nothing runs (a model without one keeps its deletes).
+                foreach (Document open in app.Application.Documents)
+                {
+                    if (open == null || open.IsLinked) continue;
+                    var group = new TransactionGroup(open, txName);
+                    bool started = false;
+                    try { started = group.Start() == TransactionStatus.Started; }
+                    catch (Exception ex) { _log("Effect check: no group on " + open.Title + ": " + ex.Message); }
+                    if (started) { groups.Add(new KeyValuePair<Document, TransactionGroup>(open, group)); continue; }
+                    group.Dispose();
+                    w.Attempted.Add("change a model ArchHub could not protect");
+                    w.Reason = "ArchHub could not protect the open model \"" + open.Title + "\", so nothing was run";
+                    w.State = 1;
+                    return HeldJson(active, w, codeSha, false);  // the finally rolls back the groups already started
+                }
+
+                int uiThread = Thread.CurrentThread.ManagedThreadId;
+                bool wasModified = active.IsModified;
+                // Each model's version as the run first saw it (before the run's own changes): a save target is
+                // bound to it, so his Approve never saves a model that was reloaded or changed since the card.
+                var firstVersion = w.FirstVersion;
+                foreach (var g in groups) firstVersion[g.Key] = DocumentVersion(g.Key);
+                void Target(string kind, Document doc)
+                {
+                    w.Targets.Add(new SaveTarget { Kind = kind, Doc = doc, Path = doc?.PathName ?? (doc == null ? null : ""),
+                        Title = doc?.Title, Incarnation = Incarnation(doc), Version = doc == null ? null
+                            : firstVersion.TryGetValue(doc, out var v) ? v : (firstVersion[doc] = DocumentVersion(doc)) });
+                }
+                void Stop(string kind, Autodesk.Revit.DB.Events.RevitAPIPreEventArgs e, Document doc)
+                {
+                    if (!w.Live || ScriptSaveCallHere() == null) return;  // not the script's own call: never cancelled
+                    // Even an approved save is deferred: ArchHub does it after the run stayed within its approval.
+                    if (!approvedKinds.Contains(kind)) w.Attempted.Add(kind);
+                    Target(kind, doc);
+                    if (e.Cancellable) e.Cancel();
+                }
+                EventHandler<Autodesk.Revit.DB.Events.DocumentOpenedEventArgs> opened = (s, e) =>
+                {
+                    if (!w.Live || e.Document == null) return;
+                    if (!firstVersion.ContainsKey(e.Document)) firstVersion[e.Document] = DocumentVersion(e.Document);
+                    // A model opened mid-run has no group: the run is held, whatever his approval says, and the model
+                    // is closed unsaved if the run changed it (Codex 712a6a8b959c; design owner: no exceptions).
+                    if (e.Document.IsLinked) return;
+                    w.OpenedMidRun.Add(e.Document);
+                    w.Attempted.Add("open a model");
+                };
+                EventHandler<Autodesk.Revit.DB.Events.DocumentChangedEventArgs> changed = (s, e) =>
+                {
+                    if (!w.Live) return;
+                    w.Changes++;
+                    if (e.GetDocument() != null) w.ChangedDocs.Add(e.GetDocument());
+                    if (e.Operation == Autodesk.Revit.DB.Events.UndoOperation.TransactionCommitted)
+                        foreach (var id in e.GetDeletedElementIds())
+                            w.Deleted.Add(new KeyValuePair<Document, ElementId>(e.GetDocument(), id));
+                };
+                EventHandler<Autodesk.Revit.DB.Events.DocumentSavingEventArgs> saving = (s, e) => Stop("save", e, e.Document);
+                EventHandler<Autodesk.Revit.DB.Events.DocumentSavingAsEventArgs> savingAs = (s, e) => Stop("save-as", e, e.Document);
+                EventHandler<Autodesk.Revit.DB.Events.DocumentSynchronizingWithCentralEventArgs> syncing = (s, e) => Stop("sync", e, e.Document);
+                EventHandler<Autodesk.Revit.DB.Events.DocumentClosingEventArgs> closing = (s, e) => Stop("close", e, e.Document);
+                EventHandler<Autodesk.Revit.DB.Events.FailuresProcessingEventArgs> failures = (s, e) =>
+                {
+                    if (!w.Live) return;
+                    var accessor = e.GetFailuresAccessor();
+                    var messages = accessor.GetFailureMessages();
+                    if (messages.Count == 0) return;
+                    foreach (var message in messages) w.Failures.Add(message.GetDescriptionText());
+                    var options = accessor.GetFailureHandlingOptions();
+                    options.SetClearAfterRollback(true);  // rolled back silently: never a warning dialog
+                    accessor.SetFailureHandlingOptions(options);
+                    e.SetProcessingResult(FailureProcessingResult.ProceedWithRollBack);
+                };
+                EventHandler<Autodesk.Revit.UI.Events.DialogBoxShowingEventArgs> dialog = (s, e) =>
+                {
+                    if (!w.Live) return;
+                    w.Dialogs.Add(string.IsNullOrEmpty(e.DialogId) ? "dialog" : e.DialogId);
+                    e.OverrideResult(2);  // IDCANCEL / TaskDialogResult.Cancel: never OK, never Revit's default button
+                };
+                EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> refused = (s, e) =>
+                {
+                    if (!w.Live || Thread.CurrentThread.ManagedThreadId != uiThread) return;
+                    if (e.Exception.GetType().Name == "OperationCanceledException") return;  // our own cancel, already recorded
+                    var kind = ScriptSaveCallHere();  // Revit refused the script's own save (a group is open)
+                    if (kind == null) return;
+                    if (!approvedKinds.Contains(kind)) w.Attempted.Add(kind);
+                    // Revit raised no event, so it did not say which model: only a lone open model is certain. Never
+                    // inferred from an earlier approval (Codex eef2c0dff28c): an unknown target is never saved.
+                    var open = groups.Select(g => g.Key).ToList();
+                    Target(kind, open.Count == 1 ? open[0] : null);
+                };
+
+                string answer;
+                var revit = app.Application;
+                try
+                {
+                    _effectRun = w.RunId;
+                    revit.DocumentChanged += changed;
+                    revit.DocumentSaving += saving;
+                    revit.DocumentSavingAs += savingAs;
+                    revit.DocumentSynchronizingWithCentral += syncing;
+                    revit.DocumentClosing += closing;
+                    revit.DocumentOpened += opened;
+                    revit.FailuresProcessing += failures;
+                    app.DialogBoxShowing += dialog;
+                    AppDomain.CurrentDomain.FirstChanceException += refused;
+                    answer = RunCSharpScript(app, code, txName, transaction);
+                }
+                finally
+                {
+                    _effectRun = null;
+                    revit.DocumentChanged -= changed;
+                    revit.DocumentSaving -= saving;
+                    revit.DocumentSavingAs -= savingAs;
+                    revit.DocumentSynchronizingWithCentral -= syncing;
+                    revit.DocumentClosing -= closing;
+                    revit.DocumentOpened -= opened;
+                    revit.FailuresProcessing -= failures;
+                    app.DialogBoxShowing -= dialog;
+                    AppDomain.CurrentDomain.FirstChanceException -= refused;
+                }
+                // No signal is not "no effect": our transaction committed (an ok answer in transaction mode) or an
+                // unmodified model became modified, yet no DocumentChanged arrived. Roll back and ask.
+                bool committed = (transaction && answer.StartsWith("{\"status\":\"ok\"", StringComparison.Ordinal))
+                                 || (!wasModified && active.IsModified);
+                if (committed && w.Changes == 0) w.Unverified = true;
+                bool abandoned = Interlocked.CompareExchange(ref w.State, 1, 0) != 0;  // the watchdog answered first
+                // The script's own save attempts were stopped inside the window; the approved ones are done below,
+                // each on exactly the model it targeted.
+                var approvedTargets = w.Targets.Where(t => approvedKinds.Contains(t.Kind)).ToList();
+                if (!w.Held && !abandoned)
+                {
+                    foreach (var g in groups)
+                    {
+                        var kept = g.Value.Assimilate();
+                        if (kept != TransactionStatus.Committed)
+                            return JsonError("Revit did not keep the run (" + kept + "); its outcome is unresolved.");
+                    }
+                    return approvedTargets.Count == 0 ? answer
+                        : DoApproved(app.Application, approvedTargets, receipt.Targets, answer);
+                }
+                foreach (var g in groups)
+                {
+                    var undone = g.Value.RollBack();
+                    if (undone != TransactionStatus.RolledBack)
+                        return JsonError("The run was held and its rollback did not complete (" + undone + "); check the model.");
+                }
+                // A model the script opened mid-run has no group: if the run changed it, it is closed without saving,
+                // which discards those changes; if that fails, say so rather than claim it.
+                var closed = new HashSet<Document>();
+                foreach (var d in w.OpenedMidRun.Distinct().Where(d => w.ChangedDocs.Contains(d)))
+                {
+                    try { if (d.Close(false)) closed.Add(d); }
+                    catch (Exception ex) { _log("Effect check: closing " + d.Title + " unsaved failed: " + ex.Message); }
+                }
+                w.NotUndone.AddRange(w.ChangedDocs.Where(d => !closed.Contains(d) && !groups.Any(g => ReferenceEquals(g.Key, d)))
+                    .Select(d => d.Title).Distinct());
+                return HeldJson(active, w, codeSha, true);
+            }
+            finally
+            {
+                foreach (var g in groups)  // every early return still closes every group
+                {
+                    try { if (g.Value.GetStatus() == TransactionStatus.Started) g.Value.RollBack(); }
+                    catch (Exception ex) { _log("Effect check: closing the group on " + g.Key?.Title + " failed: " + ex.Message); }
+                    g.Value.Dispose();
+                }
+            }
+        }
+
+        // Nothing is saved by ArchHub (ruled revert broker 6b62f088e, the installed build's behaviour): an approved save is
+        // left to him, like a sync, save-as or close, each with its reason. A model's version (GUID + NumberOfSaves) cannot
+        // prove the model is unchanged since the card, so a save by ArchHub could persist edits he never approved.
+        private static string DoApproved(Autodesk.Revit.ApplicationServices.Application app, List<SaveTarget> targets,
+                                         List<SaveTarget> approvedTargets, string answer)
+        {
+            var done = new List<object>();
+            var leftToYou = new List<object>();
+            var open = new List<Document>();
+            foreach (Document d in app.Documents) open.Add(d);
+            foreach (var t in targets.GroupBy(t => t.Kind + "|" + t.Path + "|" + t.Title).Select(g => g.First()))
+            {
+                var approvedOne = approvedTargets.FirstOrDefault(t.Same);
+                string reason =
+                    t.Path == null ? "ArchHub could not tell which model the script saved; nothing was saved"
+                    : approvedOne == null ? "this is not the model you approved; nothing was saved"
+                    : !open.Any(d => ReferenceEquals(d, t.Doc)) ? "the model was closed; nothing was saved"
+                    : approvedOne.Incarnation == null || approvedOne.Incarnation != t.Incarnation
+                        ? "the model was closed and opened again since you were asked; nothing was saved"
+                    : !VersionApi ? "this Revit cannot confirm the model is unchanged; nothing was saved"
+                    : approvedOne.Version == null || t.Version == null ? "ArchHub could not read the model's version; nothing was saved"
+                    : approvedOne.Version != t.Version ? "the model changed since you were asked; nothing was saved"
+                    : "ArchHub does not repeat a " + t.Kind + "; do it yourself";
+                leftToYou.Add(new { kind = t.Kind, title = t.Title, reason });
+            }
+            // The script's own status stays as it was (a script that did not catch the refused save reports that error).
+            using (var parsed = JsonDocument.Parse(answer))
+            {
+                var root = parsed.RootElement;
+                string Text(string key) => root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                return JsonSerializer.Serialize(new {
+                    status = Text("status") ?? "error", error = Text("error"),
+                    result = root.TryGetProperty("result", out var r) ? r.Clone() : default(JsonElement?),
+                    approved_done = done, approved_left_to_you = leftToYou });
+            }
+        }
+
+        // After the rollback the deleted elements exist again, so their categories can be named.
+        public static string HeldJson(Document active, EffectWindow w, string codeSha, bool rolledBack)
+        {
+            var categories = w.Deleted
+                .GroupBy(d => d.Value.ToString() + "@" + (d.Key?.PathName ?? "")).Select(g => g.First())
+                .Select(d => (d.Key ?? active).GetElement(d.Value)?.Category?.Name ?? "Other")
+                .GroupBy(name => name).OrderByDescending(g => g.Count()).ThenBy(g => g.Key)
+                .Select(g => new { name = g.Key, count = g.Count() }).ToList();
+            var others = w.Deleted.Where(d => d.Key != null && !ReferenceEquals(d.Key, active))
+                .Select(d => d.Key.Title).Distinct().ToList();
+            return JsonSerializer.Serialize(new {
+                status = "held", held = "risky-action", host = "Revit", deleted_count = w.DeletedCount, categories,
+                other_documents = others, attempted = w.Attempted.Distinct().ToList(), reason = w.Reason,
+                targets = w.Targets.GroupBy(t => t.Kind + "|" + t.Path + "|" + t.Title).Select(g => g.First().Json()).ToList(),
+                failures = w.Failures.Distinct().ToList(), dialogs = w.Dialogs.Distinct().ToList(),
+                unverified = w.Unverified || w.State == 2, rolled_back = rolledBack, code_sha256 = codeSha,
+                not_undone = w.NotUndone,
+                // what an Approve binds to (sent back unchanged in the signed receipt): per model, the exact ids
+                bound = new { deleted = w.Deleted.Where(d => d.Key != null).GroupBy(d => d.Key).Select(g => new {
+                    path = g.Key.PathName ?? "", title = g.Key.Title, incarnation = Incarnation(g.Key),
+                    version = w.FirstVersion.TryGetValue(g.Key, out var v) ? v : DocumentVersion(g.Key),
+                    ids = g.Select(x => x.Value.ToString()).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList() }).ToList() },
+                document = new { path = active.PathName ?? "", title = active.Title, version = DocumentVersion(active),
+                                 incarnation = Incarnation(active) } });
         }
 
         // ─── /screenshot ─────────────────────────────────────────

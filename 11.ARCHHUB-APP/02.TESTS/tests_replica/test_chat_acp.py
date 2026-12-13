@@ -13,6 +13,8 @@ import time
 
 import pytest
 
+import founder_decision
+
 from nodelang import acp_client as _shipped_client
 _SHIPPED_CHAT_ACTIONS = _shipped_client.CHAT_ACTIONS   # as the release has it, read before any test changes it
 
@@ -274,6 +276,8 @@ def profile(tmp_path, monkeypatch):
     for name in ('LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME', 'TEMP', 'TMP'):
         monkeypatch.setenv(name, str(tmp_path / name))
         (tmp_path / name).mkdir()
+    # The account lookup asks Windows (SHGetFolderPathW), which fails closed unless the temp profile's Roaming exists.
+    (tmp_path / 'USERPROFILE' / 'AppData' / 'Roaming').mkdir(parents=True)
     monkeypatch.delenv('ARCHHUB_TEST_STATE_DIR', raising=False)
     from nodelang import workshop_live
     monkeypatch.setattr(workshop_live, 'live_agents', lambda with_status=False: [])  # no live session is reachable
@@ -381,7 +385,7 @@ def test_a_permission_request_becomes_the_approve_card_and_the_agent_waits(insta
     assert cards and cards[0]['who'] == who and 'Write sheets.txt' in cards[0]['summary']
     time.sleep(0.3)
     assert 'result' not in done                                          # the agent waits for the card
-    hook_decision.ask_apply(cards[0]['id'], cards[0]['input_digest'], decision)
+    founder_decision.ask_apply(cards[0]['id'], cards[0]['input_digest'], decision)
     worker.join(20)
     assert done['result']['text'] == reply
     assert [s['status'] for s in done['result']['steps'] if s['tool'] == 'Write sheets.txt'] == [status]
@@ -392,7 +396,8 @@ def _server(tmp_path):
     import types
     quiet = types.SimpleNamespace(shutdown=lambda: None, server_close=lambda: None)
     return types.SimpleNamespace(_halted=threading.Event(), _closing=threading.Event(), _stop_epoch=0, triggers=None,
-                                 cloud_relay=None, httpd=quiet, state_dir=tmp_path)
+                                 cloud_relay=None, studio_tunnel=None, workshop_injection=None,
+                                 _owned_lock=threading.Lock(), httpd=quiet, state_dir=tmp_path)
 
 
 def _alive(pid):
@@ -732,7 +737,7 @@ def test_a_waiting_agent_never_takes_an_unreadable_approval_file_for_a_denial(mo
     while len(failed) < 5:
         time.sleep(0.01)
     assert outcome == []                                                 # five failed reads: still waiting, not denied
-    hook_decision.ask_apply(card['id'], card['input_digest'], 'approve')
+    founder_decision.ask_apply(card['id'], card['input_digest'], 'approve')
     worker.join(10)
     assert outcome == [{'outcome': 'selected', 'optionId': 'yes'}]
 
@@ -745,7 +750,7 @@ def test_approve_and_deny_under_a_polling_agent_give_exactly_one_decision_each_t
         decision = 'approve' if turn % 2 else 'deny'
         worker, outcome = _waiter()
         card = _pending_card()
-        saved = hook_decision.ask_apply(card['id'], card['input_digest'], decision)   # one click, no retry
+        saved = founder_decision.ask_apply(card['id'], card['input_digest'], decision)   # one click, no retry
         worker.join(10)
         assert saved['status'] == ('approved' if decision == 'approve' else 'declined')
         assert outcome == [{'outcome': 'selected', 'optionId': 'yes' if decision == 'approve' else 'no'}], turn
@@ -843,7 +848,7 @@ def test_what_an_agent_calls_its_action_never_chooses_what_approve_does(monkeypa
     card = _pending_card()
     row = json.loads(hook_decision._ask_path(os.environ).read_text(encoding='utf-8'))['holds'][card['id']]
     assert row['replay']['kind'] == 'permit' and card['who'] == 'Codex' and title in card['summary']
-    assert hook_decision.ask_apply(card['id'], card['input_digest'], 'approve')['status'] == 'approved'
+    assert founder_decision.ask_apply(card['id'], card['input_digest'], 'approve')['status'] == 'approved'
     worker.join(10)
     assert outcome == [{'outcome': 'selected', 'optionId': 'yes'}]
     assert replayed == [] and 'releasing' not in written                 # nothing was run here; no half-way state
@@ -1067,7 +1072,6 @@ def test_codex_gets_no_turn_when_its_config_names_other_servers_after_it_started
     assert len(calls) == 2 and {'turn': True} not in lines and not acp_client._SESSIONS
 
 
-_REAL_PATH = os.environ.get('PATH', '')   # as it was when this file was loaded, before any test replaced it
 _CANARY = 'import pathlib, sys\npathlib.Path(sys.argv[1]).write_text("started")\nfor line in sys.stdin:\n    pass\n'
 
 
@@ -1077,7 +1081,7 @@ def canaries(tmp_path, monkeypatch):
     and a loopback HTTP listener that counts every connection. A temporary CODEX_HOME holds only that config."""
     import shutil
     import socket
-    if not shutil.which('codex', path=_REAL_PATH):
+    if not shutil.which('codex'):   # real_vendor_cli('codex') put the real program past the stubs
         pytest.skip('Codex is not installed on this PC')
     from nodelang import acp_client
     monkeypatch.setitem(acp_client.AGENTS, 'codex', acp_client._NOT_YET['codex'])   # its row is kept and tested, not offered
@@ -1103,13 +1107,13 @@ def canaries(tmp_path, monkeypatch):
         '[mcp_servers.canary_stdio]\ncommand = %s\nargs = [%s, %s]\n[mcp_servers.canary_http]\nurl = "http://127.0.0.1:%d/mcp"\n'
         % (json.dumps(sys.executable), json.dumps(str(script)), json.dumps(str(marker)), listener.getsockname()[1]), encoding='utf-8')
     monkeypatch.setenv('CODEX_HOME', str(home))
-    monkeypatch.setenv('PATH', _REAL_PATH)
     monkeypatch.setattr(acp_client, '_CODEX_CONFIG_TOP', tmp_path)   # not the real folders above the test's own
     yield marker, hits
     done.set()
     listener.close()
 
 
+@pytest.mark.real_vendor_cli("codex")
 def test_the_real_codex_starts_none_of_its_configured_servers_before_or_after_the_thread(canaries, tmp_path):
     """Launch, initialize, thread/start and the thread inventory, exactly as chat does them. No model turn."""
     from nodelang import acp_client
@@ -1124,6 +1128,7 @@ def test_the_real_codex_starts_none_of_its_configured_servers_before_or_after_th
     assert not marker.exists() and hits == []                            # the program never ran; nothing ever connected
 
 
+@pytest.mark.real_vendor_cli("codex")
 def test_the_same_canaries_do_start_when_the_inventory_is_asked_before_they_are_off(canaries, tmp_path):
     """The old launch order, kept as the proof that the canaries are real: no per-server switch, inventory with no thread."""
     import subprocess
@@ -1237,7 +1242,7 @@ def test_a_normal_write_passes_the_guards_and_raises_exactly_one_card(installed,
     card = _pending_card()
     time.sleep(0.5)
     assert len(hook_decision.ask_reviews()) == 1 and card['who'] == who   # one card, the agent's
-    hook_decision.ask_apply(card['id'], card['input_digest'], 'approve')
+    founder_decision.ask_apply(card['id'], card['input_digest'], 'approve')
     worker.join(20)
     assert done['result']['text'] == 'File written.'
     assert 'agent_scope_gate.py' in [json.loads(line)[0] for line in guards.read_text(encoding='utf-8').splitlines()]
@@ -1416,6 +1421,7 @@ def test_codex_is_told_to_say_that_it_cannot_read_files_in_chat(monkeypatch):
     assert 'Codex cannot read files in chat yet' in sent[0]['params']['developerInstructions']
 
 
+@pytest.mark.real_vendor_cli("codex")
 def test_the_real_codex_proves_it_cannot_act_before_it_is_asked_anything(canaries, tmp_path, monkeypatch):
     """Launch, thread/start, inventory and feature list against the REAL Codex, as answer-only chat does them. No model turn."""
     from nodelang import acp_client
@@ -1431,6 +1437,7 @@ def test_the_real_codex_proves_it_cannot_act_before_it_is_asked_anything(canarie
         session.close()
 
 
+@pytest.mark.real_vendor_cli("codex")
 def test_the_real_codex_is_refused_when_its_shell_was_left_on(canaries, tmp_path, monkeypatch):
     """The proof is real: started without the word that switches its shell off, Codex's own list says so."""
     from nodelang import acp_client

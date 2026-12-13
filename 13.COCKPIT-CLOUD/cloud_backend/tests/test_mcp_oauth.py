@@ -595,6 +595,7 @@ def test_L1_a_leaked_state_finished_in_another_browser_records_nothing(monkeypat
                                  "https://spark.example:123456/cb", "https://-spark.example/cb"])
 def test_L3_a_redirect_authority_that_could_reach_the_policy_is_refused(client, bad):
     import db
+    import main
     import oauth_mcp
     assert client.post("/oauth/register", json={"redirect_uris": [bad]}).status_code == 400
     oauth_mcp._ensure()
@@ -602,7 +603,11 @@ def test_L3_a_redirect_authority_that_could_reach_the_policy_is_refused(client, 
         con.execute("INSERT INTO oauth_clients VALUES (?, ?, ?, ?)", ("mcp_client_old", json.dumps([bad]), "Old", 1))
     _, challenge = _pkce()
     r = client.get("/oauth/authorize", params=_authorize_params("mcp_client_old", challenge, bad))
-    assert r.status_code == 400 and "content-security-policy" not in r.headers
+    # res-095 (cf483b6b) sends the fixed site policy on every response; the refusal must
+    # carry only that, never a consent-page policy built from the bad authority.
+    assert r.status_code == 400
+    assert r.headers.get("content-security-policy") == main.SECURITY_HEADERS["Content-Security-Policy"]
+    assert "content-security-policy-report-only" not in r.headers
 
 
 def test_L3_ordinary_redirects_still_register(client):

@@ -1,5 +1,6 @@
 // Settings › Account, Connections and Projects in the compiled Studio on an isolated real server, opened with real clicks
-// at 944x968 and 1920x1032: no row is held as "Coming soon", and every row shows a real control from its owner.
+// at 944x968 and 1920x1032: no row is held as "Coming soon" except the listed decisions below, and every row shows a
+// real control from its owner.
 const fs = require('node:fs');
 const path = require('node:path');
 const {chromium} = require('playwright');
@@ -67,7 +68,21 @@ const {chromium} = require('playwright');
     await browser.close();
   }
   console.log(JSON.stringify(report, null, 1));
-  const held = Object.entries(report).filter(([key, rows]) => !key.startsWith('errors') && rows.length);
+  // Rows that are inert on purpose, each with the decision that holds it (founder 2026-11-18: unbuilt parts of the
+  // whole design show inert with UI.Soon). Any other held row in these areas still fails the court.
+  const known = [
+    ['WhatsApp › waAskEmoji', 'fixed at the installed value this train (3f9b094f6, WhatsApp owner decision)'],
+    ['WhatsApp › waNoticePerHour', 'fixed at the installed value this train (3f9b094f6)'],
+    ['WhatsApp › waNoticeDedupeMin', 'fixed at the installed value this train (3f9b094f6)'],
+    ['WhatsApp › waTriggerMin', 'fixed at the installed value this train (3f9b094f6)'],
+    ['WhatsApp › waCardS', 'fixed at the installed value this train (3f9b094f6)'],
+    ['Project register › Project end date', 'in the design; this row has no control wired to an owner yet'],
+    ['Office standard › officeFolder', 'in the design; this row has no control wired to an owner yet'],
+  ];
+  // Exact names: a row without data-row reports its label plus UI.Soon's suffix (ui.jsx), which is stripped first.
+  const unexpected = row => !known.some(([name]) => row.replace(/\. Coming soon: not built yet$/, '') === name);
+  const held = Object.entries(report).filter(([key, rows]) => !key.startsWith('errors') && rows.filter(unexpected).length);
+  console.log('KNOWN-INERT ' + JSON.stringify(known));
   const errors = Object.entries(report).filter(([key, rows]) => key.startsWith('errors') && rows.length);
   process.exit(input.probe ? 0 : held.length || errors.length ? 1 : 0);
 })().catch(error => { console.error(error); process.exit(2); });

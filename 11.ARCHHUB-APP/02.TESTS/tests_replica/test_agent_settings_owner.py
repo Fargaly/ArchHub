@@ -80,6 +80,17 @@ def test_a_run_started_inside_a_run_never_waits_for_its_own_slot(owner, monkeypa
     assert not done.is_alive() and calls == ['outer', 'nested']
 
 
+
+def test_the_run_mode_reads_only_a_session_document_and_refuses_anything_else(owner):
+    """Build gate root cause: run_document handed a str to approval_scope, which raised AttributeError and killed the
+    run thread. approval_scope now takes only a session document (or None); anything else refuses with a clear error,
+    so no effect runs past it, and run_document only asks it about a document it can run."""
+    import os
+    from nodelang.hook_decision import approval_scope
+    with pytest.raises(TypeError, match="session document"):
+        approval_scope("outer", os.environ)
+    assert approval_scope(None, os.environ)["session"] == "" and approval_scope({}, os.environ)["session"] == ""
+
 def test_workshop_rules_refuse_by_setting_and_hold_questions_over_the_cap(owner):
     from nodelang.workshop_mailbox import _agent_send_rules, application_history
     identity = {'sender': 'Agent [agent:1:2]', 'sender_key': 'agent:1:2', 'sender_label': 'Agent'}

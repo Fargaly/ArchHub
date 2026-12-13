@@ -4,6 +4,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import subprocess
@@ -56,6 +57,61 @@ def _deny_profile_write(event, args, protected, attempts):
 
 
 
+_HARNESS_READS = []
+
+
+class harness_reads:
+    """The harness's own profile-leak scan (conftest testiso_run) lists the real profile to prove nothing was written;
+    inside this block the read guard stands aside. Writes stay refused."""
+
+    def __enter__(self):
+        _HARNESS_READS.append(True)
+
+    def __exit__(self, *exc):
+        _HARNESS_READS.pop()
+
+
+def _deny_profile_read(event, args, roots, allowed, attempts):
+    """Courts never open, list or run anything of the installed app (its binaries, its data): the same audit hook
+    as the write guard, for the roots in ARCHHUB_PROFILE_GUARD_READ_ROOTS minus ARCHHUB_PROFILE_GUARD_READ_ALLOW."""
+    writing = False
+    if event == "open":
+        paths = args[:1]
+        mode, flags = (args[1] if len(args) > 1 else "") or "", (args[2] if len(args) > 2 else 0) or 0
+        writing = bool(set(str(mode)) & set("wax+") or flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC
+                                                                 | os.O_APPEND))
+    elif event in ("os.listdir", "os.scandir", "os.startfile"):
+        paths = args[:1]
+    elif event == "subprocess.Popen":
+        executable, argv = args[0], args[1]
+        words = list(argv) if isinstance(argv, (list, tuple)) else [argv]
+        paths = [executable, *(words[:1] if not isinstance(argv, str) else [])]  # a command line: by its tokens
+        # A shell child (cmd /c type <file>, pwsh -c Get-Content <file>, bash -c cat <file>) reaches files through
+        # its arguments: any argument naming a path under a root is judged as that path (Codex review 4 #6).
+        for word in [*words[1:], *(words[:1] if isinstance(argv, str) else [])]:
+            text = os.path.normcase(os.fsdecode(word).replace("/", "\\")) if isinstance(
+                word, (str, bytes, os.PathLike)) else ""
+            for root in roots:
+                at = text.find(root)
+                while at >= 0:
+                    paths.append(re.split(r"[\"'\s;&|<>]", text[at:], maxsplit=1)[0])
+                    at = text.find(root, at + 1)
+    else:
+        return
+    for path in paths:
+        if not isinstance(path, (str, bytes, os.PathLike)):
+            continue
+        try:
+            target = _profile_path(path)
+        except (OSError, ValueError):
+            target = os.path.normcase(os.fsdecode(path))  # not resolvable: judged as typed
+        inside = any(target == root or target.startswith(root + os.sep) for root in roots)
+        permitted = not writing and any(target == allow or target.startswith(allow + os.sep) for allow in allowed)
+        if inside and not permitted:
+            attempts.append((event, target))
+            raise AssertionError("court refused to use the installed app's files: " + target)
+
+
 def mark_test_processes():
     """Propagate attribution through the existing Python-child entrypoint, including grandchildren."""
     marker = os.environ.get('ARCHHUB_TEST_RUN_ID')
@@ -101,6 +157,9 @@ def install(log=None, *, protected=()):
     roots = (*_real_profile_paths(), *(_profile_path(path) for path in protected),
              *(_profile_path(path) for path in
                json.loads(os.environ.get("ARCHHUB_PROFILE_GUARD_ROOTS", "[]"))))
+    read_roots = tuple(_profile_path(path) for path in json.loads(os.environ.get("ARCHHUB_PROFILE_GUARD_READ_ROOTS", "[]")))
+    read_allowed = tuple(_profile_path(path) for path in
+                         json.loads(os.environ.get("ARCHHUB_PROFILE_GUARD_READ_ALLOW", "[]")))
     receipt = Path(os.environ.get("ARCHHUB_PROFILE_GUARD_LOG") or log)
     os.environ["ARCHHUB_PROFILE_GUARD_LOG"] = str(receipt)
     receipt.parent.mkdir(parents=True, exist_ok=True)
@@ -123,6 +182,8 @@ def install(log=None, *, protected=()):
                 raise ConnectionRefusedError("Account connection disabled for this isolated QA run")
         try:
             _deny_profile_write(event, args, protected=roots, attempts=attempts)
+            if read_roots and not _HARNESS_READS:
+                _deny_profile_read(event, args, read_roots, read_allowed, attempts)
         except AssertionError:
             with receipt.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(attempts[-1]) + "\n")

@@ -28,6 +28,8 @@ PROGRAM_TYPES = {".py", ".pyc", ".pyd", ".pyi", ".js", ".jsx", ".mjs", ".cjs", "
 LEGACY_DIRS = ('_config_backup_2026-06-01', '_deploy_backup_20260623-002259',
                '_syncrung_backup_20260623-005335', '.retired-v1-docs')
 LEGACY_IDENTITY_FILE = 'nodelang/legacy_cleanup_identities.json'
+# The one runtime file in the inventory: the agents' hook launcher, so its installed bytes are verified like product code.
+HOOK_LAUNCHER = 'runtime/hooks/codex_hook_launcher.exe'
 # bridges/<name> folders installed whole ([Files] "..\bridges\<name>\*" in ArchHub.iss).
 RUNTIME_BRIDGES = ("whatsapp", "telegram")
 # Compiled per host year from bridges/sources; check_host_payloads covers them.
@@ -184,6 +186,9 @@ def write_manifest(source, hosts, destination):
     for host in ("revit", "autocad"):
         for path in files(hosts / "bridges" / host):
             rows[path.relative_to(hosts).as_posix()] = path
+    launcher = source / HOOK_LAUNCHER
+    if launcher.is_file():  # the release's packaged runtime/hooks; build_release.ps1 refuses a manifest without it
+        rows[HOOK_LAUNCHER] = launcher
     lines = [HEADER, "path\tsha256"]
     for relative, path in sorted(rows.items()):
         lines.append(relative + "\t" + hashlib.sha256(path.read_bytes()).hexdigest())
@@ -230,7 +235,8 @@ def manifest_rows(raw):
 
 def valid_row(relative, digest):
     path = PurePosixPath(relative)
-    return (bool(path.parts) and (path.parts[0] in ROOTS or relative.casefold() == "license.md") and not path.is_absolute()
+    return (bool(path.parts) and (path.parts[0] in ROOTS or relative.casefold() in ("license.md", HOOK_LAUNCHER))
+            and not path.is_absolute()
             and not any(part in {".", ".."} or ":" in part or "\\" in part
                         or part.endswith((".", " ")) for part in path.parts)
             and path.as_posix() == relative and bool(re.fullmatch("[0-9a-f]{64}", digest)))

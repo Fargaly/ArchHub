@@ -154,8 +154,8 @@ def browse_page(params: Mapping[str, object], feeds: Mapping[str, object] | None
     mode = 'outline' if go else str(params.get('mode') or 'text')
     if mode not in ('text', 'outline'):
         raise ValueError('mode is text or outline.')
-    key = ('browse', str(params.get('session') or 'browse'), url)
-    from .agent_parity_tools import _OUTLINES, _admit, keep_outline, outline_link, outline_of, outline_view
+    from .agent_parity_tools import _OUTLINES, _admit, keep_outline, outline_link, outline_of, outline_owner, outline_view
+    key = ('browse', outline_owner(str(params.get('session') or 'browse')), url)  # per connection, never per name
     from .agent_work import redact
     if go and action in ('read', 'extract'):  # read and find use the page already rendered; follow opens the link
         if key not in _OUTLINES:

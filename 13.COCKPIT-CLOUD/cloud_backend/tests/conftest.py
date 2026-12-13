@@ -25,6 +25,33 @@ def _prefer_cloud_backend_main() -> None:
             sys.modules.pop("main", None)
 
 
+def pytest_collection_modifyitems(session, items):
+    """A test module's autouse fixture serves that module only, in every batch.
+
+    Run from the app folder with app tests (the release gate's one batch), each file here lies outside pytest's rootdir
+    and is an initial path, so its module node id is "" -- and an autouse fixture registered under "" applies to the
+    whole session. test_cockpit_test_accounts' founder address then reached test_mcp_oauth, so the founder's own
+    sign-in minted no lane (12 founder-lane failures), and every such fixture reached the app tests too. A fixture a
+    module defines for itself is taken back off every other module's test here; conftest and plugin fixtures stay.
+    """
+    leaky = set(session._fixturemanager._nodeid_autousenames.get("", ()))
+    for item in items:
+        info, module = getattr(item, "_fixtureinfo", None), getattr(getattr(item, "module", None), "__name__", None)
+        if info is None or module is None:
+            continue
+        foreign = {name for name in info.initialnames if name in leaky and name not in info.argnames
+                   and all(_test_module_of(d) not in (None, module) for d in info.name2fixturedefs.get(name, ()))}
+        if foreign:
+            object.__setattr__(info, "initialnames", tuple(n for n in info.initialnames if n not in foreign))
+            info.prune_dependency_tree()
+
+
+def _test_module_of(fixturedef):
+    """The test module (test_*.py) that defined this fixture, or None for a conftest or plugin fixture."""
+    name = getattr(getattr(fixturedef, "func", None), "__module__", "") or ""
+    return name if name.rpartition(".")[2].startswith("test_") else None
+
+
 @pytest.fixture(autouse=True)
 def _isolate_db(tmp_path, monkeypatch):
     # The founder list comes only from the FOUNDER_EMAIL secret; tests

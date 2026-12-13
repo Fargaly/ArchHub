@@ -64,6 +64,7 @@ if not globals().get('__package__'):
 from nodelang.hidden_children import install as _hide_children
 _hide_children()  # only under a console-less parent (Bun's pythonw): keyring->platform's `cmd /c ver` stays hidden
 from nodelang.user_paths import state_directory
+from nodelang.path_identity import canonical_path
 
 # The app runs windowless (pythonw); a console child would flash a window on the founder's screen.
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -130,6 +131,8 @@ _UNTRUSTED = re.compile(r"(webfetch|websearch|web_fetch|web_search|fetch|browse|
                         r"read_page|watch_video|read_image|inbox|get_message|get_thread|slack_read|search_threads)", re.I)
 # ArchHub's own tools carry their class and untrusted mark in integrations.py (D-076); these patterns cover other
 # vendors' tools and any spelling of ours integrations.py cannot resolve (archhub-agent-watch_video).
+# Every publisher is a send, build publishers included: no exception skips the sharing decision or the secret scan
+# (effects judge 712a6a8b959c #2, design owner).
 _SEND_TOOL = re.compile(r"(send|post_message|publish|upload|share|create_draft|deploy|create_comment|"
                         r"reply|notion-create|notion-update|create_pages|tweet|categorize|forward(?![._]draft)|"
                         r"schedule_?message|scheduled_message|invite)", re.I)
@@ -362,20 +365,6 @@ def _drive_root(path) -> bool:
     return bool(path.anchor) and path == Path(path.anchor)
 
 
-def _holds_personal(path: Path) -> bool:
-    """A folder that directly holds a personal area (an NN.PERSONAL folder, registered or not): deleting it deletes
-    that area too (Codex release review aed0e64d3d82). Unreadable = held (fail closed)."""
-    try:
-        # a link (removed itself, never through it) or a network drive is never opened (Codex release review a651d2a43e74)
-        if path.is_symlink() or _junction(path) or _remote_drive(path) or not path.is_dir():
-            return False
-        # names first, and no link is followed: a check never reaches a share through a directory link
-        with os.scandir(path) as entries:
-            return any(_PERSONAL_AREA.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False) for entry in entries)
-    except OSError:
-        return True
-
-
 def _strings(value):
     if isinstance(value, str):
         yield value
@@ -385,6 +374,24 @@ def _strings(value):
     elif isinstance(value, list):
         for item in value:
             yield from _strings(item)
+
+
+# The envelope of a send: where it goes, not what it carries (Gmail and Purview DLP scan content, not the envelope).
+_DESTINATION_FIELDS = frozenset({"to", "cc", "bcc", "chat_id"})
+
+
+def _content_strings(value):
+    """Every string in the call except the exact destination values of the call itself: its own top-level to/cc/bcc
+    or chat_id holding a string or a list of strings. A field so named inside the content is content and is scanned
+    (effects judge 712a6a8b959c #3)."""
+    if not isinstance(value, dict):
+        yield from _strings(value)
+        return
+    for key, item in value.items():
+        if str(key).lower() in _DESTINATION_FIELDS and (
+                isinstance(item, str) or isinstance(item, list) and all(isinstance(x, str) for x in item)):
+            continue
+        yield from _strings(item)
 
 
 def normalize(payload: dict, vendor: str) -> dict:
@@ -491,8 +498,6 @@ def _draft_call(tool: str, data) -> bool:
 # exposes the row), and the connector carries no metadata that proves the destination private, so it asks (fail closed).
 # Each action's exact arguments and the one that names its target: any other key (a share, a second target) asks.
 _DOC_ACTIONS = {"excel_write_cells": ("path", {"path", "cells", "retry_count", "retry_seconds", "shared", "grant"})}
-_WORKBOOK = re.compile(r"\.(xlsx|xlsm|csv)$", re.I)
-
 
 # Open item (Codex release review 2026-12-09, 20 blockers): the routine exemptions added after build 0b5c1c3 - known
 # dry runs, the release standing yes, agent-sandbox deletes, measuring commands and workbook documentation - each still
@@ -526,24 +531,9 @@ def documentation_write(name, arguments, environment=None) -> bool:
     if (not key or set(held) - allowed or not isinstance(target, str) or held.get("shared") not in (None, False)
             or held.get("grant") not in (None, {})):  # a file grant could widen the write past the judged path
         return False
-    return _own_workbook(target, environment or os.environ)
-
-
-def _own_workbook(raw: str, environment) -> bool:
-    """A workbook under 00.ARCHUB or a registered workspace, judged on the resolved path (a junction into a client or
-    personal folder is that folder). Temp and agent folders are not documentation. A cloud-synced Drive file is not
-    exempt: it may already be shared, so its collaborators would see the cells without his Approve (fail closed)."""
-    if not raw or not Path(raw).is_absolute() or not _WORKBOOK.search(raw):
-        return False
-    try:
-        path = Path(raw).resolve()
-    except OSError:
-        return False
-    if _PRIVATE_PATH.search(str(path)):
-        return False
-    home = Path(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
-    roots = [home / "00.ARCHUB"] + _registered_roots(environment)
-    return any(_under(path, root) for root in roots)
+    # The workbook-path resolve that judged this before the decision is removed (admission 84e076a2c751 sweep): no
+    # documentation write is exempt by its resolved path, so it is judged as the installed build judged it.
+    return False
 
 
 def _documentation_call(tool: str, data, environment=None) -> bool:
@@ -561,9 +551,42 @@ def _documentation_call(tool: str, data, environment=None) -> bool:
     return documentation_write(tool, held, environment)
 
 
-def _outside_recipient(value) -> bool:
-    text = value if isinstance(value, str) else ""
-    return bool(_EMAIL_ADDR.search(text) or re.search(r"https?://", text, re.I))
+_PHONE = re.compile(r"(?<![\w.])\+?\d[\d\s().-]{6,}\d(?![\w.])")
+_HANDLE = re.compile(r"(?<![\w.@])@[A-Za-z0-9_.]{2,}")
+
+
+def _outside_recipient(value, handles: bool = True) -> bool:
+    """A recipient outside his account, in any shape (Codex review 4 #3): an address, a link, a phone number or an
+    external handle, in a string, a list or nested fields. An agent name (B6) is his own session."""
+    for text in _strings(value):
+        if _EMAIL_ADDR.search(text) or re.search(r"https?://", text, re.I) or _PHONE.search(text):
+            return True
+        if handles and _HANDLE.search(text):
+            return True
+    return False
+
+
+def _host_target_local(event, data, program) -> bool:
+    """The host call's effect stays on his PC (design owner, Codex effects judge c5b633f161a4): it was asked on this PC
+    (not claimed through the cloud relay from another machine), its program is one with a local broker (every host
+    broker answers on 127.0.0.1 from this PC's session files), and the engine it dispatches is not itself a send, share
+    or upload (excel.share_workbook). Only a typed host verb qualifies: free code (C#, Python, MAXScript) can write or
+    send anywhere, so a script always keeps the sharing check (design owner, Codex effects judge 712a6a8b959c: fail
+    closed), and a verb argument naming a network share or a URL leaves his PC."""
+    if str(event.get("session") or "") == "archhub-remote-relay":
+        return False
+    from .host_brokers import HOST_EFFECT_PROGRAMS  # noqa: PLC0415 - a host write only
+    if _program_key(program) not in HOST_EFFECT_PROGRAMS:
+        return False
+    if next(_code_items(data), None) is not None:
+        return False
+    if any(_OFF_PC_TARGET.match(text.strip()) for text in _strings(data)):
+        return False
+    engine = str(data.get("engine") or data.get("name") or "") if isinstance(data, dict) else ""
+    return not (engine and _SEND_TOOL.search(engine.rsplit(".", 1)[-1]))
+
+
+_OFF_PC_TARGET = re.compile(r"(?:\\\\|//|[a-z][a-z0-9+.-]*://)", re.I)  # a UNC share or a URL
 
 
 _HOST_TOOL = re.compile(r"(revit|acad|autocad|max|rhino|blender|excel|word|outlook|bluebeam)", re.I)
@@ -578,13 +601,19 @@ def session_file(event) -> tuple[str, dict, dict]:
     native = str(event.get("session") or "")
     if not native:
         return "", {}, {}
-    from .workshop_mailbox import application_history, read_declarations
+    from .workshop_mailbox import application_history
     from .workshop_tasks import _declared_id, rows
     try:
         with application_history(read_only=True) as history:
-            # Archived rows too: a native session id names one agent session, live or not.
-            row = next((d for d in read_declarations(history._db, include_archived=True)
-                        if native in (d.get("native_session_id"), d.get("session"))), None)
+            # Archived rows too: a native session id names one agent session, live or not. Only that one row is read:
+            # the full declaration list rebuilds every row and asks each one's process whether it is alive (thousands
+            # on his machine), which no part of this decision needs (B3p).
+            found = history._db.execute(
+                "SELECT record FROM workshop_declarations WHERE json_extract(record,'$.native_session_id')=? "
+                "OR json_extract(record,'$.session')=? ORDER BY root LIMIT 1", (native, native)).fetchone() \
+                if history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_declarations'").fetchone() \
+                else None
+            row = json.loads(found[0]) if found else None
             held = next(iter(rows(history, row.get("work") or _declared_id(row["session"]), settle=False)), None) if row else None
     except sqlite3.Error:
         logging.getLogger(__name__).debug("Session policy database unavailable", exc_info=True)
@@ -598,6 +627,11 @@ def session_file(event) -> tuple[str, dict, dict]:
 # An in-app run (session_files._dispatch_node) names the session document it runs in, so connector.call, host.exec
 # and the canvas Approve card decide with that session's and project's run mode (D-056).
 RUN_DOCUMENT = contextvars.ContextVar("archhub_run_document", default=None)
+# The verified caller of a canvas run (canvas_tools.canvas_run): {'key': '<agent label>|<MCP connection key>', 'label':
+# 'agent:<client name>'}. None is the app's own Canvas Run. The key is the card's asker (dedupe and grouping); the label
+# is only what the card shows.
+RUN_ASKER = contextvars.ContextVar("archhub_run_asker", default=None)
+_AGENT_IDENTITY = re.compile(r"(?i)\s*agent(?::|\s*$)")
 
 
 def session_document(event) -> tuple[dict | None, str]:
@@ -608,10 +642,12 @@ def session_document(event) -> tuple[dict | None, str]:
     if isinstance(running, dict):
         found = (running, "")
     else:
-        from .session_files import read_document
         path, _task, row = session_file(event)
         try:
-            document = read_document(path) if path else None
+            document = None
+            if path:  # session_files pulls the canvas engines (hundreds of ms): only when there is a file (B3p)
+                from .session_files import read_document
+                document = read_document(path)
         except (OSError, ValueError, KeyError, IndexError) as unreadable:
             logging.getLogger(__name__).debug("No session values for %s: %s", path, unreadable)
             document = None
@@ -664,14 +700,12 @@ def _own_workspace(tool: str, data) -> bool:
                                           r"(?:send|send_message|reply|followup)", name)))
     if local_message and isinstance(data, dict):
         recipient = data.get("recipient") or data.get("target") or data.get("to")
-        return not _outside_recipient(recipient) and not _public_target(data)
+        # His agents are named by their session (B6, @codex): a handle here is an agent, not a person outside.
+        return not _outside_recipient(recipient, handles=False) and not _public_target(data)
     if "workshop" in name or "session_link" in name or connector == "workshop":
         return not _public_target(data)
-    leaf = re.split(r"[._]", name.split("__")[-1])[-1]
-    body = data.get("text") or data.get("message") or data.get("body") if isinstance(data, dict) else None
-    if (leaf == "send" and isinstance(data, dict) and "to" in data and isinstance(body, str)
-            and not _outside_recipient(data.get("to"))):
-        return True
+    # A tool merely named send (mcp__mail__send) is not his Workshop: only the identified adapters above are
+    # (Codex review 4 #3).
     if _draft_call(tool, data):
         return True
     if re.search(r"google[-_]?drive|gdrive", name) or re.search(r"(?:^|[._])drive(?:[._]|$)", name):
@@ -779,6 +813,8 @@ def classify(event: dict, environment) -> tuple[str, dict]:
         return "shell", facts
     if _WRITE.match(tool):
         return "write", facts
+    if _public_post(event):
+        return "publish", facts  # outbound before any scan or forbid (Codex review B3 #7): client data or a secret refuses
     if (tool in _REMOTE_READS or _READ.match(tool)
             or tool.lower().endswith(("_read", "_list", "_search", "_get", "ping", "info"))):
         return "read", facts
@@ -1504,7 +1540,7 @@ def _own_scratch_target(path: Path, cwd: str, environment, session: str) -> bool
     """Exact paths only, with real-path containment so junctions cannot expose founder data."""
     if any(char in str(path) for char in '*?[]') or _PRIVATE_PATH.search(str(path)):
         return False
-    resolved = path.resolve()
+    resolved = path.resolve()  # tag-era probe (build-20261207-1836-0b5c1c3), unchanged by the train
     if _PRIVATE_PATH.search(str(resolved)):
         return False
     temp = Path(environment.get('TEMP') or tempfile.gettempdir()).resolve()
@@ -1535,52 +1571,6 @@ def _own_scratch_target(path: Path, cwd: str, environment, session: str) -> bool
     return False
 
 
-_SANDBOX_DIR = re.compile(r"^(?:_WIP|wt-)", re.I)
-_SANDBOX_WALK = (100000, 2.0)  # entries, seconds: past either the sandbox is not judged routine
-
-
-def _agent_sandbox(path: Path, environment) -> bool:
-    """An agent's own sandbox under a workspace's 50.TOOLING: a _WIP* trial folder or a wt-* worktree, or inside one
-    (founder 2026-12-08: "agent work never lands as approval"). The lexical and the real path both lie there; no
-    wildcard, link or client/personal folder on the way or inside (a link could reach his data)."""
-    if not ROUTINE_EXEMPTIONS:
-        return False
-    if not _delete_path_safe(path, environment):
-        return False
-    try:
-        real = path.resolve()
-    except (OSError, RuntimeError):
-        return False
-    home = Path(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
-
-    def inside(candidate):
-        for root in [home / "00.ARCHUB", *_registered_workspaces(environment)]:
-            tooling = root / "50.TOOLING"
-            if _same_tree(candidate, tooling) and _norm(candidate) != _norm(tooling):
-                parts = Path(_norm(candidate)).relative_to(Path(_norm(tooling))).parts
-                if any(_SANDBOX_DIR.match(part) for part in parts):
-                    return True
-        return False
-
-    if _PRIVATE_PATH.search(str(real)) or not (inside(path) and inside(real)):
-        return False
-    limit, seconds = _SANDBOX_WALK
-    deadline, seen, folders = time.monotonic() + seconds, 0, [real] if real.is_dir() else []
-    try:
-        while folders:
-            with os.scandir(folders.pop()) as entries:
-                for entry in entries:
-                    seen += 1
-                    if (seen > limit or time.monotonic() > deadline or entry.is_symlink() or _junction(entry)
-                            or _PRIVATE_PATH.search(entry.name)):
-                        return False
-                    if entry.is_dir(follow_symlinks=False):
-                        folders.append(entry.path)
-    except OSError:
-        return False
-    return True
-
-
 def founder_data_targeted(command: str, cwd: str, environment, cleanup_candidates=None, *, session='') -> bool:
     """A delete aimed at the founder's data (see _founder_targets)."""
     return bool(_founder_targets(command, cwd, environment, cleanup_candidates, session=session))
@@ -1599,14 +1589,14 @@ def _generated_shell(path: Path) -> bool:
     limit, seconds = _SHELL_WALK
     deadline, seen = time.monotonic() + seconds, 0
     try:
-        if path.is_symlink() or _junction(path) or not path.is_dir():
+        if path.is_symlink() or path.is_junction() or not path.is_dir():
             return False
         folders = [path]
         while folders:
             with os.scandir(folders.pop()) as entries:
                 for entry in entries:
                     seen += 1
-                    if seen > limit or time.monotonic() > deadline or entry.is_symlink() or _junction(entry):
+                    if seen > limit or time.monotonic() > deadline or entry.is_symlink() or entry.is_junction():
                         return False
                     if entry.is_dir(follow_symlinks=False):
                         folders.append(entry.path)
@@ -1656,6 +1646,7 @@ def _deletes_elsewhere(data, cwd: str, environment) -> bool:
     command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
     command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
     roots = _founder_roots(environment) + _registered_workspaces(environment) + _disposable_roots(environment)
+    # replaces a tag-era network probe with a no-probe guard, less SMB exposure than base
     probed, by_name = [], []
     for raw in _delete_targets(command, cwd):
         # As in _founder_targets: the native reading is probed (as the base did); the Git Bash reading by name only.
@@ -1687,6 +1678,7 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
     disposable = _disposable_roots(environment)
     allowlist = _allowlist_entries(environment, cleanup_candidates)
     roots = _founder_roots(environment)
+    # replaces a tag-era network probe with a no-probe guard, less SMB exposure than base
     targets, link_only, by_name = [], set(), []
     for raw in _delete_targets(command, cwd):
         # One path is probed, the one the base probed (for a /c/x operand its native reading, C:\c\x); the Git Bash
@@ -1733,14 +1725,12 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
         if (any(char in raw for char in '*?[]') and
                 any(_same_tree(path, Path(environment[key])) for key in ('TEMP', 'TMP') if environment.get(key))):
             return [None]
-        if _own_scratch_target(path, cwd, environment, session) or (
-                path == _resolve_target(raw, cwd, environment) and _agent_sandbox(path, environment)):
+        if _own_scratch_target(path, cwd, environment, session):
             continue
         inside = _personal(path) or any(_same_tree(path, root) for root in roots)  # personal: even with no registry
         # A personal area itself (an NN.PERSONAL folder, registered or not) is protected whatever it holds, like a root.
         # A drive root holds whatever is on that drive (a personal area too) even when no check can read it (9705bae20127).
-        contains = (any(_same_tree(root, path) for root in roots) or _personal_area_root(path) or _holds_personal(path)
-                    or _drive_root(path))
+        contains = any(_same_tree(root, path) for root in roots) or _personal_area_root(path) or _drive_root(path)
         # A cache that sits inside a client or project folder is still his data.
         if _is_free(path, disposable, allowlist) and not inside and not contains:
             continue
@@ -1775,6 +1765,386 @@ def _under(path: Path, root: Path) -> bool:
 APPROVED_UP_FRONT = "Approved up front"
 RUN_MODES = ("Ask me", "Run, ask for risky", "Run without asking", APPROVED_UP_FRONT, "Plan only")
 _HOST_MODEL = re.compile(r"(revit|acad|autocad|3ds_?max|max_execute|max_render|rhino|blender)", re.I)
+# A host write that deletes, saves, closes, syncs or resets the model (coordinator e81cf, no card flood): only a call on
+# a document or application receiver counts (doc.Delete, Doc.SynchronizeWithCentral, acDoc.CloseAndSave,
+# Application.DocumentManager.MdiActiveDocument.CloseAndSave, sc.doc.Objects.Delete, bpy.ops.wm.save_mainfile,
+# rs.DeleteObjects), plus MAXScript's scene functions. list.Remove, dict.Remove, form.Close() and Dispatcher.Invoke
+# run. Words are only the first filter; Revit's real effect check is B11's (host_effect_route marks it).
+_HOST_DESTRUCTIVE_WORDS = frozenset({
+    "delete", "deletes", "remove", "erase", "purge", "demolish", "overwrite", "save", "saveas", "close", "sync",
+    "synchronize", "reset", "drop", "truncate", "unlink", "rmdir"})
+_IDENTIFIER_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_DOC_APP_WORDS = frozenset({"doc", "document", "database", "db", "app", "application", "uidoc", "uiapp", "acdoc",
+                            "acaddoc", "scene"})
+_DOC_WORDS = frozenset({"doc", "document", "database", "db", "uidoc", "acdoc", "acaddoc"})
+# The host runtime handles are the application: 3ds Max pymxs (rt.delete, rt.resetMaxFile), Blender bpy, Rhino rs and
+# scriptcontext (sc.doc).
+_HOST_API_ROOTS = frozenset({"bpy", "rs", "rhinoscriptsyntax", "scriptcontext", "sc", "rt", "pymxs", "runtime"})
+_CALL_CHAIN = re.compile(r"([A-Za-z_]\w*(?:\s*(?:\(\s*\))?\s*\.\s*[A-Za-z_]\w*)+)\s*\(")
+_MAX_SCENE = re.compile(r"(?i)\b(?:saveMaxFile|resetMaxFile|loadMaxFile|mergeMaxFile|fetchMaxFile|holdMaxFile|"
+                        r"quitMax|saveNodes)\b|\bdelete\s+(?:\$|objects\b|selection\b|geometry\b|shapes\b|lights\b|"
+                        r"cameras\b|helpers\b)")
+# A method or code named at run time: reflection, getattr, eval/exec, MAXScript execute (first argument checked).
+_DYNAMIC_CALL = re.compile(r"(?:\b(GetMethods?|InvokeMember|GetType)\s*\(\s*|(?<![.\w])(eval|exec|execute|getattr|__import__)"
+                           r"\s*\(\s*|(?<![.\w])(execute)[ \t]+)((?:[^,()\n]|\([^()]*\))*)")
+_PLAIN_LITERAL = re.compile(r"\s*@?(\"[^\"+]*\"|'[^'+]*')\s*")
+# A delegate or expression built at run time can call anything (Codex B8: Delegate.CreateDelegate(..., Doc, "De"+"lete")).
+_UNRESOLVED_DELEGATE = re.compile(r"\bCreateDelegate\s*\(|\bExpression\.(?:Lambda|Call)\b|\.Compile\s*\(|\bdynamic\s+[A-Za-z_]")
+# Comments and string literals are not calls: they are dropped before the receiver scan (Codex B8 review 3).
+# Each language's own comments (Codex B8 review 4): C# // and /* */, Python #, MAXScript -- and /* */. A program of
+# unknown language keeps the conservative form (# or -- followed by a space) so i-- in code is never a comment.
+_COMMENTS = {
+    "csharp": re.compile(r"/\*.*?\*/|//[^\n]*", re.S),
+    "python": re.compile(r"#[^\n]*"),
+    "maxscript": re.compile(r"/\*.*?\*/|--[^\n]*", re.S),
+    "": re.compile(r"/\*.*?\*/|//[^\n]*|(?:^|(?<=\s))(?:#|--)\s[^\n]*", re.S | re.M),
+}
+
+
+def _script_language(program: str, engine: str = "") -> str:
+    program, engine = str(program or "").casefold(), str(engine or "").casefold()
+    if engine.endswith(".python") or program in ("rhino", "blender"):
+        return "python"
+    if program in ("revit", "acad", "autocad"):
+        return "csharp"
+    return "maxscript" if program == "max" else ""
+_STRING_LITERAL = re.compile(r"@?\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'")  # one line: "don't" hides no code
+_OPERATION_ID = re.compile(r"[a-z][a-z0-9]*(?:\.[a-z][a-z0-9_]*)+")
+
+
+def _words(text) -> set:
+    return {word.casefold() for word in _IDENTIFIER_WORD.findall(str(text))}
+
+
+def _handle(chain: str, aliases: set) -> bool:
+    """A document or application handle: its own words, a host runtime root, or a simple alias of one."""
+    parts = [part for part in re.split(r"\s*(?:\(\s*\))?\s*\.\s*", chain) if part]
+    return bool(parts) and (parts[0] in aliases or parts[0].casefold() in _HOST_API_ROOTS
+                            or _words(parts[-1]) & _DOC_APP_WORDS or any(_words(part) & _DOC_WORDS for part in parts))
+
+
+_ASSIGNMENT = re.compile(r"(?:\b[A-Za-z_][\w.<>]*\s+)?\b([A-Za-z_]\w*)\s*=(?!=)\s*([^;\n]+)")
+_DOTTED = re.compile(r"[A-Za-z_][\w.]*")
+
+
+def _destructive_call(text: str) -> bool:
+    """In script order: an assignment of a handle makes an alias (an alias of an alias too); any other assignment to
+    that name drops it, so a later call on it is judged by what it holds then."""
+    events = [(m.start(), 0, m) for m in _ASSIGNMENT.finditer(text)] + \
+             [(m.start(), 1, m) for m in _CALL_CHAIN.finditer(text)]
+    aliases: set = set()
+    for _start, kind, match in sorted(events, key=lambda event: (event[0], event[1])):
+        if kind == 0:
+            name, value = match.group(1), match.group(2).strip()
+            if _DOTTED.fullmatch(value) and _handle(value, aliases):
+                aliases.add(name)
+            else:
+                aliases.discard(name)
+            continue
+        parts = [part for part in re.split(r"\s*(?:\(\s*\))?\s*\.\s*", match.group(1)) if part]
+        if len(parts) >= 2 and _words(parts[-1]) & _HOST_DESTRUCTIVE_WORDS and _handle(".".join(parts[:-1]), aliases):
+            return True
+    return False
+
+
+def _dynamic_call(text: str) -> bool:
+    for reflected, called, maxscript, argument in _DYNAMIC_CALL.findall(text):
+        name = reflected or called or maxscript
+        if name == "getattr":  # its name is the second argument
+            argument = argument.split(",", 1)[1] if "," in argument else ""
+        if not argument.strip():
+            continue  # GetType() and the like name nothing
+        literal = _PLAIN_LITERAL.fullmatch(argument)
+        if literal is None or _words(literal.group(1)) & _HOST_DESTRUCTIVE_WORDS:
+            return True  # built at run time, or names a delete/save/close/sync/reset itself
+    return False
+
+
+def _program_key(name) -> str:
+    """The host_effects key of a program name (excel and outlook are office, autocad is acad): the one alias map."""
+    from .host_brokers import launch_effect_host  # noqa: PLC0415 - only a host.exec pays for it
+    name = str(name or "").strip().casefold()
+    return launch_effect_host(name) or name
+
+
+_CODE_KEYS = ("code", "script", "source", "python")
+
+
+def _code_items(data):
+    """(key, code) for every code argument anywhere in a call's arguments."""
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if key in _CODE_KEYS and isinstance(value, str):
+                yield key, value
+            else:
+                yield from _code_items(value)
+    elif isinstance(data, list):
+        for item in data:
+            yield from _code_items(item)
+_PY_DYNAMIC = frozenset({"exec", "eval", "compile", "__import__"})
+
+
+def _python_risky(code: str):
+    """Python host code judged on its syntax tree (stdlib ast, imported only here): a destructive method on a document
+    or application handle (receivers, host runtime roots, aliases in statement order with reassignment), a call of a
+    destructive name built at run time (exec/eval/compile on anything but a constant, getattr with a non-constant
+    name) or the constant code exec runs. f-string expressions are calls like any other. Code that does not parse is
+    risky: it asks (fail closed)."""
+    import ast  # noqa: PLC0415 - host-code payloads only; the hook's plain path never imports it
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError) as unparsed:
+        return bool(unparsed)  # it does not parse: it asks
+
+    def chain(expr):
+        parts = []
+        while isinstance(expr, (ast.Attribute, ast.Call, ast.Subscript)):
+            if isinstance(expr, ast.Attribute):
+                parts.insert(0, expr.attr)
+                expr = expr.value
+            else:
+                expr = expr.func if isinstance(expr, ast.Call) else expr.value
+        if isinstance(expr, ast.Name):
+            parts.insert(0, expr.id)
+        return parts
+
+    aliases: set = set()
+
+    def handle(parts):
+        return bool(parts) and (parts[0] in aliases or parts[0].casefold() in _HOST_API_ROOTS
+                                or _words(parts[-1]) & _DOC_APP_WORDS or any(_words(p) & _DOC_WORDS for p in parts))
+
+    nodes = sorted((n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign, ast.Call))),
+                   key=lambda n: (n.lineno, n.col_offset))
+    for node in nodes:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            value = node.value
+            is_handle = isinstance(value, (ast.Name, ast.Attribute)) and handle(chain(value))
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    (aliases.add if is_handle else aliases.discard)(target.id)  # reassignment drops an alias
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and _words(func.attr) & _HOST_DESTRUCTIVE_WORDS and handle(chain(func.value)):
+            return True
+        if isinstance(func, ast.Name) and func.id in _PY_DYNAMIC:
+            first = node.args[0] if node.args else None
+            if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
+                return True  # code built at run time
+            if _python_risky(first.value):  # the code exec runs, judged the same way (unparsed asks)
+                return True
+        if isinstance(func, ast.Name) and func.id == "getattr" and len(node.args) >= 2:
+            name = node.args[1]
+            if not (isinstance(name, ast.Constant) and isinstance(name.value, str)) or \
+                    _words(name.value) & _HOST_DESTRUCTIVE_WORDS:
+                return True
+    return False
+
+
+_CS_REFLECTION = frozenset({"GetMethod", "GetMethods", "InvokeMember", "GetProperty", "GetField"})
+_CS_UNRESOLVED = frozenset({"CreateDelegate", "Compile", "Lambda", "DynamicInvoke"})
+_CS_PARSER = []  # the one tree-sitter C# parser, made on first use
+
+
+def _csharp_parser():
+    if not _CS_PARSER:
+        from tree_sitter import Language, Parser  # noqa: PLC0415 - host-code payloads only
+        import tree_sitter_c_sharp  # noqa: PLC0415
+        _CS_PARSER.append(Parser(Language(tree_sitter_c_sharp.language())))
+    return _CS_PARSER[0]
+
+
+def _csharp_risky(code: str) -> bool:
+    """C# host code judged on its tree-sitter syntax tree (tree-sitter-c-sharp, imported only for a host-code payload):
+    a destructive method on a document or application handle (receivers, aliases in source order with reassignment,
+    interpolation holes as code, literal and verbatim text not), reflection that names its method at run time or names
+    a destructive one, and unresolved delegates (CreateDelegate, Expression.Lambda/Compile, dynamic). Code the parser
+    does not accept, or a missing parser, asks (fail closed)."""
+    body = code.rstrip().rstrip(";")
+    head, _, tail = body.rpartition(";")
+    # C# script form: statements, and a last expression (its result) that may stand without a semicolon
+    forms = (code, body + ";", "_ = (%s);" % body, "%s; _ = (%s);" % (head, tail) if head else body)
+    try:
+        tree = None
+        for form in forms:
+            tree = _csharp_parser().parse(form.encode("utf-8"))
+            if not tree.root_node.has_error:
+                break
+    except ImportError as missing:  # the parser is not installed here: nothing is judged blind
+        return bool(missing)
+    if tree.root_node.has_error:
+        return True
+
+    def text(node):
+        return node.text.decode("utf-8", "replace")
+
+    def chain(node):
+        parts = []
+        while node is not None:
+            if node.type == "member_access_expression":
+                parts.insert(0, text(node.child_by_field_name("name")))
+                node = node.child_by_field_name("expression")
+            elif node.type == "invocation_expression":
+                node = node.child_by_field_name("function")
+            elif node.type in ("element_access_expression", "parenthesized_expression", "cast_expression"):
+                node = node.child_by_field_name("expression") or node.named_children[-1]
+            elif node.type in ("identifier", "this_expression", "base_expression"):
+                parts.insert(0, text(node))
+                return parts
+            else:
+                return parts
+        return parts
+
+    aliases: set = set()
+
+    def handle(parts):
+        return bool(parts) and (parts[0] in aliases or parts[0].casefold() in _HOST_API_ROOTS
+                                or _words(parts[-1]) & _DOC_APP_WORDS or any(_words(p) & _DOC_WORDS for p in parts))
+
+    def bind(name, value):
+        dotted = value is not None and value.type in ("identifier", "member_access_expression")
+        (aliases.add if dotted and handle(chain(value)) else aliases.discard)(name)
+
+    def literal(node):
+        return node.type in ("string_literal", "verbatim_string_literal", "raw_string_literal")
+
+    stack = [tree.root_node]
+    while stack:  # depth first, in source order
+        node = stack.pop()
+        stack.extend(reversed(node.children))
+        if node.type == "variable_declarator" and node.named_children:
+            name = node.child_by_field_name("name")
+            values = [child for child in node.named_children if child != name]
+            bind(text(name), values[-1] if values else None)
+        elif node.type == "assignment_expression":
+            left = node.child_by_field_name("left")
+            if left is not None and left.type == "identifier":
+                bind(text(left), node.child_by_field_name("right"))
+        elif node.type in ("variable_declaration", "parameter"):
+            kind = node.child_by_field_name("type")
+            if kind is not None and text(kind) == "dynamic":
+                return True  # a dynamic handle can call anything
+        elif node.type == "invocation_expression":
+            function = node.child_by_field_name("function")
+            if function is None or function.type != "member_access_expression":
+                continue
+            method = text(function.child_by_field_name("name"))
+            if _words(method) & _HOST_DESTRUCTIVE_WORDS and handle(chain(function.child_by_field_name("expression"))):
+                return True
+            if method in _CS_UNRESOLVED:
+                return True
+            if method in _CS_REFLECTION:
+                arguments = node.child_by_field_name("arguments")
+                first = arguments.named_children[0].named_children[0] if arguments and arguments.named_children \
+                    and arguments.named_children[0].named_children else None
+                if first is None or not literal(first) or _words(text(first)) & _HOST_DESTRUCTIVE_WORDS:
+                    return True
+    return False
+
+
+# MAXScript has no maintained tree-sitter grammar (checked 2026-12-11: none on PyPI or in the tree-sitter grammar
+# lists). Its rules judge what they can see; a script that runs other code they cannot see through asks.
+_MAXSCRIPT_OPAQUE = re.compile(r"(?i)\b(?:execute|fileIn|python\.(?:Execute|ExecuteFile|import)|DOSCommand|"
+                               r"HiddenDOSCommand|ShellLaunch|dotNetObject|dotNetClass|callbacks\.addScript|"
+                               r"evalMAXScript|readValue)\b")
+
+
+def _maxscript_unclassifiable(code: str) -> bool:
+    """Fail closed: unbalanced strings, comments or brackets (the rules cannot tell code from text), or a call that
+    runs code they cannot see (execute, fileIn, python.Execute, DOS/shell, .NET, callbacks)."""
+    body = re.sub(r"/\*.*?\*/", " ", _COMMENTS["maxscript"].sub(" ", _STRING_LITERAL.sub('""', code)), flags=re.S)
+    if body.count('"') % 2 or "/*" in body or body.count("(") != body.count(")") or \
+            body.count("[") != body.count("]"):
+        return True
+    return bool(_MAXSCRIPT_OPAQUE.search(_COMMENTS["maxscript"].sub(" ", code)))
+
+
+def _risky_host_write(data, language: str = "") -> bool:
+    """A host write that deletes, saves, closes, syncs or resets the document or application, or calls a method it
+    names at run time. Plain edits, a committed transaction and ordinary collection or window calls are not."""
+    strings = list(_strings(data))
+    # an engine or operation id it runs (rhino.delete_objects, revit.save_as) is the program's own action
+    operation = any(_OPERATION_ID.fullmatch(value) and _words(value.rsplit(".", 1)[1]) & _HOST_DESTRUCTIVE_WORDS
+                    for value in strings)
+    if language == "python":  # a real parser (stdlib ast): code that does not parse asks
+        return bool(operation or any(_python_risky(value) for _key, value in _code_items(data)))
+    if language == "csharp":  # a real parser (tree-sitter-c-sharp): code that does not parse asks
+        return bool(operation or any(_csharp_risky(value) for _key, value in _code_items(data)))
+    if language == "maxscript" and any(_maxscript_unclassifiable(value) for _key, value in _code_items(data)):
+        return True  # no maintained MAXScript grammar: what the rules cannot see through asks
+    raw = "\n".join(strings)
+    comment = _COMMENTS.get(language, _COMMENTS[""])
+    code = comment.sub(" ", raw)  # a dynamic call's literal argument is still read below
+    calls = comment.sub(" ", _STRING_LITERAL.sub('""', raw))  # strings first: a marker inside a literal is not one
+    return bool(operation or _MAX_SCENE.search(calls) or _destructive_call(calls) or _dynamic_call(code)
+                or _UNRESOLVED_DELEGATE.search(calls))
+
+
+# Set while an Allowed Revit command runs whose words mark it for the Revit effect check (B11's bridge reads it).
+EFFECT_CHECK = contextvars.ContextVar("archhub_effect_check")  # read as EFFECT_CHECK.get(False)
+
+
+def _host_engine_kind(engine: str, params) -> str:
+    """read or write, from the declared broker and host-tool rows; an engine declared both ways (max.exec ping and
+    exec) writes when it carries code, and an undeclared host engine counts as a write (fail closed)."""
+    from .host_brokers import BROKER_ACTIONS  # noqa: PLC0415 - the effect boundary only
+    from .native_host_tools import HOST_TOOLS  # noqa: PLC0415
+    kinds = {spec.get("kind") for spec in (*BROKER_ACTIONS, *HOST_TOOLS) if spec.get("engine") == engine} - {None}
+    if kinds == {"read"}:
+        return "read"
+    if kinds == {"read", "write"} and not any(str(params.get(key) or "").strip() for key in ("code", "script")):
+        return "read"
+    return "write"
+
+
+def host_engine_hold(name, params, environment=None) -> str:
+    """The shared effect boundary's one judgment of a host engine (enforce.guard_effect, every route): '' runs it;
+    'refuse:<rule>' and 'card:<rule>' stop it before the program is touched; 'effect_check' runs it marked for Revit's
+    effect check. The engine's own program is the host: a 'host' parameter naming another one is refused. An Approve
+    release, or a route the one decision already admitted (_RELEASING), passes. The engine keeps its own permission
+    check (host_effects switch or his Allowed)."""
+    if _RELEASING.get(False):
+        return ""
+    params = params if isinstance(params, dict) else {}
+    engine = str(name or "")
+    from .host_brokers import HOST_EFFECT_PROGRAMS  # noqa: PLC0415 - the effect boundary only
+    if engine == "host.exec":
+        inner = str(params.get("engine") or "")
+        program = _program_key(inner.split(".")[0] if "." in inner else params.get("host"))
+    else:
+        program = _program_key(engine.split(".")[0]) if "." in engine else ""
+    if program not in HOST_EFFECT_PROGRAMS:
+        return ""
+    if params.get("host") and _program_key(params["host"]) != program:
+        return "refuse:host-mismatch"
+    environment = os.environ if environment is None else environment
+    if host_switch(program, environment) is False:
+        return "refuse:host-off"
+    permissions = read_permissions(environment)
+    strictest = _strictest(permissions, {engine.casefold(), program, HOST_EFFECT_PROGRAMS[program].casefold()})
+    if strictest == "Off":
+        return "refuse:tool-off"
+    if _host_engine_kind(engine if engine != "host.exec" else str(params.get("engine") or engine), params) == "read":
+        return ""
+    if strictest == "Ask":
+        return "card:tool-ask"
+    document = RUN_DOCUMENT.get()
+    mode = approval_scope(document, environment)["mode"] if document else permissions["runMode"]
+    route = host_effect_route(program, params, mode, engine if engine != "host.exec" else str(params.get("engine") or ""))
+    return "card:risky-action" if route == "risky-action" else route
+
+
+def host_effect_route(host, data, run_mode, language_engine: str = "") -> str:
+    """The one risky decision every Allowed or Approved-up-front host effect passes (coordinator e81cf):
+    '' runs it; 'risky-action' holds it on the Approve card; 'effect_check' runs a typed Revit verb (no script in the
+    call) marked for Revit's effect check. A Revit script cards like every program (effects review 853be2354b30 #3,
+    accepted for scripts only by the design owner). Run without asking skips it."""
+    engine = str(data.get("engine") or "") if isinstance(data, dict) else ""
+    if run_mode_name(run_mode) == "Run without asking" or not _risky_host_write(
+            data, _script_language(_program_key(host), engine or language_engine)):
+        return ""
+    return "effect_check" if _program_key(host) == "revit" and not any(_code_items(data)) else "risky-action"
 APPROVAL_SETTINGS_NODE = {"id": "settings.approvals", "params": {"run_mode": "Run, ask for risky"}}
 DEFAULT_RUN_MODE = APPROVAL_SETTINGS_NODE["params"]["run_mode"]
 _LEGACY_RUN_MODES = {"Ask first": "Ask me", "Accept edits": "Run, ask for risky"}
@@ -1982,7 +2352,10 @@ def _project_row(rows, project="", path=None):
 
 def approval_scope(document, environment, path=None) -> dict:
     """The run mode deciding for a call in this session file (None: no session), with its level, session and project.
-    A call with no session file belongs to the registered project whose folder it works in (`path`)."""
+    A call with no session file belongs to the registered project whose folder it works in (`path`).
+    Only a session document (a dict) or None: anything else refuses (fail closed), never a guessed mode."""
+    if document is not None and not isinstance(document, dict):
+        raise TypeError("The run mode needs the session document.")
     folder = _settings_dir(environment)
     everywhere, locked = everywhere_run_mode(folder)
     props = (document or {}).get("properties") if isinstance((document or {}).get("properties"), dict) else {}
@@ -2019,21 +2392,24 @@ SETTINGS_WRITER = "Settings > Hooks"  # the Studio settings route (setPermission
 TOOLS_MIGRATION = "first start"  # the app's own startup, once per install
 
 
-def migrate_tool_modes(environment=None) -> bool:
+def migrate_tool_modes(environment=None, capability=None) -> bool:
     """Once per install, on the app's own startup (the settings owner in the server process, never an agent path):
     sign the tool modes he already holds (the file's rules, or his 0.x tool_policies until the file exists), so his
     Allowed keeps working with no save. The marker is TOOLS_MIGRATED in the permissions store (a file agents may not
-    write): a deleted signing key never re-runs it. From then on only the settings route signs. True when it ran."""
+    write): a deleted signing key never re-runs it. From then on only the settings route signs. True when it ran.
+    capability: the running server's own (D-085); without it nothing is signed."""
     environment = os.environ if environment is None else environment
+    if not _holds_capability(capability, environment):
+        raise PermissionError("Only ArchHub's running app signs tool modes.")
     folder = _settings_dir(environment)
     if _json_object(folder / _PERMISSIONS_STORE).get(TOOLS_MIGRATED) is True:
         return False  # ran before: never again
     held = _credential(tool_modes_providers(folder)[0], TOOL_MODES_PROVIDER)
     if type(held) is str and len(held) >= 32:  # signed by a build before the marker: mark it, sign nothing new
-        write_permissions({TOOLS_MIGRATED: True}, environment, None, SETTINGS_WRITER)
+        write_permissions({TOOLS_MIGRATED: True}, environment, None, capability)
         return False
     tools = read_permissions(environment, None, TOOLS_MIGRATION)["tools"]
-    write_permissions({"tools": tools, TOOLS_MIGRATED: True}, environment, None, SETTINGS_WRITER)
+    write_permissions({"tools": tools, TOOLS_MIGRATED: True}, environment, None, capability)
     _tool_modes_key(True, folder)
     return True
 
@@ -2061,11 +2437,12 @@ def _set_everywhere(settings_dir: Path, changes: dict) -> None:
     JsonFile(settings_dir / "settings.json", {}).update(changes)
 
 
-def write_permissions(changes, environment=None, path: Path | None = None, writer: str = "") -> dict:
-    """writer SETTINGS_WRITER: the Studio settings route writes; only it may set tool modes, and it signs them."""
-    settings_route = writer == SETTINGS_WRITER
+def write_permissions(changes, environment=None, path: Path | None = None, capability=None) -> dict:
+    """capability: the running server's decision capability, which only the Studio settings route (and the startup
+    migration) passes; only then may tool modes be set, and they are signed. A writer name grants nothing (D-085)."""
     environment = os.environ if environment is None else environment
     path = path or _settings_dir(environment) / "permissions.json"
+    settings_route = _holds_capability(capability, store=path)   # the file must be in the served state folder
     if type(changes) is not dict:
         raise ValueError("Permissions are a run mode and a list of tool modes.")
     changes = dict(changes)
@@ -2110,16 +2487,22 @@ def write_permissions(changes, environment=None, path: Path | None = None, write
     if moved:  # the scope chain first: a refused settings.json write leaves permissions.json as it was
         _set_everywhere(path.parent, moved)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
+    if _link_inside(path, path.parent.parent):
+        raise OSError("The settings folder is reached through a link; nothing was written.")
+    # a unique name, created exclusively: a link planted at a fixed temp name is never written through
+    handle, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    temporary = Path(name)
     try:
-        temporary.write_text(json.dumps(values, ensure_ascii=False), encoding="utf-8")
-        os.replace(temporary, path)
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(json.dumps(values, ensure_ascii=False))
+        from .session_files import _metadata_io  # noqa: PLC0415 - the existing bounded wait on a scanner's hold
+        _metadata_io(os.replace, temporary, path)  # a scanner opening the file just written refuses the swap a moment
     finally:
-        temporary.unlink(missing_ok=True)
+        _remove_owned(temporary, path.parent.parent, _temp_name(path))
     if version:  # after the file: a failed write never leaves the floor above the copy on disk
         from app import secrets_store  # noqa: PLC0415 - the one credential owner
         secrets_store.save_api_key(tool_modes_providers(path.parent)[1], str(version))
-    return read_permissions(environment, path, writer)
+    return read_permissions(environment, path, SETTINGS_WRITER if settings_route else "")
 
 
 def host_switch(host, environment=None):
@@ -2186,16 +2569,6 @@ def read_only_workspace(event: dict, action: str, environment) -> str:
     return ""
 
 
-def _registered_roots(environment) -> list:
-    """His registered workspace folders (none yet: an empty list; his built-in roots still count where used)."""
-    try:
-        held = json.loads((_settings_dir(environment) / "workspaces.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        held = {}
-    rows = held.get("roots") if isinstance(held, dict) else None
-    return [Path(r["path"]) for r in rows or [] if isinstance(r, dict) and r.get("path")]
-
-
 def own_folder(event: dict, environment) -> bool:
     """The call's folder is one of his: his roots, a registered workspace, or temp (lane worktrees)."""
     data = event["input"]
@@ -2204,7 +2577,12 @@ def own_folder(event: dict, environment) -> bool:
     if _PRIVATE_PATH.search(raw):
         return False  # client and personal folders are a real boundary, never routine
     roots = _founder_roots(environment) + [Path(environment.get("TEMP") or tempfile.gettempdir())]
-    roots += _registered_roots(environment)
+    try:  # no registered workspaces yet: his built-in roots still count
+        held = json.loads((_settings_dir(environment) / "workspaces.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        held = {}
+    rows = held.get("roots") if isinstance(held, dict) else None
+    roots += [Path(r["path"]) for r in rows or [] if isinstance(r, dict) and r.get("path")]
     path = Path(raw) if Path(raw).is_absolute() else Path(event["cwd"]) / raw
     try:
         path = path.resolve()
@@ -2450,92 +2828,6 @@ def _lines(text: str) -> list:
     return reads
 
 
-# Standing yes (founder 2026-12-06, "ArchHub update publish never waits on his Approve card"): exactly the governed
-# publish script, publishing to exactly his own repository. The script reconciles the bytes before upload and re-reads
-# the live release through the installed updater's parser after it; the decision log still records the call.
-_RELEASE_SCRIPT = "15.RELEASES/windows/publish_release.ps1"
-_RELEASE_REPO = "Fargaly/ArchHub"
-_RELEASE_SWITCHES = frozenset({"-dryrun", "-createpreview", "-promotepreview", "-verbose", "-debug"})
-# -PythonPath is left out: the script would run that program with his publish credentials; it finds python itself.
-# -PreviewTag/-PreviewNotesFile are left out too: the notes file is read and posted, so it could publish any file.
-_RELEASE_VALUES = frozenset({"-releasedirectory", "-expectedsourcerevision", "-repository",
-                             "-stablereleaseid", "-previewreleaseid",
-                             "-resumedraftid", "-erroraction", "-warningaction", "-informationaction",
-                             "-progressaction"})
-
-
-# What the publish script runs from the checkout: itself, check_update_offer.py beside it, profile_guard.py and the
-# nodelang package (quiet_update and what it imports). All of it must be the committed code of a commit on main.
-# 03.TOOLS/nodelang too: publish_release.ps1 imports quiet_update from there first when it exists, so any code there
-# is code the standing yes runs (untracked code in it is never clean)
-_RELEASE_CODE = ("15.RELEASES/windows", "11.ARCHHUB-APP/03.TOOLS/tools/real_app_check", "11.ARCHHUB-APP/01.APP/nodelang",
-                 "11.ARCHHUB-APP/03.TOOLS/nodelang")
-
-
-@functools.lru_cache(maxsize=4)
-def _on_github_main(commit: str) -> bool:
-    """GitHub's own answer that this commit is on his repository's main (main equals it or is ahead of it); False
-    offline or on any doubt (fails closed). A commit id cannot be forged, so a fake repository cannot pass."""
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        return False
-    try:
-        seen = subprocess.run(["gh", "api", f"repos/{_RELEASE_REPO}/compare/{commit}...main", "--jq", ".status"],
-                              capture_output=True, text=True, creationflags=_NO_WINDOW)  # bounded by the hook entry's own timeout (line 60)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return seen.returncode == 0 and seen.stdout.strip() in ("identical", "ahead")
-
-
-def _release_code_clean(top: str) -> bool:
-    """No working-tree change to any tracked file the script runs, and no untracked code file beside them (one
-    could shadow a module it imports). A git that cannot answer is not clean."""
-    try:
-        # core.fsmonitor=false: a repository-local fsmonitor hook would run code before the decision is made
-        seen = subprocess.run(["git", "-C", top, "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "status",
-                               "--porcelain=v1", "-z",
-                               "--untracked-files=all", "--", *_RELEASE_CODE],
-                              capture_output=True, text=True, creationflags=_NO_WINDOW)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    if seen.returncode != 0:
-        return False
-    for entry in filter(None, seen.stdout.split("\0")):
-        if not entry.startswith("?? ") or re.search(r"\.(py|pyc|pyw|pth|ps1|psm1|dll|pyd)$", entry, re.I):
-            return False  # a tracked change (or a rename's second path), or untracked code
-    # git status hides a tracked file marked assume-unchanged (lower-case tag) or skip-worktree (S): never clean.
-    # Ignored __pycache__ is not read: the script sends Python's bytecode cache to a fresh folder.
-    flags = _git(top, "-c", "core.longpaths=true", "ls-files", "-v", "--", *_RELEASE_CODE)
-    return bool(flags) and all(line[:1] in "HMRCK" and line[:1] != "" for line in flags.splitlines())
-
-
-def _governed_release_file(path: Path) -> str:
-    """The publish script and the code it runs exactly as committed in a real checkout of his repository: reached by a
-    resolved path (no symlink or junction), at its own place in a checkout of a registered workspace whose origin
-    is Fargaly/ArchHub, that code clean, and HEAD a commit GitHub says is on main. Boundary: the programs the script
-    starts (pwsh, python, gh) come from this PC's own install, the same trust as this hook's own file; an agent that
-    can swap those can swap this check, so they are not judged here. Returns that HEAD commit, "" when not governed."""
-    try:
-        if not path.is_file():
-            return ""
-        real = os.path.realpath(path)
-    except OSError:
-        return ""
-    if os.path.normcase(real) != os.path.normcase(os.path.abspath(path)):
-        return ""
-    top = _git(os.path.dirname(real), "rev-parse", "--show-toplevel")
-    if not top or os.path.normcase(os.path.realpath(os.path.join(top, _RELEASE_SCRIPT))) != os.path.normcase(real):
-        return ""
-    origin = _GITHUB.search(_git(top, "remote", "get-url", "origin"))
-    if not origin or f"{origin.group(1)}/{origin.group(2)}".casefold() != _RELEASE_REPO.casefold():
-        return ""
-    if not _registered_repo(top) or not _release_code_clean(top):
-        return ""
-    if not _git(top, "-c", "core.longpaths=true", "rev-parse", "--verify", "-q", "HEAD:" + _RELEASE_SCRIPT):
-        return ""  # the script is not committed at all
-    head = _git(top, "rev-parse", "HEAD").lower()
-    return head if _on_github_main(head) else ""
-
-
 # A command line that sets or names an environment variable (PATH=x pwsh ..., $env:PATH=...; export, setx,
 # [Environment]::SetEnvironmentVariable) could make the script start another python or gh, or send gh elsewhere
 # (GH_HOST, GH_REPO): no standing yes. GH_TOKEN alone is allowed (the release owner's own `gh auth token`).
@@ -2549,57 +2841,10 @@ def _sets_environment(command: str) -> bool:
     return any((match.group(1) or match.group(2) or "").upper() != "GH_TOKEN" for match in _ENV_TOUCH.finditer(command))
 
 
-def _standing_release(token: str, args: list, cwd: str) -> bool:
-    """The governed ArchHub publish script (as committed, see _governed_release_file) bound to Fargaly/ArchHub: every
-    word a named parameter PowerShell resolves to one known name, -Repository absent or exactly his repository,
-    -ExpectedSourceRevision exactly the checkout's HEAD (a commit on main, so the script refuses bytes built from
-    anything else) and -ReleaseDirectory a build folder nograph-out-<id> directly in his temp folder (where the
-    release build writes). Anything else fails closed."""
-    if not ROUTINE_EXEMPTIONS:
-        return False
-    norm = token.replace("\\", "/")
-    if norm != _RELEASE_SCRIPT and not norm.endswith("/" + _RELEASE_SCRIPT):
-        return False
-    if _RELEASE_ENV_SET.get(True):  # unset: the command line was not checked
-        return False
-    head = _governed_release_file(Path(token) if Path(token).is_absolute() else Path(cwd or ".") / token)
-    if not head:
-        return False
-    seen, index = {}, 0
-    while index < len(args):
-        arg = args[index]
-        if not arg.startswith("-"):
-            if not arg.isdigit():  # a positional word may bind -Repository; a bare digit is a 2>&1 fd the lexer split
-                return False
-            index += 1
-            continue
-        key, colon, value = arg.partition(":")
-        key = key.lower()
-        names = [name for name in _RELEASE_SWITCHES | _RELEASE_VALUES if name.startswith(key)]
-        name = key if key in names else names[0] if len(names) == 1 else ""
-        if not name:
-            return False  # unknown or ambiguous (-r, -re): PowerShell would bind it some other way
-        if name in _RELEASE_SWITCHES:
-            index += 1
-            continue
-        if not colon:
-            value = args[index + 1] if index + 1 < len(args) else ""
-        index += 1 if colon else 2
-        if name == "-repository" and value != _RELEASE_REPO:  # the script compares with -cne: case-sensitive
-            return False
-        seen[name] = value.strip("\"'")
-    folder = Path(seen.get("-releasedirectory", ""))
-    return (seen.get("-expectedsourcerevision", "").lower() == head and folder.is_absolute()
-            and re.fullmatch(r"nograph-out-[A-Za-z0-9._-]{1,128}", folder.name) is not None
-            and os.path.normcase(os.path.realpath(folder.parent)) == os.path.normcase(os.path.realpath(tempfile.gettempdir())))
-
-
 def _script_runs(token: str, cwd: str, depth: int, leaf, args=None) -> bool:
     """A script file whose name or body (when it exists and is under 64 KB) says deploy or publish, or runs a deploy.
     Only deploys are judged inside script files: running his own script that pushes stays his own work."""
     if leaf is not _deploy_leaf:
-        return False
-    if args is not None and _standing_release(token, args, cwd):
         return False
     if re.search(r"deploy|publish", Path(token.replace("\\", "/")).name, re.I):
         return True
@@ -2607,6 +2852,8 @@ def _script_runs(token: str, cwd: str, depth: int, leaf, args=None) -> bool:
     try:
         if path.is_file() and path.stat().st_size < 64 * 1024:
             body = path.read_text(encoding="utf-8", errors="ignore")
+            # A deploy or publish word anywhere in the body asks, whatever programs it runs (effects review
+            # 853be2354b30: the commands-only reading is removed, fail closed).
             return bool(re.search(r"deploy|publish", body, re.I)) or _deploy_text(body, cwd, depth)
     except OSError:
         return True  # a script that is there but cannot be read is never waved through
@@ -2686,7 +2933,9 @@ def _kube_local(args: list) -> bool:
 
 
 def _risky_code(text: str, leaf) -> bool:
-    """Unparsed inline code naming the vocabulary: judged once, as money-or-deploy, so its card is that one."""
+    """Unparsed inline code naming the vocabulary: judged once, as money-or-deploy, so its card is that one. Every
+    literal counts, a match pattern's included (effects round 4, 5d7e58188561 A: the match-literal stripping is
+    removed)."""
     return leaf is _deploy_leaf and bool(_INLINE_RISK.search(text))
 
 
@@ -2825,7 +3074,7 @@ def _dry_run(name: str, low: list) -> bool:
     applies), and only a value the program honours: bare or =true, or =client/=server for kubectl and helm. An
     abbreviation or negation (--dry, --no-dry-run) last, or a bare flag before a plain word (npm --dry-run false),
     is not trusted. npm-family publish must be the first plain word (npm run publish is a script). A script's own
-    -DryRun is never trusted: only the governed release script's is, through _standing_release."""
+    -DryRun is never trusted."""
     if not ROUTINE_EXEMPTIONS:
         return False
     low = low[:low.index("--")] if "--" in low else low  # after a bare --, words belong to the launched program
@@ -3126,6 +3375,508 @@ def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
                                              if isinstance(data, dict) else ""))
     finally:
         _RELEASE_ENV_SET.reset(token)
+# Security configuration (e81cf, train 1): an agent changing an agent's hook or permission settings, or the workspace
+# hook scripts, always waits for his Approve; anything that writes into ~/.ssh is refused. Judged on the path in
+# every write route (file tools, shell redirects and copies, PowerShell cmdlets, interpreter one-liners).
+_PATH_END = r"(?=$|[\\/\s\"'`;|&)<>,]|\\n)"
+# In his home and in any repository or workspace: a project's own agent settings declare hooks and permissions too,
+# a project hook script is what those hooks run, and .mcp.json declares MCP servers (programs an agent starts).
+_SECURITY_FILES = (r"\.claude[\\/]+settings[^\\/\s\"'`;|&<>]*\.json", r"\.claude[\\/]+hooks[\\/]+[^\\/\s\"'`;|&<>]+",
+                   r"\.codex[\\/]+hooks\.json", r"\.codex[\\/]+config[^\\/\s\"'`;|&<>]*",
+                   r"\.gemini[\\/]+settings\.json", r"\.mcp\.json",
+                   # OpenCode (spec 1.6, provider agnostic): its config, its project folder (plugins, agents) and
+                   # its home folder ~/.config/opencode.
+                   r"opencode\.jsonc?", r"\.opencode(?:[\\/]+[^\s\"'`;|&<>]+)?",
+                   r"\.config[\\/]+opencode(?:[\\/]+[^\s\"'`;|&<>]+)?")
+_ANY_FOLDER = r"(?i)(?:^|(?<=[\\/\s\"'`=]))"  # the name starts a path or a path segment, in any folder
+_SSH_DIR = r"\.ssh" + _PATH_END
+_HOOK_SCRIPTS = re.compile(r"(?i)00\.GOVERNANCE[\\/]+03\.AGENT-HOOKS" + _PATH_END)
+# A shell line that writes: a redirect, a copy or move, a write cmdlet, an in-place edit or an interpreter file write.
+_SHELL_WRITES = re.compile(
+    r"(?i)(?<![<>])>{1,2}(?![>&])|\b(?:tee|cp|mv|copy|move|xcopy|robocopy|install|ln|touch|truncate|dd|chmod|chown|"
+    r"icacls|attrib|ssh-keygen|rm|del|erase|set-content|sc|add-content|ac|out-file|copy-item|cpi|move-item|mi|"
+    r"new-item|ni|remove-item|ri|rename-item|ren|clear-content|set-acl|export-\w+)\b|\bsed\b[^|;&]*\s-i|"
+    r"\bopen\s*\([^)]*['\"][wax+]|write_(?:text|bytes)|writefile|writealltext|appendalltext|\.write\s*\(")
+# Programs that write the paths they are given, or run another command line that may (Codex review B3 #4).
+_INDIRECT_WRITES = re.compile(
+    r"(?i)\b(?:robocopy|xcopy|copy|move|start-process|saps|start|cmd(?:\.exe)?\s+/[ck]|"
+    r"(?:pwsh|powershell)(?:\.exe)?\b[^|;&]*\s-(?:c|command|e|ec|enc|encodedcommand|f|file)\b|"
+    r"(?:bash|sh|zsh|wsl)(?:\.exe)?\s+(?:-\w*c\b|-c\b)|(?:python3?|py|node|perl|ruby|php)(?:\.exe)?\s+-[ce]\b|"
+    r"git\s+(?:-c\s+\S+\s+)*(?:checkout|restore|apply|am|stash|reset|switch|clone|pull|merge|rebase|worktree)|"
+    r"tar\b[^|;&]*\s-?[a-z]*x[a-z]*|expand-archive|unzip|7z\S*\s+[xe]\b|invoke-expression|iex|invoke-command|icm|"
+    r"msiexec|rundll32|regsvr32|schtasks|reg\s+(?:add|import|copy|restore|load))\b")
+# A shell line that only reads the named file: one reading program per command, no redirect and no write above.
+_SHELL_READERS = frozenset({"cat", "type", "get-content", "gc", "head", "tail", "grep", "rg", "findstr",
+                            "select-string", "sls", "less", "more", "ls", "dir", "get-childitem", "gci", "test-path",
+                            "stat", "wc", "sha256sum", "get-filehash", "get-item", "gi", "jq"})
+# Options that make a reading program run another program or write (rg --pre, find -exec, awk system()): never a read.
+_EXEC_OPTIONS = re.compile(r"(?i)(?:^|\s)(?:--pre(?:-glob)?\b|-exec(?:dir)?\b|--exec\b|-ok(?:dir)?\b|-delete\b|"
+                           r"-fprint\w*\b|-fls\b)|\bxargs\b|\bsystem\s*\(|"
+                           r"\|\s*(?:sh|bash|pwsh|powershell|cmd|python3?|node)\b")
+_SEPARATORS = frozenset({"|", "||", ";", "&", "&&", "\n"})
+
+
+def _executable_basename(word: str) -> str:
+    """The executable's basename as typed: quotes, a path and .exe dropped (C:\\...\\powershell.exe -> powershell)."""
+    name = re.split(r"[\\/]", word.strip("\"'"))[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _encoded_flag(word: str) -> bool:
+    """PowerShell's -e, -ec and any unambiguous prefix of -EncodedCommand (-enc, -encoded...)."""
+    flag = word.lower().lstrip("-/")
+    return word[:1] in "-/" and (flag in ("e", "ec") or len(flag) >= 3 and "encodedcommand".startswith(flag))
+
+
+def _encoded_bodies(command: str, depth: int = 0) -> list:
+    """The -EncodedCommand argument PowerShell itself receives in each command the line runs (Codex re-review 3 #2):
+    the executable is parsed, so `echo 'pwsh -enc ...'` and a log search are data; `& "C:\\...\\powershell.exe"
+    -EncodedCommand ...` and a shell running PowerShell (cmd /c, bash -c, pwsh -c) are judged.
+    Wrappers are opened to a fixed depth (Codex review 4 #2): cmd with its options in any order (/d /s /q then
+    /c or /k), bash/sh -c and option clusters such as -lc, env [-i] [VAR=value...], a VAR=value prefix and start
+    [/b /wait "title"]. A wrapper that cannot be opened (too deep, unbalanced quotes) around PowerShell yields
+    UNREADABLE, which the caller treats as a body it cannot read: it asks."""
+    if depth > 4:
+        return [UNREADABLE] if re.search(r"(?i)\b(?:pwsh|powershell)\b", command) else []
+    try:
+        lexer = shlex.shlex(command, posix=False, punctuation_chars="|;&")
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return [UNREADABLE] if re.search(r"(?i)\b(?:pwsh|powershell)\b", command) else []
+    bodies, start = [], True
+    for index, word in enumerate(words):
+        if word in _SEPARATORS:
+            start = True
+            continue
+        if not start:
+            continue
+        start = False
+        rest = words[index:]
+        rest = rest[:next((i for i, w in enumerate(rest) if w in _SEPARATORS), len(rest))]
+        bodies += _command_bodies(rest, depth)
+    return bodies
+
+
+UNREADABLE = "\x00unreadable"
+
+
+def _command_bodies(words: list, depth: int) -> list:
+    """The encoded PowerShell bodies one command (program + arguments) runs, wrappers opened."""
+    while words:  # wrappers that only start the next program: env, VAR=value, start
+        name = _executable_basename(words[0])
+        if re.fullmatch(r"[A-Za-z_]\w*=\S*", words[0]):
+            words = words[1:]
+        elif name == "env":
+            words = words[1:]
+            while words and (words[0].startswith("-") or re.fullmatch(r"[A-Za-z_]\w*=\S*", words[0])):
+                words = words[1:]
+        elif name in ("start", "start-process", "saps"):
+            words = words[1:]
+            while words and (words[0][:1] in "/-" or words[0][:1] in "\"'" and len(words) > 1):
+                words = words[1:]
+        else:
+            break
+    if not words:
+        return []
+    program, rest = _executable_basename(words[0]), words[1:]
+    def inner(at):
+        return _encoded_bodies(" ".join(rest[at:]).strip("\"'"), depth + 1)
+    if program in ("pwsh", "powershell"):
+        bodies = []
+        for at, arg in enumerate(rest):
+            if _encoded_flag(arg):
+                bodies.append(rest[at + 1].strip("\"'") if at + 1 < len(rest) else UNREADABLE)
+            elif arg.lower() in ("-c", "-command"):
+                bodies += inner(at + 1)
+        return bodies
+    if program == "cmd":
+        for at, arg in enumerate(rest):
+            if arg.lower() in ("/c", "/k", "/r"):
+                return inner(at + 1)
+            if not arg.startswith("/"):
+                break
+        return []
+    if program in ("bash", "sh", "zsh", "dash", "wsl"):
+        for at, arg in enumerate(rest):
+            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg):
+                return inner(at + 1)
+            if not arg.startswith("-"):
+                break
+    return []
+
+
+def _env_value(environment, name: str):
+    for key, value in environment.items():
+        if key.upper() == name.upper():
+            return str(value)
+    return None
+
+
+def _expand_vars(text: str, environment) -> str:
+    """$VAR, ${VAR}, %VAR%, $env:VAR and ${env:VAR} from the event's environment; an unknown one stays as typed."""
+    def swap(match):
+        name = next(group for group in match.groups() if group)
+        value = _env_value(environment, name)
+        return value if value is not None else match.group(0)
+    text = re.sub(r"\$\{env:(\w+)\}|\$env:(\w+)", swap, text, flags=re.I)
+    text = re.sub(r"%(\w+)%", swap, text)
+    return re.sub(r"\$\{(\w+)\}|\$(\w+)", swap, text)
+
+
+def _home(environment) -> str:
+    return str(environment.get("USERPROFILE") or environment.get("HOME") or Path.home())
+
+
+def _canonical(raw: str, cwd: str, environment) -> str:
+    """The real target of a path as Windows opens it (Codex review B3 #2): variables and ~ expanded, \\\\?\\ and
+    \\\\localhost\\c$ forms of a drive path, an NTFS stream (:$DATA) and trailing dots or spaces removed, relative to
+    the event's folder, links, junctions and 8.3 short names resolved on the nearest existing folder. '' if none."""
+    text = _expand_vars(str(raw).strip().strip("\"'"), environment)
+    if text == "~" or text.startswith(("~/", "~\\")):
+        text = _home(environment) + text[1:]
+    text = re.sub(r"^[\\/]{2}[?.][\\/]UNC[\\/]", r"\\\\", text, flags=re.I)
+    text = re.sub(r"^[\\/]{2}[?.][\\/]", "", text)
+    share = re.match(r"^[\\/]{2}(?:localhost|127\.0\.0\.1|\.)[\\/]([A-Za-z])\$(?:[\\/](.*))?$", text, re.I)
+    if share:
+        text = share.group(1) + ":\\" + (share.group(2) or "")
+    text = re.sub(r"(?<=[^\\/:]):(?:\$DATA|[^\\/:]*(?::\$DATA)?)$", "", text, flags=re.I) if len(text) > 2 else text
+    if not text or re.search(r"[$%`]|\$\(", text):
+        return ""  # a variable or substitution still in it: not resolvable here
+    if not os.path.isabs(text) and not cwd:
+        return ""
+    # Text only: nothing on disk is read before the decision, so no link is resolved and no share is probed
+    # (admission effects 6f05473d6fe8, design owner option A: junction-resolved protection deferred).
+    joined = os.path.normpath(os.path.join(_expand_vars(cwd, environment) if cwd else "", text))
+    return re.sub(r"(?<=[^\\/.])[. ]+$", "", joined)  # Windows drops trailing dots and spaces: config. is config
+
+
+def _canonical_kind(path: str, environment) -> str:
+    """The protected kind of an already canonical path (its home spelled the canonical way too)."""
+    if not path:
+        return ""
+    home = os.path.normcase(os.path.normpath(_home(environment)))  # text only, nothing on disk is read
+    folded = os.path.normcase(path)
+    under = folded == home or folded.startswith(home.rstrip("\\/") + os.sep)
+    relative = path[len(home):].lstrip("\\/") if under else ""
+    if under and re.match(r"(?i)\.ssh(?:[\\/]|$)", relative):
+        return "ssh"
+    # The configuration folder itself (a copy, extract or checkout INTO it can write its settings): Codex review B3 #4.
+    if re.search(r"(?i)(?:^|[\\/])(?:\.claude(?:[\\/]+hooks)?|\.codex|\.gemini)[\\/]*$", path):
+        return "security"
+    if _whatsapp_store_file(path, environment):
+        return "whatsapp"
+    return _protected_kind(path, environment)
+
+
+# The WhatsApp bridge's own protected files (B13, e81cf): only the app and its bridge write them. The outbox
+# (link.sqlite3) and everything else there stay open: agents send through whatsapp_link.send / tell_founder. The
+# migration-done marker and the update's last-seen-build file are protected too: rewriting either could fake an
+# update and run the founder migration again.
+_WHATSAPP_FILES = frozenset({"founders.json", "seal.key", "notes.json", "bridge-modules.json", "founders-migrated"})
+
+
+def _whatsapp_store_file(path: str, environment) -> bool:
+    # Text forms on both sides: the operand is never read on disk before the decision (design owner option A).
+    try:
+        state = os.path.normcase(os.path.normpath(str(state_directory(environment))))
+        install = os.path.normcase(os.path.normpath(str(HERE.parent)))
+    except (OSError, ValueError):
+        return False
+    path = os.path.normcase(path)
+    if path in {os.path.join(root, "updates", "last-seen-build") for root in (state, install)}:
+        return True
+    for folder in ("whatsapp", "whatsapp-accounts"):
+        base = os.path.join(state, folder)
+        if path.startswith(base + os.sep):
+            parts = path[len(base) + 1:].split(os.sep)
+            return parts[-1] in _WHATSAPP_FILES or "bridge" in parts[:-1] or parts == ["bridge"]
+        if path == os.path.join(base, "bridge"):
+            return True
+    return False
+
+
+_KIND_ORDER = ("ssh", "whatsapp", "security")
+_KIND_VERDICT = {"ssh": ("refuse", "ssh-write"), "whatsapp": ("refuse", "whatsapp-store-write"),
+                 "security": ("ask", "security-config")}
+
+
+def _shell_words(command: str, depth: int = 0) -> list:
+    """Every word a shell line carries, quoted bodies opened (cmd /c, bash -c, python -c), redirect marks removed."""
+    try:
+        lexer = shlex.shlex(command, posix=False, punctuation_chars="|;&<>")
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return []
+    out = []
+    for word in words:
+        body = word.strip("\"'")
+        out.append(body)
+        if "=" in body and body.startswith("-"):
+            out.append(body.split("=", 1)[1])
+        out += re.findall(r"""['"]([^'"]{2,})['"]""", body)  # open(r'path','w') inside a one-liner
+        if depth < 3 and (" " in body or "\t" in body) and body != word:
+            out += _shell_words(body, depth + 1)
+    return out
+
+
+def _shell_kind(command: str, cwd: str, environment, writes: bool = False) -> tuple[str, bool]:
+    """(kind, unresolved): the protected kind of any path the line names, by text and by canonical target, plus
+    whether a word that may be a destination could not be resolved (a variable or substitution left). For a writer
+    every bare word is resolved too: a relative junction named cfg may be his ~/.ssh (Codex re-review B3 #2).
+    Runs only after an Off tool is refused (mode_verdict), never before (effects round 4, 5d7e58188561 B)."""
+    kinds = {_protected_kind(_expand_vars(command, environment), environment, cwd)}
+    unresolved = False
+    words = _shell_words(command)
+    for word in words:
+        word = re.sub(r"^(?:\d*>{1,2}&?|&>{1,2}|<{1,3})", "", word).strip("\"'")  # a redirect mark, never a name's
+        if not word or word.startswith("-") and "=" not in word or re.fullmatch(r"//[^/\\]+", word):
+            # an option, or a Git Bash Windows switch (//c, //FI): never a path, never resolved (no host lookup)
+            continue
+        if re.match(r"^[A-Za-z_]\w*=", word):
+            continue  # VAR=value sets the command's environment (GH_TOKEN=$(gh auth token)): never a destination
+        if re.search(r"\$\(|`|\$\{?\w+|%\w+%", _expand_vars(word, environment)):
+            unresolved = True
+            continue
+        if writes or re.search(r"[\\/.~]", word):
+            if _SHARE.match(word):
+                return "security", unresolved  # a share by its text: the card (design owner, r5)
+            kinds.add(_canonical_kind(_canonical(word, cwd, environment), environment))
+    if cwd and _SHARE.match(cwd):
+        return "security", unresolved
+    kinds.add(_canonical_kind(_canonical(cwd, "", environment), environment) if cwd else "")
+    kind = next((name for name in _KIND_ORDER if name in kinds), "")
+    return kind, unresolved
+
+
+# A share: any \\ form (\\srv, \\srv\sh, \\?\UNC\...) or a forward //server/share. A forward //X with no further
+# slash is how Git Bash passes a Windows switch (cmd //c, tasklist //FI), not a share (design owner ruling).
+_SHARE = re.compile(r"^(?:\\\\\?\\UNC\\|\\\\[^\\/:*?\"<>|\s\[\]]|//[^/\\]+/)", re.I)  # a server name never holds ]*?|
+
+
+def _touches_home(text: str, environment) -> bool:
+    return bool(re.search(_home_forms(environment), text + "/", re.I)) or (
+        os.path.normcase(_home(environment)) in os.path.normcase(text))
+
+
+def _home_forms(environment) -> str:
+    """Every spelling of his home a call may use: the folder itself, ~, $HOME, %USERPROFILE%, $env:USERPROFILE."""
+    return _home_pattern(str(environment.get("USERPROFILE") or environment.get("HOME") or Path.home()).rstrip("\\/"))
+
+
+@functools.lru_cache(maxsize=16)
+def _home_pattern(home: str) -> str:
+    literal = r"[\\/]+".join(re.escape(part) for part in re.split(r"[\\/]+", home))
+    return (r"(?:" + literal + r"|~|\$HOME|\$\{HOME\}|%USERPROFILE%|%HOME%|\$env:(?:USERPROFILE|HOME)|"
+            r"\$\{env:(?:USERPROFILE|HOME)\})[\\/]+")
+
+
+_SECURITY_ANYWHERE = re.compile(_ANY_FOLDER + r"(?:" + "|".join(_SECURITY_FILES) + r")" + _PATH_END)
+@functools.lru_cache(maxsize=16)
+def _ssh_patterns(home_forms: str):
+    """Compiled once per home spelling: ~/.ssh anywhere, and ~/.ssh relative to a call that runs in his home."""
+    relative = r"|(?:^|(?<=[\s\"'`=]))(?:\.[\\/]+)?"
+    return (re.compile(r"(?i)(?:" + home_forms + r")" + _SSH_DIR),
+            re.compile(r"(?i)(?:" + home_forms + relative + r")" + _SSH_DIR))
+
+
+def _protected_kind(text: str, environment, cwd: str = "") -> str:
+    """'ssh' or 'security' when the text names his ~/.ssh or a security configuration file, else ''."""
+    anywhere, from_home = _ssh_patterns(_home_forms(environment))
+    at_home = bool(cwd) and os.path.normcase(os.path.normpath(cwd)) == os.path.normcase(
+        os.path.normpath(_home(environment)))  # text only: the cwd is never read on disk before the decision
+    if (from_home if at_home else anywhere).search(text):
+        return "ssh"
+    if _SECURITY_ANYWHERE.search(text) or _HOOK_SCRIPTS.search(text):
+        return "security"
+    return ""
+
+
+@functools.lru_cache(maxsize=1)
+def real_profile_directory() -> str:
+    """His profile folder from Windows for this process's own token (GetUserProfileDirectoryW), never from the
+    environment: an agent's HOME or USERPROFILE can point anywhere. "" when Windows cannot say."""
+    if os.name != "nt":
+        return ""
+    import ctypes
+    from ctypes import wintypes
+    # Own library instances with full prototypes: a 64-bit handle never travels as a C int.
+    advapi, userenv, kernel = (ctypes.WinDLL(name, use_last_error=True) for name in ("advapi32", "userenv", "kernel32"))
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi.OpenProcessToken.restype = wintypes.BOOL
+    userenv.GetUserProfileDirectoryW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    userenv.GetUserProfileDirectoryW.restype = wintypes.BOOL
+    token = wintypes.HANDLE()
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        return buffer.value if userenv.GetUserProfileDirectoryW(token, buffer, ctypes.byref(size)) else ""
+    finally:
+        kernel.CloseHandle(token)
+
+
+_STRICTNESS = {"": 0, "ask": 1, "refuse": 2}
+
+
+def protected_config(event: dict, action: str, environment) -> tuple[str, str]:
+    """protected_config_for the call's own environment and, when its home is not his real profile, again with his
+    real profile as home (e81cf, parity with B14's server path): the caller's environment may only make a call
+    stricter, never move ~/.ssh or ~/.claude out of reach. The stricter verdict wins."""
+    found = protected_config_for(event, action, environment)
+    real = real_profile_directory()
+    if real and os.path.normcase(os.path.normpath(real)) != os.path.normcase(os.path.normpath(_home(environment))):
+        local = os.path.join(real, "AppData", "Local")
+        judged = protected_config_for(event, action, {**environment, "USERPROFILE": real, "HOME": real,
+                                                      "LOCALAPPDATA": local})
+        if _STRICTNESS[judged[0]] > _STRICTNESS[found[0]]:
+            return judged
+    return found
+
+
+def protected_config_for(event: dict, action: str, environment) -> tuple[str, str]:
+    """(verdict, rule) for a call that changes his ~/.ssh or a security configuration file, else ("", "").
+
+    A file tool's path is resolved and judged; a shell line is judged on its text: a write refuses (~/.ssh) or asks
+    (security configuration); a plain read is left alone; a line that cannot be judged asks (never allows)."""
+    if action == "read":
+        return "", ""
+    data = event["input"] if isinstance(event["input"], dict) else {}
+    cwd = str(event.get("cwd") or "")
+    if _SHELL.match(event["tool"]) or action in ("shell", "delete") and (data.get("command") or data.get("cmd")):
+        command = data.get("command") or data.get("cmd") or ""
+        command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
+        for body in _encoded_bodies(command):  # an encoded PowerShell body is judged as the text it runs
+            try:
+                command += "\n" + base64.b64decode(body, validate=True).decode("utf-16-le")
+            except (ValueError, UnicodeDecodeError):
+                return "ask", "security-config"  # an encoded body that cannot be read: never allowed unseen
+        writes = bool(_SHELL_WRITES.search(command) or _INDIRECT_WRITES.search(command))
+        if not _shell_words(command) and command.strip():
+            # A line the parser cannot split: a writer naming his home, or anything naming a protected path, asks.
+            if _protected_kind(command, environment, cwd) or writes and _touches_home(command, environment):
+                return "ask", "security-config"
+            return "", ""
+        kind, unresolved = _shell_kind(command, cwd, environment, writes)
+        if not kind:
+            # A writer whose destination is a variable or substitution the hook cannot resolve, naming his home or an
+            # agent configuration folder: ask (Codex review B3 #3); other unresolved writes are ordinary work.
+            if writes and unresolved and _touches_home(command, environment):
+                return "ask", "security-config"
+            return "", ""
+        if writes:
+            return _KIND_VERDICT[kind]
+        parts = _commands(command)
+        if (parts and not _EXEC_OPTIONS.search(command)
+                and all(part.split() and part.split()[0].lower() in _SHELL_READERS for part in parts)):
+            return "", ""
+        return "ask", _KIND_VERDICT[kind][1]  # cannot tell: ask, never allow
+    paths = [str(data.get(key)) for key in ("file_path", "path", "filePath", "notebook_path") if data.get(key)]
+    edits = data.get("edits") if isinstance(data.get("edits"), list) else []
+    for edit in edits:
+        if isinstance(edit, dict) and edit.get("file_path"):
+            paths.append(str(edit["file_path"]))
+    kinds = set()
+    for raw in paths:
+        path = Path(raw) if Path(raw).is_absolute() or not cwd else Path(cwd) / raw
+        kinds.add(_protected_kind(str(path), environment))
+        kinds.add(_canonical_kind(_canonical(raw, cwd, environment), environment))
+    if not paths:  # a tool with no named path: judge every string it carries (apply_patch bodies, connector args)
+        kinds.add(_protected_kind("\n".join(_strings(data)), environment, cwd))
+    kind = next((name for name in _KIND_ORDER if name in kinds), "")
+    return _KIND_VERDICT[kind] if kind else ("", "")
+
+
+# Public posting: an MCP tool whose name says it posts or publishes asks in every run mode, with its destination.
+# A message to people (slack post_message, send_email) is not a public post: Review before sharing judges those.
+# Explicit action words (Codex review B3 #6): a tool named post or ending in _post/_posts, submit, a status update,
+# an upload or share that is public, publish, tweet and the like.
+# Public posts, narrowest family (Codex re-review 3, replacing the wider token family): whole tokens only.
+_PUBLIC_POST = re.compile(r"(?i)(?:^|[_.\-])(?:create_post|send_post|publish_(?:post|article|video)|"
+                          r"post_(?:article|video|status|tweet)|share_public|upload_public)(?:[_.\-]|$)|"
+                          r"(?:^|[_.\-])(?:re)?tweet")
+# Bare post / submit / publish / status-update words are public only on a known public adapter or a destination the
+# call says is public: a form, a job, a build, a reply or a profile status is not a post.
+_BARE_POST = re.compile(r"(?i)(?:^|[_.\-])(?:posts?|submit|publish|status_?update|update_?status|create_status)"
+                        r"(?:[_.\-]|$)")
+# The one list of public places: adapter (MCP server) names and the hosts behind them.
+PUBLIC_ADAPTERS = frozenset({"x", "twitter", "linkedin", "facebook", "instagram", "threads", "mastodon", "bluesky",
+                             "reddit", "youtube", "tiktok", "medium", "wordpress", "substack", "ghost", "devto"})
+PUBLIC_HOSTS = frozenset({"x.com", "twitter.com", "linkedin.com", "facebook.com", "instagram.com", "threads.net",
+                          "mastodon.social", "bsky.app", "reddit.com", "youtube.com", "tiktok.com", "medium.com",
+                          "wordpress.com", "substack.com", "ghost.io", "dev.to"})
+# An unknown tool whose own description says it publishes or posts publicly (e81cf): the MCP description as the call
+# carries it. Descriptions are not read (admission 84e076a2c751): the listed-description cache is gone.
+_DESCRIBES_PUBLIC = re.compile(r"(?i)\b(?:publish(?:es|ed|ing)?|public(?:ly)?|post(?:s|ed|ing)? (?:it |them )?to "
+                               r"(?:your |the |a )?(?:\w+ )?(?:feed|timeline|wall|profile|page))\b")
+
+
+def _public_host(data) -> bool:
+    for url in re.findall(r"https?://([^/\s\"'?#:]+)", _destination_blob(data), re.I):
+        host = url.lower().removeprefix("www.")
+        if any(host == known or host.endswith("." + known) for known in PUBLIC_HOSTS):
+            return True
+    return False
+_SAYS_PUBLIC_KEYS = ("visibility", "privacy", "audience", "access", "share", "sharing", "permission", "permissions",
+                     "scope", "who_can_see")
+# The one exception: Slack's post_message (any version, any namespace) is a message to people, judged by Review
+# before sharing, never a public post.
+PUBLIC_POST_EXCEPTION = re.compile(r"(?i)(?:^|[_.\-])post_?message")
+
+
+def _says_public(data) -> bool:
+    for part in _call_parts(data):
+        if part.get("public") is True:
+            return True
+        if any(isinstance(part.get(key), str) and re.search(r"(?i)\b(public|anyone|everyone)\b", part[key])
+               for key in _SAYS_PUBLIC_KEYS):
+            return True
+    return False
+
+
+def _dispatched(tool: str, data) -> tuple[str, set]:
+    """(server, tool names) a call really runs: mcp__<server>__<tool>, or the MCP tool connector.call dispatches
+    (mcp_tool "mcp:<server>/<tool>", host_exec.connector_call), or connector.call's action (Codex review 4 #5)."""
+    pieces = str(tool).split("__")
+    server = pieces[1].lower() if len(pieces) >= 3 else ""
+    names = {pieces[-1], _draft_action(str(tool), data).split("__")[-1]}
+    if isinstance(data, dict):
+        dispatched = data.get("mcp_tool")
+        if isinstance(dispatched, str) and "/" in dispatched:
+            connector, leaf = dispatched.split("/", 1)
+            server = connector.removeprefix("mcp:").lower()
+            names.add(leaf)
+        elif str(tool).casefold() == "connector.call" and str(data.get("connector") or "").startswith("mcp:"):
+            server = str(data["connector"]).removeprefix("mcp:").lower()
+    names.discard("")
+    names.discard("connector.call")
+    return server, names
+
+
+
+
+def _public_post(event: dict) -> bool:
+    tool = str(event["tool"])
+    if _SHELL.match(tool) or _WRITE.match(tool) or _READ.match(tool) or _draft_call(tool, event["input"]):
+        return False
+    server, names = _dispatched(tool, event["input"])
+    for name in names:
+        if PUBLIC_POST_EXCEPTION.search(name) or re.match(r"(?i)(get|list|read|search|show|find|view|fetch|query|"
+                                                          r"count|describe)[_.\-]", name):
+            continue
+        if _PUBLIC_POST.search(name) or _BARE_POST.search(name) and (
+                server in PUBLIC_ADAPTERS or _says_public(event["input"])):
+            return True
+        # Outside the family: the tool's own description, or a target on a known public host (e81cf).
+        if _DESCRIBES_PUBLIC.search(str(event.get("_description") or "")) or _public_host(event["input"]):
+            return True
+    return False
+
+
 # Ask verdicts an "Always allow in this project / session" may remember. Never the always-ask classes.
 REMEMBERABLE = frozenset({"ask-first", "tool-ask", "canvas"})
 # Canvas nodes that always ask: an Approve gate or Approval-required node he placed, and raw Python (SPEC 9.4).
@@ -3183,9 +3934,44 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
         command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
         founder = founder_data_targeted(command, event.get("cwd") or "", environment, session=event.get("session") or "")
+    # host.exec runs the engine it names, so the engine's program is the host; a "host" the caller supplies grants
+    # nothing and must name that same program (Codex B8 P1: revit Allowed must not admit max.exec).
+    # The relay's connector.call dispatches the engine in its "name" (cloud_relay.run_remote_effect): bound the same way.
+    # host.exec or a canvas write {host, code} with no engine runs in the host it names.
+    engine_host, dispatches_engine = "", False
+    if tool in ("host.exec", "connector.call") and isinstance(data, dict):
+        engine = str(data.get("engine" if tool == "host.exec" else "name") or "")
+        if tool == "connector.call" and engine:
+            from .host_brokers import ENGINES  # noqa: PLC0415 - only a connector.call naming an engine pays for it
+            engine = engine if engine in ENGINES else ""
+        if engine:
+            dispatches_engine = True
+            engine_host = _program_key(engine.split(".")[0]) if "." in engine else ""
+            if data.get("host") and _program_key(data["host"]) != engine_host:
+                return "refuse", "host-mismatch"
+    if (not dispatches_engine and tool in ("host.exec", "write") and isinstance(data, dict) and data.get("host")
+            and (tool == "host.exec" or "code" in data)):
+        engine_host = str(data["host"]).casefold()
+        names = names | {_program_key(engine_host)}  # canonical too: a revit Ask reaches its code (Codex B8 P1)
+    names = names | {engine_host} if engine_host else names  # its Off, Ask and Allowed rules apply to it
     if action != "read" and host_switched_off(names | {
             str(data.get("host") or data.get("connector") or "") if isinstance(data, dict) else ""}, environment):
         return "refuse", "host-off"  # his program switch Off beats every Allowed rule and every run mode
+    # Every hard refusal comes before an always-ask card (Codex review B3 #1): an Off tool is never made approvable.
+    dispatched = str(data.get("mcp_tool") or "").lower() if isinstance(data, dict) else ""
+    if _strictest(permissions, names | ({dispatched} if dispatched else set())) == "Off":
+        return "refuse", "tool-off"  # before any operand is resolved: no share is probed for an Off tool (5d7e58188561 B)
+    protected = protected_config(event, action, environment)
+    if protected[0] == "refuse":
+        return protected  # ~/.ssh is refused outright
+    if (protected[0] or _public_post(event)) and _strictest(
+            permissions, names | ({dispatched} if dispatched else set())) \
+            == "Off":  # the MCP tool connector.call dispatches counts too (Codex re-review B3 #1)
+        return "refuse", "tool-off"
+    if protected[0]:
+        return protected  # a security configuration change waits for his Approve in every run mode
+    if _public_post(event):
+        return "ask", "public-post"  # posting publicly is never automatic, whatever the run mode or a tool rule
     # The tool's own decision (agent_parity_tools.memory_write), so a vendor hook on the MCP call adds no second card.
     if tool == "memory.write" and isinstance(data, dict) and str(data.get("kind") or "") == "mandate":
         return "ask", "mandate-approval"  # a mandate binds every later agent: always his Approve, in every run mode
@@ -3201,11 +3987,19 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
                 return "ask", "review-before-sharing"
             if _money_or_deploy(tool, action_name, data, event.get("cwd") or ""):
                 return "ask", "money-or-deploy"
-        connector = str(data.get("connector") or data.get("host") or "") if isinstance(data, dict) else ""
-        if ((tool == "host.exec" or (tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)
-                or any(_HOST_MODEL.search(name) for name in names) or _HOST_MODEL.search(connector))
-                and not tool_allowed(names | {connector}, permissions)):
-            return "ask", "host-effect-approval"  # a write into a host model still waits, unless he set it Allowed
+        connector = engine_host if (tool == "host.exec" or dispatches_engine) else (
+            str(data.get("connector") or data.get("host") or "") if isinstance(data, dict) else "")
+        if (tool == "host.exec" or dispatches_engine
+                or (tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)
+                or any(_HOST_MODEL.search(name) for name in names) or _HOST_MODEL.search(connector)):
+            if _strictest(permissions, names | {connector, _program_key(connector)}) == "Ask":
+                return "ask", "tool-ask"  # his Ask for the program or the tool beats an Allowed (Codex B8 review 3)
+            if not tool_allowed(names | {connector}, permissions):
+                return "ask", "host-effect-approval"  # a write into a host model still waits, unless he set it Allowed
+            route = host_effect_route(connector, data, run)  # the one risky decision: up front covers edits, not deletes
+            if route == "risky-action":
+                return "ask", "risky-action"
+            event["_effect_check"] = route == "effect_check"
         return None
     if tool == "connector.call" and isinstance(data, dict) and str(data.get("connector") or "").startswith("mcp:"):
         # The person's own MCP server: every call waits for Approve in every run mode, unless his own
@@ -3224,10 +4018,12 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         return "refuse", "tool-off"  # always refused: no level and no remembered rule turns an Off tool on
     if founder:
         return "ask", "founder-data-delete"  # his files: one Approve click runs it, in every run mode
-    host = str(data.get("host") or "") if isinstance(data, dict) else ""
-    if action != "read" and (tool == "host.exec" or (
-            tool == "write" and isinstance(data, dict) and "host" in data and "code" in data)) \
-            and not tool_allowed(names | {host}, permissions):  # his Allowed for the tool or its program is his decision
+    host = engine_host if (tool == "host.exec" or dispatches_engine) else (
+        str(data.get("host") or "") if isinstance(data, dict) else "")
+    host_write = action != "read" and (tool == "host.exec" or dispatches_engine or (
+        tool == "write" and isinstance(data, dict) and "host" in data and "code" in data))
+    allowed_host = host_write and tool_allowed(names | {host}, permissions)
+    if host_write and not allowed_host:  # his Allowed for the tool or its program is his decision
         return "ask", "host-effect-approval"
     if tool_mode == "Ask" and not remembered_rule(event, permissions, scope):
         return "ask", "tool-ask"
@@ -3240,11 +4036,21 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     if _documentation_call(event["tool"], data, environment):
         return None  # A17: documentation in his own workspaces is automatic, never a card
     leaves_account = _leaves_his_account(action, event["tool"], data, event.get("cwd") or "")
-    if permissions["reviewBeforeSharing"] and leaves_account:
+    # His host Allowed covers a host write whose effect stays on his PC (design owner): every host.exec reads as a send,
+    # so a local host write he Allowed skips the sharing card; a remote or relayed call, or an engine that itself sends
+    # or uploads, keeps Review before sharing whatever he Allowed. The harm forbids already refused above.
+    if permissions["reviewBeforeSharing"] and leaves_account and not (
+            allowed_host and _host_target_local(event, data, host)):
         return "ask", "review-before-sharing"  # Settings > This PC > Review before sharing: the one Approve card
     if _money_or_deploy(tool, action_name, data, event.get("cwd") or ""):
         return "ask", "money-or-deploy"  # always asks, whatever the run mode or a remembered rule says
-    if tool_mode == "Allowed":
+    route = host_effect_route(host, data, run) if allowed_host else ""
+    if route == "risky-action":
+        return "ask", "risky-action"  # his Allowed skips only Review before sharing: a delete or overwrite still asks
+    event["_effect_check"] = route == "effect_check"  # a typed Revit verb: marked for the effect check, no card
+    # The installed build's shape: only the tool's own Allowed returns here; the program it runs in (engine_host,
+    # added to names for its Off and Ask) does not skip the outbound-risk check below (effects r5, 4b0a22526a19 #2).
+    if _strictest(permissions, names - {engine_host, _program_key(engine_host)}) == "Allowed":
         return None
     remembered = remembered_rule(event, permissions, scope)
     if remembered:
@@ -3385,9 +4191,15 @@ def recent_decisions(environment=None, limit: int = 30) -> list:
 
 # ---- scanners -----------------------------------------------------------------------
 
+def installed_betterleaks(environment) -> Path:
+    """Where the installed app ships its scanner: %LOCALAPPDATA%\\ArchHub\\runtime\\betterleaks\\betterleaks.exe."""
+    local = environment.get("LOCALAPPDATA") or str(Path(_home(environment)) / "AppData" / "Local")
+    return Path(local) / "ArchHub" / "runtime" / "betterleaks" / "betterleaks.exe"
+
+
 def betterleaks_path(environment) -> Path | None:
     for candidate in (environment.get("ARCHHUB_BETTERLEAKS"),
-                      HERE.parent / "runtime" / "betterleaks" / "betterleaks.exe"):
+                      HERE.parent / "runtime" / "betterleaks" / "betterleaks.exe", installed_betterleaks(environment)):
         if candidate and Path(candidate).is_file():
             return Path(candidate)
     return None
@@ -3443,17 +4255,65 @@ def _scan_with(exe: Path, text: str, git_cwd: str | None):
 _ANALYZER = None
 
 
-def scan_pii(text: str):
-    """Presidio pattern recognizers on a blank spaCy pipeline (no model download).
+PII_SCAN_CHUNK, PII_SCAN_OVERLAP = 200000, 256   # Presidio's practical input size; overlap keeps a value split at a seam
+# Presidio (2.2.366) logs and skips these on its "presidio-analyzer" logger during a scan: each drops part of it, so
+# the scan failed. Its other warnings keep coverage: the allow-list timeout ("keeping result"), default config used,
+# deprecations, and at setup "Recognizer not added to registry" for another language's variant (a recognizer missing
+# for our own entities is caught by the get_supported_entities check instead).
+_PII_COVERAGE_DROPS = re.compile(
+    r"Regex pattern '.*' timed out after .* seconds, skipping\."                 # pattern_recognizer.py:274
+    r"|Entity \S+ doesn't have the corresponding recognizer in language", re.S)  # recognizer_registry.py:241
 
+
+class _PiiCoverageWatch(logging.Handler):
+    """Collects the Presidio log records that mean part of the scan was dropped."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.dropped = []
+
+    def emit(self, record):
+        message = record.getMessage()
+        if record.name == "presidio-analyzer" and _PII_COVERAGE_DROPS.search(message):
+            self.dropped.append(message[:200])
+
+
+def scan_pii(text: str):
+    """Presidio pattern recognizers on a blank spaCy pipeline (no model download): (state, findings, cause).
+
+    Fail closed (spec §11): any failure to build or run the scan is ("failed", [], cause), never "no findings".
     shortcut: no NER model, so person names and places are not detected; ship
     en_core_web_sm in the wheelhouse when names must be caught.
     """
+    log, watch = logging.getLogger("presidio-analyzer"), _PiiCoverageWatch()
+    level = log.level
+    log.addHandler(watch)
+    if log.getEffectiveLevel() > logging.WARNING:
+        log.setLevel(logging.WARNING)   # the records are seen even where logging is turned down
+    try:
+        state, found, cause = _scan_pii(text)
+    finally:
+        log.removeHandler(watch)
+        log.setLevel(level)
+    if state == "ok" and watch.dropped:
+        return "failed", [], "Presidio skipped part of the scan: " + watch.dropped[0]
+    return state, found, cause
+
+
+def _scan_pii(text: str):
     global _ANALYZER
     try:
         if _ANALYZER is None:
             import spacy
+            import tldextract.tldextract
             from presidio_analyzer import AnalyzerEngine
+            # The email recognizer validates domains with tldextract, whose default writes ~/.cache/python-tldextract
+            # and downloads the public suffix list on first use: a send check never writes his profile or goes online.
+            extractor = tldextract.tldextract.TLDExtract(cache_dir=None, suffix_list_urls=())
+            # an empty or unreadable snapshot fails every address's domain check: no email would ever be found
+            if extractor("mail.example.co.uk").suffix != "co.uk":
+                return "failed", [], "tldextract has no public suffix snapshot"
+            tldextract.tldextract.TLD_EXTRACTOR = extractor
             from presidio_analyzer.nlp_engine import SpacyNlpEngine
 
             class BlankEngine(SpacyNlpEngine):
@@ -3462,27 +4322,43 @@ def scan_pii(text: str):
 
             engine = BlankEngine(models=[{"lang_code": "en", "model_name": "blank"}])
             engine.load()
-            _ANALYZER = AnalyzerEngine(nlp_engine=engine, supported_languages=["en"])
-        results = _ANALYZER.analyze(text=text[:200000], language="en", entities=sorted(_PII_PUBLIC))
-    except Exception:
-        return "unavailable", []
-    return "ok", [{"kind": "pii", "rule": r.entity_type, "where": "input"} for r in results if r.score >= 0.5]
+            analyzer = AnalyzerEngine(nlp_engine=engine, supported_languages=["en"])
+            # a recognizer that failed to load leaves its entity unscanned: that is a failed scan, not a clean one
+            missing = _PII_PUBLIC - set(analyzer.get_supported_entities(language="en"))
+            if missing:
+                return "failed", [], "Presidio has no recognizer for " + ", ".join(sorted(missing))
+            _ANALYZER = analyzer
+        results, start = [], 0
+        while True:  # every character is scanned, in overlapping windows
+            results += _ANALYZER.analyze(text=text[start:start + PII_SCAN_CHUNK], language="en", entities=sorted(_PII_PUBLIC))
+            if start + PII_SCAN_CHUNK >= len(text):
+                break
+            start += PII_SCAN_CHUNK - PII_SCAN_OVERLAP
+    except Exception as failed:  # noqa: BLE001 - any failure is a failed scan (refused below), never an empty one
+        return "failed", [], "%s: %s" % (type(failed).__name__, str(failed)[:200])
+    # A phone number scores 0.4 here (Presidio's context boost needs a lemmatizer the blank pipeline lacks; the number
+    # is still validated by libphonenumber), so 0.5 dropped every phone: phones count from their base score.
+    found = {r.entity_type for r in results if r.score >= (0.4 if r.entity_type == "PHONE_NUMBER" else 0.5)}
+    return "ok", [{"kind": "pii", "rule": rule, "where": "input"} for rule in sorted(found)], ""
 
 
 def cedar_forbids(action: str, context: dict, vendor: str):
     """Cedar decision; returns (state, matched forbid ids)."""
+    leaves = action in ("publish", "send")
+    named = [rule for rule, hit in (
+        ("secret-going-public", leaves and context.get("secret")),
+        ("client-data-going-public", leaves and context.get("client_data")),
+        ("delete-founder-data", action == "delete" and context.get("founder_data")),
+        ("use-founder-screen", action == "screen"),
+        ("lethal-trifecta", leaves and context.get("trifecta")),
+        ("banned-package", context.get("banned_package"))) if hit]
+    if not named and action != "screen" and not any(context.values()):
+        # Every forbid's facts are false: no when-clause can hold, so the engine is not loaded (B3p, ~45 ms a call).
+        return "ok", []
     try:
         import cedarpy
     except ImportError:
         # No Cedar engine: the same forbids, read straight from POLICY's when-clauses, so harm is never let through.
-        leaves = action in ("publish", "send")
-        named = [rule for rule, hit in (
-            ("secret-going-public", leaves and context.get("secret")),
-            ("client-data-going-public", leaves and context.get("client_data")),
-            ("delete-founder-data", action == "delete" and context.get("founder_data")),
-            ("use-founder-screen", action == "screen"),
-            ("lethal-trifecta", leaves and context.get("trifecta")),
-            ("banned-package", context.get("banned_package"))) if hit]
         return "unavailable", named
     policies = POLICY
     request = {"principal": 'Agent::"%s"' % vendor, "action": 'Action::"%s"' % action,
@@ -3505,6 +4381,13 @@ def _trace_path(session: str, environment) -> Path:
     return base / (hashlib.sha256(session.encode()).hexdigest()[:32] + ".json")
 
 
+def _trace_root(environment) -> Path:
+    """The folder whose inside the trace never reaches through a link: the state folder, or the chosen trace folder's
+    parent."""
+    chosen = environment.get("ARCHHUB_HOOK_STATE")
+    return Path(chosen).parent if chosen else state_directory(environment)
+
+
 def trace_rules(event, action, facts, environment):
     """Return (trifecta, looping) and remember this call; values are never stored."""
     if not event["session"]:
@@ -3513,6 +4396,8 @@ def trace_rules(event, action, facts, environment):
 
     path = _trace_path(event["session"], environment)
     try:
+        if _link_inside(path, _trace_root(environment)):
+            return True, False, "linked"  # nothing is written through a link, and the risk check fails closed (853be2354b30)
         path.parent.mkdir(parents=True, exist_ok=True)
         with exclusive(path):
             return _record_trace(path, event, action, facts, environment)
@@ -3540,12 +4425,20 @@ def _record_trace(path, event, action, facts, environment):
     trace = (trace + [{"at": time.time(), "tool": event["tool"], "action": action, "key": key,
                        "private": facts["private"], "untrusted": facts["untrusted"],
                        "written_paths": sorted(written)}])[-50:]
-    temporary = path.with_suffix(".tmp")
+    root = _trace_root(environment)
+    temporary = None
     try:
-        temporary.write_text(json.dumps(trace), encoding="utf-8")
+        handle, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+        temporary = Path(name)
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(json.dumps(trace))
         os.replace(temporary, path)
     except OSError as exc:  # the decision still stands; the record says the trace was not kept
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            try:
+                _remove_owned(temporary, root, _temp_name(path))
+            except OSError as kept:  # the trace is already reported unwritable; the leftover temp is named here
+                logging.getLogger(__name__).warning("Hook trace temp not removed: %s", kept)
         return trifecta, looping, "unwritable: " + type(exc).__name__
     return trifecta, looping, "ok"
 
@@ -3558,6 +4451,13 @@ def _record_trace(path, event, action, facts, environment):
 _SETTINGS_OWNER_WRITE = re.compile(r"(?i)(?<![\w-])(?:host_effects|tool_policies|setHostEffect|setPermissions|"
                                    r"waAskEmoji|waTriggerMin|waCardS|waNoticePerHour|waNoticeDedupeMin|waUrgent|"
                                    r"waResponder)(?![\w-])")
+# (c) D-085 defence in depth only, bypassable (a script file, an alias, getattr): agent shell or python whose text
+# reaches for the approval internals is refused before it runs. (a) the capability and (b) the seal are the boundary.
+_APPROVAL_INTERNALS = re.compile(
+    r"\b(?:ask_apply|group_apply|_ask_path|open_decision_capability|_seal_key|write_permissions)\s*\(|"
+    r"\bimport\s+(?:nodelang\s*\.\s*)?hook_decision\b|\bfrom\s+(?:nodelang\s*)?\.?\s*hook_decision\s+import\b|"
+    r"\bfrom\s+(?:nodelang|\.)\s+import\s+[^\n;]*\bhook_decision\b|"
+    r"\bhook_decision\s*\.\s*(?:ask_apply|group_apply|_ask_path|open_decision_capability|_CAPABILITY|_seal_key)\b")
 _SETTINGS_OWNER_TARGET = re.compile(r"(?i)(?<![\w.-])settings(?:\.json|-action)(?![\w.-])")
 
 def _keys_text(value) -> str:
@@ -3569,21 +4469,95 @@ def _keys_text(value) -> str:
     return ""
 
 
+_AFTER_TOOL_EVENTS = frozenset({"PostToolUse", "AfterTool", "postToolUse"})
+# A runtime that runs the call whatever the pre-tool hook answers: Claude Code's bypassPermissions mode, a Codex
+# session whose approval policy is never. A refusal still stops it; an ask cannot hold it.
+_UNHELD_MODES = frozenset({"bypasspermissions", "never"})
+
+
+def _runtime_holds(payload: dict, vendor: str = "") -> bool:
+    """False when the payload says the agent's runtime runs the call whatever an ask says (a bypass mode). Codex's
+    fail-open "ask" (render's note, #8) is e81cf's open item, not decided here."""
+    return not any(str(payload.get(key) or "").casefold() in _UNHELD_MODES
+                   for key in ("permission_mode", "permissionMode", "approval_policy", "approvalPolicy"))
+
+
+def _close_ran_cards(payload: dict, vendor: str, environment) -> dict:
+    """The after-tool hook saw the call run: the pending card for that exact call (same tool, arguments, folder, asking
+    vendor and session) closes itself as "already ran, no decision needed", withdrawn in one write of the approvals
+    file. It is never his approval, it opens no permit (the next identical call asks again), Approve all skips it (it
+    is no longer pending) and it leaves his queue. The one closer of a ran call: B9's native_prompt_ran folds in here,
+    its vendor kept as a log detail (design owner, train 1)."""
+    vendor = _ALIAS.get(vendor, vendor)
+    event = normalize(payload, vendor)
+    closed = []
+    path = _ask_path(environment)
+    if event["session"] and event["tool"] and path.is_file():
+        def change(file_path):
+            held = _read_holds(file_path)
+            for row in held["holds"].values():
+                replay = row.get("replay") if isinstance(row.get("replay"), dict) else {}
+                asker = row.get("asker") if isinstance(row.get("asker"), dict) else {}
+                if (row.get("status") == "pending" and replay.get("kind") == "permit"
+                        and replay.get("tool") == event["tool"] and replay.get("arguments") == event["input"]
+                        and str(replay.get("cwd") or "") == str(event["cwd"])
+                        and str(asker.get("vendor") or "") == vendor
+                        and str(asker.get("session") or "") == str(event["session"])):
+                    _stamp_decision(row, "already ran, no decision needed", "withdrawn")
+                    row.update(status="withdrawn", permit_open=False,
+                               ran={"how": "already ran, no decision needed", "vendor": vendor, "at": time.time()})
+                    closed.append(row["id"])
+            if closed:
+                _write_holds(file_path, held)
+        try:
+            _with_ask_file(environment, change)
+        except OSError as unreadable:  # the card stays listed; the call already ran either way
+            logging.getLogger(__name__).warning("A ran call's card stays listed: %s", unreadable)
+    return {"verdict": "allow", "vendor": vendor, "tool": event["tool"], "action": "after", "rules": [],
+            "notes": ["Already ran: %d pending card(s) closed, no decision needed." % len(closed)] if closed else [],
+            "findings": [], "scanners": {}, "closed": closed}
+
+
 def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
+    """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
+    return _decide(payload, vendor, environment=environment, replay=replay)
+
+
+def held_effect_card(tool, args, summary, environment=None) -> str:
+    """A remote host effect the program held itself (B11's effect check) becomes decide()'s own Approve card for that
+    exact call (the relay's 'Needs you', never a silent rollback, coordinator e81cf). As a relay call its card
+    carries the remote replay, so his Approve runs it once (_release_ask: run_remote_effect)."""
+    environment = os.environ if environment is None else environment
+    event = normalize({"tool_name": str(tool or ""), "tool_input": dict(args or {}),
+                       "session_id": "archhub-remote-relay", "cwd": os.getcwd()}, "claude-code")
+    action, _facts = classify(event, environment)
+    return _remember(event, action, "risky-action", _call_digest(event, action, "risky-action"), summary, environment)
+
+
+def harm_refusal(payload: dict, environment=None) -> dict:
+    """decide()'s refusal stage alone (secrets, client data, personal data going out, the Cedar forbids), before any
+    run mode, tool rule or card: the native command route runs it before its own admission (Codex B8 review 5)."""
+    return _decide(payload, "", environment=environment, harm_only=True)
+
+
+def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, harm_only=False):
     """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
     environment = os.environ if environment is None else environment
     _release_draft_cards(environment)
     if "approval" in payload:  # an Approve click answers at once: the reclassification runs on agents' calls
         return _decide_approval(payload, environment)
+    if str(payload.get("hook_event_name") or "") in _AFTER_TOOL_EVENTS:
+        return _close_ran_cards(payload, vendor, environment)
     _release_routine_cards(environment)
     vendor = _ALIAS.get(vendor, vendor)
     event = normalize(payload, vendor)
     action, facts = classify(event, environment)
     if action != "read" and (re.search(
-        r"(?i)(?<![\w.-])(?:ask-approvals\.(?:json|lock)|permissions\.json)(?![\w.-])",
+        r"(?i)(?<![\w.-])(?:ask-approvals\.(?:json|lock|seal)|permissions\.json)(?![\w.-])",
         facts["text"],
     ) or _SETTINGS_OWNER_WRITE.search(facts["text"] + "\n" + _keys_text(event["input"]))
-            and _SETTINGS_OWNER_TARGET.search(facts["text"])):
+            and _SETTINGS_OWNER_TARGET.search(facts["text"])
+            or action in ("shell", "other") and _APPROVAL_INTERNALS.search(facts["text"])):
         # Tool modes, legacy tool_policies and the host_effects switches are his alone (Settings owner only).
         return {"verdict": "refuse", "vendor": vendor, "tool": event["tool"], "action": action,
                 "rules": ["approval-store-write"], "notes": [], "findings": [], "scanners": {}}
@@ -3603,9 +4577,12 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
         return {"verdict": "refuse", "vendor": vendor, "tool": event["tool"], "action": action,
                 "rules": ["secret-scan-unavailable"], "findings": [], "scanners": scanners,
                 "notes": ["Secret scan failed (Betterleaks could not run or its report was unreadable); this was not let out."]}
-    # Presidio costs ~7 s to load per hook process; text with no @, + or digit run has no PII it finds.
-    if action in ("publish", "send") and re.search(r"@|\+\d|\d{4,}", facts["text"]):
-        scanners["pii"], found = scan_pii(facts["text"])
+    # Presidio costs ~7 s to load per hook process; text with no @, + or digit run has no PII it finds (a run counts
+    # its separators too: "555 123 456" is a phone number with no four digits in a row).
+    # The recipient itself is not data leaving: its exact to/cc/bcc/chat_id value is not scanned; the send still asks.
+    pii_cause, content = "", "\n".join(_content_strings(event["input"]))
+    if action in ("publish", "send") and re.search(r"@|\+\d|\d{4,}|\d(?:[\s().-]*\d){6,}", content):
+        scanners["pii"], found, pii_cause = scan_pii(content)
         findings += found
     trifecta, looping, scanners["trace"] = trace_rules(event, action, facts, environment)
     if trifecta:
@@ -3635,12 +4612,19 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
                      "a push carrying it will be refused." % action)
     if looping:
         notes.append("The same call has repeated 5 times; change approach instead of retrying.")
-    if scanners["secrets"] == "unavailable" and action in ("publish", "send"):
-        # spec §11: a security check that cannot run never lets a send or publish out (fail closed)
+    if scanners["secrets"] == "unavailable" and (action == "publish" or action == "send" and goes_public):
+        # spec §11: a security check that cannot run never lets a publication or an external send out (fail closed);
+        # his own Workshop and session messages stay in his account and proceed (Codex re-review 3 #4).
         rules = [*rules, "secret-scan-unavailable"]
-        notes.append("Secret scan unavailable (Betterleaks missing or failed); this send was not let out unscanned.")
+        notes.append("Secret scanner missing: %s; repair or reinstall ArchHub so its secret scanner (Betterleaks) is "
+                     "back, then send again. This send was not let out unscanned." % installed_betterleaks(environment))
     elif secret_version and scanners["secrets"] == "ok":
         notes.append("Secret scan: Betterleaks %s." % secret_version)
+    if scanners["pii"] == "failed" and action in ("publish", "send"):
+        # spec §11, as the secret scan: a personal-data check that cannot run never lets a send or publish out
+        rules = [*rules, "pii-scan-unavailable"]
+        notes.append("Personal-data scan could not run (%s); this send was not let out unscanned. Fix: update or "
+                     "reinstall ArchHub so its personal-data scanner (Presidio) loads, then send again." % pii_cause)
     if facts["raw_outlook"]:
         if "raw-outlook-mail" not in rules:
             rules = [*rules, "raw-outlook-mail"]
@@ -3660,6 +4644,9 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     if locked:
         rules = [*rules, "workspace-read-only"]
         notes.append("This workspace is read-only for agents (Settings > This PC): %s. Write somewhere else." % locked)
+    if harm_only:  # the refusals alone, before any run mode or card (command_registry's native route, Codex B8)
+        return {"verdict": "refuse" if rules else "allow", "rules": rules, "notes": notes, "findings": findings,
+                "scanners": scanners, "secret": secret}
     # The asking session's task and project decide the run mode (Session > Project > Everywhere). A plain read with
     # no tool rule skips the lookup: reads never ask, so the hook stays as fast as before.
     scope = (approval_scope(session_document(event)[0], environment, _call_path(event))
@@ -3676,6 +4663,10 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
         # Every other ask is one pending card in the approval file.
         if _RELEASING.get(False):
             mode = None
+        elif not _runtime_holds(payload, vendor):
+            # The agent's runtime runs this call whatever the hook answers (bypass): a card would ask him about
+            # something already done. The decision log keeps the line; no card is made (design owner, train 1).
+            notes.append(_REASONS.get(mode[1], mode[1]) + "; the agent runs it without waiting, so no card was made.")
         elif environment.get("ARCHHUB_CHAT_OWNED") == "1":
             # An agent ArchHub started for chat (acp_client.child_environment) runs this hook as the user's own.
             # Chat grants no action in this release: no card is made and no permit is taken here; the agent asks
@@ -3683,13 +4674,25 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
             notes.append(_REASONS.get(mode[1], mode[1]) + "; actions are not available in chat yet.")
         else:
             digest = _call_digest(event, action, mode[1], replay=replay)
-            if _take_permit(digest, environment, _asker(event, scope)):
+            taken = _take_permit(digest, environment, _asker(event, scope))
+            if taken:
                 mode = None
+            elif taken is None:   # no running ArchHub answered: nothing can approve it now, so nothing is held
+                mode = ("refuse", "app-not-running")
+                notes.append(APP_NOT_RUNNING)
+            elif (fresh := _fresh_yes(digest, environment, _asker(event, scope))) == "refuse":
+                mode = ("refuse", "fresh-yes-needed")  # once: its next ask is one normal card (D-085 rev 2)
+                notes.append(FRESH_YES)
             else:
                 summary = _RISKY.get(action, _REASONS[mode[1]]) if mode[1] == "risky-action" else _REASONS.get(mode[1], mode[1])
-                hold_id = _remember(event, action, mode[1], digest, summary, environment, replay=replay,
-                                    scope=_rememberable(scope, mode[1], event))
-                notes.append(summary + "; confirm to run it.")
+                try:
+                    hold_id = _remember(event, action, mode[1], digest, summary, environment, replay=replay,
+                                        scope=_rememberable(scope, mode[1], event),
+                                        cap=_REPLACEMENT_CAP if fresh == "replacement" else None)
+                    notes.append(summary + "; confirm to run it.")
+                except _TooManyWaiting:
+                    mode = ("refuse", "too-many-waiting")
+                    notes.append(_REASONS["too-many-waiting"])
     if mode:
         rules = [mode[1]]
     # The version line records which scanner ran. It is not a reason to hold the call.
@@ -3700,6 +4703,8 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
                 "mode": (scope or {}).get("mode") or permissions["runMode"], "level": (scope or {}).get("level") or "Everywhere"}
     if hold_id:
         decision["hold"] = hold_id
+    if verdict in ("allow", "organize") and event.get("_effect_check"):
+        decision["route"] = "effect_check"  # B11's Revit bridge runs the effect check on this typed verb
     # a call carrying a secret never has its paths copied into the decision or its log (Codex 6b3fa1d1f22e)
     if verdict == "refuse" and not secret:
         paths = _delete_targets(facts["command"], event["cwd"]) if action == "delete" else []
@@ -3727,7 +4732,7 @@ _WORDS = {"approve": "approve", "deny": "deny", "decline": "deny", "reject": "de
 
 
 def _owner_apply(request, decision):
-    return request["owner"].apply(request["id"], request["digest"], decision)
+    return request["owner"].apply(request["id"], request["digest"], decision, capability=request.get("capability"))
 
 
 
@@ -3814,6 +4819,9 @@ def revoke_rule(rule_id, environment=None, path: Path | None = None) -> dict:
 
 _REASONS = {"risky-action": "this action sends, publishes, or deletes",
             "approval-store-write": "approval state can only be changed through ArchHub approvals",
+            "fresh-yes-needed": "this was approved before ArchHub restarted and needs a fresh yes; ask once more",
+            "app-not-running": "open ArchHub to approve this; nothing is held while the app is closed",
+            "too-many-waiting": "this agent already has many approvals waiting since the restart; wait for those first",
             "secret-going-public": "a secret would go public",
             "client-data-going-public": "client or personal data would go public",
             "delete-founder-data": "this deletes client or personal files, or files outside your workspaces",
@@ -3829,12 +4837,17 @@ _REASONS = {"risky-action": "this action sends, publishes, or deletes",
             "plan-only": "Plan only is on in Settings, so nothing changes",
             "tool-ask": "this tool is set to Ask in Settings",
             "host-effect-approval": "running code in a program requires approval",
+            "host-mismatch": "the program this call names is not the one its engine runs in",
             "mcp-tool-approval": "a tool of your own MCP server can change or send something outside ArchHub",
             "ask-first": "Ask me is the run mode here and this deletes, publishes, sends or works outside your folders",
             "money-or-deploy": "payments and deploys always wait for your Approve",
             "mandate-approval": "a mandate in the Brain binds every agent, so it always waits for your Approve",
             "approval-store": "agents may not change ArchHub's approval or permission files; ArchHub writes them itself",
-            "decision-unavailable": "ArchHub could not decide this change, so it is held"}
+            "decision-unavailable": "ArchHub could not decide this change, so it is held",
+            "security-config": "this changes an agent's hook or permission settings, so it always waits for your Approve",
+            "ssh-write": "agents may not change your SSH keys or settings",
+            "public-post": "this posts publicly, so it always waits for your Approve",
+            "whatsapp-store-write": "only ArchHub and its WhatsApp bridge change the bridge's protected files"}
 # risky-action in plain words for the one action it holds (never the generic line on his card or phone).
 _RISKY = {"delete": "this deletes files outside your folders", "publish": "this posts outside your account",
           "send": "this sends a message outside your account"}
@@ -3846,6 +4859,443 @@ APPROVAL_OUTCOMES = ("approved", "denied", "expired", "withdrawn")
 APPROVAL_NODE = {"id": "workshop.approvals", "params": {"expire_seconds": 86400}}
 _RELEASING = contextvars.ContextVar("archhub_ask_release")
 _CLAIMED_ASK = contextvars.ContextVar("archhub_claimed_ask", default=None)
+
+# ---- who may decide (D-085: no agent approves on his behalf) ----------------------------------------------------
+# (a) The decision capability: a random token made in the running Studio server's memory (open_decision_capability,
+# called by NoGraphServer). It is never written to disk, env or argv, and no child process inherits it, so a separate
+# process that imports this module (an agent's shell_run python) holds none and ask_apply refuses it.
+# (b) D-085 rev 2: the running server is the broker. A permit Approve opens lives ONLY in its memory (_PERMITS); an
+# agent's hook asks the server to take it over a named pipe and the file row opens nothing. Every decision row is
+# sealed with an HMAC keyed by 32 random bytes made in this process at start (never on disk), over the fields that
+# matter (id, digest, asker, held call, decided record, status, time); the server's own readers re-check it.
+# A restart forgets open permits: they are closed by settle_unsealed_approvals into one Home notice.
+_DECIDED = {}       # hold id -> input digest this process decided: the in-memory decision log a release re-checks
+_PERMITS = {}       # hold id -> {"digest", "asker", "at"}: permits Approve opened, in the server's memory only
+_PERMITS_LOCK = threading.Lock()
+_SEAL_KEY = secrets.token_bytes(32)   # this process only; a seal made by any other process never verifies here
+# Automatic releases with their fixed labels: allowed without the capability only for a card the rule itself releases.
+_DRAFT_RELEASE = "drafts never ask"
+
+
+def _capability_vault():
+    """The token lives in this closure only, never on a module attribute. It is issued once per process, to the
+    first caller (NoGraphServer at start); every later call is refused, so no import path hands it out again.
+    Limit: in CPython, in-process code can still reach a closure cell (gc.get_referrers, frames, __closure__);
+    this stops casual and accidental use, not a determined in-process attacker (D-085)."""
+    held = []
+
+    def issue() -> str:
+        """The running server's decision capability: issued once per process, memory only."""
+        if held:
+            raise PermissionError("The decision capability was already issued in this process.")
+        held.append(secrets.token_urlsafe(32))
+        return held[0]
+
+    def token_matches(capability) -> bool:
+        return bool(held) and type(capability) is str and hmac.compare_digest(capability, held[0])
+
+    def holds(capability, environment=None, store=None) -> bool:
+        """The capability AND this process holds the broker pipe of THIS store's own state folder (Codex reviews of
+        d45f1036 #3 and 313b07ae #2): a process that issued itself a token, or serves a broker for another state
+        folder, decides nothing for the real store. store: an owner's own file, checked against the served folder."""
+        return token_matches(capability) and _serves(environment, store)
+
+    def is_broker(environment=None) -> bool:
+        return bool(held) and _serves(environment)
+    return issue, token_matches, holds, is_broker
+
+
+_SERVED = set()   # the state folders whose broker pipe this process created (FIRST_PIPE_INSTANCE succeeded)
+
+
+# D-085 broker; reads only ArchHub's own fixed state folder, never a caller path
+def _serves(environment=None, store=None) -> bool:
+    """True when this process created the broker pipe for exactly this state folder (one identity: canonical_path,
+    Codex review of e7769bce #1). store: an owner's file, which lives in <state>/settings/; its state folder must
+    EQUAL a served one (an ancestor grants nothing)."""
+    if store is not None:
+        store = Path(store)
+        return store.parent.name.lower() == "settings" and canonical_path(store.parent.parent) in _SERVED
+    return canonical_path(state_directory(os.environ if environment is None else environment)) in _SERVED
+open_decision_capability, _token_matches, _holds_capability, _is_broker = _capability_vault()
+
+
+def _seal(row, environment=None) -> str:
+    decided = (row.get("record") or {}).get("decided")
+    material = json.dumps([row.get("id"), row.get("input_digest"), row.get("asker"), row.get("replay"), decided,
+                           row.get("status"), row.get("at")], sort_keys=True, default=str)
+    return hmac.new(_SEAL_KEY, material.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _sealed(row, environment=None) -> bool:
+    """True when this process (the running server) sealed this row as it now stands; any other writer's row, or one
+    changed since (status, decision, time, held call), is not. An approved status needs an approved decision."""
+    try:
+        decided = (row.get("record") or {}).get("decided") or {}
+        if row.get("status") in ("approved", "releasing") and decided.get("outcome") != "approved":
+            return False
+        return type(row.get("seal")) is str and hmac.compare_digest(row["seal"], _seal(row))
+    except (ValueError, TypeError):
+        return False
+
+
+def _open_permit(row) -> None:
+    with _PERMITS_LOCK:
+        # The card's own time, as at build-20261207-1836-0b5c1c3: approving never resets or extends a permit's age.
+        _PERMITS[row["id"]] = {"digest": row["input_digest"], "asker": row.get("asker"),
+                               "at": float(row.get("at") or 0), "snapshot": row.get("permit_snapshot")}
+
+
+def _listed_in_group(environment, hold_id, digest, snapshot) -> bool:
+    """A permit Approve all gave: its frozen pair must still be a member of the group it was given on."""
+    if snapshot is None:
+        return True
+    if snapshot.get("id") != hold_id or snapshot.get("digest") != digest:
+        return False
+    try:
+        groups = _read_holds(_ask_path(environment)).get("groups") or {}
+    except OSError:
+        return False
+    return {"id": hold_id, "input_digest": digest} in ((groups.get(snapshot.get("group")) or {}).get("members") or [])
+
+
+def _take_permit_here(digest, asker, card=None, environment=None) -> bool:
+    """The server's own take: one approved permit for this exact asker and input, once, within its expiry."""
+    if not isinstance(asker, dict) or not asker.get("session"):
+        return False
+    environment = os.environ if environment is None else environment
+    expires_before = time.time() - APPROVAL_NODE["params"]["expire_seconds"]
+    with _PERMITS_LOCK:
+        for hold_id, permit in list(_PERMITS.items()):
+            if card is not None and hold_id != card:
+                continue
+            if (permit["digest"] == digest and permit["asker"] == asker and permit["at"] > expires_before
+                    and _listed_in_group(environment, hold_id, digest, permit.get("snapshot"))):
+                _PERMITS.pop(hold_id)
+                return True
+    return False
+
+
+# ---- the broker pipe: held calls only (plain allow/refuse never leave the hook) -----------------------------------
+_PIPE_PREFIX = "\\\\.\\pipe\\ArchHub-decisions-"
+_FIRST_PIPE_INSTANCE = 0x00080000
+_WRITE_DAC = 0x00040000
+_OVERLAPPED_PIPE = 0x40000000   # FILE_FLAG_OVERLAPPED
+_PIPE_PATIENCE = 2000           # ms one connection may take per step before it is dropped (client and server)
+APP_NOT_RUNNING = "Open ArchHub to approve this; nothing was held while the app is closed."
+
+
+def _pipe_name(environment) -> str:
+    return _PIPE_PREFIX + hashlib.sha256(canonical_path(state_directory(environment)).encode("utf-8")).hexdigest()[:24]
+
+
+_CLIENT_RIGHTS = (0x120089 | 0x120116) & ~0x4   # FILE_GENERIC_READ|WRITE without FILE_CREATE_PIPE_INSTANCE
+# what a client asks for: FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE
+_CLIENT_ACCESS = 0x1 | 0x2 | 0x80 | 0x100 | 0x100000
+
+
+def _owner_only(mask=0x1F01FF):
+    import win32api, win32con, win32security
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    dacl = win32security.ACL()
+    dacl.AddAccessAllowedAce(win32security.ACL_REVISION, mask, sid)   # his own SID only
+    descriptor = win32security.SECURITY_DESCRIPTOR()
+    descriptor.SetSecurityDescriptorOwner(sid, 0)
+    descriptor.SetSecurityDescriptorDacl(1, dacl, 0)
+    attributes = win32security.SECURITY_ATTRIBUTES()
+    attributes.SECURITY_DESCRIPTOR = descriptor
+    return attributes, sid, dacl
+
+
+_PIPE_INSTANCES = 2   # all made at start and reused; the pipe's maximum, so nobody can add one
+
+
+class _PipeFairness:
+    """Per client process, keyed (pid, creation time): one connection at a time, and a pause after a stall that
+    doubles with each repeat stall (2 s, 4 s ... 64 s), so processes that only stall stop taking the two instances
+    from his hook's turns. A whole exchange clears the record."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.busy, self.cool, self.strikes = set(), {}, {}
+
+    def admit(self, key) -> bool:
+        with self._lock:
+            if key in self.busy or self.cool.get(key, 0) > time.monotonic():
+                return False
+            self.busy.add(key)
+            return True
+
+    def served(self, key):
+        with self._lock:
+            self.strikes.pop(key, None)
+
+    def stalled(self, key):
+        with self._lock:
+            strikes = self.strikes[key] = self.strikes.get(key, 0) + 1
+            self.cool[key] = time.monotonic() + _PIPE_PATIENCE / 1000 * 2 ** min(strikes - 1, 5)
+
+    def release(self, key):
+        with self._lock:
+            self.busy.discard(key)
+            if len(self.cool) > 256:   # forget pauses that are over
+                now = time.monotonic()
+                self.cool = {k: v for k, v in self.cool.items() if v > now}
+                self.strikes = {k: v for k, v in self.strikes.items() if k in self.cool}
+
+
+def _within_deadline(handle, overlapped) -> bool:
+    """Wait for one overlapped pipe step up to _PIPE_PATIENCE. Too slow: cancel it and WAIT until the cancellation
+    completes (Codex review of e7769bce #2), so the handle can be reset and the OVERLAPPED reused safely."""
+    import win32event, win32file, pywintypes
+    if win32event.WaitForSingleObject(overlapped.hEvent, _PIPE_PATIENCE) == win32event.WAIT_OBJECT_0:
+        return True
+    win32file.CancelIo(handle)
+    try:
+        win32file.GetOverlappedResult(handle, overlapped, True)   # returns once the cancelled step has ended
+    except pywintypes.error as cancelled:
+        if cancelled.winerror != 995:   # ERROR_OPERATION_ABORTED is the expected end of a cancelled step
+            logging.getLogger(__name__).info("Decision pipe step ended: %s", cancelled)
+    return False
+
+
+def serve_decisions(environment=None, capability=None) -> str:
+    """Start the held-call broker in the running server: a named pipe whose first instance uses
+    FILE_FLAG_FIRST_PIPE_INSTANCE (if another process already holds the name, ArchHub's broker fails to start: a
+    visible denial of service, never a shared pipe and never an approval), maximum instances fixed and all created
+    here, a DACL for his own SID with no create-instance right, local clients only. It answers one question, "take my
+    permit", from _PERMITS. Only a process holding this pipe decides, and only for this state folder (_SERVED).
+    Reads and writes on each connection have deadlines, so an idle client never holds an instance."""
+    import win32file, win32pipe, pywintypes
+    environment = os.environ if environment is None else environment
+    if not _token_matches(capability):
+        raise PermissionError("Only ArchHub's running app serves decisions.")
+    name = _pipe_name(environment)
+    attributes, _sid, _dacl = _owner_only()
+
+    import win32event
+
+    def instance(first):
+        # the first handle also gets WRITE_DAC (0x40000), so the server can drop the create-instance right after;
+        # every instance is overlapped, so each read and write has a deadline (Codex review of 313b07ae, #4)
+        open_mode = (win32pipe.PIPE_ACCESS_DUPLEX | _OVERLAPPED_PIPE
+                     | (_FIRST_PIPE_INSTANCE | _WRITE_DAC if first else 0))
+        return win32pipe.CreateNamedPipe(
+            name, open_mode, win32pipe.PIPE_TYPE_MESSAGE | win32pipe.PIPE_READMODE_MESSAGE | win32pipe.PIPE_WAIT
+            | win32pipe.PIPE_REJECT_REMOTE_CLIENTS, _PIPE_INSTANCES, 65536, 65536, 0, attributes)
+
+    def within(handle, overlapped, started) -> bool:
+        """Wait for one overlapped step up to the deadline; cancel it when the client is too slow."""
+        if started not in (0, 997, 234):   # done, ERROR_IO_PENDING, ERROR_MORE_DATA
+            return False
+        return _within_deadline(handle, overlapped)
+
+    def answer(handle, overlapped):
+        buffer = win32file.AllocateReadBuffer(65536)
+        started, _ = win32file.ReadFile(handle, buffer, overlapped)
+        if not within(handle, overlapped, started):
+            raise TimeoutError("the client sent no request in time")
+        request = json.loads(bytes(buffer[:win32file.GetOverlappedResult(handle, overlapped, False)]).decode("utf-8"))
+        reply = {"taken": False}
+        if type(request) is dict and request.get("op") == "take_permit" and type(request.get("digest")) is str:
+            reply["taken"] = _take_permit_here(request["digest"], request.get("asker"), request.get("card"),
+                                               environment)
+            if reply["taken"]:
+                _permit_used(environment, request.get("card"), request["digest"], request.get("asker"))
+        started, _ = win32file.WriteFile(handle, json.dumps(reply).encode("utf-8"), overlapped)
+        if not within(handle, overlapped, started):
+            raise TimeoutError("the client did not take the answer in time")
+        # instead of FlushFileBuffers (which waits on the client without end): wait, bounded, for it to close
+        try:
+            started, _ = win32file.ReadFile(handle, buffer, overlapped)
+            if not within(handle, overlapped, started):   # a client that never reads its answer is a stall too
+                raise TimeoutError("the client kept the pipe after its answer")
+        except pywintypes.error as closed:
+            if closed.winerror != 109:   # ERROR_BROKEN_PIPE: the client has its answer and left
+                raise
+
+    fairness = _PipeFairness()
+
+    def loop(handle):
+        import ctypes
+        overlapped = pywintypes.OVERLAPPED()
+        overlapped.hEvent = win32event.CreateEvent(None, True, False, None)
+        while True:
+            key = None
+            try:
+                state = win32pipe.ConnectNamedPipe(handle, overlapped)
+                if state == 997:   # ERROR_IO_PENDING: wait for a client (no deadline: idle until one comes)
+                    win32event.WaitForSingleObject(overlapped.hEvent, win32event.INFINITE)
+                client = ctypes.c_ulong(0)
+                ctypes.windll.kernel32.GetNamedPipeClientProcessId(int(handle), ctypes.byref(client))
+                # A process is its pid AND its creation time: Windows reuses pids, and a new hook must never
+                # inherit an old staller's pause.
+                facts = _process_facts(client.value)
+                candidate = (client.value, facts[3] if facts else None)
+                if not fairness.admit(candidate):   # Codex e7769bce #3: one process cannot hold every instance
+                    continue
+                key = candidate
+                answer(handle, overlapped)
+                fairness.served(key)
+            except TimeoutError as stalled:
+                fairness.stalled(key)
+                logging.getLogger(__name__).warning("Decision broker connection dropped: %s", stalled)
+            except (pywintypes.error, ValueError, TypeError, OSError) as failed:
+                logging.getLogger(__name__).warning("Decision broker connection dropped: %s", failed)
+            finally:
+                fairness.release(key)
+                try:   # per-connection cleanup: the instance is ours again for the next client
+                    win32pipe.DisconnectNamedPipe(handle)
+                except pywintypes.error as reset:
+                    logging.getLogger(__name__).warning("Decision broker reset failed: %s", reset)
+
+    import win32security
+    handles = [instance(True)] + [instance(False) for _ in range(_PIPE_INSTANCES - 1)]
+    # Every allowed instance now exists (the maximum is reached), and the pipe's DACL drops the create-instance
+    # right: no other process can add an instance while ArchHub runs (Codex review of d45f1036, finding 2).
+    win32security.SetSecurityInfo(handles[0], win32security.SE_KERNEL_OBJECT,
+                                  win32security.DACL_SECURITY_INFORMATION, None, None,
+                                  _owner_only(_CLIENT_RIGHTS)[2], None)
+    _SERVED.add(canonical_path(state_directory(environment)))
+    for handle in handles:
+        threading.Thread(target=loop, args=(handle,), daemon=True, name="archhub-decisions").start()
+    return name
+
+
+def _permit_used(environment, card, digest, asker) -> None:
+    """The file row follows the server's memory (display only): the permit it held is used."""
+    def change(file_path):
+        held = _read_holds(file_path)
+        for row in held["holds"].values():
+            if (card is None or row.get("id") == card) and row.get("input_digest") == digest \
+                    and row.get("asker") == asker and row.get("permit_open") is True:
+                row["permit_open"] = False
+                _write_holds(file_path, held)
+                return
+    try:
+        _with_ask_file(environment, change)
+    except OSError as busy:
+        logging.getLogger(__name__).warning("Permit display not updated: %s", busy)
+
+
+def _process_facts(pid):
+    """(image path, owner SID string, parent pid, creation time) of a process, or None."""
+    import ctypes
+    from ctypes import wintypes
+    import win32api, win32security
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return None
+        created, gone, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(gone), ctypes.byref(kernel),
+                                        ctypes.byref(user)):
+            return None
+        token = win32security.OpenProcessToken(int(handle), 0x0008)   # TOKEN_QUERY
+        sid = win32security.ConvertSidToStringSid(win32security.GetTokenInformation(token, win32security.TokenUser)[0])
+
+        class _Basic(ctypes.Structure):
+            _fields_ = [("ExitStatus", ctypes.c_void_p), ("PebBaseAddress", ctypes.c_void_p),
+                        ("AffinityMask", ctypes.c_void_p), ("BasePriority", ctypes.c_void_p),
+                        ("UniqueProcessId", ctypes.c_void_p), ("InheritedFromUniqueProcessId", ctypes.c_void_p)]
+        basic = _Basic()
+        if ctypes.windll.ntdll.NtQueryInformationProcess(handle, 0, ctypes.byref(basic), ctypes.sizeof(basic), None):
+            return None
+        return (buffer.value, sid, int(basic.InheritedFromUniqueProcessId or 0),
+                (created.dwHighDateTime << 32) | created.dwLowDateTime)
+    except (OSError, win32api.error) as unreadable:   # a process we cannot read is never trusted
+        logging.getLogger(__name__).info("Decision pipe peer %s not readable: %s", pid, unreadable)
+        return None
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _expected_server():
+    """The installed ArchHub server: the base interpreter's pythonw.exe, started by this app's venv pythonw.exe.
+    None when this hook does not run from a venv (then no server is trusted)."""
+    if sys.prefix == getattr(sys, "base_prefix", sys.prefix):
+        return None
+    base = Path(getattr(sys, "_base_executable", sys.executable)).with_name("pythonw.exe")
+    return canonical_path(base), canonical_path(Path(sys.prefix) / "Scripts" / "pythonw.exe")
+
+
+# Same-user process impersonation of the permit broker is the named residual of D-085 rev 2. The founder chose
+# option C (no Windows Hello, no service boundary), so the boundary is the OS user. The existing SID and pipe checks
+# stay as they are.
+# D-085 broker; reads only ArchHub's own fixed state folder, never a caller path
+def _trusted_server(handle) -> bool:
+    """D-085 rev 2: answer only a pipe server that is (1) his own SID, (2) the installed ArchHub server image
+    (the base pythonw.exe), (3) whose parent is this app's venv pythonw.exe launcher, still alive and older than it.
+    Stops: another user's process, a non-Python impostor, a fake started with python.exe or any other interpreter.
+    Does NOT stop: a same-user process that starts the real launcher (venv pythonw.exe) with its own code."""
+    import ctypes
+    import win32api, win32security
+    expected = _expected_server()
+    if expected is None:
+        return False
+    pid = ctypes.c_ulong(0)
+    if not ctypes.windll.kernel32.GetNamedPipeServerProcessId(int(handle), ctypes.byref(pid)):
+        return False
+    server = _process_facts(pid.value)
+    if server is None or canonical_path(server[0]) != expected[0]:
+        return False
+    own = win32security.OpenProcessToken(win32api.GetCurrentProcess(), 0x0008)
+    if server[1] != win32security.ConvertSidToStringSid(win32security.GetTokenInformation(own, win32security.TokenUser)[0]):
+        return False
+    parent = _process_facts(server[2]) if server[2] else None
+    return bool(parent and canonical_path(parent[0]) == expected[1] and parent[1] == server[1] and parent[3] <= server[3])
+
+
+def _broker_call(environment, request):
+    """Ask the running server; None when no trusted server answers (closed app, or an impostor pipe)."""
+    import win32file, win32pipe, pywintypes
+    name = _pipe_name(environment)
+    deadline = time.monotonic() + 2 * _PIPE_PATIENCE / 1000   # longer than the server drops an idle client
+    while True:
+        try:
+            # individual rights only: GENERIC_WRITE carries FILE_CREATE_PIPE_INSTANCE, which the pipe's DACL refuses
+            handle = win32file.CreateFile(name, _CLIENT_ACCESS, 0, None, win32file.OPEN_EXISTING, _OVERLAPPED_PIPE,
+                                          None)
+            break
+        except pywintypes.error as closed:
+            if closed.winerror == 231 and time.monotonic() < deadline:   # ERROR_PIPE_BUSY: wait for an instance
+                try:
+                    win32pipe.WaitNamedPipe(name, _PIPE_PATIENCE)
+                except pywintypes.error as still:
+                    logging.getLogger(__name__).info("Decision pipe still busy: %s", still)
+                continue
+            logging.getLogger(__name__).info("No ArchHub decision pipe: %s", closed)   # "open ArchHub to approve"
+            return None
+    try:
+        if not _trusted_server(handle):
+            logging.getLogger(__name__).warning("Decision pipe answered by a process that is not ArchHub; refused.")
+            return None
+        win32pipe.SetNamedPipeHandleState(handle, win32pipe.PIPE_READMODE_MESSAGE, None, None)
+        import win32event
+        overlapped = pywintypes.OVERLAPPED()   # every client step has the same deadline (Codex e7769bce #2)
+        overlapped.hEvent = win32event.CreateEvent(None, True, False, None)
+        started, _ = win32file.WriteFile(handle, json.dumps(request).encode("utf-8"), overlapped)
+        if started not in (0, 997) or not _within_deadline(handle, overlapped):
+            raise TimeoutError("the decision pipe took no request in time")
+        buffer = win32file.AllocateReadBuffer(65536)
+        started, _ = win32file.ReadFile(handle, buffer, overlapped)
+        if started not in (0, 997, 234) or not _within_deadline(handle, overlapped):
+            raise TimeoutError("the decision pipe gave no answer in time")
+        reply = json.loads(bytes(buffer[:win32file.GetOverlappedResult(handle, overlapped, False)]).decode("utf-8"))
+        return reply if type(reply) is dict else None
+    except (pywintypes.error, ValueError, TimeoutError) as failed:
+        logging.getLogger(__name__).warning("Decision pipe failed: %s", failed)
+        return None
+    finally:
+        win32file.CloseHandle(handle)
+
+
 _ASK_TITLES = {"send": "Send", "publish": "Post", "delete": "Delete", "write": "Edit",
                "shell": "Run a command", "screen": "Use the screen"}
 _ASK_VENDORS = {"claude-code": "Claude", "codex": "Codex", "gemini-cli": "Gemini",
@@ -3854,8 +5304,10 @@ _ASK_VENDORS = {"claude-code": "Claude", "codex": "Codex", "gemini-cli": "Gemini
 
 def _call_digest(event, action, rule, *, replay=None) -> str:
     data = event["input"] if isinstance(event["input"], dict) else {"value": event["input"]}
+    # cwd: the folder the call runs in decides how it is classified, so a permit binds to it (Codex 313b07ae #3)
     material = {"vendor": event.get("vendor") or "", "session": event.get("session") or "",
-                "tool": event["tool"], "action": action, "rule": rule, "input": data}
+                "tool": event["tool"], "action": action, "rule": rule, "input": data,
+                "cwd": str(event.get("cwd") or "")}   # its text: never resolved before the card (84e076a2c751 sweep)
     if replay is not None:
         material["replay"] = replay
     raw = json.dumps(material, sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":"))
@@ -3900,6 +5352,24 @@ def _ask_text(action, data):
             return '\n'.join(('Model: ' + str(target.get('path') or target.get('document') or ''),
                               'Parameter: ' + str(request.get('name', '')),'New value: ' + str(request.get('value', '')),
                               'Elements: ' + ', '.join(ids))), 'Write parameter'
+        if data['node'].get('type') == 'revit.renumber_rename':
+            from .nodeslib_v2_engines import index_format
+            request = data['node'].get('params', {}).get('_renumber_effect') or {}
+            target = request.get('model_target') or {}
+            rows = [row for row in request.get('elements') or [] if isinstance(row, dict)]
+            # The exact new number and name each element gets, in the order Revit applies them.
+            return '\n'.join(['Model: ' + str(target.get('path') or target.get('document') or ''),
+                              *[str(row.get('id', '')) + '  number: ' + index_format(request.get('number_pattern', ''), n)
+                                + '  name: ' + index_format(request.get('name_pattern', ''), n)
+                                for n, row in enumerate(rows, 1)]]), 'Renumber / rename'
+        if data['node'].get('type') == 'autocad.verb' and data['node'].get('params', {}).get('_acad_effect'):
+            request = data['node']['params']['_acad_effect']
+            target = request.get('drawing_target') or {}
+            shown = {'color': 'Colour index', 'linetype': 'Linetype', 'lineweight': 'Lineweight'}
+            return '\n'.join(['Drawing: ' + str(target.get('path') or target.get('document') or ''),
+                              'Layer: ' + str(request.get('name', '')),
+                              *[label + ': ' + str(request[key]) for key, label in shown.items()
+                                if request.get(key) not in (None, '')]]), str(request.get('pending_write', {}).get('operation', 'AutoCAD layer'))
         if data['node'].get('type') == 'revit.export_dwg':
             request = data['node'].get('params', {}).get('_dwg_effect') or {}
             return '\n'.join(('Source: ' + str(request.get('document', '')),
@@ -4055,6 +5525,12 @@ def ask_payload(event, action, data, *, git=True) -> dict:
     parts = [", ".join(map(str, part)) if isinstance(part, list) else str(part) for part in parts if part is not None]
     if parts:
         payload["to"] = " · ".join(dict.fromkeys(parts))
+    if isinstance(event, dict) and event.get("tool") and _public_post({"tool": event["tool"], "input": data or {}}):
+        # The card names where it would appear: the destination the call gives, else the posting service itself.
+        pieces = str(event["tool"]).split("__")
+        service = pieces[1] if len(pieces) >= 3 else str(_draft_action(event["tool"], data) or event["tool"])
+        payload["to"] = payload.get("to") or "%s (public)" % service
+        payload["what"] = "Post to " + payload["to"]
     connector = next((str(src.get("connector")) for src in sources if src.get("connector")), "")
     if connector and not connector.startswith("mcp:"):
         payload["via"] = connector
@@ -4216,16 +5692,64 @@ def _write_holds(path: Path, data: dict) -> None:
             data["holds"].pop(key, None)
     data["revision"] = int(data.get("revision") or 0) + 1
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
-    for attempt in range(_STORE_TRIES):
-        try:
-            os.replace(temporary, path)   # all or nothing: when it fails the file on disk is unchanged
-            return
-        except OSError as error:          # a Windows reader may hold the file without share-delete
-            if getattr(error, "winerror", None) not in (5, 32) or attempt >= _STORE_TRIES - 1:
-                raise
-            time.sleep(_STORE_PAUSE)
+    if _linked(path) or _linked(path.parent):
+        raise OSError("The approvals file is reached through a link; nothing was written.")
+    # a unique name, created exclusively (O_CREAT|O_EXCL): an existing file or link at any name is never opened
+    handle, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(json.dumps(data, ensure_ascii=False, indent=1, default=str))
+        if _linked(temporary):
+            raise OSError("The approvals temp file became a link; nothing was written.")
+        for attempt in range(_STORE_TRIES):
+            try:
+                os.replace(temporary, path)   # all or nothing: when it fails the file on disk is unchanged
+                return
+            except OSError as error:          # a Windows reader may hold the file without share-delete
+                if getattr(error, "winerror", None) not in (5, 32) or attempt >= _STORE_TRIES - 1:
+                    raise
+                time.sleep(_STORE_PAUSE)
+    finally:
+        _remove_owned(temporary, path.parent.parent, _temp_name(path))  # gone after a replace; removed after a failure
+
+
+# lstat never follows links; it refuses writes through junctions on ArchHub's state paths
+def _linked(path: Path) -> bool:
+    """A symlink, junction or other reparse point at this name (checked without following it)."""
+    try:
+        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    except FileNotFoundError:
+        return False
+    return path.is_symlink() or path.is_junction() or bool(attributes & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _link_inside(path: Path, root: Path) -> bool:
+    """A link at this name or at any folder between it and root (root excluded); a name outside root counts as one.
+    An agent can write inside ArchHub's state folder, so nothing there is written, renamed or removed through a link."""
+    path, root = Path(path), Path(root)
+    for step in (path, *path.parents):
+        if step == root:
+            return False
+        if _linked(step):
+            return True
+    return True
+
+
+# shortcut: checked, then acted on (Windows has no O_NOFOLLOW for unlink); a link swapped in between the two is the
+# residual race. Upgrade to handle-relative deletes (FILE_FLAG_OPEN_REPARSE_POINT + SetFileInformationByHandle) if
+# an agent can win that race in practice.
+def _remove_owned(path: Path, root: Path, name: str) -> None:
+    """Remove one file ArchHub made: only an expected name (a regex), never at or through a link up to root."""
+    path = Path(path)
+    if not re.fullmatch(name, path.name) or _link_inside(path, root):
+        raise OSError("%s is not an ArchHub file here, or is reached through a link; nothing was removed." % path.name)
+    path.unlink(missing_ok=True)
+
+
+def _temp_name(path: Path) -> str:
+    """The name pattern of tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp") beside path."""
+    return re.escape(path.name) + r"\.\w+\.tmp"
 
 
 def _with_ask_file(environment, change):
@@ -4265,7 +5789,10 @@ def approval_status(environment, hold_id):
     """The live status of one approval, for whoever waits on it; None when the row is not in the store.
     Raises OSError when the file cannot be read right now: that is unknown, never a denial; read again."""
     environment = os.environ if environment is None else environment
-    return (_read_holds(_ask_path(environment))["holds"].get(hold_id) or {}).get("status")
+    row = _read_holds(_ask_path(environment))["holds"].get(hold_id) or {}
+    if row.get("status") in ("approved", "releasing") and not _sealed(row, environment):
+        return "unsealed"   # marked approved outside the running app: nothing waiting on it runs (D-085)
+    return row.get("status")
 
 
 def approval_input(environment, hold_id):
@@ -4409,8 +5936,8 @@ def _release_draft_cards(environment):
         if row.get("status") != "pending" or not _draft_card(row, permissions):
             continue
         try:
-            ask_apply(row["id"], row.get("input_digest") or "", "approve", environment, decided_by="drafts never ask")
-        except ValueError as refused:
+            ask_apply(row["id"], row.get("input_digest") or "", "approve", environment, decided_by=_DRAFT_RELEASE)
+        except (ValueError, PermissionError) as refused:
             logging.getLogger(__name__).warning("Draft card %s was not released: %s", row["id"], refused)
 
 
@@ -4511,7 +6038,7 @@ def _release_routine_cards(environment):
     for row in allowed:
         try:
             ask_apply(row["id"], row.get("input_digest") or "", "approve", environment, decided_by=_ROUTINE_RELEASE)
-        except ValueError as refused:
+        except (ValueError, PermissionError) as refused:
             logging.getLogger(__name__).warning("Routine card %s was not released: %s", row["id"], refused)
     if kept:
         def mark(file_path):
@@ -4524,6 +6051,106 @@ def _release_routine_cards(environment):
             _with_ask_file(environment, mark)
         except OSError:
             return
+
+
+FRESH_YES = "Approved before ArchHub restarted; ask once more for a fresh yes."
+_NOTICE_KEY = "update"
+_REPLACEMENT_CAP = 20   # pending replacement cards one asker may hold at once after a restart
+_NOTICE_MEMBERS = 100   # the restart notice lists at most this many (the newest); its text counts them all
+
+
+def _whatsapp_kept_numbers(environment):
+    """B13 (t1g-b13-wabridge): "N WhatsApp numbers kept as yours", when that owner provides it."""
+    from . import whatsapp_link
+    provider = getattr(whatsapp_link, "kept_numbers_notice", None)
+    return provider() if provider else None
+
+
+# The one post-update Home notice: each provider(environment) returns (text, items) or None. Another owner plugs its
+# line in here (B13 WhatsApp numbers; B3 "N connected servers were kept as yours" when it lands).
+NOTICE_SECTIONS = [_whatsapp_kept_numbers]
+
+
+def settle_unsealed_approvals(environment=None) -> int:
+    """At every server start (D-085 rev 2: permits live in the server's memory, so a restart forgets them): rows
+    decided but not used (an approved permit still open, or a release in flight) that this run did not seal are
+    quarantined, never replayed and never turned into cards. ONE Home notice ("N earlier approvals need a fresh yes")
+    lists them; an unseen notice from an earlier start is extended, not repeated. The agent waiting on each gets one
+    plain refusal telling it to ask again; its next ask is its normal single card (deduplicated by asker and input,
+    at most _REPLACEMENT_CAP waiting per asker). Returns how many were quarantined now."""
+    environment = os.environ if environment is None else environment
+    count = {"n": 0}
+    sections = []
+    for provider in NOTICE_SECTIONS:   # other owners' lines in the same one notice (never a second notice)
+        try:
+            found = provider(environment)
+        except Exception as missed:  # noqa: BLE001 - one owner's line missing never blocks the notice
+            logging.getLogger(__name__).warning("Notice section unavailable: %s", missed)
+            continue
+        if found:
+            sections.append({"text": str(found[0]), "items": list(found[1] or [])[:_NOTICE_MEMBERS]})
+
+    def change(file_path):
+        held = _read_holds(file_path)
+        closed = []
+        for row in held["holds"].values():
+            open_use = row.get("status") == "releasing" or (row.get("status") == "approved" and row.get("permit_open") is True)
+            if open_use and not _sealed(row):
+                _stamp_decision(row, "ArchHub restart", "expired")
+                row.update(status="expired", permit_open=False, freshYes=True, error=FRESH_YES)
+                closed.append({"id": row["id"], "input_digest": row.get("input_digest") or ""})
+        if not closed and not sections:
+            return
+        groups = held.setdefault("groups", {})
+        group = next((g for g in groups.values() if g.get("key") == _NOTICE_KEY and g.get("notice")
+                      and not g["notice"].get("seen")), None)
+        if group is None:
+            identity = "app:group:update-" + _members_sha(closed)[:16]
+            group = groups[identity] = {
+                "id": identity, "key": _NOTICE_KEY, "class": "real", "kind": "approval", "priority": "P1",
+                "reason": FRESH_YES, "pathClass": "unknown", "action": "Earlier approvals", "who": "ArchHub",
+                "members": []}
+        total = int(group.get("count") or len(group["members"])) + len(closed)
+        group["members"] = (group["members"] + closed)[-_NOTICE_MEMBERS:]   # the list keeps the newest; count all
+        group["count"] = total
+        group["at"] = time.time()
+        lines = (["%d earlier approval%s need%s a fresh yes" % (total, "" if total == 1 else "s", "s" if total == 1 else "")]
+                 if total else []) + [section["text"] for section in sections]
+        group["sections"] = sections
+        group["notice"] = {"text": "; ".join(lines), "who": "ArchHub", "at": time.time(), "seen": False}
+        _write_holds(file_path, held)
+        count["n"] = len(closed)
+
+    _with_ask_file(environment, change)
+    return count["n"]
+
+
+def _fresh_yes(digest, environment, asker):
+    """For a call approved before a restart (settle_unsealed_approvals): "refuse" once (it is told to ask again; the
+    flag is used up in the same locked write), then "replacement" for its next asks; None for any other call."""
+    path = _ask_path(environment)
+    if not path.is_file() or not isinstance(asker, dict):
+        return None
+    found = {"state": None}
+
+    def change(file_path):
+        held = _read_holds(file_path)
+        for row in held["holds"].values():
+            if row.get("input_digest") != digest or row.get("asker") != asker or "freshYes" not in row:
+                continue
+            if row["freshYes"] is True:
+                row["freshYes"] = False
+                _write_holds(file_path, held)
+                found["state"] = "refuse"
+                return
+            found["state"] = "replacement"
+
+    try:
+        _with_ask_file(environment, change)
+    except OSError as busy:   # unknown: the call takes its normal path (a card), never a release
+        logging.getLogger(__name__).warning("Fresh-yes state not read: %s", busy)
+        return None
+    return found["state"]
 
 
 def settle_approvals(environment, now=None):
@@ -4589,11 +6216,45 @@ def agent_permission(environment, agent_label, title, action, raw_input, session
              "vendor": agent_label, "session": str(session or "")}
     digest = _call_digest(event, action, "agent")
     hold = _remember(event, action, "agent", digest, agent_label + ": " + str(title), environment,
-                     replay={"kind": "permit", "tool": str(title), "arguments": event["input"]}, who=agent_label)
+                     replay={"kind": "permit", "tool": str(title), "arguments": event["input"]}, who=agent_label,
+                     digest_replay=None)
     return hold, digest
 
 
-def _remember(event, action, rule, digest, summary, environment, replay=None, who=None, scope=None) -> str:
+_SAME = object()
+
+
+class _TooManyWaiting(Exception):
+    """A restart's replacement card past the per-asker cap (checked inside the store's lock)."""
+
+
+def _replay_bound(row) -> bool:
+    """D-085 rev 2 (Codex review of d45f1036, finding 4): the row's input digest is recomputed from the call it
+    recorded, and the held call must be that same call. A row whose replay was swapped (a dangerous digest kept,
+    a harmless call put in) is not bound, so no automatic release opens it."""
+    material = row.get("material")
+    replay = row.get("replay") or {}
+    if type(material) is not dict or "action" not in material:
+        return False
+    if replay.get("kind") == "permit":   # the folder too: a held call moved to another folder is not the same call
+        tool, data, cwd = replay.get("tool"), replay.get("arguments"), replay.get("cwd")
+    elif replay.get("kind") == "connector":
+        tool, cwd = replay.get("action"), material.get("cwd")
+        data = {"connector": replay.get("connector"), "arguments": replay.get("arguments")}
+    else:
+        return False
+    # the digest is recomputed from the held call itself (no copy of the call is kept): content is never stored twice
+    event = {"vendor": material.get("vendor"), "session": material.get("session"), "tool": tool, "input": data,
+             "cwd": cwd}
+    try:
+        return _call_digest(event, material["action"], row.get("rule"),
+                            replay=replay if material.get("replay_in_digest") else None) == row.get("input_digest")
+    except (TypeError, KeyError, ValueError):
+        return False
+
+
+def _remember(event, action, rule, digest, summary, environment, replay=None, who=None, scope=None,
+              digest_replay=_SAME, cap=None) -> str:
     data = event["input"] if isinstance(event["input"], dict) else {}
     preview = data
     if replay and replay.get("kind") == "canvas":
@@ -4619,6 +6280,10 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
             if row.get("status") == "pending" and row.get("input_digest") == digest and row.get("asker") == asked_by:
                 saved["id"] = row["id"]
                 return None
+        if cap is not None and sum(1 for r in held["holds"].values()
+                                   if r.get("status") == "pending" and r.get("asker") == asked_by) >= cap:
+            saved["full"] = True   # checked under the same lock as the insert, so parallel asks never pass it
+            return None
         base = "app:ask:" + digest[:24]
         identity = base
         if identity in held["holds"]:
@@ -4636,7 +6301,12 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
             "scope": scope or {},  # the asking session/project and what "Always allow in this ..." may offer (D-056)
             **({"triage": triage} if triage else {}),  # no field = read as real/P1/approval (fail closed)
             "record": {"asked": {"who": asker, "when": _approval_now(), "what": summary or text or ""},
-                       "decided": None}}
+                       "decided": None},
+            # the non-content facts the digest was made with: an automatic release recomputes it from the held call
+            # (_replay_bound). No call content is kept here (no secret or personal data at rest twice).
+            "material": {"vendor": event.get("vendor") or "", "session": event.get("session") or "",
+                         "action": action, "cwd": str(event.get("cwd") or ""),
+                         "replay_in_digest": (replay if digest_replay is _SAME else digest_replay) is not None}}
         _write_holds(path, held)
         saved["id"], saved["new"], saved["who"] = identity, True, asker
         return None
@@ -4645,6 +6315,8 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
         _with_ask_file(environment, change)
     except OSError:
         return ""
+    if saved.get("full"):
+        raise _TooManyWaiting()
     if saved["new"] and (replay or {}).get("kind") != "canvas":  # a canvas run is already its node
         try:
             canvas = _hold_node(session, action, saved["id"], payload, saved["who"])
@@ -4680,37 +6352,19 @@ def _asker(event, scope=None) -> dict:
 def _take_permit(digest, environment, asker, card=None) -> bool:
     """Use one approved permit: only the card's own asker, for the exact input and scope it was approved for, once.
     An asker with no session cannot be told from another, so it never takes a permit; neither does a card made
-    before cards recorded their asker. card: the exact card the asker holds, when it knows it."""
+    before cards recorded their asker. card: the exact card the asker holds, when it knows it.
+    D-085 rev 2: the permit lives only in the running server's memory. In the server it is taken there; anywhere
+    else (an agent's hook) the server is asked over its pipe. True taken, False not there, None no trusted server
+    answered (the app is closed, or an impostor holds the pipe): the held call then waits for the app."""
     if not isinstance(asker, dict) or not asker.get("session"):
         return False
-    path = _ask_path(environment)
-    if not path.is_file():
-        return False
-    found = {"ok": False}
-    expires_before = time.time() - APPROVAL_NODE["params"]["expire_seconds"]
-
-    def change(file_path):
-        held = _read_holds(file_path)
-        rows = [held["holds"].get(card)] if card is not None else held["holds"].values()
-        for row in rows:
-            frozen = row.get("permit_snapshot") if row else None
-            listed = ((held.get("groups") or {}).get(frozen.get("group")) or {}).get("members") or [] if frozen else []
-            if (row and row.get("permit_open") is True and row.get("input_digest") == digest
-                    and row.get("status") == "approved" and row.get("asker") == asker
-                    and (row.get("at") or 0) > expires_before
-                    and (frozen is None or (frozen.get("id") == row.get("id") and frozen.get("digest") == digest
-                                            and {"id": row.get("id"), "input_digest": digest} in listed))):
-                row["permit_open"] = False   # checked and marked in one locked write (brief rule 41)
-                _write_holds(file_path, held)
-                found["ok"] = True
-                return None
-        return None
-
-    try:
-        _with_ask_file(environment, change)
-    except OSError:
-        return False
-    return found["ok"]
+    if _is_broker(environment):
+        if not _take_permit_here(digest, asker, card, environment):
+            return False
+        _permit_used(environment, card, digest, asker)
+        return True
+    reply = _broker_call(environment, {"op": "take_permit", "digest": digest, "asker": asker, "card": card})
+    return None if reply is None else reply.get("taken") is True
 
 
 # Approvals triage (design approvaltriage rev 11, group-card part). The class and kind are written on the card row
@@ -4736,8 +6390,7 @@ def _triage_facts(event, action, rule, replay, environment) -> dict:
         return {"class": "unsure" if rule in _UNSURE_RULES else "real",
                 "priority": "P0" if rule in _P0_RULES else "P1",
                 "kind": "approval" if effect else "permission", "reason": str(rule or ""),
-                "pathClass": path_class, "founderData": bool(founder),
-                "recoverable": False}  # shortcut: no git-clean fact is recorded yet, so no bulk approve; add it with dispatch
+                "pathClass": path_class, "founderData": bool(founder)}
     except Exception as unknown:  # noqa: BLE001 - fail closed: no field, read as real
         logging.getLogger(__name__).warning("Card triage not worked out: %s", unknown)
         return {}
@@ -4755,7 +6408,8 @@ def _triage(row: dict) -> dict:
               "kind": held.get("kind") if held.get("kind") in CARD_KINDS else "approval",
               "reason": str(held.get("reason") or row.get("rule") or ""),
               "pathClass": str(held.get("pathClass") or "unknown"),
-              "recoverable": held.get("recoverable") is True, "founderData": held.get("founderData") is not False,
+              # no card is ever undoable here: Approve all was removed (Codex effects review 853be2354b30, fail closed)
+              "recoverable": False, "founderData": held.get("founderData") is not False,
               "action": str(row.get("title") or ""),
               # a card made before cards recorded their asker groups only with cards of the same asker label
               "session": str(asker.get("session") or "") if asker else "legacy:" + str(row.get("who") or "")}
@@ -4793,7 +6447,12 @@ def _group_card(group, rows) -> dict:
         row = rows.get(member["id"]) or {}
         same = row.get("input_digest") == member["input_digest"]
         payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        # what he reads before deciding: the same payload the member's own Approve card shows (card rule: what, who, where)
+        shown = (_ask_card(row).get("payload") or {}) if row else {}
         members.append({"id": member["id"], "input_digest": member["input_digest"],
+                        "to": str(shown.get("to") or shown.get("target") or ""),
+                        "text": str(shown.get("text") or shown.get("run") or shown.get("change") or ""),
+                        "missing": str(shown.get("missing") or ""),
                         "status": (row.get("status") or "closed") if same else "closed",
                         "title": row.get("title") or "Run", "what": payload.get("what") or row.get("summary") or "",
                         "where": _plain_where(row) if row else "", "class": _triage(row)["class"] if row else "real",
@@ -4808,64 +6467,74 @@ def _group_card(group, rows) -> dict:
             "notice": group.get("notice")}
 
 
+# Groups first shown by ask_groups, held in this process only (listing never writes the approvals file); the one a
+# decision acts on is written then (_listed_group). A group's (card id, input digest) pairs are fixed when first shown.
+_SHOWN_GROUPS: dict = {}
+
+
 def ask_groups(environment=None) -> list:
     """Group cards for the Home approvals area and his phone: pending cards that share the triage key and kind.
-    A group's (card id, input digest) pairs are frozen when it is first listed; later cards open a new group."""
+    A group's (card id, input digest) pairs are frozen when it is first listed; later cards open a new group.
+    Listing only reads: a new group is held in memory and written only when he decides it."""
     environment = os.environ if environment is None else environment
     path = _ask_path(environment)
     if not path.is_file():
         return []
-
-    def plan(held):
-        groups = held.get("groups") if isinstance(held.get("groups"), dict) else {}
-        rows = held["holds"]
-        grouped = {m["id"] for g in groups.values() if _group_open(g, rows) for m in g["members"]}
-        buckets = {}
-        for row in sorted(rows.values(), key=lambda r: r.get("at") or 0):
-            if row.get("status") == "pending" and row.get("id") not in grouped and row.get("input_digest"):
-                buckets.setdefault(_triage(row)["key"], []).append(row)
-        return groups, {key: members for key, members in buckets.items() if len(members) > 1}
-
-    def cards(held):
-        groups, rows = held.get("groups") if isinstance(held.get("groups"), dict) else {}, held["holds"]
-        return [_group_card(g, rows) for g in groups.values()
-                if _group_open(g, rows) or (g.get("notice") and not g["notice"].get("seen"))]
-
     try:
         held = _read_holds(path)
     except OSError:
         return []
-    if not plan(held)[1]:
-        return cards(held)
+    rows = held["holds"]
+    stored = held.get("groups") if isinstance(held.get("groups"), dict) else {}
+    shown = _SHOWN_GROUPS.setdefault(str(path), {})
+    for identity in [i for i, g in shown.items() if i in stored or not _group_open(g, rows)]:
+        shown.pop(identity)                    # written by a decision, or nothing left to decide
+    grouped = {m["id"] for g in (*stored.values(), *shown.values()) if _group_open(g, rows) for m in g["members"]}
+    buckets = {}
+    for row in sorted(rows.values(), key=lambda r: r.get("at") or 0):
+        if row.get("status") == "pending" and row.get("id") not in grouped and row.get("input_digest"):
+            buckets.setdefault(_triage(row)["key"], []).append(row)
+    for key, members in buckets.items():
+        if len(members) < 2:
+            continue
+        first = _triage(members[0])
+        frozen = [{"id": row["id"], "input_digest": row["input_digest"]} for row in members]
+        identity = "app:group:" + _members_sha(frozen)[:24]
+        shown[identity] = {"id": identity, "key": key, "at": time.time(), "class": first["class"],
+                           "kind": first["kind"], "priority": first["priority"], "reason": first["reason"],
+                           "pathClass": first["pathClass"], "action": first["action"],
+                           "who": members[0].get("who") or "", "members": frozen}
+    return [_group_card(g, rows) for g in (*stored.values(), *shown.values())
+            if _group_open(g, rows) or (g.get("notice") and not g["notice"].get("seen"))]
+
+
+def _listed_group(environment, group_id):
+    """The group he decides: as written, or as shown and now written (with old closed groups pruned), or None."""
+    path = _ask_path(environment)
+    held = _read_holds(path)
+    stored = (held.get("groups") or {}).get(group_id)
+    if stored or group_id not in _SHOWN_GROUPS.get(str(path), {}):
+        return stored
 
     def freeze(file_path):
         held = _read_holds(file_path)
-        groups, fresh = plan(held)
-        for key, members in fresh.items():
-            first = _triage(members[0])
-            frozen = [{"id": row["id"], "input_digest": row["input_digest"]} for row in members]
-            identity = "app:group:" + _members_sha(frozen)[:24]
-            groups[identity] = {"id": identity, "key": key, "at": time.time(), "class": first["class"],
-                                "kind": first["kind"], "priority": first["priority"], "reason": first["reason"],
-                                "pathClass": first["pathClass"], "action": first["action"],
-                                "who": members[0].get("who") or "", "members": frozen}
+        groups = held.get("groups") if isinstance(held.get("groups"), dict) else {}
+        if group_id not in groups:
+            groups[group_id] = _SHOWN_GROUPS[str(path)][group_id]
         closed = sorted((g for g in groups.values() if not _group_open(g, held["holds"])
                          and not (g.get("notice") and not g["notice"].get("seen"))
                          and not any((held["holds"].get(m["id"]) or {}).get("permit_open") for m in g["members"])),
                         key=lambda g: g["at"])
         for group in closed[:max(0, len(closed) - 50)]:
-            groups.pop(group["id"], None)
+            if group["id"] != group_id:
+                groups.pop(group["id"], None)
         held["groups"] = groups
         _write_holds(file_path, held)
-        return cards(held)
-
-    try:
-        return _with_ask_file(environment, freeze)
-    except OSError:
-        return cards(held)
+        return groups[group_id]
+    return _with_ask_file(environment, freeze)
 
 
-def group_apply(group_id, decision, environment=None, decided_by="founder", receipt=None) -> dict:
+def group_apply(group_id, decision, environment=None, decided_by=None, receipt=None, capability=None) -> dict:
     """Decide a group card. "deny_all" denies every frozen member still pending (a deny runs nothing); "approve_all"
     only when the group allows it (unsure, every member recoverable and not his data). Each member goes through
     ask_apply on its own frozen (id, digest), with the snapshot copied into its permit; a member already closed is
@@ -4873,10 +6542,14 @@ def group_apply(group_id, decision, environment=None, decided_by="founder", rece
     environment = os.environ if environment is None else environment
     if decision not in ("approve_all", "deny_all") or type(group_id) is not str:
         raise ValueError("Approve all or Deny all on the exact group shown.")
-    held = _read_holds(_ask_path(environment))
-    group = (held.get("groups") or {}).get(group_id)
+    if type(decided_by) is not str or not decided_by.strip():
+        raise ValueError("Name who decided this approval.")
+    if not _holds_capability(capability, environment):  # before the deny notice is written: nothing changes without it
+        raise PermissionError("Only ArchHub's running app decides an approval; nothing ran.")
+    group = _listed_group(environment, group_id)
     if not group:
         raise ValueError("This group is no longer listed.")
+    held = _read_holds(_ask_path(environment))
     if decision == "approve_all" and not _bulk_approvable(group, held["holds"]):
         raise ValueError("Approve each request on its own: this group holds requests that cannot be undone.")
     if decision == "deny_all" and group.get("class") == "real":
@@ -4907,7 +6580,8 @@ def group_apply(group_id, decision, environment=None, decided_by="founder", rece
             continue
         try:
             card = ask_apply(member["id"], member["input_digest"], "approve" if decision == "approve_all" else "deny",
-                             environment, decided_by=decided_by, receipt=receipt, snapshot=snapshot)
+                             environment, decided_by=decided_by, receipt=receipt, snapshot=snapshot,
+                             capability=capability)
             results.append({"id": member["id"], "outcome": card.get("status")})
         except ValueError as refused:
             results.append({"id": member["id"], "outcome": "skipped", "reason": str(refused)})
@@ -4984,8 +6658,36 @@ def _release_ask(replay: dict):
     return None
 
 
-def ask_apply(root, digest, decision, environment=None, decided_by="founder", receipt=None, snapshot=None):
+def _automatic_row(row, digest, decision, decided_by, environment) -> bool:
+    """An automatic release with its fixed label, for this exact row its own rule releases right now (D-085). Called
+    before the claim and again on the locked row inside it, so a row changed in between releases nothing."""
+    if decision != "approve" or decided_by not in (_DRAFT_RELEASE, _ROUTINE_RELEASE):
+        return False
+    try:
+        permissions = read_permissions(environment)
+    except OSError:
+        return False
+    if not row or row.get("input_digest") != digest or permissions["runMode"] == "Plan only":
+        return False
+    if not _replay_bound(row):   # the digest is recomputed from the recorded call; a swapped replay opens nothing
+        return False
+    if decided_by == _DRAFT_RELEASE:
+        return _draft_card(row, permissions)
+    return _routine_card(row, environment, permissions)
+
+
+def _automatic_release(root, digest, decision, decided_by, environment) -> bool:
+    try:
+        row = _read_holds(_ask_path(environment))["holds"].get(root)
+    except OSError:
+        return False
+    return _automatic_row(row, digest, decision, decided_by, environment)
+
+
+def ask_apply(root, digest, decision, environment=None, decided_by=None, receipt=None, snapshot=None, capability=None):
     """Approve releases the held action once. Deny refuses it. A second Approve does not run it again.
+    decided_by: who decided, always named by the caller (no default). capability: the running server's decision
+    capability (open_decision_capability); without it only an automatic release of a card its rule releases runs.
     receipt: where the decision came from (e.g. the WhatsApp message id), saved with the decision in the same write.
     snapshot: the group card's frozen (id, digest) pair this approval was given on; copied into the permit."""
     if snapshot is not None and (type(snapshot) is not dict or snapshot.get("id") != root or snapshot.get("digest") != digest):
@@ -4995,6 +6697,11 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder", re
         raise ValueError("Decide Approve or Deny on the exact approval shown.")
     if type(decided_by) is not str or not decided_by.strip():
         raise ValueError("Name who decided this approval.")
+    if decision == "approve" and _AGENT_IDENTITY.match(decided_by):
+        raise PermissionError("An agent never approves a card; only you do.")
+    automatic = not _holds_capability(capability, environment)
+    if automatic and not _automatic_release(root, digest, decision, decided_by, environment):
+        raise PermissionError("Only ArchHub's running app decides an approval; nothing ran.")
     if receipt is not None and (type(receipt) is not dict or len(receipt) > 8 or not all(
             type(k) is str and type(v) is str and len(v) <= 200 for k, v in receipt.items())):
         raise ValueError("An approval receipt is a few short named values.")
@@ -5005,6 +6712,9 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder", re
         row = held["holds"].get(root)
         if row is None or row.get("input_digest") != digest:
             raise ValueError("Decide the exact approval shown.")
+        if automatic and not _automatic_row(row, digest, decision, decided_by, environment):
+            claimed["refused"] = True   # changed since the first check; PermissionError is an OSError, so not here
+            return None
         if row.get("status") == "approved" and decision == "approve":
             claimed["card"] = _ask_card(row)
             return None
@@ -5019,20 +6729,24 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder", re
         if decision == "deny":
             _stamp_decision(row, decided_by, "denied")
             row["status"] = "declined"
+            row["seal"] = _seal(row)
             _write_holds(path, held)
             claimed["card"] = _ask_card(row)
             claimed["row"] = json.loads(json.dumps(row, default=str))
             return None
         _stamp_decision(row, decided_by, "approved")
+        _DECIDED[root] = digest   # the in-memory decision log this process's release re-checks
         if (row.get("replay") or {}).get("kind") == "permit":
             # A permit runs nothing here, so it is decided in this one write: there is no `releasing` in between
             # to get stuck in. If the write fails the file still says pending and the click can be repeated.
             row["status"], row["permit_open"] = "approved", True
+            row["seal"] = _seal(row)
             _write_holds(path, held)
             claimed["card"] = _ask_card(row)
             claimed["permitted"] = json.loads(json.dumps(row, default=str))
             return None
         row.update(status="releasing", releasing_at=time.time())
+        row["seal"] = _seal(row)
         _write_holds(path, held)
         claimed["row"] = json.loads(json.dumps(row, default=str))
         return None
@@ -5041,10 +6755,13 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder", re
         _with_ask_file(environment, claim)
     except OSError as exc:
         raise ValueError("The approval could not be saved.") from exc
+    if claimed.get("refused"):
+        raise PermissionError("Only ArchHub's running app decides an approval; nothing ran.")
     if claimed["card"] is not None:
         if claimed["row"] is not None and claimed["card"].get("status") == "declined":
             _hold_node_status(claimed["row"], "declined")
         if claimed.get("permitted"):
+            _open_permit(claimed["permitted"])   # the permit itself: server memory only (D-085 rev 2)
             _hold_node_status(claimed["permitted"], "approved")
         if claimed['card'].get('approvalKind') == 'canvas' and claimed['card'].get('status') == 'declined':
             from .agent_work import decline_canvas
@@ -5052,9 +6769,11 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder", re
         return claimed["card"]
     token = _RELEASING.set(True)
     claimed_token = _CLAIMED_ASK.set({"row": claimed["row"], "environment": environment, "used": False})
-    status, error, permit, outcome = "approved", "", False, None
+    status, error, permit, outcome, refused = "approved", "", False, None, ""
     try:
         replay = claimed["row"].get("replay") or {}
+        if _DECIDED.get(root) != digest or not _sealed(claimed["row"], environment):
+            raise ValueError("This approval was not decided by ArchHub; nothing ran.")
         if replay.get("kind") == "permit":
             permit = True
         else:
@@ -5065,6 +6784,10 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder", re
                 if result.get('status') in ('Error', 'Blocked', 'Stopped', 'Unconfirmed', 'Declined'):
                     status = 'failed'
                     error = result.get('error') or result.get('display') or 'The approved Revit action failed.'
+            # The program refused the approved run (ok false, status error): his card shows that refusal, not Approved.
+            if isinstance(outcome, dict) and outcome.get('ok') is False and outcome.get('status') == 'error':
+                status, error = 'failed', str(outcome.get('error') or 'The program refused the approved run.')
+                refused = 'Nothing ran. ' + error
     except Exception as exc:
         status, error, permit = "failed", str(exc), False
     finally:
@@ -5083,10 +6806,15 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder", re
         row["permit_open"] = bool(permit and status == "approved")
         if error:
             row["error"] = error
+        if refused:
+            row["summary"] = refused
         if outcome is not None:
             row["result"] = _short_result(outcome)
+        row["seal"] = _seal(row)
         _write_holds(path, held)
         claimed["card"] = _ask_card(row)
+        if row["permit_open"]:
+            _open_permit(row)
         return None
 
     for attempt in range(3):   # the action has run once: its outcome is written, never run again, never left `releasing`
@@ -5103,28 +6831,47 @@ def ask_apply(root, digest, decision, environment=None, decided_by="founder", re
 
 
 
+# operation -> (Canvas node type, params key holding the reviewed effect, grant scope).
+CANVAS_CARD_EFFECTS = {
+    'revit.export_ifc': ('revit.export_ifc', '_ifc_effect', 'revit.write'),
+    'revit.export_dwg': ('revit.export_dwg', '_dwg_effect', 'revit.write'),
+    'revit.create_sheets': ('revit.create_sheets', '_sheet_effect', 'revit.write'),
+    'revit.set_parameter_by_name': ('revit.set_parameter_by_name', '_param_effect', 'revit.write'),
+    'revit.renumber_rename': ('revit.renumber_rename', '_renumber_effect', 'revit.write'),
+    **{op: ('autocad.verb', '_acad_effect', 'autocad.write') for op in (
+        'autocad.layer_create', 'autocad.layer_delete', 'autocad.layer_set_current', 'autocad.layer_modify',
+        'autocad.layer_freeze', 'autocad.layer_thaw', 'autocad.layer_lock', 'autocad.layer_unlock',
+        'autocad.layer_hide', 'autocad.layer_show')},
+}
+
+
 def _current_revit_card(operation):
-    if operation not in ("revit.create_sheets", "revit.export_ifc", "revit.export_dwg", "revit.set_parameter_by_name"):
+    if operation not in CANVAS_CARD_EFFECTS:
         raise ValueError("Unsupported Canvas approval operation.")
+    node_type, effect_key, _scope = CANVAS_CARD_EFFECTS[operation]
     active = _CLAIMED_ASK.get()
     if not active or active['used']:
         raise ValueError('The Revit operation requires its one-shot Canvas approval.')
     row = active['row']
     current = _read_holds(_ask_path(active['environment']))['holds'].get(row['id'])
-    if not current or current.get('status') != 'releasing' or current.get('input_digest') != row['input_digest'] or current.get('replay') != row.get('replay'):
+    if (not current or current.get('status') != 'releasing' or current.get('input_digest') != row['input_digest']
+            or current.get('replay') != row.get('replay') or _DECIDED.get(row['id']) != row['input_digest']
+            or not _sealed(current, active['environment'])):
         raise ValueError('The Revit approval is no longer releasing this exact call.')
     replay = row.get('replay') or {}
     payload = replay.get('payload') or {}
     node = payload.get('node') or {}
-    if replay.get('kind') != 'canvas' or node.get('type') != operation:
+    if replay.get('kind') != 'canvas' or node.get('type') != node_type or (
+            node_type == 'autocad.verb' and node.get('params', {}).get('operation') != operation):
         raise ValueError('This approval does not cover the requested Revit operation.')
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     if digest != row['input_digest']:
         raise ValueError('The reviewed Revit payload changed.')
-    effect = node.get('params', {}).get({'revit.export_ifc':'_ifc_effect', 'revit.export_dwg':'_dwg_effect', 'revit.create_sheets':'_sheet_effect',
-                                         'revit.set_parameter_by_name':'_param_effect'}[operation])
+    effect = node.get('params', {}).get(effect_key)
     if not isinstance(effect, dict) or effect.get('pending_write', {}).get('author') != 'archhub/canvas':
         raise ValueError('The reviewed Revit request has no Canvas service origin.')
+    if node_type == 'autocad.verb' and effect['pending_write'].get('operation') != operation:
+        raise ValueError('This approval does not cover the requested AutoCAD operation.')
     return active, row, node, effect
 
 
@@ -5138,7 +6885,7 @@ def canvas_revit_grant(operation, effect):
     if effect != expected:
         raise ValueError('Revit inputs differ from the approved call.')
     return {'caller': 'archhub', 'session': 'canvas', 'work': node['id'], 'action': operation,
-            'scope': 'revit.write', 'input_digest': _digest_payload(expected), 'digest': row['input_digest'],
+            'scope': CANVAS_CARD_EFFECTS[operation][2], 'input_digest': _digest_payload(expected), 'digest': row['input_digest'],
             'approval_id': row['id']}
 
 
@@ -5146,17 +6893,21 @@ def verify_canvas_ifc_grant(request):
     operation = request.get('operation')
     active, _row, _node, effect = _current_revit_card(operation)
     expected = canvas_revit_grant(operation, effect)
-    if (request.get('scope') != 'revit.write'
+    if (request.get('scope') != expected['scope']
             or request.get('input_digest') != expected['input_digest'] or request.get('grant') != expected):
         raise ValueError('The Revit grant does not bind this exact approved call.')
     active['used'] = True
     return {'ok': True}
 
 def _ask(request, decision):
+    """The Studio Approve (founder) or his WhatsApp reply (founder (WhatsApp), with its receipt). The capability is
+    the running server's own; a request from anywhere else carries none and is refused in ask_apply."""
     receipt = request.get("receipt")
+    capability = request.get("capability")
     if receipt is None:
-        return ask_apply(request.get("id"), request.get("digest"), decision)
-    return ask_apply(request.get("id"), request.get("digest"), decision, decided_by="founder (WhatsApp)", receipt=receipt)
+        return ask_apply(request.get("id"), request.get("digest"), decision, decided_by="founder", capability=capability)
+    return ask_apply(request.get("id"), request.get("digest"), decision, decided_by="founder (WhatsApp)",
+                     receipt=receipt, capability=capability)
 
 
 APPROVALS["ask"] = _ask
@@ -5165,15 +6916,26 @@ APPROVALS["ask"] = _ask
 def _group(request, decision, environment=None):
     """Approve all / Deny all on a group card, for exactly the frozen members shown (digest = their pairs' hash)."""
     environment = os.environ if environment is None else environment
-    group = (_read_holds(_ask_path(environment)).get("groups") or {}).get(request.get("id"))
+    shown = _SHOWN_GROUPS.get(str(_ask_path(environment)), {}).get(request.get("id"))
+    group = (_read_holds(_ask_path(environment)).get("groups") or {}).get(request.get("id")) or shown
     if not group or request.get("digest") != _members_sha(group["members"]):
         raise ValueError("Decide the exact group shown.")
     receipt = request.get("receipt")
     return group_apply(request["id"], decision + "_all", environment,
-                       decided_by="founder (WhatsApp)" if receipt else "founder", receipt=receipt)
+                       decided_by="founder (WhatsApp)" if receipt else "founder", receipt=receipt,
+                       capability=request.get("capability"))
 
 
 APPROVALS["group"] = _group
+
+
+def held_reason(decision: dict, reason: str) -> str:
+    """The deny text for an agent whose hook cannot hold a call: the card to approve, then retry once."""
+    hold = decision.get("hold")
+    if not hold:
+        return reason + " No approval card could be saved, so this call stays blocked."
+    return (reason + ' Held for approval: card "%s" (%s). After the founder approves it in ArchHub, retry this exact '
+            'call once; a changed call needs a new approval.' % (_ASK_TITLES.get(decision.get("action"), "Run"), hold))
 
 
 def render(decision: dict, vendor: str, event_name: str = "PreToolUse") -> dict:
@@ -5186,14 +6948,18 @@ def render(decision: dict, vendor: str, event_name: str = "PreToolUse") -> dict:
         return decision
     if decision["verdict"] == "allow":
         return {}
+    if vendor == "codex" and decision["verdict"] == "ask":
+        # Codex's PreToolUse parses "ask" but runs the call (developers.openai.com/codex/hooks), so an ask is a deny
+        # naming the card; his Approve opens a one-shot permit (_take_permit) the exact same call takes on retry.
+        return {"hookSpecificOutput": {"hookEventName": event_name, "permissionDecision": "deny",
+                                       "permissionDecisionReason": held_reason(decision, reason)}}
     if vendor in ("claude-code", "codex"):
-        # shortcut: Codex parses "ask" but runs the call (fails open); its own approval_policy asks.
         if decision["verdict"] in ("refuse", "ask"):
             return {"hookSpecificOutput": {"hookEventName": event_name, "permissionDecisionReason": reason,
                                            "permissionDecision": "deny" if decision["verdict"] == "refuse" else "ask"}}
         return {"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": reason}}
-    if decision["verdict"] in ("refuse", "ask"):  # gemini-cli, antigravity
-        return {"decision": "deny" if decision["verdict"] == "refuse" else "ask", "reason": reason}
+    if decision["verdict"] in ("refuse", "ask"):  # gemini-cli, antigravity: no "ask" decision, so an ask is a deny naming the card
+        return {"decision": "deny", "reason": held_reason(decision, reason) if decision["verdict"] == "ask" else reason}
     return {"systemMessage": reason}
 
 
@@ -5205,18 +6971,34 @@ def main(argv=None) -> int:
     payload = {}
     event_name = "PreToolUse"
     exit_code = 0
+    malformed = False
     try:
         raw = sys.stdin.buffer.read(4 * 1024 * 1024 + 1)
         payload = json.loads(raw or b"{}")
-        if isinstance(payload, dict) and "approval" in payload:
+        if type(payload) is not dict:
+            raise ValueError("The hook payload is not an object.")
+        tool_named = any(isinstance(payload.get(key), str) and payload[key] for key in ("tool_name", "tool", "toolName"))
+        if "approval" in payload and not tool_named:
             print("Answer approvals in the ArchHub app.", file=sys.stderr)
             sys.stdout.write("{}\n")
             return 0
-        if (args.vendor == "cursor" and type(payload) is dict
-                and payload.get("hook_event_name") in ("stop", "beforeSubmitPrompt")):
+        if (args.vendor == "cursor" and payload.get("hook_event_name") in ("stop", "beforeSubmitPrompt")):
             from .native_agent_hooks import emit_cursor_hook
             return emit_cursor_hook(payload)
         event_name = payload.get("hook_event_name") or event_name
+        if event_name in _AFTER_TOOL_EVENTS:
+            try:  # the call already ran: the one closer (_close_ran_cards) takes its card out; it never stops anything
+                _close_ran_cards(payload, args.vendor, os.environ)
+            except Exception as missed:  # noqa: BLE001
+                print("ArchHub: the card for this call stays listed (%s)." % type(missed).__name__, file=sys.stderr)
+            sys.stdout.write("{}\n")
+            return 0
+        # A tool call names its tool and carries its input; an approval key inside one is never an Approve. A malformed
+        # call is blocked, a read too (Codex t1g-b9 #9); only a decision that fails on a well-formed read lets it continue.
+        if (not tool_named or "approval" in payload
+                or not any(key in payload for key in ("tool_input", "args", "toolArgs", "input"))):
+            malformed = True
+            raise ValueError("The pre-tool payload is malformed (no tool, no input, or an approval key).")
         decision = decide(payload, args.vendor)
         out = render(decision, args.vendor, event_name)
     except Exception as exc:
@@ -5224,7 +7006,7 @@ def main(argv=None) -> int:
             action, _facts = classify(normalize(payload, args.vendor), os.environ)
         except Exception:
             action = "unknown"
-        read_only = action == "read"
+        read_only = action == "read" and not malformed
         fallback = {"verdict": "allow" if read_only else "refuse", "notes": [],
                     "rules": [] if read_only else ["Approval policy is unavailable"]}
         outcome = "read continues" if read_only else "call blocked"

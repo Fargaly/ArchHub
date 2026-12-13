@@ -136,6 +136,10 @@ Source: "{#CompilerPayloadPath}\provenance.json"; DestDir: "{app}\runtime\acompi
 Source: "{#CompilerPayloadPath}\rules.json"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion
 Source: "{#CompilerPayloadPath}\NOTICE"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion
 Source: "{#CompilerPayloadPath}\LICENSES.txt"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion
+; Codex's fail-closed pre-tool hook entry (workshop_config.codex_launcher registers it).
+Source: "{#HookLauncherPath}\codex_hook_launcher.exe"; DestDir: "{app}\runtime\hooks"; Flags: ignoreversion
+; Its sha256 (executable_sha256), which repair and drift verify before registering it.
+Source: "{#HookLauncherPath}\provenance.json"; DestDir: "{app}\runtime\hooks"; Flags: ignoreversion
 Source: "..\tools\__init__.py"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\tools\ratchet.py"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "..\tools\pipeline\__init__.py"; DestDir: "{app}\tools\pipeline"; Flags: ignoreversion
@@ -181,6 +185,8 @@ Source: "..\archhub.ico"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{group}\ArchHub"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\archhub.ico"; AppUserModelID: "ArchHub.ArchHub"
 Name: "{group}\Uninstall ArchHub"; Filename: "{uninstallexe}"
+; His click only (no agent path): re-runs this build's own Setup, SHA-256-verified, with no Python (a broken venv).
+Name: "{group}\Repair ArchHub"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\nodelang\repair_install.ps1"""; IconFilename: "{app}\archhub.ico"
 Name: "{autodesktop}\ArchHub"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\archhub.ico"; AppUserModelID: "ArchHub.ArchHub"; Tasks: desktopicon
 
 [Run]
@@ -543,6 +549,24 @@ begin
     AdmissionHeld := Trim(Copy(S, 35, Length(S)));
 end;
 
+function SupervisorsIdle(Runtime: String): Boolean;
+var
+  Code: Integer;
+  Script: String;
+begin
+  { True only when Windows lists no process whose command line names this runtime's mcp_supervisor.py (any
+    interpreter, any slash). A path with a double quote, or a check that cannot run, is False: Setup holds. }
+  Result := False;
+  if Pos('"', Runtime) > 0 then Exit;
+  Script := Runtime + '\mcp_supervisor.py';
+  StringChangeEx(Script, '''', '''''', True);
+  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "$ErrorActionPreference = ''Stop''; $p = ''' + Script + '''; if (@(Get-CimInstance Win32_Process | Where-Object { ' +
+    '$_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Replace(''/'', ''\'').IndexOf($p, ' +
+    '[StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count) { exit 3 }; exit 0"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
 function AdmitConnectors(AppDir, Runtime, Python, CodeDir, BuildId, Expected: String): String;
 var
   AdmissionCode: Integer;
@@ -554,6 +578,10 @@ begin
     Exit;
   if not FileExists(Python) then
   begin
+    { Repair ArchHub reinstalls exactly this case. The admission check needs that Python, but with no supervisor
+      process alive there is nothing to drain: Setup goes ahead. A live one, or a check that cannot run, holds. }
+    if SupervisorsIdle(Runtime) then
+      Exit;
     Result := 'Agent connections could not be checked because the installed Python environment is missing. Your installed files were kept.';
     Exit;
   end;

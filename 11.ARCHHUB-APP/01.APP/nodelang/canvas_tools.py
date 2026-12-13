@@ -270,7 +270,16 @@ def canvas_run(path: str, node: str = '', session: str = '', server=None) -> dic
     def run(document):
         roots = [_end(document, node + '.x')[0]['id']] if node else None
         return run_document(document, invoke=invoke if access is not None else guard_effect, roots=roots, path=path)
-    document, _ = _docs().run_unlocked(_path(path), _who(session), 'run' + (' to ' + node if node else ''), run)
+    from .hook_decision import RUN_ASKER
+    from .integrations import CALLER_KEY
+    # The card's asker key is the verified connection (integrations.CALLER_KEY, minted per MCP session; one call of its
+    # own when there is none); the client's name (session, injected by integrations, never a tool argument) is display.
+    label = _who(session)
+    token = RUN_ASKER.set({'key': label + '|' + (CALLER_KEY.get() or 'call:' + uuid4().hex), 'label': label})
+    try:
+        document, _ = _docs().run_unlocked(_path(path), _who(session), 'run' + (' to ' + node if node else ''), run)
+    finally:
+        RUN_ASKER.reset(token)
     return _summary(document)
 
 

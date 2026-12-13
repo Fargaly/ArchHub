@@ -193,6 +193,25 @@ def graph_parameters(store=None):
         raise ValueError('Enforce is disabled; writes are refused until it is enabled')
     return {**defaults(), **held.get('params', {}).get('enforce', {})}
 
+class HostEffectHeld(Exception):
+    """A host effect the boundary holds for his Approve. A canvas or workflow node turns it into the one Approve card
+    (agent_work.request_approval: Waiting for approval, the card linked); a route with no asker refuses with this."""
+
+    def __init__(self, rule, summary=""):
+        self.rule, self.summary = rule, summary
+        super().__init__("This route can't ask for approval (%s); run it from the canvas." % rule)
+
+
+def held_engine_result(output) -> str:
+    """The summary of an engine answer that held itself for approval (B11's Revit effect check:
+    {held: "risky-action", deleted_count, categories, attempted}), else ''."""
+    from .native_host_tools import effect_summary, held_effect  # the one summary B11's other card paths use
+    held = held_effect(output)
+    if held is None or held.get("not_stopped"):  # a save the program could not stop is reported, never carded
+        return ""
+    return effect_summary(held)
+
+
 def guard_effect(name, effect, params, feeds, *, config=None):
     """Admit explicit pending writes at the common pipeline effect boundary.
 
@@ -200,6 +219,24 @@ def guard_effect(name, effect, params, feeds, *, config=None):
     ``enforce_pending``; effects without it keep their own approval and grant checks.
     Existing grants remain in the original engine and are never synthesized here.
     """
+    # Every host engine, whatever route reached it, is bound to its own program and judged here, once (Codex B8).
+    from .hook_decision import EFFECT_CHECK, host_engine_hold
+    hold = host_engine_hold(name, params)
+    if hold.startswith("card:"):
+        raise HostEffectHeld(hold.split(":", 1)[1])  # the route with an asker turns it into his one Approve card
+    if hold.startswith("refuse:"):
+        shown = "Refused: %s." % hold.split(":", 1)[1]
+        return {"ok": False, "refused": hold.split(":", 1)[1], "display": shown}, shown
+    if hold == "effect_check":
+        token = EFFECT_CHECK.set(True)
+        try:
+            return _guarded(name, effect, params, feeds, config)
+        finally:
+            EFFECT_CHECK.reset(token)
+    return _guarded(name, effect, params, feeds, config)
+
+
+def _guarded(name, effect, params, feeds, config):
     pending = feeds.get("pending", params.get("pending"))
     if not getattr(effect, "enforce_pending", False):
         # Reads, and writers that keep their own approval/grant checks, run unchanged;

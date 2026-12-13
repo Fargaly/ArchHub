@@ -8,6 +8,7 @@ account (account-sync namespace whatsapp-link/), so another PC needs no new scan
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -32,10 +33,37 @@ WHATSAPP_LINK_NODE = {"id": "whatsapp.link", "params": {
 _P = WHATSAPP_LINK_NODE["params"]
 
 
+_SETTINGS_READ: set = set()  # settings files this process has read (a later loss refuses, as the bridge)
+
+
 def _live() -> dict:
-    """His choices in Settings › Connections › WhatsApp (settings_owner, one owner value each), read on every use."""
-    from .settings_owner import whatsapp_settings
-    return whatsapp_settings()
+    """His choices in Settings › Connections › WhatsApp (settings_owner, one owner value each), read on every use.
+    Fail closed as the bridge's reader (authorize.settingFrom): a settings file that exists but cannot be read, or a
+    stored window or limit outside its type or range, gives no value (None) for it, and every send needing it is
+    refused; never the default, so the app is never wider than the bridge. Every value comes from one read of the
+    file, and once this process has read it, its loss refuses too (the bridge's seen.read), never the defaults."""
+    from .settings_owner import whatsapp_bridge_ranges, whatsapp_bridge_settings, whatsapp_settings
+    file, _defaults = whatsapp_bridge_settings()
+    limited = whatsapp_bridge_ranges()  # the number rows the windows and limits read
+    try:
+        held = json.loads(Path(file).read_text(encoding="utf-8-sig"))
+        _SETTINGS_READ.add(str(file))
+    except FileNotFoundError:
+        held = None if str(file) in _SETTINGS_READ else {}
+    except (OSError, ValueError):
+        held = None
+    values = whatsapp_settings(held if isinstance(held, dict) else {})
+    for key, (low, high) in limited.items():
+        if not isinstance(held, dict):
+            values[key] = None
+        elif key in held and not (type(held[key]) is int and low <= held[key] <= high):  # what the owner accepts
+            values[key] = None
+    return values
+
+
+def _within(age: float, value, scale: int = 1) -> bool:
+    """True only when a live window is known (not None) and age fits inside it."""
+    return value is not None and age <= value * scale
 
 
 def _bridge_settings() -> dict:
@@ -156,11 +184,16 @@ def link_key(home: Path, given: str = "") -> str:
     return key
 
 
-def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
-    """Start the bridge if it is not running. state 'scan' carries the QR page path."""
+def link(root: Optional[Path] = None, source: Path = _SOURCE, takeover: bool = False) -> dict:
+    """Start the bridge if it is not running. state 'scan' carries the QR page path. takeover (the app's start):
+    a running bridge this process did not spawn (an older release's, or one another process started) is restarted
+    from here, so the app holds the key its rows are signed with."""
     current = status(root)
     if current.get("state") in ("starting", "scan", "linked", "reconnecting"):
-        return current
+        held = _SPAWNED.get(str(link_directory(root)))
+        if not takeover or (held and held.poll() is None and held.pid == current.get("pid")):
+            return current
+        _stop_and_wait(root)
     home = link_directory(root)
     try:
         node, npm = _runtime(home)
@@ -173,30 +206,142 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE) -> dict:
     env = {**os.environ, "ARCHHUB_WA_KEY": link_key(home),  # handed to the bridge only; never on a command line
            "ARCHHUB_WA_FOUNDER_IDS": ",".join(sorted(founder_jids())),
            "ARCHHUB_WA_CHANNEL": channel(),  # the bridge pins this at start (as in 0b5c1c3); a change restarts it
+           # a further number's bridge never reads the first number's file: the launcher tells it the legacy state
+           "ARCHHUB_WA_LEGACY_EVERY": "1" if link_directory(root) != link_directory() and legacy_every_for_further() else "0",
            "ARCHHUB_WA_MAIN_DB": str(link_directory() / "link.sqlite3"), **_whisper(), **_video_tools()}
     # Settings › WhatsApp: the bridge re-reads the owner file on each use (live); these defaults stand in for rows he
     # never set, so no value is written twice.
     env.update(_bridge_settings())
-    for name in ("link.mjs", "authorize.mjs", "voice.mjs", "voice-decode.mjs", "media.mjs", "package.json"):
+    for name in _BRIDGE_FILES:
         shutil.copyfile(source / name, bridge / name)
     # Shipped as .txt (the compiler would read a .json lockfile as configuration); npm needs its real name.
     shutil.copyfile(source / "package-lock.json.txt", bridge / "package-lock.json")
     hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     lock = (source / "package-lock.json.txt").read_bytes()
     stamp = bridge / "node_modules" / ".archhub-lock"
-    if not stamp.is_file() or stamp.read_bytes() != lock:
+    # B13: the bridge's libraries are checked file by file against the list sealed right after their install; a changed,
+    # added or missing file is installed again from the shipped lockfile before the bridge gets this run's key.
+    if not stamp.is_file() or stamp.read_bytes() != lock or not _modules_intact(home, bridge):
         # npm ci installs exactly the shipped lockfile (versions and integrity hashes), or fails.
         done = subprocess.run([*npm, "ci", "--omit=dev", "--no-audit", "--no-fund"], cwd=bridge,
                               capture_output=True, text=True, timeout=_P["install_timeout"], creationflags=hidden)
         if done.returncode:
             return {"state": "failed", "error": "Installing the WhatsApp link failed: " + done.stderr[-300:]}
         stamp.write_bytes(lock)
-    detached = getattr(subprocess, "DETACHED_PROCESS", 0) | hidden
+        _seal_write(home, "bridge-modules", _tree(bridge / "node_modules"))
+    if not _bridge_intact(source, bridge) or not _modules_intact(home, bridge):
+        return {"state": "failed", "error": "The WhatsApp link's files do not match this ArchHub install, so it was not "
+                                            "started. Update or repair ArchHub; nothing of yours was sent."}
     # The bridge's own warnings only (it silences library console output, which can carry key bytes).
     with open(home / "bridge.log", "wb") as log:
-        subprocess.Popen([node, str(bridge / "link.mjs"), str(home)], cwd=bridge, creationflags=detached, env=env,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, close_fds=True)
+        _spawn(home, [node, str(bridge / "link.mjs"), str(home)], bridge, env, log)
     return {"state": "starting"}
+
+
+_BRIDGE_FILES = ("link.mjs", "authorize.mjs", "voice.mjs", "voice-decode.mjs", "media.mjs", "package.json")
+
+
+def _tree(folder: Path) -> dict:
+    """{relative path: sha256} of every file under folder (a symbolic link is listed as "link", never followed). One
+    directory scan (scandir's cached entry types), then every file hashed in a thread pool: hashing releases the GIL."""
+    import hashlib
+    from concurrent.futures import ThreadPoolExecutor
+    files, links, pending = [], [], [(folder, "")]
+    while pending:
+        current, prefix = pending.pop()
+        try:
+            entries = list(os.scandir(current))
+        except FileNotFoundError:
+            continue
+        for entry in entries:
+            name = prefix + entry.name
+            if entry.is_symlink():
+                links.append(name)
+            elif entry.is_dir():
+                pending.append((entry.path, name + "/"))
+            elif entry.is_file():
+                files.append((name, entry.path))
+
+    def digest(item):
+        with open(item[1], "rb") as stream:
+            return item[0], hashlib.file_digest(stream, "sha256").hexdigest()
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        found = dict(pool.map(digest, files))
+    found.update({name: "link" for name in links})
+    return found
+
+
+def _modules_intact(home: Path, bridge: Path) -> bool:
+    held = _seal_read(home, "bridge-modules")
+    return isinstance(held, dict) and _tree(bridge / "node_modules") == held
+
+
+def _bridge_intact(source: Path, bridge: Path) -> bool:
+    """The bridge's own files, as copied for this start, are byte for byte the installed ones, and the installed ones
+    match the install's source-manifest.tsv (Setup's verified list); an installed ArchHub (BUILD_ID) must have it.
+    A source checkout without BUILD_ID (development) is checked against its own files only."""
+    import hashlib
+    rows = None
+    manifest = source.parent.parent / "source-manifest.tsv"
+    if (source.parent.parent / "BUILD_ID").is_file() and not manifest.is_file():
+        return False  # an installed ArchHub always ships its manifest: without it nothing is checked, so no key
+    if manifest.is_file():
+        from .host_addin_retarget import manifest_rows
+        try:
+            rows = manifest_rows(manifest.read_bytes())
+        except ValueError:
+            return False
+    pairs = [(name, name) for name in _BRIDGE_FILES] + [("package-lock.json.txt", "package-lock.json")]
+    for shipped, copied in pairs:
+        data = (source / shipped).read_bytes()
+        if (bridge / copied).read_bytes() != data:
+            return False
+        if rows is not None and rows.get(("bridges/whatsapp/" + shipped).casefold()) != hashlib.sha256(data).hexdigest():
+            return False
+    return True
+
+
+# B13: the bridges this process spawned (str(link home) -> process). Each gets this run's bridge key on its stdin, never
+# env, argv or a file; the pipe stays open for this process's life and the bridge exits when it closes, so no bridge
+# outlives the run whose key its rows carry. A new run (server start) is a new key: rows under the old one decide nothing.
+_SPAWNED: dict = {}
+
+
+def _key_holder():
+    """This run's bridge key: made once, handed to whatsapp_approvals.set_bridge_key (the verifier, D-085 rev 2) and to
+    every bridge this process spawns. Held in this closure only."""
+    held = []
+
+    def key() -> bytes:
+        if not held:
+            import secrets
+            from .whatsapp_approvals import set_bridge_key
+            held.append(secrets.token_bytes(32))
+            set_bridge_key(held[0])
+        return held[0]
+    return key
+
+
+_bridge_key = _key_holder()
+
+
+def _spawn(home: Path, command: list, cwd: Path, env: dict, log) -> subprocess.Popen:
+    key = _bridge_key()
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    process = subprocess.Popen(command, cwd=cwd, creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | hidden,
+                               env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log, close_fds=True)
+    process.stdin.write(key.hex().encode("ascii") + b"\n")
+    process.stdin.flush()
+    _SPAWNED[str(home)] = process
+    return process
+
+
+def _stop_and_wait(link_root: Path) -> None:
+    import time
+    stop(link_root)
+    deadline = time.monotonic() + _P["probe_timeout"]
+    while time.monotonic() < deadline and status(link_root).get("state") in ("starting", "scan", "linked", "reconnecting"):
+        time.sleep(_P["send_poll"])
 
 
 def stop(root: Optional[Path] = None) -> None:
@@ -351,7 +496,7 @@ def resume_in_background() -> None:
         for link_root in _links().values():
             if (link_directory(link_root) / "auth" / "creds.json").is_file():
                 try:  # a missing bridge source or a failed install must never fail silently (13 h outage, 2026-12-06)
-                    started = link(link_root)
+                    started = link(link_root, takeover=True)
                 except Exception as failed:  # noqa: BLE001 - one number's failure must not stop the others
                     started = {"state": "failed", "error": "%s: %s" % (type(failed).__name__, str(failed)[:200])}
                 if started.get("state") == "failed":
@@ -377,12 +522,188 @@ _OUTBOX = ("CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCRE
 
 
 def founder_jids(base: Optional[Path] = None) -> set:
-    """The founder's own WhatsApp identities (phone JID and LID of every linked number), as the bridges read
-    them from their own credentials. Only these can authorize an outgoing action."""
-    ids = set()
-    for link_root in _links(base).values():
-        ids.update(status(link_root).get("me_ids") or [])
-    return ids
+    """The founder's own WhatsApp identities (phone JID and LID of every linked number). Only these can authorize an
+    outgoing action or decide an approval. B13: read from the sealed record of the accounts the app itself linked
+    (his-numbers.json, own ids only), never from a status.json alone; an account folder the app never recorded
+    contributes nothing."""
+    held = _founders(base)
+    links = _links(base)
+    changed = False
+    for item in held:  # numbers recorded with no ids yet (the update's record): filled from their signed own ids
+        if not held[item] and item in links:
+            held[item] = _verified_ids(links[item])
+            changed = changed or bool(held[item])
+    if changed:
+        _seal_write(link_directory(base), _FOUNDERS, held)
+    # The channel's own bridge account (the main number) is never the founder: his phone is a further linked number.
+    bridge = set(held.get(_ACCOUNT_ITEM, [])) | set(_verified_ids(links[_ACCOUNT_ITEM]) if _ACCOUNT_ITEM in links else [])
+    return {jid for item, recorded in held.items() if item in links and item != _ACCOUNT_ITEM
+            for jid in recorded} - bridge
+
+
+# The record of his numbers: each linked number's OWN ids (signed by its bridge). A "founders" record an earlier
+# development build wrote held me_ids (which name the bridge account too) and is never read.
+_FOUNDERS = "his-numbers"
+
+
+def _verified_ids(link_root: Path) -> list:
+    """A linked account's own ids (its credentials' phone JID and LID, the ids the pre-B13 code read from that
+    number's status.json me_ids), as reported by a bridge this run spawned and signed with this run's key."""
+    from .whatsapp_approvals import verify_bridge_event
+    home = link_directory(link_root)
+    process = _SPAWNED.get(str(home))
+    if not process or process.poll() is not None:
+        return []
+    current = status(link_root)
+    ids = [str(i) for i in current.get("own_ids") or []]
+    if current.get("pid") != process.pid or not ids:
+        return []
+    event = {"id": "status", "chat": str(home), "sender": "", "from_me": False, "ts": 0, "text": ",".join(ids),
+             "target": None, "emoji": None, "sig": current.get("sig")}
+    return sorted(ids) if verify_bridge_event(event) else []
+
+
+_MIGRATED = "founders-migrated"
+
+
+def _upgrading(base: Optional[Path] = None, app_dir: Optional[Path] = None) -> bool:
+    """True only on the first start after an update: the build the update owner last saw running (updates/seen-build,
+    before he acknowledges the update) differs from the installed BUILD_ID that Setup wrote."""
+    from .application_update import _seen_build
+    from .quiet_update import installed_build_id
+    seen, installed = _seen_build(base or state_directory()), installed_build_id(app_dir or _SOURCE.parent.parent)
+    return bool(seen) and bool(installed) and seen != installed
+
+
+def _founders(base: Optional[Path] = None) -> dict:
+    """{account item: [own ids]} from the sealed his-numbers.json. Only on the update from a build without this record
+    (no migration marker, an update transition now) are the numbers linked at that moment recorded, once; their ids
+    come from their bridges' signed reports. Otherwise a missing or edited record is nobody (fail closed) until he
+    confirms his numbers in Studio (confirm_founders)."""
+    folder = link_directory(base)
+    held = _seal_read(folder, _FOUNDERS)
+    if isinstance(held, dict):
+        return {str(k): [str(i) for i in v] for k, v in held.items() if isinstance(v, list)}
+    if (folder / (_FOUNDERS + ".json")).exists() or (folder / _MIGRATED).exists() or not _upgrading(base):
+        return {}
+    held = {item: [] for item in _links(base)}
+    _seal_write(folder, _FOUNDERS, held)
+    (folder / _MIGRATED).write_text(json.dumps({"numbers": len(held)}), encoding="utf-8")
+    import logging
+    logging.getLogger(__name__).warning("WhatsApp: %d linked number(s) kept as his at the update", len(held))
+    return held
+
+
+def kept_numbers_notice(base: Optional[Path] = None) -> str:
+    """The line for the one post-update Home notice (B10): how many linked numbers the update kept as his."""
+    try:
+        count = json.loads((link_directory(base) / _MIGRATED).read_text(encoding="utf-8"))["numbers"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return "%d WhatsApp number%s kept as yours" % (count, "" if count == 1 else "s") if count else ""
+
+
+def founder_candidates(base: Optional[Path] = None) -> list:
+    """What his "these numbers are mine" card shows and records: the own ids of every linked number except the
+    channel's bridge account, as their bridges (spawned by this run) signed them."""
+    return sorted({jid for item, link_root in _links(base).items() if item != _ACCOUNT_ITEM
+                   for jid in _verified_ids(link_root)})
+
+
+def approvals_paused_notice(base: Optional[Path] = None) -> str:
+    """The Home notice while WhatsApp cannot decide approvals: no recorded founder, or a linked number not recorded."""
+    if not channel(base) or not any(status(r).get("state") == "linked" for r in _links(base).values()):
+        return ""
+    held, candidates = founder_jids(base), founder_candidates(base)
+    if not held or not set(candidates) <= held:
+        return "WhatsApp approvals paused: confirm your numbers in Studio"
+    return ""
+
+
+def confirm_founders(capability, base: Optional[Path] = None) -> dict:
+    """His Studio click "these numbers are mine" (the running app's capability only, never an agent): records the
+    own ids of every linked number except the channel bridge's account. No rescan: the linked devices stay linked."""
+    from .hook_decision import _holds_capability
+    if not _holds_capability(capability):
+        raise ValueError("Only your click in ArchHub confirms your WhatsApp numbers.")
+    candidates = {item: _verified_ids(link_root) for item, link_root in _links(base).items() if item != _ACCOUNT_ITEM}
+    if not any(candidates.values()):
+        raise ValueError("No linked number has reported itself yet; try again in a moment.")
+    _seal_write(link_directory(base), _FOUNDERS, {item: ids for item, ids in candidates.items() if ids})
+    return {"recorded": sorted({jid for ids in candidates.values() for jid in ids})}
+
+
+def _seal_key(folder: Path) -> bytes:
+    """The key that seals the app's own WhatsApp records (founders, approval notes) in the main link folder: made
+    once, kept DPAPI-protected (seal.key), never handed to a bridge. A record without a matching seal is absent."""
+    import secrets
+    record = folder / "seal.key"
+    if record.is_file():
+        stored = record.read_bytes()
+        if _SEAL_KEYS.get(str(folder), (None,))[0] != stored:  # read once per file content, not per record
+            _SEAL_KEYS[str(folder)] = (stored, _dpapi(stored, False))
+        return _SEAL_KEYS[str(folder)][1]
+    key = secrets.token_bytes(32)
+    folder.mkdir(parents=True, exist_ok=True)
+    record.write_bytes(_dpapi(key, True))
+    return key
+
+
+_SEAL_KEYS: dict = {}
+
+
+def _seal(folder: Path, kind: str, value) -> str:
+    import hashlib
+    import hmac
+    text = json.dumps([kind, value], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hmac.new(_seal_key(folder), text.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _seal_read(folder: Path, kind: str):
+    """The value of the sealed record <folder>/<kind>.json, or None when it is missing or its seal does not match."""
+    import hmac
+    try:
+        held = json.loads((folder / (kind + ".json")).read_text(encoding="utf-8"))
+        value, seal = held["value"], held["seal"]
+    except (OSError, ValueError, KeyError, TypeError) as unreadable:
+        import logging
+        logging.getLogger(__name__).info("WhatsApp record %s not read (treated as absent): %s", kind,
+                                         type(unreadable).__name__)
+        return None
+    return value if isinstance(seal, str) and hmac.compare_digest(_seal(folder, kind, value), seal) else None
+
+
+def _seal_write(folder: Path, kind: str, value) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    temporary = folder / (kind + ".tmp")
+    temporary.write_text(json.dumps({"value": value, "seal": _seal(folder, kind, value)}, ensure_ascii=False),
+                         encoding="utf-8")
+    _swap(temporary, folder / (kind + ".json"))
+
+
+_HELD = (5, 32)  # Windows ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+
+
+def _swap(temporary: Path, path: Path) -> None:
+    """Atomic replace: a failed write keeps the old file. Cause of the retry: an antivirus or indexer opens a file just
+    written and holds it, so MoveFileEx refuses the replace with ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION for a
+    moment (the pattern Git for Windows retries). Only those two errors are retried, at most store_timeout seconds and
+    store_timeout / (send_poll / 20) times; past the cap the old file stays, the failure is logged and raised to the
+    caller (its own failure path), never swallowed."""
+    import logging
+    import time
+    wait = _P["send_poll"] / 20
+    deadline, tries = time.monotonic() + _P["store_timeout"], max(1, int(_P["store_timeout"] / wait))
+    for attempt in range(tries):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError as held:
+            if getattr(held, "winerror", None) not in _HELD or attempt == tries - 1 or time.monotonic() > deadline:
+                logging.getLogger(__name__).error("WhatsApp: %s kept its old content; the new one could not replace it "
+                                                  "(%s, held by another program)", path.name, held)
+                raise
+            time.sleep(wait)
 
 
 def _channel_settings(base: Optional[Path] = None) -> dict:
@@ -398,7 +719,7 @@ def _write_channel(settings: dict, base: Optional[Path] = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(settings), encoding="utf-8")
-    temporary.replace(path)  # atomic: a failed write keeps the old settings
+    _swap(temporary, path)  # atomic: a failed write keeps the old settings
 
 
 def channel(base: Optional[Path] = None) -> str:
@@ -430,6 +751,8 @@ def clear_channel(base: Optional[Path] = None) -> dict:
 def _list_channel(base: Optional[Path], add: str, drop: str) -> None:
     """Keep his channel a listed member of every chosen chat list (an every-chat choice needs no entry)."""
     for folder in [link_directory(base), *_further_folders(base)]:
+        if not _plain(folder):  # never written through a junction or link
+            continue
         try:
             held = json.loads((folder / "allow.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -444,15 +767,11 @@ def _list_channel(base: Optional[Path], add: str, drop: str) -> None:
 
 def _restart_bridges(base: Optional[Path] = None) -> list:
     """Restart every running bridge so it pins the channel as now set; a bridge that is not running is left alone."""
-    import time
     restarted = []
     for link_root in _links(base).values():
         if status(link_root).get("state") not in ("starting", "scan", "linked", "reconnecting"):
             continue
-        stop(link_root)
-        deadline = time.monotonic() + _P["probe_timeout"]
-        while time.monotonic() < deadline and status(link_root).get("state") in ("starting", "scan", "linked", "reconnecting"):
-            time.sleep(_P["send_poll"])
+        _stop_and_wait(link_root)
         link(link_root)
         restarted.append(link_root)
     return restarted
@@ -502,11 +821,11 @@ def card_digest(chat: str, text: str) -> str:
 
 def card_trigger(card_id: str, text: str, chat: str = "") -> str:
     """The trigger for one approved card: bound to its chat and the sha256 of the exact text sent (see authorized)."""
-    return f"card:{card_id}:{card_digest(chat, text)}"
+    return f"card2:{card_id}:{card_digest(chat, text)}"   # card2: never the 0b5c1c3 "card:" digest rule
 
 
 def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Optional[float] = None,
-               text: str = "", kind: str = "text", talk: bool = False) -> bool:
+               text: str = "", kind: str = "text", talk: bool = False, ref: str = "") -> bool:
     """True only for an action the founder himself asked for (spec §9.7, broker reviews 2026-12-03):
     - card_trigger(id, text): his Approve on that card, for this exact text (sha256), while it dispatches,
       within waCardS of his Approve (Settings › WhatsApp), and used once;
@@ -532,31 +851,42 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
             needed = {"outbox"} if "outbox" in sql else {"asks"} if "asks" in sql else {"messages"}
             return db.execute(sql, args).fetchone() if needed <= tables else None
 
+    # B13: no reaction onto one of ArchHub's approval notes, whatever asked for it: only his phone decides a card
+    # (the bridge refuses the same row, authorize.reactsOnApprovalNote)
+    if kind == "react" and (not ref or any(queried(s, "SELECT 1 FROM outbox WHERE message_id = ? AND trigger LIKE 'approval:%'",
+                                                   (str(ref),)) for s in stores)):
+        return False
     # an id already used (a sent message, or a read receipt's anchor) never authorizes again, before any model call
     # (Codex release review a7884cd51d9b; the bridge's own guard matches)
     if any(queried(s, "SELECT 1 FROM outbox WHERE message_id = ? AND state IN ('sent', 'read')", (trigger,)) for s in stores):
         return False
-    if trigger.startswith("card:"):
+    if trigger.startswith("card:"):   # an older release's card: approved again in this release, never sent here
+        return False
+    if trigger.startswith("card2:"):
         digest = trigger.rsplit(":", 1)[-1]
-        card_id = trigger[len("card:"):-(len(digest) + 1)]
+        card_id = trigger[len("card2:"):-(len(digest) + 1)]
         from .social_surface import SocialSurface
         try:
             row = SocialSurface()._post(card_id)
         except (KeyError, ValueError, OSError):
             return False
         sha = lambda value: card_digest(chat_id, value)  # this chat and the bytes sent
-        reused = any(queried(s, "SELECT 1 FROM outbox WHERE trigger = ? AND COALESCE(state, '') != 'failed'",
-                             (trigger,)) for s in stores)
+        # one card is used once by its id, whatever prefix or digest wrote it (the bridge's guard matches)
+        # a row whose send was tried keeps its message id and stays used, even when it failed (c5b633f161a4)
+        old, new = "card:%s:" % card_id, "card2:%s:" % card_id
+        reused = any(queried(s, "SELECT 1 FROM outbox WHERE (trigger = ? OR substr(trigger, 1, ?) = ? OR substr(trigger, 1, ?) = ?)"
+                             " AND (COALESCE(state, '') != 'failed' OR message_id IS NOT NULL)", (trigger, len(old), old, len(new), new))
+                     for s in stores)
         return (row.get("operation") == "whatsapp.reply" and row.get("status") == "dispatching"
                 and row.get("inputs", {}).get("chat") == chat_id and digest == sha(row.get("text")) == sha(text)
-                and now - float(row.get("dispatched_at") or 0) <= _live()["waCardS"] and not reused)
+                and _within(now - float(row.get("dispatched_at") or 0), _live()["waCardS"]) and not reused)
     jids, chan = founder_jids(base), channel(base)
     for store in stores:
         ask = queried(store, "SELECT chat, ts FROM asks WHERE id = ?", (trigger,))
-        if ask and ask[0] == chat_id and now - ask[1] <= _live()["waTriggerMin"] * 60:
+        if ask and ask[0] == chat_id and _within(now - ask[1], _live()["waTriggerMin"], 60):
             return True
         said = queried(store, "SELECT chat, sender, from_me, ts FROM messages WHERE id = ?", (trigger,))
-        if said and chan and said[0] == chan and (said[2] or said[1] in jids) and now - said[3] <= _live()["waTriggerMin"] * 60:
+        if said and chan and said[0] == chan and (said[2] or said[1] in jids) and _within(now - said[3], _live()["waTriggerMin"], 60):
             return True
     if kind != "text" or not _channel_settings(base).get("followups"):
         return False
@@ -565,7 +895,7 @@ def authorized(trigger: str, chat_id: str, base: Optional[Path] = None, now: Opt
             reply = queried(store, "SELECT chat, quoted, ts, sender, from_me FROM messages WHERE id = ?", (trigger,))
         except sqlite3.OperationalError:  # a store from before the quoted column
             continue
-        if (reply and reply[1] and reply[0] == chat_id and now - reply[2] <= _live()["waTriggerMin"] * 60
+        if (reply and reply[1] and reply[0] == chat_id and _within(now - reply[2], _live()["waTriggerMin"], 60)
                 and (reply[4] or reply[3] in jids or talk)  # anyone else: only a no-tools text answer
                 # only a text the bridge sent: history/read rows hold someone else's message id as their anchor
                 and queried(store, "SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent'"
@@ -591,6 +921,52 @@ def queue(store: Path, chat_id: str, text: str, *, kind: str = "text", ref: str 
                            trigger or None)).lastrowid
 
 
+# The bridge's reason for a refused older "card:" row (authorize.mjs LEGACY_CARD_REASON is the same words).
+LEGACY_CARD_REASON = "This approval was made in the old format; approve again"
+
+
+def settle_legacy_cards(base: Optional[Path] = None) -> list:
+    """Never drop a message: an older "card:" row the bridge failed at dispatch (nothing was sent) ends visible.
+    Its Approve card reads Failed with the plain reason, and the asking agent is told in the Workshop room (every
+    agent reads it) to ask again with a new card. Each row is told once (column told). Returns the rows settled."""
+    import logging
+    from .social_surface import SocialSurface
+    from .workshop_mailbox import CATEGORY, ROOM, application_history
+    settled = []
+    for store in [link_directory(r) / "link.sqlite3" for r in _links(base).values()]:
+        if not store.exists():
+            continue
+        with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(outbox)")}
+            if not {"trigger", "error"} <= columns:
+                continue  # no outbox yet, or one from before card triggers: nothing of this kind to settle
+            if "told" not in columns:
+                db.execute("ALTER TABLE outbox ADD COLUMN told INTEGER")
+            rows = db.execute("SELECT seq, chat, trigger FROM outbox WHERE state = 'failed' AND error = ?"
+                              " AND trigger LIKE 'card:%' AND told IS NULL", (LEGACY_CARD_REASON,)).fetchall()
+        for seq, chat, trigger in rows:
+            digest = trigger.rsplit(":", 1)[-1]
+            card_id = trigger[len("card:"):-(len(digest) + 1)]
+            surface, title = SocialSurface(), "a WhatsApp reply"
+            try:
+                if surface._post(card_id).get("status") in ("pending", "dispatching", "uncertain"):
+                    surface._set_post(card_id, status="failed", error=LEGACY_CARD_REASON)
+                title = surface.card(card_id)["title"]
+            except (KeyError, ValueError, OSError, StopIteration) as missing:  # the card is gone: the asker is still told
+                logging.getLogger(__name__).warning("Older WhatsApp card %s not marked failed: %s", card_id, str(missing)[:200])
+            with application_history() as history:
+                with history._transaction(write=True):
+                    history.append(ROOM, author="WhatsApp link", content=(
+                        "To the agent that asked for %s: nothing was sent. %s: ask for it again so it comes back"
+                        " as a new card for his Approve." % (title, LEGACY_CARD_REASON)),
+                        category=CATEGORY, recipients=(), refs=(), reply_principal="WhatsApp link",
+                        idempotency_key="legacy-card:%s:%s" % (store.parent.name, seq))
+            with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
+                db.execute("UPDATE outbox SET told = 1 WHERE seq = ?", (seq,))
+            settled.append({"seq": seq, "chat": chat, "card": card_id})
+    return settled
+
+
 def tell_founder(text: str, root: Optional[Path] = None) -> dict:
     """FOUNDER-NOW (founder: "anything I need to know, immediately"): one short informational note to HIS OWN
     channel chat, with no trigger message from him. There is no destination argument: it can only reach his channel.
@@ -608,6 +984,9 @@ def tell_founder(text: str, root: Optional[Path] = None) -> dict:
     words = (words if words.startswith("🤖") else "🤖 " + words)[:_P["notice_chars"]]
     if status(root).get("state") != "linked":
         return {"ok": False, "state": "not_linked", "reason": "Link WhatsApp first; nothing was sent."}
+    live = _live()
+    if live["waNoticeDedupeMin"] is None or live["waNoticePerHour"] is None:  # unreadable Settings: refused (fail closed)
+        return {"ok": False, "state": "refused", "reason": "Settings › WhatsApp cannot be read; nothing was sent."}
     trigger = "notice:" + hashlib.sha256(words.encode("utf-8")).hexdigest()
     store = link_directory(root) / "link.sqlite3"
     now = int(time.time())
@@ -618,10 +997,10 @@ def tell_founder(text: str, root: Optional[Path] = None) -> dict:
                             " AND state IN ('approved', 'sending', 'sent')", (now - 3600,)).fetchall() if "trigger" in columns else []
         repeat = "trigger" in columns and db.execute(
             "SELECT 1 FROM outbox WHERE trigger = ? AND created > ? AND state IN ('approved', 'sending', 'sent')",
-            (trigger, now - _live()["waNoticeDedupeMin"] * 60)).fetchone()
+            (trigger, now - live["waNoticeDedupeMin"] * 60)).fetchone()
     if repeat:
         return {"ok": True, "state": "already_told"}
-    if len(recent) >= _live()["waNoticePerHour"]:
+    if len(recent) >= live["waNoticePerHour"]:
         return {"ok": False, "state": "refused", "reason": "He was told %d things this hour; wait." % len(recent)}
     queue(store, chat, words, trigger=trigger)
     return {"ok": True, "state": "queued"}
@@ -642,9 +1021,11 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
     # history may carry an anchor: ref = a message id in the chat, text = its unix time.
     if kind == "text" and not str(text or "").strip() or kind in ("react", "read") and not ref:
         return {"ok": False, "state": "refused", "reason": "Text, or the message_id to react to or mark read, is missing."}
+    if trigger.startswith(("card:", "card2:")) and (kind in ("react", "read", "history") or kind == "text" and ref):  # as the bridge
+        return {"ok": False, "state": "refused", "reason": "An Approve card covers one plain text reply only; nothing was sent."}
     if status(root).get("state") != "linked":
         return {"ok": False, "state": "not_linked", "reason": "Link WhatsApp first; nothing was sent."}
-    if kind != "history" and not authorized(trigger, chat_id, root, text=text, kind=kind, talk=_talk):
+    if kind != "history" and not authorized(trigger, chat_id, root, text=text, kind=kind, talk=_talk, ref=ref):
         if kind != "text":
             return {"ok": False, "state": "refused", "reason": "Only the user's own message or 🤖 reaction can ask for this."}
         if chat_id == channel(root):  # founder rule 2026-12-01: agent work never lands as an Approve card
@@ -821,6 +1202,91 @@ def _chat_list(value) -> Optional[list]:
     return None
 
 
+def legacy_every_for_further(root: Optional[Path] = None) -> bool:
+    """The first number holds the legacy list from before the picker, as a plain local file under its state root: a
+    further number with no file of its own keeps every chat (handed to its bridge as ARCHHUB_WA_LEGACY_EVERY)."""
+    home = link_directory(root)
+    return _legacy_every(home, home.parent)
+
+
+def _legacy_every(folder: Path, root) -> bool:
+    """The first number holds the list from before the picker ({"chats": []}, no mode) and no mark: every number kept
+    every chat at 0b5c1c3 (authorize.mjs legacyEvery). Nothing the picker writes looks like this. Read only as a
+    regular local file under the app-data root: no UNC path, nothing outside root (checked as text first, so no
+    network location is touched), no link or junction on the way (lstat from the drive root down), then ONE open that
+    does not follow a link at its name, checked on the handle itself (_read_no_follow)."""
+    unc = lambda value: str(value).startswith(("\\\\", "//"))
+    if root is None or unc(root):
+        return False
+    file, base = Path(os.path.abspath(folder)) / "allow.json", os.path.abspath(root).rstrip("\\/")
+    if unc(file) or not str(file).lower().startswith(base.lower() + os.sep):
+        return False
+    # from the drive root down, stopping at the first link: nothing below a junction is ever looked at
+    if any(at.is_symlink() or at.is_junction() for at in reversed((file, *file.parents))):
+        return False
+    if os.path.lexists(folder / "allow.chosen"):
+        return False
+    try:
+        held = json.loads(_read_no_follow(file))
+    except (OSError, ValueError, TypeError):
+        return False
+    return isinstance(held, dict) and held.get("chats") == [] and "mode" not in held
+
+
+def _read_no_follow(file: Path) -> Optional[str]:
+    """The text of a regular file opened ONCE without following a link at its name (FILE_FLAG_OPEN_REPARSE_POINT),
+    refused (None) when the handle is a reparse point or a folder, or its final path is not exactly this path (a
+    folder above it swapped for a link): what is checked is what is read, with no second open."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                   wintypes.DWORD, wintypes.HANDLE]
+    kernel.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    # GENERIC_READ, share read/write, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT
+    handle = kernel.CreateFileW(str(file), 0x80000000, 0x1 | 0x2, None, 3, 0x00200000, None)
+    if handle in (None, 0, ctypes.c_void_p(-1).value):
+        return None
+    try:
+        class TagInfo(ctypes.Structure):
+            _fields_ = [("attributes", wintypes.DWORD), ("tag", wintypes.DWORD)]
+        info = TagInfo()
+        if not kernel.GetFileInformationByHandleEx(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):  # FileAttributeTagInfo
+            return None
+        if info.attributes & 0x410:   # FILE_ATTRIBUTE_REPARSE_POINT or FILE_ATTRIBUTE_DIRECTORY
+            return None
+        buffer = ctypes.create_unicode_buffer(32768)
+        if not kernel.GetFinalPathNameByHandleW(handle, buffer, 32768, 0):
+            return None
+        final = buffer.value[4:] if buffer.value.startswith("\\\\?\\") else buffer.value
+        if final.lower() != str(file).lower():
+            return None
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+        handle = None   # owned by the descriptor now
+        with os.fdopen(descriptor, "r", encoding="utf-8") as stream:
+            return stream.read(65536)
+    finally:
+        if handle is not None:
+            kernel.CloseHandle(handle)
+
+
+def _picked(home: Path) -> None:
+    """His save in Settings wrote every number's file itself: the one-time migration has nothing left to carry over,
+    so a number linked after it keeps nothing until he picks (never given an every-chat file at its start)."""
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "allow.numbers-migrated").write_text("1", encoding="utf-8")
+
+
+def _plain(folder: Path) -> bool:
+    """The folder and every folder above it are plain folders (no junction or link on the way, as the bridge's
+    plainFolder): a choice written there lands where the path says, never somewhere a link points."""
+    return not any(at.is_symlink() or at.is_junction() for at in (folder, *folder.parents))
+
+
 def _write_choice(folder: Path, choice: dict) -> None:
     """One number's allow.json, replaced whole (a unique temporary file and an atomic replace)."""
     import tempfile
@@ -840,21 +1306,29 @@ def _further_folders(root: Optional[Path] = None) -> list:
 def migrate_number_choices(root: Optional[Path] = None) -> list:
     """Once, on the first run after each number reads only its own choice: a further number that read the first
     number's file gets that exact choice (or the every-chat state) in its own file, so nothing it kept is dropped.
-    A number linked after this run has no file and keeps nothing until he picks."""
+    While the first number holds the legacy list from before the picker ({"chats": []}, no mode, no mark) nothing is
+    written at all: at 0b5c1c3 every number then kept every chat, and a further number with no file of its own still
+    does, read from the first number's file by its bridge (allowedIn main) and by chat_choice. Otherwise a number
+    linked after this run has no file and keeps nothing until he picks."""
     import shutil
     home = link_directory(root)
+    if not _plain(home):  # a link folder reached through a junction or link is never written
+        return []
     done = home / "allow.numbers-migrated"
-    if done.exists():
+    if done.exists() or _legacy_every(home, home.parent):  # every chat: read, never written (no file in his account folders)
         return []
     moved = []
     for folder in _further_folders(root):
-        if (folder / "allow.json").exists():
+        if (folder / "allow.json").exists() or not _plain(folder):
             continue
         if (home / "allow.json").exists():
             folder.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(home / "allow.json", folder / "allow.json")
             if (home / "allow.chosen").exists():
                 (folder / "allow.chosen").write_text("1", encoding="utf-8")
+        elif os.path.lexists(home / "allow.chosen"):  # a marked choice whose list is gone keeps no chat: never every chat
+            _write_choice(folder, {"mode": "chosen", "chats": []})
+            (folder / "allow.chosen").write_text("1", encoding="utf-8")
         else:
             _write_choice(folder, {"mode": "all", "chats": []})
         moved.append(folder)
@@ -877,21 +1351,27 @@ def keep_only(chat_ids: Optional[list], root: Optional[Path] = None) -> dict:
     allow = home / "allow.json"
     mark = home / "allow.chosen"  # a choice was made: a missing or empty allow.json then keeps no chat (bridge)
     further = _further_folders(root)  # every further number gets the same choice in its own file
+    if not all(_plain(folder) for folder in [home, *further]):  # refused whole: nothing is written through a link
+        raise ValueError("A WhatsApp link folder is reached through a junction or link; nothing was saved.")
     if chat_ids is None:
         allow.unlink(missing_ok=True)  # the list goes first: between the two, the bridge keeps no chat (fail closed),
         mark.unlink(missing_ok=True)   # never re-marks a list being cleared; then every chat
         for folder in further:  # a further number has no every-chat default: his choice is written explicitly
             _write_choice(folder, {"mode": "all", "chats": []})
             (folder / "allow.chosen").unlink(missing_ok=True)
+        _picked(home)
         return {"ok": True, "all": True, "chats": [], "dropped": 0}
     wanted = _chat_list(chat_ids)
     if wanted is None:
         raise ValueError("chat_ids is a list of WhatsApp chat ids")
     chan = channel(root)
     listed = sorted(set(wanted) | ({chan} - {""}))  # his channel is a listed member of his choice (it carries approvals)
-    for folder in [home, *further]:
+    # further numbers first: their running bridges may hold the launcher's legacy word, so a save stopped part way
+    # never leaves the first number's choice marked while a further number still has no file of its own
+    for folder in [*further, home]:
         _write_choice(folder, {"mode": "chosen", "chats": listed})
         (folder / "allow.chosen").write_text("1", encoding="utf-8")  # after the list: never reads as a missing one
+    _picked(home)
     keep = sorted(set(wanted) | ({channel(root)} - {""}))
     marks = ",".join("?" * len(keep))
     dropped = 0
@@ -915,19 +1395,33 @@ def keep_only(chat_ids: Optional[list], root: Optional[Path] = None) -> dict:
     return {"ok": True, "all": False, "chats": wanted, "dropped": dropped}
 
 
-def chat_choice(root: Optional[Path] = None) -> dict:
+def chat_choice(root: Optional[Path] = None, strict: bool = False, main: Optional[Path] = None) -> dict:
     """The saved choice, failing closed: no file = every chat; a file that cannot be read, or any entry that is not
-    a chat id, = no chat."""
+    a chat id, = no chat. Once a choice is marked (allow.chosen), a missing or empty legacy list is no chat, as the
+    bridge reads it (authorize.allowedIn; Codex test review 6b2e72fc1781): Settings never shows every chat then.
+    strict: a further number's folder, read as its bridge reads it (no file or an empty list keeps no chat;
+    {"mode": "all"} is the explicit every-chat choice); with no file and no mark there, it keeps every chat while the
+    first number's folder (main, its state root) holds the legacy list from before the picker, as allowedIn reads it.
+    A further number's state root (whatsapp-accounts/<name>, account_root) is read that way by every caller."""
+    if root is not None and Path(root).parent.name == "whatsapp-accounts":
+        strict, main = True, Path(root).parent.parent if main is None else main
+    marked = os.path.lexists(link_directory(root) / "allow.chosen")
     try:
         found = json.loads((link_directory(root) / "allow.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"all": True, "chats": [], "unreadable": False}
+        if strict and os.path.lexists(link_directory(root) / "allow.json"):  # a dangling link there: unreadable, as the bridge
+            return {"all": False, "chats": [], "unreadable": True}
+        if strict and not marked and main is not None:
+            return {"all": _legacy_every(link_directory(main), main), "chats": [], "unreadable": False}
+        return {"all": not marked and not strict, "chats": [], "unreadable": False}
     except (OSError, ValueError):
         return {"all": False, "chats": [], "unreadable": True}
     chats_ = _chat_list(found.get("chats")) if isinstance(found, dict) else None
     if chats_ is None:
         return {"all": False, "chats": [], "unreadable": True}
-    if not chats_ and found.get("mode") != "chosen":  # a file from before the picker: an empty list meant every chat
+    if strict and not chats_ and (found.get("mode") != "all" or marked):  # as allowedIn(strict): no chat
+        return {"all": False, "chats": [], "unreadable": False}
+    if not chats_ and found.get("mode") != "chosen" and not marked:  # a file from before the picker: every chat
         return {"all": True, "chats": [], "unreadable": False}
     chan = channel(root)  # his channel is listed in the file; the picker shows it as its own locked row
     return {"all": False, "chats": [c for c in chats_ if c != chan], "unreadable": False}
@@ -977,6 +1471,26 @@ def cancel_pending(kind: str = "history", root: Optional[Path] = None) -> int:
         return db.execute("UPDATE outbox SET state = 'cancelled' WHERE kind = ? AND state = 'approved'", (kind,)).rowcount
 
 
+def chat_name(chat_id: str, root: Optional[Path] = None) -> Optional[str]:
+    """One chat's name as Settings › WhatsApp lists it: the phone's contact or group name (names, by its key), else
+    for a one-to-one chat the newest push name among the latest 2000 messages. Read-only and bounded; None if none."""
+    return messages(root=root, name_of=str(chat_id)).get("name")  # the module's own read-only store reader
+
+
+def _one_name(db, chat_id: str) -> Optional[str]:
+    """chat_name's two bounded queries, on a connection the caller opened read-only."""
+    have = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'"
+                                         " AND name IN ('names', 'messages')")}
+    found = db.execute("SELECT name FROM names WHERE jid = ? LIMIT 1", (chat_id,)).fetchone() if "names" in have else None
+    if not (found and isinstance(found[0], str) and found[0].strip()) and "messages" in have \
+            and not chat_id.endswith("@g.us"):  # a group member's push name is not the group's name
+        # shortcut: only the latest 2000 messages are looked at (messages.chat has no index); raise if names go missing
+        found = db.execute("SELECT name FROM (SELECT chat, name, from_me, seq FROM messages ORDER BY seq DESC LIMIT 2000)"
+                           " WHERE chat = ? AND from_me = 0 AND IFNULL(name, '') != '' ORDER BY seq DESC LIMIT 1",
+                           (chat_id,)).fetchone()
+    return found[0].strip() if found and isinstance(found[0], str) and found[0].strip() else None
+
+
 def chats(query: str = "", root: Optional[Path] = None) -> list:
     """Chats whose number or any sender name contains `query`, newest first, with message counts."""
     store = link_directory(root) / "link.sqlite3"
@@ -992,8 +1506,10 @@ def chats(query: str = "", root: Optional[Path] = None) -> list:
              "messages": count, "last": last} for chat, title_, names, count, last in rows]
 
 
-def messages(contact: str = "", since: int = 0, limit: int = 50, root: Optional[Path] = None) -> dict:
-    """Stored messages after cursor `since`, oldest first; `contact` matches number digits or name."""
+def messages(contact: str = "", since: int = 0, limit: int = 50, root: Optional[Path] = None, *,
+             name_of: str = "") -> dict:
+    """Stored messages after cursor `since`, oldest first; `contact` matches number digits or name.
+    name_of: instead, only that one chat's name ({"ok", "name"}; see chat_name)."""
     store = link_directory(root) / "link.sqlite3"
     if not store.exists():
         return {"ok": False, "state": status(root).get("state", "not_linked"), "messages": [], "next": since}
@@ -1005,6 +1521,8 @@ def messages(contact: str = "", since: int = 0, limit: int = 50, root: Optional[
         query += " AND (chat LIKE ? OR sender LIKE ? OR name LIKE ?)"
         args += [needle, needle, needle]
     with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
+        if name_of:
+            return {"ok": True, "name": _one_name(db, name_of)}
         rows = db.execute(query + " ORDER BY seq LIMIT ?", args + [limit]).fetchall()
     found = [{"chat_id": chat, "chat": chat.split("@")[0], "group": chat.endswith("@g.us"), "sender": sender.split("@")[0],
               "name": name, "from_me": bool(mine), "ts": ts, "text": text, "message_id": message_id}

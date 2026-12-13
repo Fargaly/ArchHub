@@ -4,6 +4,7 @@ KeyError 'node' and the run never happened."""
 import os
 
 from nodelang import cloud_relay, hook_decision, session_files
+import founder_decision
 
 PHONE = 'You · phone'  # the Studio's own Approve card, opened on the phone through the account tunnel
 
@@ -22,11 +23,11 @@ def test_a_relay_run_waits_at_one_approve_card_and_approve_runs_it_once():
     assert decision['verdict'] == 'ask' and decision.get('hold'), decision
     row = hook_decision._read_holds(hook_decision._ask_path(os.environ))['holds'][decision['hold']]
     assert row['replay'] == {'kind': 'remote', 'tool': 'canvas.run', 'arguments': {'path': path}}, row['replay']
-    card = hook_decision.ask_apply(row['id'], row['input_digest'], 'approve', decided_by=PHONE)
+    card = founder_decision.ask_apply(row['id'], row['input_digest'], 'approve', decided_by=PHONE)
     assert card['status'] == 'approved', card
     record = hook_decision.approval_record(os.environ, row['id'])
     assert record['decided']['who'] == PHONE
     held = hook_decision._read_holds(hook_decision._ask_path(os.environ))['holds'][row['id']]
     assert '"width"' in held.get('result', ''), held   # the run's outcome, written once
-    again = hook_decision.ask_apply(row['id'], row['input_digest'], 'approve', decided_by=PHONE)
+    again = founder_decision.ask_apply(row['id'], row['input_digest'], 'approve', decided_by=PHONE)
     assert again['status'] == 'approved'   # a second Approve does not run it again

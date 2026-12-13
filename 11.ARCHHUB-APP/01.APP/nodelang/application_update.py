@@ -473,6 +473,42 @@ class ApplicationUpdate:
             self._state, self._detail = "restarting", "Saving your data and restarting into the update."
             return self.status()
 
+    def repair(self):
+        """Reinstall the build installed now (Home's Reinstall ArchHub): stage its verified installer, then the same
+        restart and Setup handoff as an update (reload -> hand_off -> apply_staged). Never a newer build."""
+        with self._lock:
+            if self._closed or self._state == "restarting":
+                raise ValueError("The application is closing for an update")
+            if not callable(self._request_restart):
+                raise UpdateRestartRefused("Reinstall requires the desktop application")
+            if self._worker is not None and self._worker.is_alive():
+                raise UpdateRestartRefused("Wait for the update download to finish")
+            self._state, self._detail = "checking", "Verifying this build's installer to reinstall ArchHub."
+            self._worker = threading.Thread(target=self._repair, name="archhub-reinstall", daemon=True)
+            self._worker.start()
+            return self.status()
+
+    def _repair(self):
+        from .quiet_update import stage_repair
+        try:
+            result = stage_repair(self.state_dir, self.app_dir, cancellation_event=self._stop)
+        except Exception as error:  # noqa: BLE001 - every failure is a visible reason, never a silent thread death
+            result = {"staged": False, "reason": "Reinstall failed (" + type(error).__name__ + ")."}
+        with self._lock:
+            self._worker = None  # staging is over; reload refuses only a download still running
+            if not (result.get("staged") and result.get("status") == "staged"):
+                self._state = "failed"
+                self._detail = " ".join(str(result.get("reason") or "Reinstall failed.").split())[:512]
+                self._say("reinstall: refused -- " + self._detail)
+                return
+        self._say("reinstall: build %s verified (%s); restarting into Setup"
+                  % (result["build_id"], "cached installer" if result.get("cached") else "downloaded installer"))
+        try:
+            self.reload(expected_build=result["build_id"])
+        except (UpdateRestartRefused, ValueError) as error:
+            with self._lock:
+                self._state, self._detail = "failed", str(error)[:512]
+
     def close(self, *, timeout_seconds=6.0):
         """Stop staging and report whether the owned download actually ended.
 
@@ -502,11 +538,13 @@ def application_update_status(owner):
 
 
 def application_update_action(owner, body):
-    if type(body) is not dict or set(body) != {"action"} or body["action"] not in ("check", "reload", "acknowledge"):
+    if type(body) is not dict or set(body) != {"action"} or body["action"] not in ("check", "reload", "acknowledge", "repair"):
         raise ValueError("Application update action is invalid")
     update = getattr(owner, "application_update", None)
     if update is None:
         raise ValueError("Application updates require the installed desktop lifecycle")
     if body["action"] == "acknowledge":
         return update.acknowledge()
+    if body["action"] == "repair":  # Home's Reinstall ArchHub: his click through the session + CSRF route only
+        return update.repair()
     return update.check() if body["action"] == "check" else update.reload()

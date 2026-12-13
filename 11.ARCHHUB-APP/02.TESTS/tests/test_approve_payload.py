@@ -2,6 +2,10 @@
 import json
 import os
 
+import pytest
+
+import founder_decision
+
 from nodelang import hook_decision
 
 
@@ -49,6 +53,123 @@ def test_messages_between_his_own_sessions_never_ask_and_a_mail_to_a_person_does
     social = hook_decision.decide({"tool_name": "mcp__archhub_agent_coordination__social_work_execute",
                                    "tool_input": {"platform": "linkedin", "text": "x"}}, "claude-code")
     assert hook_decision._own_workspace("mcp__archhub_agent_coordination__social_work_execute", {"text": "x"}) is False, social
+
+
+def test_the_pii_scan_finds_an_email_without_writing_his_profile_or_going_online(monkeypatch):
+    """Batch build gate: Presidio's email check (tldextract) made ~/.cache/python-tldextract and fetched the public
+    suffix list on first use; under the profile guard that write was refused and the scan read "unavailable". The
+    scan uses the bundled suffix snapshot: it finds the address, creates nothing under HOME and opens no connection."""
+    import socket
+    from pathlib import Path
+    monkeypatch.setattr(hook_decision, "_ANALYZER", None)
+    home, before = Path(os.environ["USERPROFILE"]), set(Path(os.environ["USERPROFILE"]).iterdir())
+    monkeypatch.setattr(socket.socket, "connect", lambda *a, **k: (_ for _ in ()).throw(AssertionError("went online")))
+    state, found, cause = hook_decision.scan_pii("Send the minutes to client@example.co.uk today.")
+    assert (state, found, cause) == ("ok", [{"kind": "pii", "rule": "EMAIL_ADDRESS", "where": "input"}], "")
+    assert set(home.iterdir()) == before  # no .cache (or anything else) made in the profile
+
+
+@pytest.mark.parametrize("fields", [{"to": "client@example.com"}, {"to": ["client@example.com"], "cc": "pm@example.com",
+                                                                   "bcc": ["qa@example.com"]}])
+def test_the_recipient_is_the_envelope_not_data_leaving_but_the_body_is_still_scanned(monkeypatch, fields):
+    """Gmail and Purview DLP scan content, not the envelope: the exact to/cc/bcc (or chat_id) value of a send is not
+    personal data going public, so a clean mail to a person reaches his Approve card. Another address or a phone
+    number written in the body is still found and refused. No approval is removed."""
+    monkeypatch.setattr(hook_decision, "_ANALYZER", None)
+    send = lambda body, **extra: hook_decision.decide({"tool_name": "send_email", "tool_input": {
+        **fields, "subject": "Drawings", "body": body, **extra}}, "claude-code")
+    clean = send("Hi, the drawings are attached.")
+    assert clean["verdict"] == "ask" and clean["rules"] == ["review-before-sharing"] and clean["hold"], clean
+    assert _card(clean["hold"])["payload"]["to"]  # the destination still shows on his card
+    for body in ("Forward it to other.client@example.org please.", "Call me on +44 20 7946 0958."):
+        leaked = send(body)
+        assert leaked["verdict"] == "refuse" and leaked["rules"] == ["client-data-going-public"], (body, leaked)
+    in_subject = send("Hi.", subject="for other.client@example.org")
+    assert in_subject["rules"] == ["client-data-going-public"], in_subject   # only the envelope fields are exempt
+    chat = hook_decision.decide({"tool_name": "send_email", "tool_input": {"chat_id": "201000000001@s.whatsapp.net",
+                                                                           "text": "On my way."}}, "claude-code")
+    assert "client-data-going-public" not in chat["rules"], chat
+
+
+def _mail(text="Send the drawings to other.client@example.org, or call +44 20 7946 0958."):
+    return hook_decision.decide({"tool_name": "send_email", "tool_input": {"to": "site@example.com", "body": text}},
+                                "claude-code")
+
+
+@pytest.mark.parametrize("broken", ["tldextract-import", "presidio-import", "recognizer-missing", "analyze-raises",
+                                    "empty-suffix-snapshot", "pattern-timeout"])
+def test_a_pii_scan_that_cannot_run_refuses_the_send_with_its_cause_and_fix(monkeypatch, broken):
+    """Effects review 61b06b367cc0: any failure to build or run the personal-data scan counts as FAILED and the send is
+    refused with the cause and a fix, as the secret scan does; it never comes out as "no findings"."""
+    import sys
+    import presidio_analyzer
+    monkeypatch.setattr(hook_decision, "_ANALYZER", None)
+    if broken == "tldextract-import":
+        monkeypatch.setitem(sys.modules, "tldextract.tldextract", None)   # import raises ImportError
+    elif broken == "presidio-import":
+        monkeypatch.setitem(sys.modules, "presidio_analyzer", None)
+    elif broken == "recognizer-missing":
+        real = presidio_analyzer.AnalyzerEngine.get_supported_entities
+        monkeypatch.setattr(presidio_analyzer.AnalyzerEngine, "get_supported_entities",
+                            lambda self, language=None: [e for e in real(self, language) if e != "EMAIL_ADDRESS"])
+    elif broken == "empty-suffix-snapshot":   # tldextract loads, but with no suffix list every address fails validation
+        import tldextract.tldextract
+        from types import SimpleNamespace
+        monkeypatch.setattr(tldextract.tldextract, "TLDExtract",
+                            lambda **k: lambda url, **kw: SimpleNamespace(suffix="", domain="", subdomain="", fqdn=""))
+    elif broken == "pattern-timeout":         # Presidio logs "Regex pattern ... timed out ..., skipping." and goes on
+        from presidio_analyzer.predefined_recognizers import EmailRecognizer
+        monkeypatch.setattr(EmailRecognizer, "validate_result", lambda self, text: (_ for _ in ()).throw(TimeoutError()))
+    else:
+        monkeypatch.setattr(presidio_analyzer.AnalyzerEngine, "analyze", lambda self, **kw: 1 / 0)
+    decision = _mail()
+    assert decision["verdict"] == "refuse" and "pii-scan-unavailable" in decision["rules"], decision
+    assert decision["scanners"]["pii"] == "failed"
+    assert any("Personal-data scan could not run (" in note and "Fix:" in note for note in decision["notes"]), decision["notes"]
+    state, found, cause = hook_decision.scan_pii("client@example.com")
+    assert state == "failed" and found == [] and cause, (state, found, cause)
+
+
+AGENT_TEXT = ["build 20261207-1836-0b5c1c3", "at 2026-12-11 01:14", "commit ccf819d9",
+              "commit ccf819d9a3aab5debcb14900ac07c661f399e61e", "node v24.13.0", "version 1.2.3", "total USD 1,250.00",
+              "481 tests", "1805 tests, 84 failed", "seq 44241", "record 7b7f59a9d8c3", "server 127.0.0.1:8765",
+              "see hook_decision.py:3488", "run 2026-12-11T01:14:00+04:00 took 1875.92s (0:31:15)"]
+
+
+def test_ordinary_agent_text_is_never_read_as_a_phone_number(monkeypatch):
+    """The 0.4 phone cut-off must not refuse what agents really send: build ids, dates, SHAs, versions, prices,
+    counts, sequence and record ids, ports and line references are never personal data."""
+    monkeypatch.setattr(hook_decision, "_ANALYZER", None)
+    flagged = {text: found for text in AGENT_TEXT for found in [hook_decision.scan_pii(text)] if found[1] or found[0] != "ok"}
+    assert flagged == {}, flagged
+    assert [f["rule"] for f in hook_decision.scan_pii("call me on +44 20 7946 0958")[1]] == ["PHONE_NUMBER"]  # still on
+    mail = hook_decision.decide({"tool_name": "send_email", "tool_input": {"to": "site@example.com", "body": "\n".join(AGENT_TEXT)}},
+                                "claude-code")
+    assert mail["verdict"] == "ask" and mail["rules"] == ["review-before-sharing"], mail
+
+
+def test_a_harmless_presidio_warning_keeps_the_scan(monkeypatch):
+    """Only a warning that drops coverage fails the scan: a deprecation or a kept allow-list timeout does not."""
+    import logging
+    from presidio_analyzer import AnalyzerEngine
+    real = AnalyzerEngine.analyze
+
+    def noisy(self, **kw):
+        logging.getLogger("presidio-analyzer").warning("Parameter x is deprecated and will be removed in a future version.")
+        logging.getLogger("presidio-analyzer").warning("Allow list regex timed out after 1 seconds (word length: 9), keeping result.")
+        return real(self, **kw)
+    monkeypatch.setattr(hook_decision, "_ANALYZER", None)
+    monkeypatch.setattr(AnalyzerEngine, "analyze", noisy)
+    assert hook_decision.scan_pii("write to client@example.com")[:2] == ("ok", [{"kind": "pii", "rule": "EMAIL_ADDRESS", "where": "input"}])
+
+
+def test_the_pii_scan_reads_every_character_of_a_long_text(monkeypatch):
+    """Sweep: the scan read only text[:200000]; an address after that came out as no findings."""
+    monkeypatch.setattr(hook_decision, "_ANALYZER", None)
+    state, found, _ = hook_decision.scan_pii("x " * 150000 + "reach me at client@example.com")
+    assert (state, [f["rule"] for f in found]) == ("ok", ["EMAIL_ADDRESS"])
+    seam = "y" * (hook_decision.PII_SCAN_CHUNK - 10) + " client@example.com"   # split across the first window's edge
+    assert [f["rule"] for f in hook_decision.scan_pii(seam)[1]] == ["EMAIL_ADDRESS"]
 
 
 def test_a_push_to_his_own_private_repo_stays_in_his_account_and_a_public_one_is_held(monkeypatch):
@@ -133,7 +254,7 @@ def test_a_held_git_push_is_a_card_with_its_destination_and_a_node_on_the_agents
     assert node["title"] == "Push to ArchHub-site main" and node["params"]["destination"] == "ArchHub-site, branch main"
     assert node["params"]["status"] == "Waiting for your approval" and node["params"]["approval"] == card["id"]
 
-    hook_decision.ask_apply(card["id"], card["input_digest"], "deny", decided_by="founder")
+    founder_decision.ask_apply(card["id"], card["input_digest"], "deny", decided_by="founder")
     node = next(n for n in read_document(path)["nodes"] if n["id"] == card["nodeId"])
     assert node["params"]["status"] == "Rejected"
 
@@ -194,11 +315,13 @@ def test_approve_card_payload_rendered(tmp_path, monkeypatch):
         empty = hook('connector.call', {'connector': 'linkedin', 'action': 'post', 'arguments': {'platform': 'LinkedIn'}})
         assert post['verdict'] == push['verdict'] == empty['verdict'] == 'ask', (post, push, empty)
         node = _card(post['hold'])['nodeId']
+        nodes = {held['hold']: _card(held['hold'])['nodeId'] for held in (post, push, empty)}
+        assert all(nodes.values()), nodes  # every held action is a node on the agent's session canvas
         result = subprocess.run(
             ['node', '02.TESTS/tests_js/approve_card_payload_live.cjs'],
             input=json.dumps({'url': server.public_url, 'cookie': server._cookie_token, 'browserCache': browser_cache,
                               'shots': os.environ.get('ARCHHUB_APPROVE_PAYLOAD_SHOTS', ''), 'post': post['hold'], 'repository': 'ArchHub-site',
-                              'push': push['hold'], 'empty': empty['hold'], 'node': node}),
+                              'push': push['hold'], 'empty': empty['hold'], 'node': node, 'nodes': nodes, 'task': task}),
             cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, encoding='utf-8', timeout=300,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         print(result.stdout)
@@ -213,11 +336,16 @@ def test_approve_card_payload_rendered(tmp_path, monkeypatch):
         server.close()
 
 
-def test_approve_one_click_and_approve_all_on_the_built_studio(tmp_path, monkeypatch):
+@pytest.mark.parametrize('grouped', [0, 6], ids=['distinct-askers', 'real-group-and-singles'])
+def test_approve_one_click_and_approve_all_on_the_built_studio(tmp_path, monkeypatch, grouped):
     """Founder 2026-12-01: "I press Approve and nothing happens" and "Where is the Approve All button?". The compiled
     Studio on an isolated Workshop with 25 held cards, 24 of them held before payloads were stored (the git-push path
-    that ran git on every list read). One click closes its card within 1 s, Approve all clears the rest, the row says
-    who, what and where, and no git process starts while the cards are listed and decided."""
+    that ran git on every list read). One click closes its card within 1 s, from the click to the frame the card is gone
+    (browser clock), the row says who, what and where, and no
+    git process starts while the cards are listed and decided. Approve all decides only bulkApprove cards (e81cf): these
+    Posts leave his account, so the dock says "Nothing here can be approved all at once" and every other card waits.
+    real-group-and-singles: 6 of them share one asker and kind, a real group (pick-only, e20b78c1): all 6 members stay
+    pending, and neither Home nor the dock offers Approve all on it. (The count: test_approve_all_count.py.)"""
     import subprocess
     import time
     from pathlib import Path
@@ -241,11 +369,14 @@ def test_approve_one_click_and_approve_all_on_the_built_studio(tmp_path, monkeyp
     state = tmp_path / 'desk' / 'LOCALAPPDATA' / 'ArchHub'
     state.mkdir()
     held = {'revision': 1, 'holds': {}}
+    group = ['app:ask:legacy%02d' % number for number in range(grouped)]
     for number in range(24):
         identity = 'app:ask:legacy%02d' % number
         held['holds'][identity] = {
             'id': identity, 'input_digest': 'legacy%02d' % number, 'status': 'pending', 'at': time.time() - 60 + number,
-            'title': 'Post', 'who': 'Claude', 'summary': 'this leaves your account; Review before sharing is on', 'payload': None,
+            # Same-asker cards of one kind become a pick-only group card (e20b78c1) that Approve all never decides;
+            # the first `grouped` cards share one asker, every other card has its own.
+            'title': 'Post', 'who': 'Claude' if identity in group else 'Claude %02d' % number, 'summary': 'this leaves your account; Review before sharing is on', 'payload': None,
             'replay': {'kind': 'permit', 'tool': 'Bash', 'arguments': {'command': 'cd %s && git push origin HEAD:main' % root.as_posix()}}}
     one = 'app:ask:door-tower'
     held['holds'][one] = {
@@ -259,18 +390,23 @@ def test_approve_one_click_and_approve_all_on_the_built_studio(tmp_path, monkeyp
     gits, real = [], subprocess.run
 
     def watched(args, *rest, **options):
-        if 'git' in str(args[0] if isinstance(args, (list, tuple)) else args).lower():
+        # the executable's own name: a path like "GitHub CLI\gh.exe" (the update feed's token read) is not git
+        exe = str(args[0]) if isinstance(args, (list, tuple)) else str(args).split(' ')[0].strip('"')
+        if Path(exe).stem.lower() == 'git':
             gits.append(args)
         return real(args, *rest, **options)
 
     server = NoGraphServer(state).start()
     client = _Studio(server)
     try:
+        task = client.workshop('createTask', 'Door schedule release')['taskId']  # the session whose Canvas has the Workshop dock
+        client.workshop('openTaskGraph', task)
         monkeypatch.setattr(subprocess, 'run', watched)
         result = real(['node', '02.TESTS/tests_js/approve_all_live.cjs'],
                       input=json.dumps({'url': server.public_url, 'cookie': server._cookie_token, 'browserCache': browser_cache,
-                                        'shots': os.environ.get('ARCHHUB_APPROVE_ALL_SHOTS', ''), 'count': 25, 'one': one,
-                                        'who': 'Codex', 'what': 'Push 2 commits to ArchHub main', 'where': 'Door Tower'}),
+                                        'shots': os.environ.get('ARCHHUB_APPROVE_ALL_SHOTS', ''), 'count': 25 + bool(group), 'one': one,
+                                        'who': 'Codex', 'what': 'Push 2 commits to ArchHub main', 'where': 'Door Tower', 'task': task,
+                                        'group': group}),
                       cwd=root, capture_output=True, text=True, encoding='utf-8', timeout=300,
                       env={**os.environ, 'TEMP': browser_temp, 'TMP': browser_temp},
                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -278,7 +414,9 @@ def test_approve_one_click_and_approve_all_on_the_built_studio(tmp_path, monkeyp
         assert result.returncode == 0 and 'APPROVEALL OK' in result.stdout, result.stdout + result.stderr
         monkeypatch.setattr(subprocess, 'run', real)
         assert gits == [], gits  # listing and deciding cards started no git
-        assert {card['id']: card['status'] for card in hook_decision.ask_reviews()} == {key: 'approved' for key in held['holds']}
+        # counted by action: only his one Approve decided; Approve all is withheld (no card is bulkApprove: e81cf)
+        assert {card['id']: card['status'] for card in hook_decision.ask_reviews()} == {
+            key: 'approved' if key == one else 'pending' for key in held['holds']}
     finally:
         client.close()
         server.close()
@@ -286,6 +424,7 @@ def test_approve_one_click_and_approve_all_on_the_built_studio(tmp_path, monkeyp
 
 
 def test_allowed_for_revit_persists_and_revit_csharp_makes_no_card(tmp_path, monkeypatch):
+    # legacy-input fixture: the planted rows below are deliberate migration input, as an older build left them
     """Founder 2026-12-01: his "Allowed for Revit" never reached disk and every revit_execute_csharp still made a card.
     On the compiled Studio he sets Revit to Allowed in Settings > Hooks; after a reload it is still Allowed, it is in the
     settings owner's file, and an agent's revit_execute_csharp then runs with no card."""

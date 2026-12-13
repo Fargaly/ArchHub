@@ -90,6 +90,8 @@ $acompilerInputs = @(
     'tools/archhub-compiler/rules.json', 'tools/archhub-compiler/src/lib.rs', 'tools/archhub-compiler/src/main.rs',
     'tools/archhub-compiler/src/semantics.rs', 'tools/archhub-compiler/src/intent.rs', 'tools/archhub-compiler/src/deviation.rs',
     'tools/archhub-compiler/THIRD_PARTY.md',
+    'tools/pipeline/package_hook_launcher.py', 'tools/codex-hook-launcher/Cargo.toml',
+    'tools/codex-hook-launcher/Cargo.lock', 'tools/codex-hook-launcher/rust-toolchain.toml', 'tools/codex-hook-launcher/src/main.rs',
     'tools/archhub-compiler/licenses/tree-sitter-html-0.23.2-LICENSE.txt',
     'tools/archhub-compiler/licenses/tree-sitter-json-0.24.8-LICENSE.txt',
     'tools/archhub-compiler/licenses/tree-sitter-sequel-0.3.11-LICENSE.txt',
@@ -98,7 +100,7 @@ $acompilerInputs = @(
 )
 $selectedInputs = @(
     'LICENSE.md',
-    'nodelang', 'nodelang/outlook_graph.ps1', 'colleague_setup.py', 'docs/SPEC.md',
+    'nodelang', 'nodelang/outlook_graph.ps1', 'nodelang/repair_install.ps1', 'colleague_setup.py', 'docs/SPEC.md',
     'requirements.txt', 'installer', 'packaging/windows/Test-SourcePortability.ps1',
     'packaging/windows/publish_release.ps1', 'packaging/windows/check_update_offer.py',
     'package.json', 'packaging/compile_studio.cjs', 'packaging/design_source.cjs', 'packaging/preflight_imports.py', 'packaging/pack_runtime.py',
@@ -235,7 +237,7 @@ function Test-CandidateInput([string]$Source, [string]$Path) {
             'bridges/rhino/archhub_mcp.py', 'bridges/blender/archhub_mcp/__init__.py',
             'bridges/sources/max_mcp/max_mcp_startup.py',
             'nodelang/workshop/vendor/LICENSE', 'nodelang/workshop/vendor/PROVENANCE.md',
-            'nodelang/outlook_graph.ps1',
+            'nodelang/outlook_graph.ps1', 'nodelang/repair_install.ps1',
             'nodelang/workshop/README.md', 'nodelang/workshop/workshop.ps1',
             'nodelang/workshop/agent-skill.md',
             'nodelang/assets/LUCIDE-1.25.0-LICENSE.txt',
@@ -351,7 +353,7 @@ function Read-CandidateManifest([string]$Path) {
         'selected/package.json', 'selected/packaging/compile_studio.cjs', 'selected/packaging/design_source.cjs', 'selected/packaging/preflight_imports.py',
         'selected/packaging/windows/licenses/Node-v24.13.0-LICENSE.txt',
         'selected/nodelang/workshop_transport.py',
-        'selected/nodelang/outlook_graph.ps1',
+        'selected/nodelang/outlook_graph.ps1', 'selected/nodelang/repair_install.ps1',
         'selected/nodelang/workshop/worker.mjs', 'selected/nodelang/workshop/ask.mjs',
         'selected/nodelang/workshop/bridge.mjs', 'selected/nodelang/workshop/native.mjs',
         'selected/nodelang/workshop/extra-apps.mjs', 'selected/nodelang/workshop/paths.mjs',
@@ -785,6 +787,17 @@ $compilerPackager = Join-Path $selectedRoot 'tools/pipeline/package_compiler.py'
 if ($LASTEXITCODE -ne 0) { throw 'Static ACOMPILER packaging failed; retain source evidence only.' }
 & $PythonPath $compilerPackager --root $selectedRoot --verify
 if ($LASTEXITCODE -ne 0) { throw 'Generated ACOMPILER runtime closure failed verification.' }
+# Codex's native fail-closed hook entry (std only), from the same verified snapshot and toolchain.
+& $PythonPath (Join-Path $selectedRoot 'tools/pipeline/package_hook_launcher.py') --root $selectedRoot --toolchain-root $compilerSourceRoot
+if ($LASTEXITCODE -ne 0) { throw 'Codex hook launcher packaging failed.' }
+# The shipped runtime/hooks/provenance.json carries the launcher sha256 that repair and drift verify against.
+$hookLauncher = Join-Path $selectedRoot 'runtime/hooks/codex_hook_launcher.exe'
+$hookProvenance = Join-Path $selectedRoot 'runtime/hooks/provenance.json'
+$hookLauncherSha = (Get-Content -LiteralPath $hookProvenance -Raw | ConvertFrom-Json).executable_sha256
+if ($hookLauncherSha -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $hookLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hookLauncherSha) {
+    throw 'Codex hook launcher does not match its provenance.'
+}
+$hookProvenanceSha = (Get-FileHash -LiteralPath $hookProvenance -Algorithm SHA256).Hash.ToLowerInvariant()
 $compilerProvenance = Join-Path $selectedRoot 'runtime/acompiler/provenance.json'
 $compilerProvenanceSha = (Get-FileHash -LiteralPath $compilerProvenance -Algorithm SHA256).Hash.ToLowerInvariant()
 $compilerPayload = Get-Content -LiteralPath $compilerProvenance -Raw | ConvertFrom-Json
@@ -810,6 +823,17 @@ $wheelArguments = @('-m', 'pip', 'download', '--disable-pip-version-check', '--o
 if ($LASTEXITCODE -ne 0) { throw 'The desktop wheelhouse could not be assembled.' }
 $wheels = @(Get-ChildItem -LiteralPath $wheelhouse -Filter '*.whl' -File)
 if ($wheels.Count -eq 0) { throw 'The desktop wheelhouse is empty.' }
+# Hash-locked wheels (the host-code check's C# parser): the exact files pinned in requirements.txt, by SHA-256.
+$pinnedWheelHashes = [ordered]@{
+    'tree_sitter-0.27.0-cp314-cp314-win_amd64.whl' = '9fd5b516aa6a499cc7bb43eb6e69694b41b8a09636c9bf201f9227391a013559'
+    'tree_sitter_c_sharp-0.24.0-cp310-abi3-win_amd64.whl' = 'f23bfec0bb3dd7b5bc1387255a0d4c955878fb24df78135597d89e63d8295ffa'
+}
+foreach ($pinned in $pinnedWheelHashes.GetEnumerator()) {
+    $wheel = Join-Path $wheelhouse $pinned.Key
+    if (-not (Test-Path -LiteralPath $wheel -PathType Leaf)) { throw "The wheelhouse lacks the pinned wheel $($pinned.Key)." }
+    $actual = (Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $pinned.Value) { throw "The wheel $($pinned.Key) is not the pinned file (SHA-256 $actual)." }
+}
 # uvicorn/starlette arrive only as dependencies of mcp (the personal brain);
 # the desktop never imports them. These are the cloud's alone.
 if (@($wheels | Where-Object { $_.Name -match '^(?i:psycopg|boto3|botocore|fastapi|opencv)' }).Count -ne 0) {
@@ -906,6 +930,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Installed source manifest generation failed.' 
 # Every bridges/<name> folder nodelang opens at runtime must be in the payload (build b0fad45 shipped no bridges/whatsapp).
 & $PythonPath -B (Join-Path $selectedRoot 'nodelang/host_addin_retarget.py') --check-bridges $selectedRoot $installedManifest
 if ($LASTEXITCODE -ne 0) { throw 'A bridges folder the app opens at runtime is missing from the installed payload; no installer was compiled.' }
+if (-not ([IO.File]::ReadAllLines($installedManifest) -ccontains "runtime/hooks/codex_hook_launcher.exe`t$hookLauncherSha")) {
+    throw 'The installed source manifest does not list the packaged hook launcher with its sha256.'
+}
 $installedManifestSha = (Get-FileHash -LiteralPath $installedManifest -Algorithm SHA256).Hash.ToLowerInvariant()
 if (-not $candidate) {
     $hostChecker = Join-Path $selectedRoot 'packaging/windows/check_update_offer.py'
@@ -913,7 +940,7 @@ if (-not $candidate) {
     & $PythonPath -E -s -B -c $checkHostCoverage $hostChecker $installedManifest $BuildId check_host_payloads
     if ($global:LASTEXITCODE -ne 0) { throw 'Stable release native host coverage failed; no installer was compiled.' }
 }
-& $compiler "/DInstalledManifestPath=$installedManifest" "/DInstalledManifestSha256=$installedManifestSha" "/DBuildId=$BuildId" "/DRequirementsSha256=$requirementsSha" "/DBuildMetadataPath=$buildMetadataPath" "/DNodeRuntimePath=$node" "/DNodeLicensePath=$nodeLicense" "/DGoosePayloadPath=$goosePayload" "/DBetterleaksPayloadPath=$betterleaksPayload" "/DCompilerPayloadPath=$(Join-Path $selectedRoot 'runtime/acompiler')" "/DWheelhousePath=$wheelhouse" "/DHostPayloadPath=$hostPayload" "/DPreflightFilesPath=$(Join-Path $preflightOutput 'preflight-files.iss')" "/DPreflightCodePath=$(Join-Path $preflightOutput 'preflight-code.iss')" "/O$output" $installer
+& $compiler "/DInstalledManifestPath=$installedManifest" "/DInstalledManifestSha256=$installedManifestSha" "/DBuildId=$BuildId" "/DRequirementsSha256=$requirementsSha" "/DBuildMetadataPath=$buildMetadataPath" "/DNodeRuntimePath=$node" "/DNodeLicensePath=$nodeLicense" "/DGoosePayloadPath=$goosePayload" "/DBetterleaksPayloadPath=$betterleaksPayload" "/DCompilerPayloadPath=$(Join-Path $selectedRoot 'runtime/acompiler')" "/DHookLauncherPath=$(Join-Path $selectedRoot 'runtime/hooks')" "/DWheelhousePath=$wheelhouse" "/DHostPayloadPath=$hostPayload" "/DPreflightFilesPath=$(Join-Path $preflightOutput 'preflight-files.iss')" "/DPreflightCodePath=$(Join-Path $preflightOutput 'preflight-code.iss')" "/O$output" $installer
 if ($LASTEXITCODE -ne 0) { throw "Selected installer compilation failed with exit code $LASTEXITCODE." }
 if ((Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant() -cne $nodeRuntimeSha) {
     throw 'Node runtime changed during installer compilation; retain artifact for inspection only.'
@@ -924,6 +951,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Studio output changed during installer compila
 & $PythonPath $compilerPackager --root $selectedRoot --verify
 if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $compilerProvenance -Algorithm SHA256).Hash.ToLowerInvariant() -cne $compilerProvenanceSha) {
     throw 'ACOMPILER runtime/provenance changed during installer compilation.'
+}
+if ((Get-FileHash -LiteralPath $hookLauncher -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hookLauncherSha -or
+    (Get-FileHash -LiteralPath $hookProvenance -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hookProvenanceSha) {
+    throw 'Codex hook launcher or its provenance changed during installer compilation.'
 }
 $candidateClock.Start()
 Assert-BuildSnapshot $snapshot
@@ -956,6 +987,8 @@ if ($candidate) {
         acompiler_provenance_sha256 = $compilerProvenanceSha
         acompiler_executable_sha256 = $compilerPayload.executable_sha256
         acompiler_source_sha256 = $compilerPayload.source_sha256
+        hook_launcher_sha256 = $hookLauncherSha
+        hook_launcher_provenance_sha256 = $hookProvenanceSha
         betterleaks_version = $betterleaksManifest.version
         betterleaks_sha256 = $betterleaksManifest.archive_sha256
         betterleaks_executable_sha256 = $betterleaksManifest.executable_sha256
@@ -987,6 +1020,8 @@ $metadata = [ordered]@{
     acompiler_provenance_sha256 = $compilerProvenanceSha
     acompiler_executable_sha256 = $compilerPayload.executable_sha256
     acompiler_source_sha256 = $compilerPayload.source_sha256
+    hook_launcher_sha256 = $hookLauncherSha
+    hook_launcher_provenance_sha256 = $hookProvenanceSha
     betterleaks_version = $betterleaksManifest.version
     betterleaks_sha256 = $betterleaksManifest.archive_sha256
     betterleaks_executable_sha256 = $betterleaksManifest.executable_sha256

@@ -55,12 +55,6 @@ FAKE_ACP = _with(chat.FAKE_AGENT, '        else:\n            update(session, {"
 ''' % (URL, CLAIM))
 
 
-@pytest.fixture(autouse=True)
-def roaming(profile):  # noqa: F811
-    # Windows answers the account folder lookup (cloud_session) only when the profile's Roaming folder exists.
-    (profile / 'USERPROFILE' / 'AppData' / 'Roaming').mkdir(parents=True)
-
-
 @pytest.fixture
 def agents(installed, tmp_path, monkeypatch):  # noqa: F811
     install, _log = installed

@@ -22,6 +22,10 @@ const {chromium} = require('playwright');
     // The whole Library: its search box is on screen and wider than a rail.
     const whole = () => page.evaluate(() => { const box = document.querySelector('[data-screen="library"] [data-design="library.search"]'); if (!box) return false; const r = box.getBoundingClientRect(); return r.width > 120 && r.height > 0; });
 
+    // The desktop is admitted only for a verified ArchHub account (D-009, spec 9.5); a court stands in for that
+    // answer as allowed_revit_live.cjs does, or the Studio stays on its sign-in boot and no rail is drawn.
+    await page.route('**/api/universal/desktop-access', route => route.fulfill({
+      json: {ok: true, admitted: true, state: 'admitted', subject: 'library-reach-test', email: 'library-reach@example.test'}}));
     await page.goto(input.url);
     await page.getByRole('navigation').getByRole('button', {name: 'Canvas', exact: true}).first().click();
     await button.waitFor();

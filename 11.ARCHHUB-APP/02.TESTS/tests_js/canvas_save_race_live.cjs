@@ -18,9 +18,14 @@ const {chromium} = require('playwright');
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', error => { errors.push(error.message); console.error('PAGEERROR ' + error.message); });
+    // The desktop is admitted only for a verified ArchHub account (D-009, spec 9.5); a court stands in for that
+    // answer as allowed_revit_live.cjs does, or the Studio stays on "Sign in to archhub.io".
+    await page.route('**/api/universal/desktop-access', route => route.fulfill({
+      json: {ok: true, admitted: true, state: 'admitted', subject: 'save-race-test', email: 'save-race@example.test'}}));
     await page.goto(input.url);
     // The Studio is ready once its tasks and the Library's node catalogue have loaded.
-    await page.waitForFunction(() => window.ArchHubAPI?.getSnapshot && Array.isArray(window.ArchHubAPI.getSnapshot().tasks) && Array.isArray(window.ArchHubAPI.getSnapshot().libraryPorts));
+    // ...and the desktop is admitted: a call before that answer is refused with "Sign in to archhub.io".
+    await page.waitForFunction(() => window.ArchHubAPI?.getSnapshot && window.ArchHubAPI.getSnapshot().desktopAccess?.admitted === true && Array.isArray(window.ArchHubAPI.getSnapshot().tasks) && Array.isArray(window.ArchHubAPI.getSnapshot().libraryPorts));
     await page.evaluate(task => window.ArchHubAPI.openTaskGraph(task), input.task);
     await page.waitForFunction(task => window.ArchHubAPI.getSessionDocument()?.properties?.taskContext?.task === task, input.task);
 

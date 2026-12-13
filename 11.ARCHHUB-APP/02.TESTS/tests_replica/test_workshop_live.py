@@ -16,6 +16,17 @@ def declare(context, name):
     return call('declare', {'task': 'live test', 'paths': [str(__import__('pathlib').Path.cwd())], 'status': 'working', 'request_id': 'LIVE', 'display_name': name}, context)
 
 
+def test_a_new_users_first_store_holds_receipts_and_cursors_before_any_push():
+    # A brand-new profile: the first open creates the receipt and cursor tables an upgraded store already has, so a
+    # receipt poll right after a send reads "not yet", never "no such table: workshop_live_deliveries".
+    from nodelang.workshop_mailbox import application_history, profile_database
+    assert not profile_database().exists()
+    with application_history() as history:
+        names = {row[0] for row in history._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {'workshop_live_deliveries', 'workshop_delivery_cursors'} <= names
+        assert history._db.execute("SELECT 1 FROM workshop_live_deliveries WHERE message_id='m0'").fetchone() is None
+
+
 def test_delivery_is_once_per_recipient(monkeypatch):
     from nodelang import workshop_live
     pushes = []
@@ -32,8 +43,10 @@ def test_every_push_goes_through_workshop_and_fails_now_with_its_reason():
     from nodelang.workshop_live import push
     state, channel, reason = push('gemini', 'x', 'hi', 'm2')        # no process: nothing to type into
     assert (state, channel) == ('failed', 'workshop') and 'console' in reason
-    state, channel, reason = push('cursor', 'thread-1', 'hi', 'm3')  # Cursor Desktop Bridge off on this PC
-    assert (state, channel) == ('failed', 'workshop') and 'Cursor' in reason
+    # 8b22b00e: Cursor has no console and its Desktop Bridge stays off, so its stop hook is the door: the push
+    # is queued for that chat's next turn (injection proven by test_cursor_workshop_hook), never a console attach.
+    state, channel, reason = push('cursor', 'thread-1', 'hi', 'm3')
+    assert (state, channel, reason) == ('queued', 'hook', 'queued for next turn via hook')
 
 
 def _rollout(home, thread, originator):
@@ -195,6 +208,11 @@ def test_a_message_injected_once_is_never_attached_again(monkeypatch, context, c
     from nodelang.workshop_mailbox import call
     cwd = str(__import__('pathlib').Path.cwd())
     monkeypatch.setattr(workshop_live, 'push', lambda *a, **k: ('delivered', channel, ''))
+    # The sender runs inside an agent session. Without this the verdict came from the host process tree: green under
+    # an agent app, "Sender is not a running agent session" under the gate. The check itself is proven below
+    # (test_a_slow_sender_check_records_without_injecting_and_never_blocks_the_send) and in test_workshop_returned_truth.
+    from nodelang import workshop_mailbox
+    monkeypatch.setattr(workshop_mailbox, '_sender_may_push', lambda *a, **k: True)
     call('declare', {'task': 't', 'paths': [cwd], 'status': 'working', 'request_id': 'S'}, {'threadId': 'ack-sender'})
     me = call('declare', {'task': 't', 'paths': [cwd], 'status': 'working', 'request_id': 'R'}, context)
     sent = call('send', {'to': me['declaration']['display_name'] if 'display_name' in me['declaration'] else me['declaration']['agent'],
@@ -339,6 +357,61 @@ def test_reading_the_workshop_never_waits_for_another_writer():
     finally:
         writer.execute('ROLLBACK')
         writer.close()
+
+
+def _detached_child(tmp_path, launcher, tag):
+    """A python child started by `launcher` under the WMI host, outside this test's own process tree (an agent app
+    may run pytest); returns the child's peer (pid, created_at) once it has written its pid."""
+    import subprocess
+    import sys
+    import time
+    from types import SimpleNamespace
+    import psutil
+    marker = tmp_path / (tag + '.pid')
+    child = ('"%s" -c "import os,pathlib,time;pathlib.Path(r\'%s\').write_text(str(os.getpid()));time.sleep(60)"'
+             % (sys.executable, marker))
+    line = '"%s" /c "%s"' % (launcher, child)
+    started = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                              '(Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$env:B5_LINE}).ReturnValue'],
+                             env={**__import__('os').environ, 'B5_LINE': line}, capture_output=True, text=True, timeout=60,
+                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    assert started.stdout.strip() == '0', started.stdout + started.stderr
+    deadline = time.monotonic() + 30
+    while not (marker.exists() and marker.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    process = psutil.Process(int(marker.read_text()))
+    return SimpleNamespace(pid=process.pid, created_at=process.create_time()), process
+
+
+def test_the_real_sender_check_admits_only_a_process_under_an_agent_app(tmp_path, monkeypatch):
+    """The unstubbed _sender_may_push: a process whose ancestors include an agent app (here a copy of cmd named
+    cursor.exe) may push; the same process under a plain cmd.exe is refused. Both run outside pytest's own tree."""
+    import os
+    import shutil
+    import psutil
+    from nodelang import workshop_mailbox
+    monkeypatch.setattr(workshop_mailbox, '_SENDER_VERDICTS', {})
+    system_cmd = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'cmd.exe')
+    agent_app = tmp_path / 'cursor.exe'
+    shutil.copyfile(system_cmd, agent_app)
+    children = []
+    try:
+        under_agent, held = _detached_child(tmp_path, agent_app, 'agent')
+        children.append(held)
+        plain, held = _detached_child(tmp_path, system_cmd, 'plain')
+        children.append(held)
+        assert workshop_mailbox._sender_may_push(under_agent, 20) is True
+        assert workshop_mailbox._sender_may_push(plain, 20) is False
+    finally:
+        for process in children:
+            for one in [*process.parents()[:2], process]:
+                try:
+                    if one.name().casefold() in ('cursor.exe', 'cmd.exe', 'python.exe') and one.pid != os.getpid():
+                        one.kill()
+                except psutil.Error:
+                    pass
+
+
 def test_a_slow_sender_check_records_without_injecting_and_never_blocks_the_send(monkeypatch):
     # AGENTLINK court allows 2 s per tool call: a process-tree walk under memory pressure must not hold the send.
     import time
@@ -435,16 +508,20 @@ def test_a_discovered_session_is_addressable_by_its_app_name_before_it_declares(
     # discovery scope that named cursor was refused outright. Discovery is joining: the app's name addresses it.
     from nodelang import workshop_live, workshop_mailbox
     asked = {}
+    live = [{'app': 'codex', 'id': 't1', 'title': 'Ping'}, {'app': 'cursor', 'id': 'c1', 'title': 'Fix the title block'}]
 
     class Transport:
         def discover(self, **kw):
             asked.update(kw)
-            return {'recipients': [{'app': 'codex', 'id': 't1', 'title': 'Ping'},
-                                   {'app': 'cursor', 'id': 'c1', 'title': 'Fix the title block'},
-                                   {'app': 'cursor', 'id': 'c2', 'title': 'Older chat'}]}
+            return {'recipients': list(live)}
     monkeypatch.setattr(workshop_mailbox, '_local_transport', lambda *a: Transport())
     assert [r['native_session_id'] for r in workshop_live.discover_target('Cursor')] == ['c1']
     assert [r['native_session_id'] for r in workshop_live.discover_target('ping')] == ['t1']
+    # 8b97a0dd: the app name addresses its session only when exactly one is live, never the first of many;
+    # a second Cursor chat makes the bare name ambiguous, while its exact title still addresses it.
+    live.append({'app': 'cursor', 'id': 'c2', 'title': 'Older chat'})
+    assert workshop_live.discover_target('Cursor') == []
+    assert [r['native_session_id'] for r in workshop_live.discover_target('Fix the title block')] == ['c1']
     assert workshop_live.discover_target('Nobody') == []
     assert 'cursor' in asked['apps']
 

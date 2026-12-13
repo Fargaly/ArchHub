@@ -48,16 +48,31 @@ ALIASES = {"anthropic.com": "claude", "openai.com": "codex"}
 EFFECT = re.compile(r"hook_decision|(^|/)bridges/|broker|publish|connector", re.I)
 TEST_DIR = re.compile(r"(^|/)(\d+\.)?tests?(_\w+)?/", re.I)
 GENERIC = {"__init__", "main", "index", "app", "utils", "util", "conftest", "setup", "config", "common"}
+# Each test suite's lock: the desktop's is the app's own requirements.txt (the list its installer wheelhouse is built
+# from); the cloud's is the hash-pinned requirements-gate.txt.
+SUITE_LOCKS = {"desktop": "11.ARCHHUB-APP/requirements.txt", "cloud": "13.COCKPIT-CLOUD/cloud_backend/requirements-gate.txt"}
+# Third-party pytest plugins the gate loads (by name, with -p); every other plugin stays off. No suite needs one
+# today (no async or timeout marks); add a name here, in a reviewed gate, when a suite does.
+GATE_PLUGINS = ()
+# The reviewed cloud lock (sha256 of its committed bytes). Changing it needs a reviewed gate carrying the new hash.
+CLOUD_LOCK_SHA256 = "0e4d6f7010d3b0e98dbbe953e892d034c69f3524db280cd4e653c6bb501792b6"
+# The reviewer runs on a fixed model, per call, so a change of its CLI's default model cannot block or alter the review
+# (the user's own CLI config is never touched). A record without its model, or whose output is a refusal, is unverified.
+REVIEWER_MODELS = {"codex": "gpt-6.1-sol"}
+REVIEW_REFUSALS = ("can't perform the requested", "can’t perform the requested", "cannot perform the requested")
+# Founder-recorded gate exceptions, in the judged checkout (11.ARCHHUB-APP/05.EVIDENCE); a fixed path, no override.
+EXCEPTIONS = Path(__file__).resolve().parents[3] / "05.EVIDENCE" / "gate-exceptions.json"
 
 
 def review_seconds() -> float:
-    """The reviewer run is bounded by the compiler's node parameter (the same seed strict_check reads)."""
+    """The reviewer run is bounded by twice the compiler's node parameter (the same seed strict_check reads):
+    a cross-vendor review of a large diff may take up to 20 minutes."""
     import importlib.util
     source = Path(__file__).resolve().parents[3] / "01.APP" / "nodelang" / "enforce.py"
     spec = importlib.util.spec_from_file_location("archhub_enforce_seed", source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return float(module.defaults()["compiler_timeout"])
+    return 2 * float(module.defaults()["compiler_timeout"])
 
 
 def is_test(path: str) -> bool:
@@ -171,20 +186,39 @@ def review_dir() -> Path:
     return Path(os.environ.get("ARCHHUB_REVIEW_DIR") or Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "ArchHub" / "test-reviews")
 
 
-def approved(key: str, writers=(), scoped=False) -> bool:
-    """scoped: an effects record also needs a clean reviewer exit and an explicitly empty blocking list."""
+def excepted(key: str, base, blocking) -> bool:
+    """A founder-recorded exception names this record, this base and every blocking line (by sha256).
+    Read from this checkout at a fixed path, never an override; anything malformed is no exception."""
+    try:
+        entries = json.loads(EXCEPTIONS.read_text(encoding="utf-8"))["exceptions"]
+        found = {hashlib.sha256(line.encode("utf-8")).hexdigest() for line in blocking}
+        return any(isinstance(e.get("finding_sha256"), list) and e.get("record") == key and e.get("base") == base
+                   and found <= set(e["finding_sha256"]) for e in entries)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def approved(key: str, writers=(), scoped=False, base=None) -> bool:
+    """scoped: an effects record also needs a clean reviewer exit and an explicitly empty blocking list, or a
+    reject whose only cause is blocking lines a founder exception names for this record and base (D-085 rev 3)."""
     try:
         record = json.loads((review_dir() / f"{key}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     writer, reviewer = str(record.get("writer_vendor", "")).lower(), str(record.get("reviewer_vendor", "")).lower()
-    return (record.get("verdict") == "approve" and record.get("digest") == key
+    output = str(record.get("reviewer_output_tail") or "").lower()
+    blocking = record.get("blocking")
+    waived = (scoped and record.get("verdict") == "reject" and isinstance(blocking, list) and blocking != []
+              and excepted(key, base, blocking))
+    return ((record.get("verdict") == "approve" or waived) and record.get("digest") == key
+            and record.get("reviewer_model") and not any(refusal in output for refusal in REVIEW_REFUSALS)
             and writer in VENDORS and reviewer in VENDORS and writer != reviewer and reviewer not in writers
-            and (not scoped or (record.get("blocking") == [] and record.get("reviewer_exit") == 0)))
+            and (not scoped or ((blocking == [] or waived) and record.get("reviewer_exit") == 0)))
 
 
 def git(repo, *args) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True,
+    # replace refs could swap any object the judge reads; the judge sees only the real object store
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(repo), *args], capture_output=True, check=True,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.decode("utf-8", "replace")
 
 
@@ -281,7 +315,8 @@ def review(repo, writer, reviewer, runner=subprocess.run, commit=None, base=None
     prompt = (f"Read-only review. Do not edit any file. Read the file {patch}. {ask} End with exactly one line: "
               "VERDICT: APPROVE or VERDICT: REJECT")
     command = {"copilot": ["copilot", "-s", "-p", prompt, "--allow-all-tools", "--deny-tool", "write", "--deny-tool", "shell"],
-               "codex": ["codex", "exec", "--sandbox", "read-only", prompt], "gemini": ["gemini", "-p", prompt]}.get(reviewer.lower())
+               "codex": ["codex", "exec", "-m", REVIEWER_MODELS["codex"], "--sandbox", "read-only", prompt],
+               "gemini": ["gemini", "-p", prompt]}.get(reviewer.lower())
     program = (shutil.which(command[0]) or (command[0] if runner is not subprocess.run else None)) if command else None
     if program is None or re.search(r'[&|<>^%"!]', prompt):
         patch.unlink(missing_ok=True)
@@ -308,6 +343,7 @@ def review(repo, writer, reviewer, runner=subprocess.run, commit=None, base=None
     review_dir().mkdir(parents=True, exist_ok=True)
     (review_dir() / f"{key}.json").write_text(json.dumps({
         "digest": key, "verdict": verdict, "writer_vendor": writer.lower(), "reviewer_vendor": reviewer.lower(),
+        "reviewer_model": REVIEWER_MODELS.get(reviewer.lower()),
         ("paths" if effects else "tests"): files if effects else [r["test"] for r in rows], "reviewer_exit": result.returncode,
         **({"base": since} if effects else {}), **scope,
         "reviewer_output_sha256": hashlib.sha256((result.stdout or "").encode("utf-8")).hexdigest(),
@@ -379,12 +415,111 @@ def vendor_holds(repo, base, rev, broker=None, effects=True) -> list:
         key = path_digest(changes, paths) if paths else ""
         if "" in writers:  # fail closed: an effect commit must say which vendor wrote it
             holds.append("rule 42: a commit changing effect paths names no writer vendor (Co-Authored-By trailer)")
-        elif paths and not approved(key, writers, scoped=True):
+        elif paths and not approved(key, writers, scoped=True, base=base):
             holds.append(f"rule 42: {len(paths)} effect-path file(s) changed ({', '.join(paths[:4])}) need a review by a "
                          f"vendor other than {', '.join(sorted(writers)) or 'the writer'}: python {Path(__file__).as_posix()} "
                          f"review --effects --base {base} --commit {rev} --writer <vendor> --reviewer <other vendor>"
                          f"   (record {key[:12]})")
     return holds
+
+
+def gate_root() -> Path:
+    """Fixed, never taken from an override: a planted venv cannot be named from the environment.
+    <gate_root>/desktop and <gate_root>/cloud each hold one suite's wheelhouse, venv and manifest.json."""
+    return Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "ArchHub-gate"
+
+
+def suite_python(name) -> str:
+    return str(gate_root() / name / "venv" / "Scripts" / "python.exe")
+
+
+def canonical(path) -> str:
+    """The real location, compared the Windows way (junctions resolved, case folded)."""
+    return os.path.normcase(os.path.realpath(path))
+
+
+def venv_manifest(venv) -> dict:
+    """sha256 of every file under the venv (launcher, pyvenv.cfg, site-packages), by relative path."""
+    return {p.relative_to(venv).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(Path(venv).rglob("*")) if p.is_file()}
+
+
+def suite_problem(name, repo, rev) -> str:
+    """Why a suite's venv may not judge ("" = it may). Its manifest must name the sha256 of the lock it was built
+    from, which must be the judged revision's lock (desktop: requirements.txt; cloud: the hash-pinned lock, which
+    must also be the one this gate was reviewed with), and every venv file must still match the manifest."""
+    root = gate_root() / name
+    if not Path(suite_python(name)).is_file():
+        return f"no {name} test venv at {suite_python(name)}"
+    source = SUITE_LOCKS[name]
+    try:
+        lock = hashlib.sha256(git(repo, "show", f"{rev}:{source}").encode("utf-8")).hexdigest()
+    except subprocess.CalledProcessError:
+        return f"{source} is missing at {rev}"
+    if name == "cloud" and lock != CLOUD_LOCK_SHA256:
+        return f"{source} at {rev} ({lock[:12]}) is not the lock this gate was reviewed with; a reviewed gate must pin it"
+    try:
+        manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return f"no {name} test venv manifest under {root}"
+    if manifest.get("lock_sha256") != lock:
+        return f"the {name} test venv was built from another {source}"
+    if manifest.get("files") != venv_manifest(root / "venv"):
+        return f"the {name} test venv no longer matches its manifest"
+    return ""
+
+
+# The only variables a gate pytest run inherits (an allowlist: PYTHON*, PYTEST_* and everything else stay behind).
+GATE_ENV = {
+    # Windows itself: finding programs, the system folder, the shell, temp, CPU facts, user and program folders
+    **dict.fromkeys(("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "OS", "TEMP", "TMP",
+                     "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL",
+                     "PROCESSOR_REVISION", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+                     "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "ALLUSERSPROFILE", "PUBLIC", "COMPUTERNAME",
+                     "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH"), "Windows"),
+    "USERPROFILE": "the courts' temporary profiles start from it; node finds the Playwright cache under it",
+    "LOCALAPPDATA": "the courts' temporary profiles start from it; this gate's own venv root",
+    "APPDATA": "the courts' temporary profiles start from it",
+    "HOME": "git and node read it when set",
+    "PLAYWRIGHT_BROWSERS_PATH": "where the Studio courts' browser is installed",
+    "PLAYWRIGHT_CHROMIUM_EXECUTABLE": "an explicit Chromium for the Studio courts",
+    "CHROME_PATH": "an explicit Chrome for the browser courts",
+    "ARCHHUB_TEST_CHROMIUM": "an explicit Chromium for the browser courts",
+    "ARCHHUB_NODE_MODULES": "the node_modules the JS courts load",
+    "CARGO_HOME": "the compiler courts' Rust toolchain",
+    "RUSTUP_HOME": "the compiler courts' Rust toolchain",
+    "ARCHHUB_REVIEW_DIR": "this gate's review records, read by the gate's own courts",
+}
+
+
+def pytest_env() -> dict:
+    """The environment of every gate pytest run: only GATE_ENV is inherited, plus plugin autoload off, so no parent
+    variable (PYTHONPATH, PYTHONSTARTUP, PYTEST_PLUGINS, PYTEST_ADDOPTS ...) can load code or plugins."""
+    return {**{k: v for k, v in os.environ.items() if k.upper() in GATE_ENV}, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+
+
+def installed_plugins(python) -> list:
+    """The pytest plugins a suite's venv offers to autoload: its [pytest11] entry points, read from the files."""
+    names = set()
+    for ep in (Path(python).parents[1] / "Lib" / "site-packages").glob("*.dist-info/entry_points.txt"):
+        section = ""
+        for line in ep.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                section = line
+            elif section == "[pytest11]" and "=" in line:
+                names.add(line.split("=", 1)[0].strip())
+    return sorted(names)
+
+
+def suites(tests, repo) -> list:
+    """(name, interpreter, files). Files inside <repo>/13.COCKPIT-CLOUD/cloud_backend run in the cloud venv,
+    everything else in the desktop venv; gate_test_env.py builds each offline from the judged revision's lock."""
+    backend = canonical(Path(repo) / "13.COCKPIT-CLOUD" / "cloud_backend") + os.sep
+    cloud = [t for t in tests if canonical(t).startswith(backend)]
+    rows = [("desktop", suite_python("desktop"), [t for t in tests if t not in cloud]),
+            ("cloud", suite_python("cloud"), cloud)]
+    return [row for row in rows if row[2]]
 
 
 def rerun(repo, base, rev, extra=(), runner=subprocess.run) -> int:
@@ -400,11 +535,32 @@ def rerun(repo, base, rev, extra=(), runner=subprocess.run) -> int:
     if not tests:
         print("test integrity: no tests named for this range")
         return 0
-    junit = Path(tempfile.gettempdir()) / f"archhub-host-rerun-{os.getpid()}.xml"
-    result = runner([sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--junitxml={junit}", *tests],
-                    cwd=str(cwd), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    print(f"test integrity: host re-ran {len(tests)} test file(s); pytest exit {result.returncode}; junit {junit}")
-    return 0 if result.returncode == 5 else result.returncode  # 5: a changed file holds no tests
+    groups = suites(tests, repo)
+    pythons = [canonical(python) for _, python, _ in groups]
+    for name, python, _ in groups:
+        # never fall back to the installed venv running this gate, never run an unverified one
+        problem = ("the test interpreter is the installed one running this gate" if canonical(python) == canonical(sys.executable)
+                   else "two suites share one interpreter" if pythons.count(canonical(python)) > 1
+                   else suite_problem(name, repo, rev))
+        if problem:
+            print(f"test integrity: {name}: {problem}; build it: python "
+                  f"{(Path(__file__).parent / 'gate_test_env.py').as_posix()} {name} wheelhouse, then venv", file=sys.stderr)
+            return 2
+    verdict = 0
+    for n, (_, python, files) in enumerate(groups):
+        junit = Path(tempfile.gettempdir()) / f"archhub-host-rerun-{os.getpid()}-{n}.xml"
+        # no plugin loads by itself: a package the judged revision adds cannot rewrite the results; only the named ones load
+        installed = installed_plugins(python)
+        explicit = [arg for name in GATE_PLUGINS for arg in ("-p", name)]
+        print(f"test integrity: {python}: plugins loaded: {', '.join(GATE_PLUGINS) or 'none'} (autoload off); "
+              f"installed, not loaded: {', '.join(n for n in installed if n not in GATE_PLUGINS) or 'none'}")
+        result = runner([python, "-E", "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", *explicit, f"--junitxml={junit}", *files],
+                        cwd=str(cwd), env=pytest_env(),
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        print(f"test integrity: host re-ran {len(files)} test file(s) with {python}; pytest exit {result.returncode}; junit {junit}")
+        code = 0 if result.returncode == 5 else result.returncode  # 5: a changed file holds no tests
+        verdict = verdict or code
+    return verdict
 
 
 def main(argv=None) -> int:

@@ -8,8 +8,9 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, gapRequests, historyTurn, isEdit,
-  nextRow, nextSend, GAP_BACKFILL, openGaps, outboxMessage, outboxResult, queueBackfill, settleHistory } from './authorize.mjs';
+import { admits, allowedIn, askAnchors, authorize, bare, bridgeOwnReaction, DECISION_EMOJI, gapAnchors, gapRequests, isEdit,
+  messageWriter, openGaps, outboxDispatcher, queueBackfill, reactionsIn, reactionWriter, readKey, reconnectBackfill,
+  recoverChannel, resignSent, settleHistory, statusSig } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
 import makeWASocket, { ALL_WA_PATCH_NAMES, Browsers, BufferJSON, DisconnectReason, fetchLatestWaWebVersion, initAuthCreds, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
@@ -82,6 +83,13 @@ console.log = console.info = console.warn = console.debug = console.error = () =
 const dir = process.argv[2];
 if (!dir) { warn('usage: node link.mjs <state-dir>'); process.exit(2); }
 if (KEY.length !== 32) { warn('no credential key: start the link from ArchHub'); process.exit(2); }
+// The row key (B13): fresh per spawn, from the app over stdin only. The bridge lives as long as that pipe: when the
+// app that spawned it is gone, it exits, so what arrives meanwhile waits at WhatsApp and reaches the next spawn,
+// which signs it with the next key (no row is ever left under a key nobody holds).
+const MAC_KEY = await readKey(process.stdin);
+if (MAC_KEY.length !== 32) { warn('no row key: start the link from ArchHub'); process.exit(2); }
+process.stdin.once('end', () => process.exit(0));
+process.stdin.resume();
 mkdirSync(join(dir, 'auth'), { recursive: true });
 
 const db = new DatabaseSync(join(dir, 'link.sqlite3'));
@@ -108,24 +116,23 @@ function keepNames(list, field) {
     for (const jid of [item?.id, item?.lid, item?.phoneNumber]) if (jid && name) nameOf.run(jid, String(name).slice(0, 200));
   }
 }
-// The quoted text comes only from the destination chat: an id from another chat never carries its words along.
-const quotedText = db.prepare('SELECT text FROM messages WHERE id = ? AND chat = ?');
-const oldestIn = db.prepare('SELECT id, from_me, ts FROM messages WHERE chat = ? AND ts > 0 ORDER BY ts LIMIT 1');
-const claim = db.prepare("UPDATE outbox SET state = 'sending' WHERE seq = ? AND state = 'approved'");
-const finish = db.prepare('UPDATE outbox SET state = ?, message_id = ?, error = ? WHERE seq = ?');
-const stampTry = db.prepare('UPDATE outbox SET done = ? WHERE seq = ?');
 // quoted: the message this one replies to (so "from this message on" can be read exactly).
 if (!new Set(db.prepare('PRAGMA table_info(messages)').all().map((r) => r.name)).has('quoted')) {
   db.exec('ALTER TABLE messages ADD COLUMN quoted TEXT');
 }
-const insert = db.prepare('INSERT OR IGNORE INTO messages (id, chat, sender, name, from_me, ts, text, quoted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-db.exec(`CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, chat TEXT, target TEXT, ts INTEGER,
-  state TEXT DEFAULT 'open')`);
-const askFor = db.prepare('INSERT OR IGNORE INTO asks (id, chat, target, ts) VALUES (?, ?, ?, ?)');
 // Check and cross reactions in his channel chat, as WhatsApp reports them (sender = the reacting member); the app decides.
 db.exec(`CREATE TABLE IF NOT EXISTS reactions (id TEXT PRIMARY KEY, chat TEXT, target TEXT, sender TEXT,
   from_me INTEGER, emoji TEXT, ts INTEGER)`);
-const reacted = db.prepare('INSERT OR IGNORE INTO reactions (id, chat, target, sender, from_me, emoji, ts) VALUES (?, ?, ?, ?, ?, ?, ?)');
+for (const table of ['messages', 'reactions']) {
+  if (!new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((r) => r.name)).has('sig')) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN sig TEXT`);  // this bridge's signature (authorize.rowSig)
+  }
+}
+const insert = messageWriter(db, MAC_KEY);
+db.exec(`CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, chat TEXT, target TEXT, ts INTEGER,
+  state TEXT DEFAULT 'open')`);
+const askFor = db.prepare('INSERT OR IGNORE INTO asks (id, chat, target, ts) VALUES (?, ?, ?, ?)');
+const reacted = reactionWriter(db, MAC_KEY);  // table and sig column made above
 // The message inside every wrapper WhatsApp uses (disappearing, view once v1/v2, album child, edited, document
 // with caption): Baileys' own unwrapping, so no kind of message is skipped as empty.
 const content = (m) => normalizeMessageContent(m?.message) || {};
@@ -143,8 +150,11 @@ img{background:#fff;border-radius:12px;width:380px}p{max-width:40ch;text-align:c
 <img id="q" src="qr.png" alt="QR code"></div>
 <script>setInterval(()=>{document.getElementById('q').src='qr.png?'+Date.now()},3000)</script>`;
 
+// own_ids (this linked account's own ids, as its credentials say) carry this run's signature: the app records the
+// founder only from signed lists, and never the channel bridge's own account.
 const status = (state, extra = {}) =>
-  writeFileSync(join(dir, 'status.json'), JSON.stringify({ state, pid: process.pid, at: Date.now(), ...extra }));
+  writeFileSync(join(dir, 'status.json'), JSON.stringify({ state, pid: process.pid, at: Date.now(), ...extra,
+    ...(extra.own_ids ? { sig: statusSig(MAC_KEY, dir, extra.own_ids) } : {}) }));
 
 function textOf(m) {
   const inner = content(m);
@@ -160,26 +170,25 @@ function textOf(m) {
 // Each number reads its own allow.json (whatsapp_link.keep_only writes every number's); a further number with no
 // file of its own keeps no chat (Codex release review 9422fb5c98ed).
 const furtherNumber = Boolean(process.env.ARCHHUB_WA_MAIN_DB) && process.env.ARCHHUB_WA_MAIN_DB !== join(dir, 'link.sqlite3');
-const allowed = () => allowedIn(dir, warn, furtherNumber);
-// His ArchHub channel is kept because it is listed in his choice (whatsapp_link writes it into every list), never
-// as a bypass of the list (Codex release review 309655580551).
-const admits = (only, chat) => Boolean(chat) && (!only || only.has(chat));
+// The launcher's word on the first number's legacy list, for a further number only; this bridge never reads that file.
+const legacyEvery = furtherNumber && process.env.ARCHHUB_WA_LEGACY_EVERY === '1';
+const mainMark = furtherNumber ? join(process.env.ARCHHUB_WA_MAIN_DB, '..', 'allow.chosen') : undefined;  // presence only
+const allowed = () => allowedIn(dir, warn, furtherNumber, { legacyEvery, mainMark });
 
 function keep(list, live = false) {
   const only = allowed();
   for (const m of list || []) {
     if (isEdit(m)) continue;
+    // his channel as set now in Settings › WhatsApp: live reactions, and those a message brings back from history
+    // B13 signs what it keeps; B7's provenance filter refuses the bridge's own (an agent's) reaction first
+    for (const fields of reactionsIn(m, channelNow())) if (!bridgeOwnReaction(db, fields)) reacted(fields);
+    resignSent(db, MAC_KEY, m, channelNow());  // a note an earlier run sent, bound again from WhatsApp's own copy
     const reaction = m?.message?.reactionMessage;
     if (reaction) {
-      const chan = channelNow();  // his channel as set now in Settings › WhatsApp
-      if (chan && m.key?.remoteJid === chan && reaction.key?.id && DECISION_EMOJI.has(reaction.text)) {
-        reacted.run(m.key.id, chan, reaction.key.id, m.key.participant || m.key.remoteJid || '',
-          m.key.fromMe ? 1 : 0, reaction.text, Number(m.messageTimestamp || 0));
-      }
       // The user's own 🤖 reaction on any message asks ArchHub to answer that message in its chat.
       // An ask emoji that is unavailable (unreadable settings) or empty matches nothing: a removed reaction is never an ask.
       // Only a live reaction asks: one replayed by history sync may have meant something else under an earlier emoji.
-      else if (live && m.key?.fromMe && typeof reaction.text === 'string' && reaction.text.trim()
+      if (live && m.key?.fromMe && typeof reaction.text === 'string' && reaction.text.trim()
         && !DECISION_EMOJI.has(reaction.text) && reaction.text === FIXED.askEmoji && reaction.key?.id
         && admits(allowed(), reaction.key.remoteJid || m.key.remoteJid)) {
         askFor.run(m.key.id, reaction.key.remoteJid || m.key.remoteJid, reaction.key.id, Number(m.messageTimestamp || 0));
@@ -242,8 +251,8 @@ const guarded = (name, work) => (...args) => {
 function store(m, text) {
   // Read again at the moment of storing: a voice note or media item finished after the chat was left out stays out.
   if (!admits(allowed(), m.key.remoteJid)) return;
-  insert.run(m.key.id, m.key.remoteJid || '', m.key.participant || m.key.remoteJid || '', m.pushName || '',
-    m.key.fromMe ? 1 : 0, Number(m.messageTimestamp || 0), text.slice(0, 8000), quotedId(m));
+  insert([m.key.id, m.key.remoteJid || '', m.key.participant || m.key.remoteJid || '', m.pushName || '',
+    m.key.fromMe ? 1 : 0, Number(m.messageTimestamp || 0), text.slice(0, 8000), quotedId(m)]);
 }
 
 // A new voice note is stored once heard (voice.mjs, D-071), so readers get "[voice] <text>", or
@@ -352,11 +361,13 @@ async function connect() {
     }
     if (connection === 'open') {
       // The founder's own identities, read from these credentials: only they can authorize an action.
-      for (const jid of [sock.user?.id, sock.user?.lid]) if (jid) founderIds.add(bare(jid));
-      status('linked', { me: sock.user?.name || '', me_ids: [...founderIds] }); live = sock;
+      const own = [sock.user?.id, sock.user?.lid].filter(Boolean).map(bare);
+      for (const jid of own) founderIds.add(jid);
+      status('linked', { me: sock.user?.name || '', me_ids: [...founderIds], own_ids: own }); live = sock;
       if (closedAt && Date.now() / 1000 - closedAt >= PARAMS.gapMinS) openGaps(db, Date.now() / 1000, PARAMS);
       closedAt = 0;
-      if (GAP_BACKFILL) backfillGaps();
+      reconnectBackfill(backfill, backfillGaps);  // off: as 0b5c1c3, asks whose message never arrived (4e76ce4420f7)
+      recoverChannel(db, MAC_KEY, channelNow(), Date.now() / 1000);  // B13: his ✅ under an earlier run's key, from WhatsApp
       // Group subjects, so a chat can be found by its name.
       sock.groupFetchAllParticipating().then((groups) => keepNames(Object.values(groups), 'subject'))
         .catch((error) => warn('group names unavailable:', error?.message || error));
@@ -399,41 +410,15 @@ const authorized = (row) => authorize({ db, channelDb, row, founderIds, channel:
   triggerWindowS: FIXED.triggerWindowS, cardWindowS: FIXED.cardWindowS, followups: followups(),
   noticePerHour: FIXED.noticePerHour, noticeDedupeS: FIXED.noticeDedupeS, channelNow: channelNow() });
 
-// One outbox action at a time, at human pace, and only for an authorized row.
+// One outbox action at a time, at human pace, and only for an authorized row (authorize.outboxDispatcher).
 let live = null;
 let busy = false;
+const dispatch = outboxDispatcher(db, PARAMS, MAC_KEY);
 setInterval(async () => {
   if (!live || busy) return;
-  const now = Date.now() / 1000;
-  let row = nextRow(db);
-  if (row?.kind === 'history' && !historyTurn(db, now, PARAMS)) row = nextSend(db);  // paced; sends never wait
-  if (!row || claim.run(row.seq).changes !== 1) return;
-  if (row.kind === 'history') stampTry.run(Math.floor(now), row.seq);  // counts toward the pace even if it fails
-  if (!authorized(row)) { finish.run('refused', null, 'not asked for by the user', row.seq); return; }
   busy = true;
   try {
-    const key = row.ref ? { remoteJid: row.chat, id: row.ref, fromMe: !!row.ref_from_me } : null;
-    if (row.kind === 'history' && !admits(allowed(), row.chat)) {
-      // His chat choice is read again at dispatch: a request queued before he dropped the chat never reaches the phone.
-      finish.run('failed', null, 'chat is not in the chosen chats', row.seq);
-    } else if (row.kind === 'history') {
-      // Ask the phone for the messages before an anchor (given, else the oldest held); they arrive as
-      // messaging-history.set. A given anchor (ref, text = its unix time) reaches a chat with nothing held.
-      const oldest = row.ref ? { id: row.ref, from_me: row.ref_from_me, ts: Number(row.text) } : oldestIn.get(row.chat);
-      if (!oldest) { finish.run('failed', null, 'no message in this chat to page back from', row.seq); return; }
-      await live.fetchMessageHistory(NODE.params.historyPage,
-        { remoteJid: row.chat, id: oldest.id, fromMe: !!oldest.from_me }, oldest.ts);
-      finishHistory(db, row.seq);
-    } else if (row.kind === 'read') {
-      await live.readMessages([key]);
-      finish.run('read', row.ref, null, row.seq);
-    } else {
-      const [content, options] = outboxMessage(row, row.ref ? quotedText.get(row.ref, row.chat)?.text || '' : '');
-      const sent = await live.sendMessage(row.chat, content, options);
-      finish.run(...outboxResult(row, sent), row.seq);
-    }
-  } catch (error) {
-    finish.run('failed', null, String(error?.message || error).slice(0, 300), row.seq);
+    await dispatch(live, { authorized, admitted: (chat) => admits(allowed(), chat), now: Date.now() / 1000 });
   } finally { busy = false; }
 }, PARAMS.outboxPollMs);
 

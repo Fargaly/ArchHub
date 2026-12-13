@@ -251,7 +251,10 @@ class WatcherOwner:
             self._save(self.root, state)
         return self.read()
 
-    def apply(self, root, digest, decision):
+    def apply(self, root, digest, decision, capability=None):
+        from .hook_decision import _holds_capability
+        if not _holds_capability(capability, store=self.path):   # D-085: the running app's broker for this folder
+            raise PermissionError("Only ArchHub's running app decides an approval; nothing ran.")
         from .host_brokers import watcher_read, watcher_write
         proposal = self.proposal(root)
         if (decision not in {"approve", "deny"} or digest != proposal["input_digest"]

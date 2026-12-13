@@ -2,13 +2,17 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const {createRequire} = require('node:module');
-const requireInstalled = createRequire(path.join(process.env.ARCHHUB_NODE_MODULES, 'playwright', 'package.json'));
+// The app's own node_modules unless a caller names another; the gate sets neither variable.
+const modules = process.env.ARCHHUB_NODE_MODULES || path.resolve(__dirname, '..', '..', 'node_modules');
+const requireInstalled = createRequire(path.join(modules, 'playwright', 'package.json'));
 const {chromium} = requireInstalled('playwright');
 
 (async () => {
   const config = JSON.parse(fs.readFileSync(0, 'utf8'));
-  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  // The real user's browser cache: the test points LOCALAPPDATA at a temp profile.
+  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.userInfo().homedir, 'AppData', 'Local', 'ms-playwright');
   const shell = fs.readdirSync(cache).filter(name => /^chromium_headless_shell-\d+$/.test(name))
     .sort((a,b) => Number(b.split('-').at(-1)) - Number(a.split('-').at(-1)))[0];
   const full = fs.readdirSync(cache).filter(name => /^chromium-\d+$/.test(name))
@@ -20,6 +24,10 @@ const {chromium} = requireInstalled('playwright');
     page.on('pageerror', error => console.error(error));
     page.on('console', message => {if(message.type()==='error')console.error(message.text());});
     await page.route('**/*', route => new URL(route.request().url()).origin === new URL(config.url).origin ? route.continue() : route.abort());
+    // D-009: the Studio works only for an admitted account; this local server has no account service, so the page is
+    // admitted the way the other live drivers do (approval_scope_names_live.cjs). Registered last, so matched first.
+    await page.route('**/api/universal/desktop-access', route => route.fulfill({
+      json: {ok: true, admitted: true, state: 'admitted', subject: 'run-resume-test', email: 'run-resume@example.test'}}));
     await page.goto(config.url);
     await page.waitForFunction(() => window.ArchHubAPI);
     await page.evaluate(async file => {await window.ArchHubAPI.ready;await window.ArchHubAPI.openSession(file);}, config.path);

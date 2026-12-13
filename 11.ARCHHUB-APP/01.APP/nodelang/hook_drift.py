@@ -33,11 +33,35 @@ _PLUGIN_GLOBS = (".claude/plugins/**/hooks/hooks.json", ".claude/plugins/**/.cla
                  ".claude/plugins/**/plugin.json")
 _OPENCODE = (".config/opencode/plugin", ".config/opencode/plugins")
 _HIGH = {"SessionStart", "session_start", "UserPromptSubmit", "Setup", "PreCompact"}
-_SCRIPT = re.compile(r"""["']?([A-Za-z]:[\\/][^"'\s]+?\.(?:py|js|mjs|cjs|ts|ps1|sh|cmd|bat))["']?""")
+_SCRIPT = re.compile(r"""["']?([A-Za-z]:[\\/][^"'\s]+?\.(?:py|js|mjs|cjs|ts|ps1|sh|cmd|bat|exe))["']?""")
+LAUNCHER = "runtime/hooks/codex_hook_launcher.exe"  # its row in the install's shipped source-manifest.tsv
+_MANIFEST_HEAD = "ARCHHUB_INSTALLED_SOURCE_MANIFEST_V1"
 
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def launcher_untrusted(exe):
+    """None when the hook launcher's bytes match its sha256 in the install's shipped manifest; otherwise the cause.
+    The install root is three levels up (<root>/runtime/hooks/<exe>)."""
+    exe = Path(exe)
+    if not exe.is_file():
+        return "the ArchHub hook launcher is missing from this install; reinstall ArchHub"
+    manifest = exe.parents[2] / "source-manifest.tsv"
+    try:
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return "the ArchHub hook launcher cannot be checked: this install's manifest is unreadable"
+    rows = dict(line.split("\t", 1) for line in lines[2:] if "\t" in line) if lines[:1] == [_MANIFEST_HEAD] else {}
+    expected = rows.get(LAUNCHER, "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        return "the ArchHub hook launcher is not in this install's manifest"
+    try:
+        actual = _sha(exe.read_bytes())
+    except OSError:
+        return "the ArchHub hook launcher is unreadable"
+    return None if actual == expected else "the ArchHub hook launcher does not match this install (sha256 %s)" % actual[:12]
 
 
 def _scripts(command: str) -> dict:
@@ -125,9 +149,13 @@ def check(home, state_file, *, codex_home=None) -> dict:
     added = [view(h) for i, h in new.items() if i not in old]
     removed = [view(h) for i, h in old.items() if i not in new]
     changed = [view(h) for i, h in new.items() if i in old and old[i]["sha256"] != h["sha256"]]
-    drift = bool(added or removed or changed)
+    # A registered launcher whose bytes differ from the shipped manifest is drift even if it was approved that way.
+    launchers = {str(Path(p)) for h in current for p in _SCRIPT.findall(h["command"])
+                 if Path(p).name.casefold() == Path(LAUNCHER).name}
+    untrusted = [{"launcher": p, "cause": cause} for p in sorted(launchers) if (cause := launcher_untrusted(p))]
+    drift = bool(added or removed or changed or untrusted)
     return {"state": "drift" if drift else "clean", "hooks": len(current),
-            "added": added, "removed": removed, "changed": changed}
+            "added": added, "removed": removed, "changed": changed, "untrusted": untrusted}
 
 
 def approve(home, state_file, *, codex_home=None) -> dict:

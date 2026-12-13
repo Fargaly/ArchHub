@@ -83,6 +83,11 @@ pypdf==6.21.4
 cedarpy==4.12.2
 presidio-analyzer==2.2.366
 spacy==3.8.18
+# The C# parser of its host-code check (Revit/AutoCAD code is judged on a syntax tree, never on text). Imported only
+# when a host-code payload is judged. MIT, no dependencies. Wheel SHA-256 pinned in
+# 02.TESTS/tests_replica/test_host_code_parser_pins.py (cp314 / abi3 win_amd64, both >= 14 days old at pinning).
+tree-sitter==0.27.0
+tree-sitter-c-sharp==0.24.0
 # The Brain's one SQLite store: vector search beside FTS5 (decision D-BRAINSTORE).
 sqlite-vec==0.1.9
 # The model router sends every HTTP chat through any-llm (Mozilla.ai, Apache-2.0):

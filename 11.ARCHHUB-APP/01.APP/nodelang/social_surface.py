@@ -662,6 +662,12 @@ class SocialSurface:
         root = "social-post:" + hashlib.sha256((platform.lower() + "\n" + digest).encode()).hexdigest()[:32]
         with self.lock:
             posts = self._posts()
+            # asked again after a failed or uncertain try: a new card with its own id ("-r<n>"); the old record stays
+            status = {row.get("id"): row.get("status") for row in posts}
+            first, revision = root, 1
+            while status.get(root) in ("failed", "uncertain"):
+                revision += 1
+                root = "%s-r%d" % (first, revision)
             if not any(row.get("id") == root for row in posts):
                 posts.append({"id": root, "draft": "", "platform": platform, "account": label[:80], "inputs": inputs,
                               "input_digest": digest, "operation": platform.lower() + ".reply", "text": text,
@@ -672,20 +678,27 @@ class SocialSurface:
     def card(self, root):
         row = self._post(root)
         reply = row.get("operation") in ("whatsapp.reply", "telegram.reply")
+        # a reply card shows what apply() sends: the destination and text from inputs (the values the digest covers)
+        to = _chat_name(row["platform"], row["inputs"]["chat"]) if reply else ""
+        text = row["inputs"]["text"] if reply else row["text"]
         return {"id": root, "delegation": root, "work": row["draft"], "input_digest": row["input_digest"],
                 "approvalKind": "social", "kind": "social", "who": "Social media",
-                "title": ("Reply on %s to %s" % (row["platform"], row["account"])) if reply else "Post to " + row["platform"],
+                # the title names the same destination as To; the agent's label is never shown on a reply card
+                "title": ("Reply on %s to %s" % (row["platform"], to)) if reply else "Post to " + row["platform"],
                 "summary": ("Sends from your linked %s when you approve." % row["platform"] if reply else
                             "Sends from your %s account %s when you approve." % (row["platform"], row["account"])),
-                "operation": row["operation"], "text": row["text"], "status": row["status"],
-                "rows": [{"element": "Account", "before": "", "after": row["platform"] + " · " + row["account"]},
-                         {"element": "Post", "before": "", "after": row["text"]}],
+                "operation": row["operation"], "text": text, "status": row["status"],
+                "rows": [{"element": "Account", "before": "",
+                          "after": row["platform"] if reply else row["platform"] + " · " + row["account"]},
+                         *([{"element": "To", "before": "", "after": to}] if reply else []),
+                         {"element": "Post", "before": "", "after": text}],
                 "rubric": {}, "events": [], "receipt": row.get("receipt"), "error": row.get("error", ""),
                 **({"notice": row["notice"]} if row.get("notice") else {})}
 
     def withdraw(self, root, who, reason):
         """The asking agent takes back a reply card it made: closed as withdrawn (never denied), nothing runs, and
-        Home shows "Withdrawn by <who>, nothing ran" until he has seen it (approvalsTriage §4.3 point 10)."""
+        Home shows "Withdrawn, nothing ran" until he has seen it. The caller's who and reason are never stored or
+        shown (review on 98708ce26 #2: they were kept and returned unfiltered)."""
         who, reason = str(who or "").strip(), str(reason or "").strip()
         if not who or not reason:
             raise ValueError("Withdrawing a card needs who withdraws it and a reason.")
@@ -699,9 +712,8 @@ class SocialSurface:
                 return self.card(root)
             if row["status"] != "pending":
                 raise ValueError("This card is closed.")
-            text = "Withdrawn by %s, nothing ran: %s" % (who, reason[:200])
-            self._set_post(root, status="withdrawn", withdrawn={"who": who, "reason": reason[:200], "at": time.time()},
-                           notice={"text": text, "who": who, "at": time.time(), "seen": False})
+            self._set_post(root, status="withdrawn", withdrawn={"at": time.time()},
+                           notice={"text": "Withdrawn, nothing ran", "at": time.time(), "seen": False})
             return self.card(root)
 
     def notice_seen(self, root):
@@ -720,8 +732,12 @@ class SocialSurface:
     def pending(self):
         return [card for card in self.reviews() if card["status"] == "pending"]
 
-    def apply(self, root, digest, decision, *, host=None):
+    def apply(self, root, digest, decision, *, host=None, capability=None):
         """The user's Approve or Deny on the exact request (hook_decision.decide calls this)."""
+        from .hook_decision import _holds_capability
+        # D-085: the running app's broker for THIS store's state folder (no store: the process's own folder)
+        if not _holds_capability(capability, store=getattr(self.store, "path", None)):
+            raise PermissionError("Only ArchHub's running app decides an approval; nothing ran.")
         with self.lock:
             row = self._post(root)
             if decision not in ("approve", "deny") or digest != row["input_digest"]:
@@ -734,6 +750,9 @@ class SocialSurface:
                 self._set_post(root, status="denied")
                 return self.card(root)
             if row.get("operation") in ("whatsapp.reply", "telegram.reply"):
+                # the stored chat and text must still be what he reviewed: recompute their digest, never trust the row's
+                if hashlib.sha256(json.dumps(row.get("inputs"), sort_keys=True).encode()).hexdigest() != digest:
+                    raise ValueError("Review the exact post shown before deciding.")
                 from importlib import import_module  # whatsapp_link or telegram_link: one interface
                 owner = import_module("%s.%s_link" % (__package__, row["operation"].split(".")[0]))
                 self._set_post(root, status="dispatching", dispatched_at=time.time())
@@ -770,6 +789,28 @@ class SocialSurface:
                 self._set_post(root, status="uncertain" if outcome["outcome"] == "uncertain" else "failed",
                                error=result.get("reason") or "No confirmed provider result is available.")
             return self.card(root)
+
+
+def _chat_name(platform, chat):
+    """A reply's destination as his app names it (the Settings › WhatsApp chat list; the Telegram chat title).
+    With a name: "Name · number", since a push name is sender-controlled and two chats can share one.
+    With no stored name: the number (WhatsApp +digits) or the chat id, never blank."""
+    chat = str(chat)
+    local = chat.split("@")[0].split(":")[0]
+    number = "+" + local if chat.endswith("@s.whatsapp.net") and local.isdigit() else local or chat
+    try:  # an optional label: any failure in the owner's lookup shows the number, and the card still renders
+        if platform == "WhatsApp":
+            from . import whatsapp_link
+            name = whatsapp_link.chat_name(chat)
+        else:
+            from . import telegram_link
+            name = telegram_link.chat_title(chat)
+        if isinstance(name, str) and name.strip():
+            return name.strip() + " · " + number
+    except Exception as missed:  # noqa: BLE001 - the deterministic fallback below is always shown instead
+        logging.getLogger(__name__).warning("A %s reply card shows the number: name lookup failed: %s",
+                                            platform, type(missed).__name__)
+    return number
 
 
 def _retained(posts):

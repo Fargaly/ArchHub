@@ -1,0 +1,18 @@
+{
+  "rule": "Read by 03.TOOLS/tools/pipeline/integrity_gate.py (excepted). An effects review record rejected only for its blocking list passes the release gate if and only if one entry names that record (the full effects key), the gate's base equals the entry's base exactly, and the sha256 (utf-8) of every stored blocking line is in the entry's finding_sha256 list. Any other change, finding, base or a malformed file: no exception.",
+  "exceptions": [
+    {
+      "record": "761bd9614c20f002c4588219d629180d4f82c343970f985332309ff57457ef0b",
+      "base": "build-20261207-1836-0b5c1c3",
+      "expires_before_tag": "the next release tag: the exception holds only while the judged base is build-20261207-1836-0b5c1c3; once that next tag becomes the base it no longer applies",
+      "finding_sha256": ["b91508c107bc81a415ce2826cb8ab54eabcf0fccf9260385187053ddc61899a3"],
+      "finding": "`nodelang/hook_decision.py:5232` — The new broker accepts SID and launcher-path identity without authenticating the application instance. A same-user impostor can return `taken:true`, clearing an approval requirement. This broker path is new.",
+      "decision": "D-085 rev 3",
+      "founder_words": [
+        {"text": "(verbatim kept in the Workshop record of REQ-abfac62a60; public repo)", "gloss": "weren't these decisions already made before? (founder: option C stands, ship with this exception)"},
+        {"text": "لا طبعا مش عاوز هبل", "gloss": "no, of course I don't want nonsense (option C: no Windows Hello per card)"}
+      ],
+      "source": "WhatsApp 2026-12-13 04:34 via design owner, REQ-abfac62a60"
+    }
+  ]
+}

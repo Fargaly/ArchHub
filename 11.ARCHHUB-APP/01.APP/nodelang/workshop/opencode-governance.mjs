@@ -431,13 +431,21 @@ function normalized(tool,args) {
 }
 
 // The one hook decision (nodelang/hook_decision.py) every agent's hook runs; a refusal
-// names real harm only, anything else (or a broken check) lets the tool run.
+// names real harm only. A check that cannot answer (timeout, crash, unreadable reply) stops
+// the call with its cause: {failed}, never an allow (fail closed, as hook_decision.main does).
+const verdicts=new Set(['allow','organize','ask','refuse']);  // hook_decision.decide's verdicts; any other is unreadable
 const hookDecision=(command,event,timeoutMs)=>new Promise(resolve=>{
- let out='';const child=spawn(command[0],[command[1],'--vendor','opencode'],{shell:false,windowsHide:true,stdio:['pipe','pipe','ignore']});
- const timer=setTimeout(()=>{child.kill();resolve({verdict:'allow'});},timeoutMs);
- child.on('error',()=>{clearTimeout(timer);resolve({verdict:'allow'});});
+ let out='',done=false;
+ const finish=value=>{if(!done){done=true;clearTimeout(timer);resolve(value);}};
+ const child=spawn(command[0],[command[1],'--vendor','opencode'],{shell:false,windowsHide:true,stdio:['pipe','pipe','ignore']});
+ const timer=setTimeout(()=>{child.kill();finish({failed:'no answer within '+Math.round(timeoutMs/1000)+' s'});},timeoutMs);
+ child.on('error',error=>finish({failed:'could not start ('+(error.code||error.message)+')'}));
  child.stdout.on('data',chunk=>{out+=chunk;});
- child.on('close',()=>{clearTimeout(timer);try{resolve(JSON.parse(out));}catch(_){resolve({verdict:'allow'});}});
+ child.on('close',code=>{
+  let decided;
+  try{decided=JSON.parse(out);}catch(error){finish({failed:'unreadable answer (exit code '+code+', '+error.name+')'});return;}
+  finish(code===0&&object(decided)&&verdicts.has(decided.verdict)?decided:{failed:'unreadable answer (exit code '+code+')'});
+ });
  child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify(event));
 });
 export function createOpenCodeGovernance({decisionCommand=null,decisionTimeoutMs=30000,gateCommand,gateArgs,gateRunner,expectedSessions,selectedWorks={},workToolFactory,workshop,laneFolders={},trustedDirectories=[],readStaleMs=60000,siblingWaitMs=30000,siblingPollMs=25}) {
@@ -608,9 +616,11 @@ export function createOpenCodeGovernance({decisionCommand=null,decisionTimeoutMs
     const record={session:input.sessionID,call:input.callID,tool:input.tool,read,args:stringify(args),event,state:'preparing'};
     if(decisionCommand){
      const decided=await hookDecision(decisionCommand,{...event,tool_name:event.tool_name||input.tool},decisionTimeoutMs);
+     if(decided.failed)fail('ArchHub safety check failed: '+decided.failed+'; the call was stopped. Fix: retry the call; if it fails again, update or reinstall ArchHub so its hook decision runs');
      if(decided?.verdict==='refuse')fail('refused: '+(decided.rules||[]).join(', '));
      // OpenCode's hook cannot prompt: an "ask" from Settings stops the call with its reason.
-     if(decided?.verdict==='ask')fail('needs your OK (Settings): '+(decided.notes||[]).join(' '));
+     if(decided?.verdict==='ask')fail('needs your OK (Settings): '+(decided.notes||[]).join(' ')+
+      (decided.hold?' Card '+decided.hold+': after the founder approves it, retry this exact call once.':' No approval card could be saved.'));
     }
     pending.set(key,record);
     let result;

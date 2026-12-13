@@ -357,7 +357,8 @@ def _fixture_broker(monkeypatch):
 
 
 def test_approve_on_model_a_then_switch_to_b_refuses_the_write(project, monkeypatch):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     calls = _fixture_broker(monkeypatch)
     path = _write_document(project)
     owner = session_files.SessionFiles(project / 'sessions')
@@ -391,7 +392,8 @@ def test_the_adapter_writes_only_into_the_reviewed_active_model(monkeypatch):
 
 
 def test_approving_the_card_runs_exactly_the_reviewed_write(project, monkeypatch):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     calls = _fixture_broker(monkeypatch)
     path = _write_document(project)
     owner = session_files.SessionFiles(project / 'sessions')
@@ -412,7 +414,8 @@ def test_approving_the_card_runs_exactly_the_reviewed_write(project, monkeypatch
 
 
 def test_no_approval_no_write_and_a_forged_grant_is_refused(project, monkeypatch):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     from nodelang import nodeslib_v2_engines as nodes
     calls = _fixture_broker(monkeypatch)
     path = _write_document(project)
@@ -430,3 +433,116 @@ def test_no_approval_no_write_and_a_forged_grant_is_refused(project, monkeypatch
         nodes.revit_set_parameter({'parameter': 'Specified Supply Airflow', 'value': '225', '_param_effect': {}},
                                   {'elements': [{'id': 22}]})
     assert calls == []
+
+
+def _substituted(arguments, change):
+    """A valid but unapproved variant of the approved adapter call; the original grant is kept."""
+    changed = copy.deepcopy(arguments)
+    content = changed['pending_write']['content']
+    if change == 'name':
+        changed['name'] = content['name'] = 'Specified Return Airflow'
+    elif change == 'elements':
+        changed['elements'] = content['elements'] = [{'id': 23}]
+    elif change == 'value':
+        changed['value'] = content['value'] = '300'
+    elif change == 'model':
+        changed['model_target'] = content['model_target'] = dict(MODEL_B)
+        changed['pending_write']['target'] = 'revit://parameter-set/' + MODEL_B['project_id']
+    elif change == 'missing grant':
+        changed.pop('grant')
+    elif change == 'forged grant':
+        changed['grant'] = {**changed['grant'], 'digest': 'f' * 64}
+    return changed
+
+
+def test_approved_write_passes_the_real_adapter_and_compiler(project, monkeypatch):
+    """No broker or grant stub: approve -> adapter grant -> Enforce compiler -> one Revit /exec.
+
+    Inside the real release, each valid-but-unapproved substitution of the approved call (and a missing,
+    forged or replayed grant) is refused before Revit is asked."""
+    from nodelang import clean_revit_adapter as adapter
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
+    monkeypatch.setattr(adapter, 'sheet_target', lambda instance=None: dict(MODEL_A))
+    monkeypatch.setattr(adapter, 'live_sessions', lambda: [{'port': 48884, 'pid': 7, 'revit_version': '2027'}])
+    sent = []
+    monkeypatch.setattr(adapter, '_execute', lambda session, script, transaction, **k: sent.append((script, transaction)) or
+                        {'status': 'ok', 'result': [{'id': 22, 'name': 'Meeting Room 102', 'changed': True}]})
+    real_invoke, dispatched, refused = adapter.invoke, [], {}
+
+    def invoke(operation, arguments):
+        if operation == 'revit.set_parameter_by_name' and not dispatched:
+            for change in ('name', 'elements', 'value', 'model', 'missing grant', 'forged grant'):
+                with pytest.raises((ValueError, PermissionError)) as error:
+                    real_invoke(operation, _substituted(arguments, change))
+                refused[change] = str(error.value)
+                assert sent == [], change
+            dispatched.append(copy.deepcopy(arguments))
+            answer = real_invoke(operation, arguments)
+            with pytest.raises((ValueError, PermissionError)) as error:
+                real_invoke(operation, arguments)  # the same grant a second time
+            refused['replayed grant'] = str(error.value)
+            return answer
+        return real_invoke(operation, arguments)
+    monkeypatch.setattr(adapter, 'invoke', invoke)
+    path = _write_document(project)
+    owner = session_files.SessionFiles(project / 'sessions')
+    waiting = owner.dispatch({'action': 'run', 'path': str(path), 'document': session_files.read_document(path)})
+    card = next(row for row in ask_reviews() if row['id'] == waiting['approvalId'])
+    assert sent == []
+    ask_apply(card['id'], card['input_digest'], 'approve')
+    result = next(n for n in session_files.read_document(path)['nodes'] if n['id'] == 'write')['result']
+    assert result['status'] == 'Done', result
+    assert set(refused) == {'name', 'elements', 'value', 'model', 'missing grant', 'forged grant', 'replayed grant'}, refused
+    call, = dispatched
+    assert {k: call[k] for k in ('elements', 'name', 'value', 'model_target')} == {
+        'elements': [{'id': 22}], 'name': 'Specified Supply Airflow', 'value': '225', 'model_target': MODEL_A}
+    (script, transaction), = sent
+    assert transaction == 'ArchHub write'
+    assert script.startswith('if (Doc.Title != "Mechanical A" || Doc.PathName != "C:/court/A.rvt" '
+                             '|| Doc.ProjectInformation.UniqueId != "model-a") throw')
+    for line in ('string parameterName = "Specified Supply Airflow";', 'string parameterValue = "225";',
+                 'var wanted = new HashSet<int>(new int[] { 22 });'):
+        assert line in script, line
+
+
+def test_an_agent_grant_without_a_typed_pending_write_never_reaches_revit(monkeypatch):
+    """The non-Canvas grant path carries no parameter-set pending write: before_write_hooks refuses it."""
+    from nodelang import clean_revit_adapter as adapter, nodeslib_v2_engines as engines
+    request = {'elements': [{'id': 7}], 'name': 'Comments', 'value': 'Issued'}
+    grant = {'digest': 'agent-grant', 'caller': 'codex', 'session': 'court', 'work': 'w',
+             'action': 'revit.set_parameter_by_name', 'scope': 'revit.write',
+             'input_digest': engines._digest_payload(request)}
+    monkeypatch.setattr(engines, '_WRITE_GRANT_VERIFIER', lambda envelope: {'ok': True})
+    monkeypatch.setattr(adapter, 'live_sessions', lambda: pytest.fail('an untyped write reached Revit discovery'))
+    monkeypatch.setattr(adapter, '_execute', lambda *a, **k: pytest.fail('an untyped write reached Revit'))
+    with pytest.raises(PermissionError, match='pending-write'):
+        engines.revit_set_parameter({'parameter': 'Comments', 'value': 'Issued', 'grant': grant}, {'elements': [{'id': 7}]})
+
+
+@pytest.mark.parametrize('change', [None, 'target', 'operation', 'name', 'elements', 'value', 'model', 'extra argument'])
+def test_parameter_compiler_binds_the_reviewed_write(change):
+    from nodelang.enforce import inspect_pending
+    from nodelang.nodeslib_v2_engines import parameter_effect
+    model = dict(MODEL_A)
+    pending = parameter_effect({'parameter': 'Specified Supply Airflow', 'value': '225'}, {'elements': [{'id': 22, 'name': 'Room'}]}, model)['pending_write']
+    assert set(pending['content']) == {'elements', 'name', 'value', 'model_target'}
+    if change == 'target':
+        pending['target'] = 'revit://parameter-set/another-model'
+    elif change == 'operation':
+        pending['operation'] = 'revit.create_sheets'
+    elif change == 'name':
+        pending['content']['name'] = 'Bad\nname'
+    elif change == 'elements':
+        pending['content']['elements'] = [{'id': 'all'}]
+    elif change == 'value':
+        pending['content']['value'] = {'nested': True}
+    elif change == 'model':
+        pending['content']['model_target'] = {**model, 'extra': 1}
+    elif change == 'extra argument':
+        pending['content']['unexpected'] = True
+    checked = inspect_pending(pending)
+    if change is None:
+        assert checked['ok'], checked['diagnostics']
+    else:
+        assert not checked['ok'] and any(row['code'] in ('E0009', 'E0010') for row in checked['diagnostics'])

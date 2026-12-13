@@ -407,9 +407,11 @@ def history(node):
     return {**transcript, 'calls': [c for c in transcript['calls'] if c['id'] in meta.get('calls', [])]}
 
 
-def request_approval(node, params, feeds, *, continuation=None):
-    """Use the existing one-shot Ask owner and Approve card, with an exact immutable input."""
-    from .hook_decision import RUN_DOCUMENT, _remember, _rememberable, approval_scope, ask_reviews
+def request_approval(node, params, feeds, *, continuation=None, summary='', effects=None):
+    """Use the existing one-shot Ask owner and Approve card, with an exact immutable input. summary (a held host
+    effect's reason and counts) replaces the plain 'Run <title>' line on the card. effects (B11: the held run's code,
+    model, counts and save targets) ride on the replay; the release sends them to the bridge as its receipt."""
+    from .hook_decision import RUN_ASKER, RUN_DOCUMENT, _remember, _rememberable, approval_scope, ask_reviews
     clean = copy.deepcopy(node)
     clean['params'] = params
     clean.pop('result', None)
@@ -417,13 +419,21 @@ def request_approval(node, params, feeds, *, continuation=None):
     if continuation:
         payload['continuation'] = copy.deepcopy(continuation)
     digest = sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    event = {'tool': 'canvas.run', 'input': payload, 'vendor': 'archhub', 'session': 'canvas'}
+    # The asker is the run's verified caller (never a node parameter): an agent's run and a human's never share a card.
+    asker = RUN_ASKER.get() or {}
+    event = {'tool': 'canvas.run', 'input': payload, 'vendor': 'archhub', 'session': asker.get('key') or 'canvas'}
     environment = __import__('os').environ
     scope = _rememberable(approval_scope(RUN_DOCUMENT.get(), environment), 'canvas', event)
     if node.get('approvalRequired'):
         scope['remember'] = []
-    identity = _remember(event, 'write', 'canvas', digest, 'Run ' + node.get('title', node['type']),
-                         environment, scope=scope)
+    title = 'Run ' + node.get('title', node['type'])
+    replay = None
+    if effects:  # a held effect's card: its facts bind the Approve to exactly that run (a new run is a new card)
+        replay = {'kind': 'canvas', 'payload': payload, 'effects': effects}
+        digest = sha256(json.dumps({'payload': payload, 'effects': effects}, sort_keys=True, ensure_ascii=False,
+                                   default=str).encode()).hexdigest()
+    identity = _remember(event, 'write', 'canvas', digest, title + (': ' + summary if summary else ''),
+                         environment, scope=scope, who=asker.get('label'), replay=replay)
     if not identity:
         raise ValueError('The approval could not be saved.')
     return next(card for card in ask_reviews() if card['id'] == identity)
@@ -526,7 +536,18 @@ def release(payload):
             if not approval_current(read_document(ancestor['path']), ancestor, ancestor['node']['id']):
                 raise ValueError('The calling canvas changed after this approval. Run its current values again.')
             ancestor = ancestor.get('parent')
-        document, _ = canvas_documents.edit(continuation['path'], 'You', 'approve and resume Canvas Run', resume, solve_changed=False)
+        # The resumed run keeps the asker of the run that made this card: read from the released card's own record in
+        # the approval store (written from the verified caller when the card was made), never from the payload.
+        from .hook_decision import RUN_ASKER, _CLAIMED_ASK
+        released = (_CLAIMED_ASK.get() or {}).get('row') or {}
+        asked = released.get('asker') or {}
+        verified = str(asked.get('session') or '')
+        asker_token = RUN_ASKER.set({'key': verified, 'label': str(released.get('who') or 'agent')}
+                                    if asked.get('vendor') == 'archhub' and verified.startswith('agent') else None)
+        try:
+            document, _ = canvas_documents.edit(continuation['path'], 'You', 'approve and resume Canvas Run', resume, solve_changed=False)
+        finally:
+            RUN_ASKER.reset(asker_token)
         if parent and not outcome.get('approvalId'):
             error = '; '.join(row.get('error', '') for row in outcome['results'].values() if row.get('error'))
             produced = skill_result(outcome) if outcome['succeeded'] else ({}, error)

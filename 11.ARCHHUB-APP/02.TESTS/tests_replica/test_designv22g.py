@@ -317,7 +317,8 @@ def approval_document(tmp_path):
 
 
 def test_canvas_approval_resumes_without_approving_the_next_effect(tmp_path):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     document, path = approval_document(tmp_path)
     run = session_files.run_document(document, path=path)
     assert run['results']['gate']['status'] == 'Waiting for approval'
@@ -340,7 +341,8 @@ def test_canvas_approval_resumes_without_approving_the_next_effect(tmp_path):
 
 
 def test_canvas_approval_refuses_changed_inputs(tmp_path):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     document, path = approval_document(tmp_path)
     result = session_files.run_document(document, path=path)
     card = next(card for card in ask_reviews() if card['id'] == result['approvalId'])
@@ -353,7 +355,8 @@ def test_canvas_approval_refuses_changed_inputs(tmp_path):
 
 
 def test_foreach_approves_one_item_at_a_time_without_replaying(tmp_path):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     catalogue = {row['id']: row for row in session_files.catalogue()}
     def card(item, identity):
         entry = catalogue[item]
@@ -382,7 +385,8 @@ def test_foreach_approves_one_item_at_a_time_without_replaying(tmp_path):
 
 
 def test_canvas_reject_stops_without_target_effect(tmp_path):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     document, path = approval_document(tmp_path)
     result = session_files.run_document(document, path=path)
     for row in document['nodes']:
@@ -408,7 +412,8 @@ def linked_approval_document(tmp_path):
 
 
 def test_linked_approval_resumes_caller_without_replaying_child(tmp_path):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     caller, path, child_path, linked = linked_approval_document(tmp_path)
     result = session_files.run_document(caller, path=path)
     assert result['results'][linked]['status'] == 'Waiting for approval'
@@ -429,7 +434,8 @@ def test_linked_approval_resumes_caller_without_replaying_child(tmp_path):
 
 
 def test_linked_approval_refuses_changed_caller_before_child_write(tmp_path):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     caller, path, _, _ = linked_approval_document(tmp_path)
     result = session_files.run_document(caller, path=path)
     caller['nodes'][-1]['params']['content'] = 'Changed after request'
@@ -442,7 +448,8 @@ def test_linked_approval_refuses_changed_caller_before_child_write(tmp_path):
 
 
 def test_linked_rejection_stops_both_documents(tmp_path):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     caller, path, child_path, _ = linked_approval_document(tmp_path)
     result = session_files.run_document(caller, path=path)
     card = next(card for card in ask_reviews() if card['id'] == result['approvalId'])
@@ -454,7 +461,8 @@ def test_linked_rejection_stops_both_documents(tmp_path):
 
 
 def test_failed_linked_target_marks_caller_error_and_blocks_its_downstream(tmp_path):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     caller, path, child_path, linked = linked_approval_document(tmp_path)
     child = session_files.read_document(child_path)
     child['nodes'][0]['params']['path'] = str(tmp_path)

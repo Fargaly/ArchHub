@@ -190,28 +190,55 @@ def _guard_agent_effects(server, commands):
                 if not host:  # fail closed: an unmapped launch target is never admitted
                     raise ToolError('Refused: no host_effects key admits launching %r' % params.get('app'))
             from .host_brokers import HOST_EFFECT_PROGRAMS
-            from .hook_decision import _strictest, host_switch, read_permissions, tool_allowed
+            from .hook_decision import _strictest, harm_refusal, host_effect_route, host_switch, read_permissions, \
+                tool_allowed
+            if host in HOST_EFFECT_PROGRAMS:
+                # Harm first (Codex B8 review 5): a secret, client data or personal data going out is refused before
+                # any setting admits a host command, and a call carrying a secret is never saved on a card.
+                harm = harm_refusal({'tool_name': name, 'tool_input': {'connector': 'archhub.commands',
+                                                                       'arguments': params}})
+                if harm['verdict'] == 'refuse' or harm.get('secret'):
+                    raise ToolError('Refused: ' + '; '.join(harm['notes'] or harm['rules']
+                                                            or ['a secret is in this call']))
             if host in HOST_EFFECT_PROGRAMS and host_switch(host) is False:  # Off beats every Allowed rule: no card, no run
                 raise ToolError('Refused: Local host effect permission is disabled for %s (switched off in Settings > Agents > Programs).' % host)
             permissions = read_permissions()
             # A tool he set Off, or Plan only, refuses an effect outright: never a card he would have to decline.
-            if _strictest(permissions, {name.lower(), name.split('__')[-1].lower()}) == 'Off':
+            # The strictest of his rules for the command and its program decides (Codex B8 review 3: Ask beats Allowed).
+            strictest = _strictest(permissions, {name.lower(), name.split('__')[-1].lower(), host.casefold(),
+                                                 HOST_EFFECT_PROGRAMS.get(host, '').casefold(),
+                                                 str(spec.get('engine') or '').casefold()} - {''})  # its engine too
+            if strictest == 'Off':
                 raise ToolError('Refused: %s is switched off in Settings > Hooks.' % name)
             if permissions['runMode'] == 'Plan only':
                 raise ToolError('Refused: Plan only runs no effects.')
-            if permissions['runMode'] != 'Plan only' and tool_allowed((name, name.split('__')[-1], host, HOST_EFFECT_PROGRAMS.get(host, '')), permissions):
+            # The one risky decision (hook_decision.host_effect_route): a delete, save, close, sync, reset or a method
+            # named at run time on another program goes to the Approve card below; on Revit it runs marked for the
+            # effect check. Run without asking skips it.
+            route = (host_effect_route(host, params, permissions['runMode'], str(spec.get('engine') or ''))
+                     if host in HOST_EFFECT_PROGRAMS else '')
+            if permissions['runMode'] != 'Plan only' and route != 'risky-action' and strictest != 'Ask' and tool_allowed(
+                    (name, name.split('__')[-1], host, HOST_EFFECT_PROGRAMS.get(host, ''), str(spec.get('engine') or '')),
+                    permissions):  # the same names its strictest rule was read from (engine-only Allowed counts)
                 # Founder 2026-12-01: he set this command or its program to Allowed in Settings > Hooks; that is his
                 # decision, so it runs now with no card (host writes included).
                 # The same release an Approve runs (invoke_approved), in this thread, so the host switch sees his choice.
-                from .hook_decision import _RELEASING
+                from .hook_decision import _RELEASING, EFFECT_CHECK
                 from .native_host_tools import SETTING_ALLOWS
-                tokens = (_RELEASING.set(True), SETTING_ALLOWS.set(True))
+                from .enforce import HostEffectHeld
+                tokens = (_RELEASING.set(True), SETTING_ALLOWS.set(True), EFFECT_CHECK.set(route == 'effect_check'))
                 try:
                     answer = invoke_approved(name, params)
+                except HostEffectHeld as held:  # the program held it itself (B11): his card below, never Done
+                    answer, held_summary = None, held.summary
                 finally:
+                    EFFECT_CHECK.reset(tokens[2])
                     SETTING_ALLOWS.reset(tokens[1])
                     _RELEASING.reset(tokens[0])
-                return tool.fn_metadata.convert_result(answer) if convert_result else answer
+                if answer is not None:
+                    return tool.fn_metadata.convert_result(answer) if convert_result else answer
+            else:
+                held_summary = ''
             if host in HOST_EFFECT_PROGRAMS:  # every program's effects and launches pass its own host_effects switch
                 _allow_effect(host)
             from hashlib import sha256
@@ -227,7 +254,8 @@ def _guard_agent_effects(server, commands):
             event = {'tool': name, 'input': {'connector': 'archhub.commands', 'arguments': params},
                      'vendor': 'archhub', 'session': 'commands'}
             digest = sha256(json.dumps(event, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            identity = _remember(event, 'write', 'command', digest, 'Run ' + spec['title'], os.environ)
+            identity = _remember(event, 'write', 'command', digest,
+                                 'Run ' + spec['title'] + (': ' + held_summary if held_summary else ''), os.environ)
             if not identity:
                 raise ValueError('The approval could not be saved.')
             answer = {'ok': True, 'status': 'Waiting for approval', 'approvalId': identity}
@@ -275,13 +303,27 @@ def invoke_approved(name, arguments):
         run_tool = server._tool_manager.get_tool(_program(folded) + '_run')
         if run_tool is None:
             raise ValueError('Unknown held host command: ' + str(name))
-        return run_tool.fn(tool=name, arguments=params)
+        return _as_allowed_if_effect_card(name, given, lambda: run_tool.fn(tool=name, arguments=params))
     tool = server._tool_manager.get_tool(name)
     commands = describe_agent_tools([tool]) if tool else []
     if not commands or not commands[0]['effect'] or 'host' not in commands[0]['contexts']:
         raise ValueError('Unknown held host command: ' + str(name))
     params = tool.fn_metadata.arg_model.model_validate(arguments).model_dump()
-    return tool.fn(**params)
+    return _as_allowed_if_effect_card(name, params, lambda: tool.fn(**params))
+
+
+def _as_allowed_if_effect_card(name, arguments, run):
+    """Every native host command's answer passes the one effect-card boundary (B11): a run the bridge held becomes
+    one card with its counts. The Approve of an effect card his Allowed made runs as his Allowed did; the claimed
+    card's receipt (host_brokers.effect_hold) lets the bridge commit that exact run within its counts."""
+    from .native_host_tools import SETTING_ALLOWS, effect_card, effect_card_released
+    token = SETTING_ALLOWS.set(True) if effect_card_released(name) else None
+    try:
+        answer = run()
+    finally:
+        if token is not None:
+            SETTING_ALLOWS.reset(token)
+    return effect_card(name, dict(arguments or {}), answer)
 
 
 NAVIGATION_ROUTES = {

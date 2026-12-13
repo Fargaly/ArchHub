@@ -731,7 +731,7 @@
     const roomShown = !(u.route === 'task-file' && u.task);
     const taskOf = card => all.find(task => [card.taskId, card.task_id, card.work, ...(card.taskIds || [])].includes(task.id));
     // One count of what needs him (Home's homeRows): the number here is Home's; the cards are its held runs.
-    const homeNeeds = window.UI.homeRows(s, s.homeLayout), waiting = homeNeeds.heldRuns;
+    const homeNeeds = window.UI.homeRows(s, s.homeLayout), waiting = homeNeeds.heldRuns, bulk = api.bulkApprovable(s.approvals);
     const stepTitle = (task, id) => (task.workflow || []).find(node => node.id === id)?.title || (task.sessionOpen ? s.graph.nodes.find(node => node.id === id)?.title : '') || 'A step';
     const failed = tasks.flatMap(task => (task.activity || []).filter(row => row.status === 'Error').map(row => ({task, row})));
     // Only agents working now: a task whose run record says it stopped (interrupted, limit reached) has nobody on it,
@@ -756,11 +756,15 @@
       await u.act(() => api.runNode(row.id));
     });
     return <div className="wsb" data-dock-workshop="">
-      <section className="wssec" aria-label="Waiting for you"><span className="eyebrow"><Icon name="shield" size={12} />Waiting for you · {homeNeeds.needsYou}{waiting.some(card => card.approvalKind !== 'group') && <Btn p sm data-ws-approve-all="" disabled={busy === 'all'} style={{marginLeft: 'auto'}} onClick={event => executeAction('ui.select', () => run('all', () => api.approveAll()), event)}>Approve all</Btn>}</span>
+      <section className="wssec" aria-label="Waiting for you"><span className="eyebrow"><Icon name="shield" size={12} />Waiting for you · {homeNeeds.needsYou}{bulk.length > 0 && <Btn p sm data-ws-approve-all="" disabled={busy === 'all'} style={{marginLeft: 'auto'}} onClick={event => executeAction('ui.select', () => run('all', () => api.approveAll()), event)}>Approve {bulk.length}</Btn>}</span>
+        {waiting.length > 0 && !bulk.length && <p className="hint" data-ws-approve-none="">Nothing here can be approved all at once</p>}
         {waiting.map(card => { if (card.approvalKind === 'group') // a group card: its requests are picked on Home; Reject all is safe here
             return <div className="wsc warn" key={card.id} data-ws-approval={card.id} data-ws-group=""><div className="wsch"><Av id={card.who || 'Agent'} size={22} /><b>{card.title}</b><em>{card.who}</em></div>
               <p>{card.waiting} waiting{card.class === 'real' ? ', approve them one by one on Home' : ''}</p>
-              <div className="wsca">{card.bulkApprove ? <Btn p sm disabled={busy === card.id} onClick={event => executeAction('ui.select', () => run(card.id, () => api.decideGroup(card.id, 'approve')), event)}>Approve all</Btn> : null}
+              {/* card rule (what, who, where): each request in full; its Approve all waits until every one is shown */}
+              <ol role="list" aria-label="Requests in this group">{card.members.filter(m => m.status === 'pending').map(m => <li key={m.id} data-ws-groupitem={m.id}>
+                {m.to ? <div dir="auto" data-ws-groupto={m.id}>To {m.to}</div> : null}<div dir="auto" data-ws-grouptext={m.id} style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{m.text || m.missing || m.what || m.title}</div></li>)}</ol>
+              <div className="wsca">{card.bulkApprove ? <Btn p sm disabled={busy === card.id || !card.members.every(m => m.status !== 'pending' || m.text || m.missing)} onClick={event => executeAction('ui.select', () => run(card.id, () => api.decideGroup(card.id, 'approve')), event)}>Approve all</Btn> : null}
                 <Btn sm disabled={busy === card.id} onClick={event => executeAction('ui.select', () => run(card.id, () => api.decideGroup(card.id, 'deny')), event)}>Reject all</Btn>
                 <Btn sm ghost onClick={event => executeAction('ui.select', () => u.go('home'), event)}>Show</Btn></div></div>;
           const task = taskOf(card), draft = card.draft || card.send;

@@ -338,8 +338,11 @@ class HostSkillOwner:
     def reviews(self):
         return [self.card(proposal["id"]) for _, record in self._records() for proposal in record["proposals"]]
 
-    def apply(self, identity, digest, decision):
+    def apply(self, identity, digest, decision, capability=None):
         # The founder decides in his own app; the server admits only his bootstrapped Studio session.
+        from .hook_decision import _holds_capability
+        if not _holds_capability(capability, store=self.path):   # D-085: the running app's broker for this folder
+            raise PermissionError("Only ArchHub's running app decides an approval; nothing ran.")
         root, record, proposal = self._proposal(identity)
         if (decision not in {"approve", "deny"} or digest != proposal["input_digest"]
                 or digest != _digest(self._material(record)) or record["digest"] != _digest(record["package"])):

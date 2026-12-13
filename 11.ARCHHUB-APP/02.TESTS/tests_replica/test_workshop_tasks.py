@@ -111,11 +111,15 @@ def test_two_agents_both_join_as_members_every_time(tmp_path, monkeypatch):
 
 
 def test_explicit_legacy_child_migration(tmp_path, monkeypatch):
-    from nodelang.integrations import call
+    from types import SimpleNamespace
+    from nodelang.native_agent_mcp import build_server
     from nodelang import nograph_server as server
     from pathlib import Path
     monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path))
-    actor = 'agent:Codex QA'  # the layer names the calling agent (integrations injects the session)
+    served = build_server(mailbox_call=lambda *args, **kwargs: {})
+    # the served MCP tools, with the caller named only by its MCP client info (Codex test review 2d9fbd0bd48f)
+    call = lambda name, args, ctx=None: served._tool_manager.get_tool(name).fn(**args, ctx=ctx)
+    actor = SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(clientInfo=SimpleNamespace(name='Codex QA'))))
     with application_history() as h:
         p,c,i = [workshop_tasks.create(h,title,'founder') for title in ('Project','Child','Independent')]
         h._db.execute('UPDATE workshop_tasks SET parent_id=? WHERE id=?',(p['id'],c['id']))
@@ -124,7 +128,24 @@ def test_explicit_legacy_child_migration(tmp_path, monkeypatch):
         source = c['session_path']
         listing = call('canvas.add_node',{'path':source,'type':'n_list','params':{'value':'[8,9]'},'task':c['id']},actor)['node']
         count = call('canvas.add_node',{'path':source,'type':'s_count','task':c['id']},actor)['node']
-        call('canvas.wire',{'path':source,'source':listing+'.value','target':count+'.items'},actor)
+        wired = call('canvas.wire',{'path':source,'source':listing+'.value','target':count+'.items'},actor)
+        expected_wire = {'from': listing+'.value', 'to': count+'.items'}
+        assert [{k: w[k] for k in ('from', 'to')} for w in wired['wires']
+                if w['from'].split('.')[0] in (listing, count)] == [expected_wire]
+        assert [(n['id'], n['type'], n['task']) for n in wired['nodes'] if n.get('task') == c['id']] == [
+            (listing, 'data.list', c['id']), (count, 'shape.count', c['id'])]
+        from nodelang import session_files
+        def graph(path):
+            document = session_files.read_document(path)
+            return ([n for n in document['nodes'] if n['id'] in (listing, count)],
+                    [w for w in document['wires'] if w['from']['node'] in (listing, count)
+                     or w['to']['node'] in (listing, count)])
+        nodes_before, wires_before = graph(source)
+        assert [n['id'] for n in nodes_before] == [listing, count]
+        assert [(w['from'], w['to']) for w in wires_before] == [
+            ({'node': listing, 'socket': 'value'}, {'node': count, 'socket': 'items'})]
+        assert len([n for n in nodes_before if n['type'] == 'data.list']) == 1
+        assert nodes_before[0]['params'] == {'value': '[8,9]'}
     from nodelang import canvas_documents
     def legacy_note(doc):
         doc['notes'].append({'text':'Preserve this child message','role':'task'})
@@ -134,6 +155,7 @@ def test_explicit_legacy_child_migration(tmp_path, monkeypatch):
     original, unrelated = [Path(path).read_bytes() for path in (source,i['session_path'])]
     for move in ('first', 'retried'):  # a retried move is a no-op
         assert server._move_legacy_child(c['id'])['path'] == p['session_path'], move
+        assert graph(p['session_path']) == (nodes_before, wires_before)
         view = server._open_task_graph(c['id'])
         assert any(m['text']=='Preserve this child message' and m['id']=='note-0' for m in view['messages'])
         assert all(m['text']!='Preserve this child message' for m in server._open_task_graph(p['id'])['messages'])
@@ -142,6 +164,7 @@ def test_explicit_legacy_child_migration(tmp_path, monkeypatch):
     reopened = server._open_task_graph(c['id'])
     assert reopened.get('path') == source, reopened
     assert Path(source).read_bytes() == original
+    assert graph(source) == (nodes_before, wires_before)
     assert Path(i['session_path']).read_bytes() == unrelated
     assert count not in {n['id'] for n in server._open_task_graph(p['id'])['workflow']}
     with application_history() as h:
@@ -149,7 +172,6 @@ def test_explicit_legacy_child_migration(tmp_path, monkeypatch):
         h._db.commit()
     with pytest.raises(ValueError, match='destination'):
         server._move_legacy_child(c['id'])
-    from nodelang import session_files
     monkeypatch.setattr(session_files,'_registered_roots',lambda:{'p1':{'label':'Same'},'p2':{'label':'Same'}})
     canvas_documents.edit(source,'You','project one',lambda doc: doc['properties'].update(project='p1'),solve_changed=False)
     canvas_documents.edit(p['session_path'],'You','project two',lambda doc: doc['properties'].update(project='p2'),solve_changed=False)
@@ -189,10 +211,18 @@ def test_explicit_legacy_child_migration(tmp_path, monkeypatch):
 
 
 def test_native_canvas_tools_attribute_solved_count_to_selected_task(tmp_path, monkeypatch):
-    from nodelang.integrations import call
+    import asyncio
+    from types import SimpleNamespace
+    from mcp.server.fastmcp.exceptions import ToolError
+    from nodelang import session_files
+    from nodelang.native_agent_mcp import build_server
     monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path))
+    served = build_server(mailbox_call=lambda *args, **kwargs: {})
+    # the served MCP tools, with the caller named only by its MCP client info (Codex test review 2d9fbd0bd48f)
+    # Public MCP validation/defaults and context injection, rather than calling .fn directly.
+    call = lambda name, args, ctx=None: asyncio.run(served._tool_manager.call_tool(name, args, context=ctx))
     def actor(name):
-        return "agent:" + name  # the layer names the calling agent (integrations injects the session)
+        return SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(clientInfo=SimpleNamespace(name=name))))
     with application_history() as history:
         a = workshop_tasks.create(history, "Lists", "founder")
         b = workshop_tasks.create(history, "Quantities", "founder", canvas_task=a["id"])
@@ -200,21 +230,53 @@ def test_native_canvas_tools_attribute_solved_count_to_selected_task(tmp_path, m
         first, second = actor("Claude QA"), actor("Codex QA")
         for row,owner in [(a,"Claude QA"),(b,"Codex QA")]:
             assert workshop_tasks.claim(history,row["id"],owner,owner)
-        listing = call("canvas.add_node",{"path":path,"type":"n_list","params":{"value":"[1,2,3]"},"task":a["id"]},first)["node"]
-        count = call("canvas.add_node",{"path":path,"type":"s_count","task":b["id"]},second)["node"]
-        with pytest.raises(ValueError, match="Choose the task"):
+        initial = call('canvas.read', {'path': path})
+        added_list = call("canvas.add_node",{"path":path,"type":"n_list","params":{"value":"[1,2,3]"},"task":a["id"]},first)
+        listing = added_list['node']
+        added_count = call("canvas.add_node",{"path":path,"type":"s_count","task":b["id"]},second)
+        count = added_count['node']
+        before_refusal = Path(path).read_bytes()
+        history_before = session_files.read_document(path)['properties']['history']
+        with pytest.raises(ToolError, match="Choose the task"):
             call("canvas.add_node",{"path":path,"type":"s_count"},second)
-        call("canvas.wire",{"path":path,"source":listing+".value","target":count+".items"},second)
+        assert Path(path).read_bytes() == before_refusal
+        assert session_files.read_document(path)['properties']['history'] == history_before
+        wired = call("canvas.wire",{"path":path,"source":listing+".value","target":count+".items"},second)
         def read_count():
             view=workshop_tasks.open_session(history,b["id"],select=False)
             return next(n["output"]["count"] for n in view["activity"] if n["id"]==count)
         assert read_count()==3
-        call("canvas.set_param",{"path":path,"node":listing,"key":"value","value":"[1,2,3,4]"},first)
+        changed = call("canvas.set_param",{"path":path,"node":listing,"key":"value","value":"[1,2,3,4]"},first)
         assert read_count()==4
         first_view=workshop_tasks.open_session(history,a["id"],select=False)
         assert listing in {n["id"] for n in first_view["workflow"]}
         assert count not in {n["id"] for n in first_view["workflow"]}
         assert any(h["by"]=="agent:Codex QA" for h in call("canvas.read",{"path":path})["last_edits"])
+        expected_ops = [('agent:Claude QA', 'add List'), ('agent:Codex QA', 'add Count'),
+                        ('agent:Codex QA', 'wire '+listing+'.value -> '+count+'.items'),
+                        ('agent:Claude QA', 'set '+listing+'.value')]
+        for response, size in [(added_list, 1), (added_count, 2), (wired, 3), (changed, 4)]:
+            assert response['revision'] == initial['revision'] + size
+            assert [(e['by'], e['op']) for e in response['last_edits'][-size:]] == expected_ops[:size]
+            expected_owners = [(listing, a['id'])] + ([(count, b['id'])] if size > 1 else [])
+            assert [(n['id'], n['task']) for n in response['nodes'] if n['id'] in (listing, count)] == expected_owners
+        assert [{'from': w['from'], 'to': w['to']} for w in wired['wires']
+                if w['from'] == listing+'.value'] == [{'from': listing+'.value', 'to': count+'.items'}]
+        assert next(n for n in wired['nodes'] if n['id'] == count)['output'] == {'count': 3}
+        assert next(n for n in changed['nodes'] if n['id'] == count)['output'] == {'count': 4}
+        assert next(n for n in changed['nodes'] if n['id'] == listing)['params'] == {'value': '[1,2,3,4]'}
+    # A fresh mailbox connection and canvas read must retain both ownership and solved values.
+    with application_history() as reopened:
+        for identity, expected_node, other_node in [(a['id'], listing, count), (b['id'], count, listing)]:
+            view = workshop_tasks.open_session(reopened, identity, select=False)
+            assert expected_node in {n['id'] for n in view['workflow']}
+            assert other_node not in {n['id'] for n in view['workflow']}
+        view = workshop_tasks.open_session(reopened, b['id'], select=False)
+        assert next(n['output']['count'] for n in view['activity'] if n['id'] == count) == 4
+    final = call('canvas.read', {'path': path}, second)
+    assert [(e['by'], e['op']) for e in final['last_edits'][-4:]] == expected_ops
+    assert [(n['id'], n['task']) for n in final['nodes'] if n['id'] in (listing, count)] == [
+        (listing, a['id']), (count, b['id'])]
 
 
 def test_shared_canvas_keeps_two_tasks_subtasks_and_agent_results_separate(tmp_path, monkeypatch):

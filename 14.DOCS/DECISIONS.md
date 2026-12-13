@@ -1198,3 +1198,144 @@ ETA: on main with this record (2026-12-09); installed with the next release.
 Budgets: one small file read per stored message in the bridge; chat list bounded to 300 rows (search narrows); no new process, poll or store.
 
 Implemented: pending the installed-app proof (Settings > Connections > WhatsApp on the installed build, choice read back by the bridge).
+
+
+## D-083 — An older-format WhatsApp card the bridge refuses ends Failed, and its asker is told
+
+Request: F426 (the WhatsApp linked device) and the founder rule relayed by the coordinator (2026-12-10, train 1): never drop a message.
+
+Prior art: WhatsApp -> an undelivered message keeps a "not sent" mark in place with a retry; Slack -> a failed message stays in the channel as "Not delivered" with Retry; Gmail -> a bounce comes back to the sender as a delivery-failure notice.
+
+Replaces: the silent end of a "card:" row refused at dispatch since f57cfb4e ("refused / not asked for by the user", its card left Dispatching, nobody told). No new store: whatsapp_link reads the existing link.sqlite3 outbox and marks a row told in a new column of that same table; the notice goes to the existing Workshop room.
+
+Decision: the bridge fails such a row with "This approval was made in the old format; approve again" and sends nothing; whatsapp_link.settle_legacy_cards (run by whatsapp_approvals.tick) sets its Approve card Failed with that reason and tells the asking agent once in the Workshop room to ask again for a new card.
+
+Builder: the train 1 release-blocker lane (wt-t1h-merge).
+
+ETA: on t1h-merge with this record (2026-12-10); installed with the train 1 release.
+
+Budgets: one indexed read of the outbox per approvals tick; no new process, poll or store.
+
+Implemented: pending the installed-app proof (an older-format row on the installed build ends Failed on its card, with the Workshop notice).
+
+
+## D-085 — Only the running app decides an approval; no agent approves on his behalf
+
+Number: D-085 rev 2 (D-083 is taken above; D-084 is held for the revoke-class record). Rev 2 replaces the rev 1 DPAPI seal file after the Codex review of 3399e455 (REJECT, 8 findings).
+
+Request: the founder's rule, verbatim in the builder standard (brf-std-001) and his rules: "no agent approves on his behalf". Trigger: Codex security review P1 (train 1): the served shell_run tool runs admitted Python as his user, and that Python could import hook_decision and call ask_apply(id, digest, "approve") with the default decider "founder", or rewrite the approvals file directly.
+
+Prior art: 1Password and Bitwarden -> an unlock or approval is decided only inside the trusted app process, never by a caller's claim; Windows UAC -> the consent prompt runs on the secure desktop, where same-session programs cannot click it; Windows Hello -> user presence proved by the OS before a sensitive action.
+
+Replaces: the default decider "founder" in ask_apply and group_apply (every caller now names who decided: "founder" for the Studio Approve route, "founder (WhatsApp)" for his WhatsApp reply, "drafts never ask" and "routine work never asks" for the two automatic releases; a missing decider refuses), and trust in the approval file (a row's status alone no longer releases anything).
+
+Decision:
+(a) Decision capability: a random token issued once per process to the running Studio server when NoGraphServer starts, and held only inside closures (hook_decision's issuer and nograph_server's route holder), never on a module attribute; a second issue in the same process is refused. It is never written to disk, env or argv and no child process inherits it. ask_apply, group_apply, write_permissions (tool modes and their signature) and the startup tool-mode migration refuse without it; only the Studio approve route (answerApproval), the WhatsApp decision path, the Settings > Hooks route (setPermissions) and the startup migration use it. A writer or decider name grants nothing. A separate process (an agent's shell_run python) holds none. The two automatic releases run without it only for a card their own rule releases at that moment.
+Where code runs: no agent-written or third-party code executes inside the server process today. Canvas Python code nodes run in their own interpreter (host_exec `python -I -B -c`), daily-work jobs in their own worker, his MCP servers as their own processes, host scripts inside the host program. In-process only: the expression node (a whitelist arithmetic evaluator, no exec) and the agent loop's tool-call parser (parse only). Skills he installs are documents (data).
+(b) Rev 2 (after the Codex security review of 3399e455 rejected rev 1): the running server is the broker. A permit his Approve opens lives ONLY in the server's memory; the file row is a display record that opens nothing. An agent's hook asks the server to take its permit over a named pipe, and only for a HELD call; plain allow and refuse stay inside the hook, so a closed app never blocks normal work. With no trusted server answering, a held call refuses with "open ArchHub to approve" and nothing is held. Each decision row is sealed with an HMAC keyed by 32 random bytes made in the server's memory at start (never on disk, never DPAPI), over id, input digest, asker, held call, decided record, status and time; an approved status needs an approved decision. The server's own readers (waiting runs, Canvas releases) re-check it, so a sealed denial set to approved, a used permit set open again, or a restored expiry opens nothing. The two automatic releases re-check their rule on the locked row and recompute the row's input digest from the call it recorded; a row whose held call was swapped opens nothing. The digest of a held call includes the folder it runs in, so a held call moved to another folder is not the same call; the row keeps only non-content facts to recompute it (no copy of the call, no secret at rest twice). A decision counts only in the process that holds the broker pipe OF THAT STORE'S STATE FOLDER (a broker serving another folder grants nothing for the real store): the capability alone is not enough, so a process that issued itself a token while ArchHub runs decides nothing, and the social, watcher and host-skill owners refuse it too. A BABOOM card is reached by no route an agent can call.
+The pipe: the server creates its first instance with FILE_FLAG_FIRST_PIPE_INSTANCE and all its instances (the fixed maximum) at start, then drops the create-instance right from the pipe's DACL, so no other process can add an instance while ArchHub runs. If another process holds the name before ArchHub starts, ArchHub's broker fails to start: held calls refuse with "open ArchHub to approve" (a visible denial of service), and the squatter must still pass the server checks below to answer. DACL: his own SID only; clients ask for read/write data rights only; local clients only. Every connection step has a deadline (overlapped I/O, then the instance is reset), so idle clients never block his decisions; a broker that cannot open at start is retried with backoff and Home shows "Approvals are paused" until it opens.
+The one post-update Home notice takes other owners' lines through NOTICE_SECTIONS (B13 "N WhatsApp numbers kept as yours"; B3's line when it lands), never a second notice.
+Standing court: 02.TESTS/tests_replica/test_approval_end_to_end.py runs a real server process, the real hook client and the Studio route with session/CSRF (and the WhatsApp path with a test-signed row): the identical retry runs once, a second is held again. It runs after every change to this record's code. Before trusting any answer the hook checks the pipe server's process: his own SID; the image is the base interpreter's pythonw.exe; its parent is this app's venv pythonw.exe launcher, still alive and older than the server. Measured over 60 held-call round trips in each of two runs: p50 0.67/0.68 ms, p95 0.80/0.90 ms, max 0.96/1.49 ms; normal calls pay nothing.
+A restart forgets open permits: at every start the server quarantines approved-but-unused rows it did not seal into ONE Home notice ("N earlier approvals need a fresh yes", an unseen notice is extended, not repeated) listing them; nothing is replayed and no card is made. Each waiting agent gets one plain refusal telling it to ask again; its next ask is its normal single card, deduplicated by asker and input, at most 20 waiting per asker (checked under the store's insert lock); the notice lists at most the newest 100 and counts them all.
+(c) Defence in depth only, bypassable: agent shell or python whose text reaches for the approval internals (ask_apply, group_apply, _ask_path, write_permissions, the approvals file, an import of hook_decision) is refused before it runs.
+
+Standing rule for every classifier input, now and later: classifier inputs that come from outside ArchHub's own code (tool descriptions, MCP annotations such as readOnlyHint, server claims, call-supplied metadata) may only ESCALATE a verdict, never relax it. A read-only claim from a tool or server never turns an ask into an allow; only ArchHub's own classification and his own Settings may lower a verdict.
+
+In one line, for him: an agent can't approve by accident or through ArchHub's tools; only a deliberately forged broker running as your Windows user could.
+
+What each check stops, and what it does not:
+- The capability plus holding the pipe stops a separate process that imports hook_decision, any caller naming a decider or writer string, and a process that issues itself a token while ArchHub runs. A same-user process can still run effects itself (it has his user's rights anyway), but it records no decision the server accepts and opens no permit any agent's hook can take.
+- The in-memory permit and seal stop hand edits of the approvals file (forged approval, reopened permit, flipped denial, restored expiry). They do not stop code running inside the server process: in CPython it can reach the closures (gc.get_referrers, frames, __closure__) or call the routes; this is why agent-written code never runs in the server process.
+- The pipe checks stop another user's process, a non-Python impostor, and a fake broker started with python.exe or any interpreter other than the app's launcher. While ArchHub is not running, a same-user process can squat the pipe name; the image and parent checks are what refuse it then.
+- RESIDUAL (the open architecture question, escalated): the checks authenticate an interpreter and its ancestry, not ArchHub's code. A forged broker that runs the real venv pythonw.exe with foreign code passes them, and so does one whose parent is spoofed with PROC_THREAD_ATTRIBUTE_PARENT_PROCESS (UpdateProcThreadAttribute) once it can open the real launcher with PROCESS_CREATE_PROCESS. Such a broker, started while ArchHub is closed, could answer "taken" to a held call. This cannot be closed inside one Windows user; he chose to accept it rather than add friction to every approval (see Final below). A debugger attached to the server, and his own admin action, are outside this boundary too.
+- WhatsApp: the server reads reaction rows from link.sqlite3 and verify_bridge_event FAILS CLOSED: a row without the spawned bridge's valid signature decides nothing. Until the WhatsApp builder (B13) makes the bridge sign rows with a per-spawn secret given over its stdin, WhatsApp decisions are refused; B10 and B13 land together.
+
+Residual risk, named plainly: everything above is a same-user boundary only as far as stated; Windows gives one user's processes no isolation from each other. Skills and mods he installs himself may run in-process in future with the in-process risk above.
+
+Final: option C (REQ-41aed2d0d4, his WhatsApp reply, 12:52 PC time). Asked whether to add a separate service account plus Windows Hello on every approval (option B), he answered: "لا طبعا مش عاوز هبل" ("no, of course not; I don't want nonsense"). Principle: no extra per-approval friction. Option B is not planned; the residual above stays named as the accepted limit.
+
+Host note (B11 effect check, Revit and 3ds Max): agent code runs inside the host program, and the bridge judges what each run did (deletes, saves, syncs, closes, resets), rolling it back into his one card. It catches mistakes, not a deliberately hostile script: in-process host code can disable these guards (reflection on the Revit core, removing the Max callbacks or rebinding its guarded rt), the same residual as the in-process closure above. Max split: only the guarded Python rt path is stopped (saveMaxFile, saveNodes, resetMaxFile, loadMaxFile, fetchMaxFile, quitMax); MAXScript, rt.execute and a direct pymxs import cannot be stopped, because Max's pre-save and pre-reset notifications are notify-only, so the words check still ASKS before those paths run, and a save the bridge only saw is reported as done, never carded or re-run. Revit: Revit refuses a save inside the run's TransactionGroup; the attempt is attributed by call site and carded, and an approved save lands only on the exact model the script targeted, unchanged since the card.
+
+Builder: train 1 builder B10 (wt-t1g-b10-approvecap).
+
+ETA: on t1g-b10-approvecap with this record (2026-12-11); installed with the train 1 release.
+
+Budgets: one HMAC (microseconds) per decision; one pipe round trip per held call only (p95 0.80-0.90 ms measured; the pipe's default wait when busy); one broker thread in the server; no new process, poll, file or store.
+
+Implemented: rev 2 pending the installed-app proof (Approve on the installed Studio releases once; a shell_run python calling ask_apply is refused; a held call with the app closed says "open ArchHub to approve").
+
+## D-089 — Host code is judged on a syntax tree: tree-sitter for C#, the stdlib parser for Python (2026-12-11, Claude B8)
+
+Request: F344 (host safety: a host approval binds to the actual call, 37608a04), carried by coordinator e81cf, binding and approved for download (train 1, Codex B8 reviews 4 and 5): "adopt before build: stop hand-writing string/comment handling. Use real parsers." Hand-written string and comment handling mis-read C# verbatim strings, interpolation holes and comments, so a delete inside $"{...}" ran with no card while ordinary text could card.
+
+Prior art: GitHub code navigation and Neovim -> tree-sitter grammars parse source incrementally for structure, never regular expressions; Semgrep -> rules match on a parsed syntax tree, so strings and comments are never mistaken for code; CPython's own ast module -> the Python standard way to read Python code as code.
+
+Replaces: the regular-expression string, comment and receiver handling for C# and Python host code in hook_decision (_risky_host_write now uses _csharp_risky and _python_risky). The regular-expression rules stay only for MAXScript, which has no maintained grammar (checked 2026-12-11), and there any script whose strings, comments or brackets do not balance, or that runs code the rules cannot see (execute, fileIn, python.Execute, DOS/shell, .NET, callbacks), asks.
+
+Dependency: tree-sitter==0.27.0 (tree_sitter-0.27.0-cp314-cp314-win_amd64.whl, SHA-256 9fd5b516aa6a499cc7bb43eb6e69694b41b8a09636c9bf201f9227391a013559, MIT) and tree-sitter-c-sharp==0.24.0 (tree_sitter_c_sharp-0.24.0-cp310-abi3-win_amd64.whl, SHA-256 f23bfec0bb3dd7b5bc1387255a0d4c955878fb24df78135597d89e63d8295ffa, MIT), both at least 14 days old when pinned. requirements.txt pins the versions; build_release.ps1 refuses a wheelhouse whose two wheels do not match those hashes (pip's hash mode is all-or-nothing for a requirements file). Court: 02.TESTS/tests_replica/test_host_code_parser_pins.py.
+
+Budgets (measured on his PC, temp venv from the lock): the parser is imported only when host code is judged; a plain Bash decision imports no parser and decide() stays at a median p50 of 27 ms before and after. First C# parser load 17 ms; a 20-line C# script judged in p50 2.4 ms, p95 3.7 ms. Two wheels, 565 KB.
+
+Residual risk, named plainly: a parser sees what the code says, not what it does. A destructive call on a handle taken from a collection, a parameter or a field, or one assembled across calls, is not seen; Revit and Max Python runs are covered by B11's effect check, AutoCAD, Rhino, Blender and MAXScript rely on these rules. Code that parses in none of the C# script forms, and any C# while the parser is missing, asks.
+
+Builder: train 1 builder B8 (wt-t1g-b8-outside).
+
+ETA: on t1g-b8-outside with this record (2026-12-11); installed with the train 1 release.
+
+Implemented: pending the installed-app proof (the installed venv carries both pinned wheels; an AutoCAD $"{doc.CloseAndSave(p)}" asks and a plain edit runs).
+
+
+## D-086 — A native fail-closed hook launcher: Codex's pre-tool entry, Claude's and Gemini's after-tool entry
+
+Request: F20 (D-016 HOOKGUARD: one hook decision for every agent) and spec §1.6 (provider agnostic) with §9.4 (unknown fails closed). The Codex security review of B9 (train 1, 2026-12-11) found Codex runs a call whose hook crashed, timed out or printed something unusable, and asked for a launcher that does not depend on the venv; the coordinator (e81cf) set the after-tool budget at p95 100 ms or less with no pending card.
+
+Prior art: Codex hooks (developers.openai.com/codex/hooks) -> a hook failure or unparsed output lets the call run, only a deny or exit 2 blocks; Claude Code and Gemini CLI command hooks -> any executable reading the event JSON on stdin; archhub-compiler -> a std-only Rust binary on the in-tree toolchain with a static CRT, no runtime DLL.
+
+Replaces: Codex's pre-tool entry that ran the Python decision with no outer boundary, and the branch-only Python launcher entry (repair rewrites both to the native launcher and keeps every non-ArchHub hook); and a Python start on every Claude/Gemini after-tool call. The Python decision itself stays: the launcher runs it. New crate 03.TOOLS/tools/codex-hook-launcher with no dependencies, packaged by tools/pipeline/package_hook_launcher.py into runtime/hooks; hook_health.py owns the health record Home shows. No new store: the record and the per-session pending-ask markers are plain files under the state folder's hooks/.
+
+Decision: codex_hook_launcher.exe --within <Codex timeout> runs hook_decision with the installed interpreter and passes only {}, an additionalContext note or a deny; anything else (interpreter missing or not startable, crash, hang past two thirds of the timeout, failed exit, unrecognised answer) is a deny naming the cause and the fix (Settings > Agents > Codex > Review channel repair) and a Home notice. With --after <vendor> it answers {} at once unless the session has a pending card.
+
+Builder: B9 (wt-t1g-b9-vendorhold).
+
+ETA: on t1g-b9-vendorhold with this record (2026-12-11); installed with the train 1 release.
+
+Budgets: measured on this PC, 50 after-tool calls with no pending card: p50 27 ms, p95 40 ms, max 44 ms (the Python entry it replaces: p50 374 ms, p95 494 ms, max 671 ms). OpenCode's decision path: p95 3.13 s against its 30 s timeout. The exe is 451,072 bytes.
+
+Implemented: partial; the release build packaging (build_release.ps1, ArchHub.iss) is not yet run, and the installed-app proof (a Codex call denied with the notice on the installed build) is pending.
+
+
+## D-087 — The release gate runs each test suite in its own offline, lock-bound venv, judged only by the pinned gate
+
+Request: F7 (a build is installed only after the full gate) and F106 (tests that actually test the application), applied by the coordinator decision (train 1, 2026-12-11): the gate's host re-run failed 120 cloud test ids on ImportError (email-validator) because 13.COCKPIT-CLOUD/cloud_backend tests ran in the installed desktop venv, which rightly carries no server packages (build_release.ps1 refuses them). Extended by the design owner (2026-12-11): every new desktop dependency (tree-sitter, B8 b79a8b43) failed the same way, because the desktop suite ran in the installed venv, which has the previous build's packages.
+
+Prior art: tox -> one virtualenv per test environment, each from its own requirements; nox -> one session per suite with its own interpreter and installs; pip-tools / uv pip compile --generate-hashes with pip install --no-index --require-hashes -> offline, hash-checked installs.
+
+Replaces: the single-interpreter host re-run in integrity_gate.rerun, which ran every test in the installed app's venv; and build.ps1's judge selection (the last tag's gate, else the release's own copy, plus a `def vendor_holds` bootstrap). Same file set and exit rule (0, or 5 = no tests); files whose real location (junctions resolved, case folded) is inside <repo>/13.COCKPIT-CLOUD/cloud_backend run with the cloud venv, every other file with the desktop venv. No test runs in the installed venv. New pinned file: cloud_backend/requirements-gate.txt (generated from requirements.txt with hashes). The desktop suite has no second lock: its lock is 11.ARCHHUB-APP/requirements.txt, and its wheelhouse is made with the installer's own pip download recipe. Venvs and wheelhouses live outside the repo at the fixed %LOCALAPPDATA%/ArchHub-gate/{desktop,cloud} (no environment override).
+
+Decision: integrity_gate.suites() splits the named test files by subtree containment into separate desktop and cloud suite records; gate_test_env.py is the explicit prep step outside the gate (wheelhouse, and the cloud lock: network; venv: offline, --no-index --require-hashes, the desktop install set taken from wheelhouse.sha256), and writes manifest.json with the sha256 of every venv file and of the lock it was built from. Before any test runs, the gate refuses (exit 2, no fallback) unless, for each suite with tests: the launcher exists; the manifest names the sha256 of the judged revision's lock (for cloud, that lock must also hash to CLOUD_LOCK_SHA256, a constant in the reviewed gate); every venv file still matches the manifest; no suite runs in the installed interpreter running the gate; and the two suites do not share an interpreter. A release that adds a desktop dependency therefore needs its desktop venv rebuilt from that release's requirements.txt; a changed cloud lock also needs a reviewed gate carrying its hash.
+
+Judge (build.ps1): the judge is ONLY the release's committed integrity_gate.py whose bytes hash to the one reviewed sha256 pin in build.ps1. There is no tag fallback and no working-tree or copied file. Before npm runs anything, build.ps1 reads the gate's bytes from the release commit id (never a ref) with replace objects off and refuses (exit 6) on any mismatch; it fixes the comparison base as a commit id there too. The queued judge runs `python -I -B -c <loader>` from an empty folder: the loader reads the same commit's bytes into memory with `git --no-replace-objects`, re-checks the pin and executes those same bytes, so no file, import path (cwd, PYTHONPATH, sitecustomize), tag or replace ref can swap the judge.
+
+Pin-bump procedure (with "pinned gate only", every gate change needs it):
+1. The gate's change owner bumps the pin in build.ps1 in the same patch as the gate change (the new pin is the sha256 of the committed integrity_gate.py).
+2. Two reviews before merge: a Codex security review of the gate diff plus the build.ps1 pin, and the second-vendor reader (local qwen3:8b).
+3. The old pin and its review record are archived in this record's pin history below, never deleted.
+4. The release refuses (exit 6) until the bump is merged.
+
+Pin history:
+- 53422cfd880bd0461dcc73fd9697553ce6adf80c730397f7d5913b4a42b18293: integrity_gate.py; every gate pytest run gets only the GATE_ENV allowlist (no PYTHON*, PYTEST_* or other inherited variable) and runs python -E; reviews pending.
+- 6fdd299b64c4c35c883f0c86144593f0d18f96ccd5e7b0d025f6106203af5653: integrity_gate.py at 9429baad3 (plugin autoload off, GATE_PLUGINS empty); Codex short pass found the copied environment kept PYTEST_PLUGINS and PYTEST_ADDOPTS, which load plugins outside GATE_PLUGINS; superseded by the pin above.
+- 9e6d94d93d73be83714c6cf17d5dec68be21e25a65045ac89ef8cee5effec825: integrity_gate.py at 45b0aed2 (both suite venvs); Codex pin review #1 found an auto-loading plugin from the judged lock could rewrite results, the judged-dir cwd, and exit 5 = pass; superseded by the pin above.
+- d947f1f1064c86674edebd48121c1146717dca689502b6d13dddcb0137bbee6d: integrity_gate.py at 446a6db7 (cloud venv only); Codex approved the gate source (findings 1-4 addressed) and rejected the build.ps1 judge patch, then superseded by the desktop-venv extension; never applied.
+
+Trust (plain words): this gate trusts the revision it judges; it is not a defence against a hostile revision. What a hostile revision can still do: (1) its lock can install a package whose .pth file runs code when the suite's Python starts (pytest plugin autoload is off and plugins load only by name from GATE_PLUGINS, but .pth files still run); (2) pytest runs in the judged tree (cwd 11.ARCHHUB-APP), so its conftest.py and pytest configuration run and can change results; (3) exit 5 (a changed file holds no tests) counts as a pass, so a test file emptied of tests passes. Isolating a hostile revision is a next-update task. The gate trusts the environment it is started from (PATH, the node_modules and browser locations); it judges the release, not the machine.
+
+Residual risk (stated, not solved): a process running as the same Windows user can rebuild both the venv and its manifest from the pinned lock, or change the base interpreter the venv launcher runs (outside the venv, not hashed). The manifest proves the venv matches the reviewed lock at gate time; it is not protection against a hostile same-user process. Network is not denied to the tests themselves.
+
+Builder: train 1 lane B18 (wt-t1g-b18-gatecloud).
+
+ETA: on the B18 branch with this record (2026-12-11); in force at the train 1 release gate once landed.
+
+Budgets: one extra pytest process per gate run when a cloud test changed; per release, one offline desktop venv build from the installer's wheelhouse recipe; cloud wheelhouse 38 wheels; no network at gate time.
+
+Implemented: pending the build.ps1 judge patch (not applied) and the release gate run on the build machine with both venvs prepared.

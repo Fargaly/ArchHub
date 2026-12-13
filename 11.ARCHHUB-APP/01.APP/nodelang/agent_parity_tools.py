@@ -250,8 +250,20 @@ class _PinnedHTTPS(urlrequest.HTTPSHandler):
         return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
 
 
-# No proxy: a proxy would resolve the name again, out of reach of the pinned check.
-_OPEN = urlrequest.build_opener(urlrequest.ProxyHandler({}), _PinnedHTTP(), _PinnedHTTPS(), _PublicRedirects()).open
+# No proxy: a proxy would resolve the name again, out of reach of the pinned check. The openers are built on first use:
+# building one loads the Windows certificate store (~140 ms), which an import (the hook's) never needs (B3p).
+_OPENERS = {}
+
+
+def _opener(follow):
+    if follow not in _OPENERS:
+        last = _PublicRedirects() if follow else _NoRedirects()
+        _OPENERS[follow] = urlrequest.build_opener(urlrequest.ProxyHandler({}), _PinnedHTTP(), _PinnedHTTPS(), last).open
+    return _OPENERS[follow]
+
+
+def _OPEN(*args, **kwargs):
+    return _opener(True)(*args, **kwargs)
 
 
 class _NoRedirects(urlrequest.HTTPRedirectHandler):
@@ -259,7 +271,8 @@ class _NoRedirects(urlrequest.HTTPRedirectHandler):
         return None  # fetch_pinned checks the next hop itself before anything is sent there
 
 
-_OPEN_ONCE = urlrequest.build_opener(urlrequest.ProxyHandler({}), _PinnedHTTP(), _PinnedHTTPS(), _NoRedirects()).open
+def _OPEN_ONCE(*args, **kwargs):
+    return _opener(False)(*args, **kwargs)
 MAX_HOPS = 5
 _REDIRECTS = (301, 302, 303, 307, 308)
 
@@ -554,6 +567,14 @@ def outline_link(outline, step):
     return item['url']
 
 
+def outline_owner(session):
+    """Whose cached pages these are: the display name plus the verified MCP connection (integrations.CALLER_KEY), so
+    two connections with one client name never read each other's pages (scope and permissions can differ)."""
+    from .integrations import CALLER_KEY
+    key = CALLER_KEY.get()
+    return session + '|' + key if key else session
+
+
 def keep_outline(key, outline):
     _OUTLINES.pop(key, None)
     _OUTLINES[key] = outline
@@ -624,9 +645,10 @@ def _browser_outline(address, refused, budget, session):
     out, _label = browse_page({**BROWSE_PARAMS, 'url': address, 'action': 'read', 'mode': 'outline', 'go': '',
                                'budget': budget, 'session': session,
                                'skip_hosts': web_reader_setting('outline_fallback_skip')})
-    page, rendered = out['out'], _OUTLINES.get(('browse', session or 'browse', address))
+    key = ('browse', outline_owner(session or 'browse'), address)  # the key browse_page keeps it under
+    page, rendered = out['out'], _OUTLINES.get(key)
     if not page.get('ok') or int(page.get('status') or 200) >= 400 or rendered is None:
-        _OUTLINES.pop(('browse', session or 'browse', address), None)  # a refusal page is never kept as the page
+        _OUTLINES.pop(key, None)  # a refusal page is never kept as the page
         _note_blocked(address, int(page.get('status') or refused.code))
         return None
     return {**rendered, 'status': refused.code, 'content_type': 'text/html', 'via': 'browser'}
@@ -643,7 +665,7 @@ def web_fetch(url, max_chars=0, mode='text', budget=0, go='', session=''):
     if held:
         return held
     if mode == 'outline':
-        key = ('fetch', session, address)  # its own entries; browse_read keeps ('browse', ...) ones
+        key = ('fetch', outline_owner(session), address)  # its own entries; browse_read keeps ('browse', ...) ones
         outline = _OUTLINES.get(key) if go else None
         if outline is None:
             try:

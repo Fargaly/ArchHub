@@ -268,15 +268,18 @@ def tick(seen: dict, *, composer: Callable = compose) -> list:
     return done
 
 
-def watch_in_background() -> None:
-    """The trigger he set (a linked WhatsApp or Telegram): one thread for the app's life; a failed pass is logged
-    and the next tick tries again; the claims and cursors survive a restart in the bridge's own store."""
+def watch_in_background(stop: threading.Event) -> threading.Thread:
+    """The trigger he set (a linked WhatsApp or Telegram): one thread for the app's life, ended when `stop` is set
+    (the app closing); a failed pass is logged and the next tick tries again; the claims and cursors survive a
+    restart in the bridge's own store."""
     def work():
         seen: dict = {}
-        while True:
+        while not stop.is_set():
             try:
                 tick(seen)
             except Exception as failed:  # noqa: BLE001 - the next pass tries again
                 _log.warning("Responder pass skipped: %s", str(failed)[:200])
-            time.sleep(_P["tick"])
-    threading.Thread(target=work, name="whatsapp-responder", daemon=True).start()
+            stop.wait(_P["tick"])
+    thread = threading.Thread(target=work, name="whatsapp-responder", daemon=True)
+    thread.start()
+    return thread

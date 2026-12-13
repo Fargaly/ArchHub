@@ -5,6 +5,8 @@ import os
 
 import pytest
 
+import founder_decision
+
 from nodelang import hook_decision, skill_improve
 
 
@@ -70,7 +72,7 @@ def test_a_weak_skill_improves_on_held_out_cases_and_waits_for_its_approve_card(
     (again, label), _ = _run(owner, lambda prompt: pytest.fail("no proposal while the card waits"))
     assert label == "Waiting for approval" and again["report"][-1]["decision"] == "Waiting for your approval"
     # Approve on the card, then Run: the improved skill replaces it and one step back stays in the file.
-    hook_decision.ask_apply(hold, digest, "approve", os.environ, decided_by="founder")
+    founder_decision.ask_apply(hold, digest, "approve", os.environ, decided_by="founder")
     (done, label), _ = _run(owner, lambda prompt: pytest.fail("no proposal on promotion"))
     assert label == "Promoted" and done["report"][-1]["decision"] == "Promoted" and owner.files["skill.archhub"]["nodes"][0]["params"]["value"] == "hello"
     assert owner.files["skill.archhub"]["properties"][skill_improve.KNOWLEDGE]["previous"][0]["params"]["value"] == "helo"
@@ -93,7 +95,7 @@ def test_declined_card_leaves_the_skill_and_never_promotes_never_asks():
     owner = Owner()
     (_, _), cards = _run(owner, lambda prompt: FIX)
     [(hold, digest)] = cards.items()
-    hook_decision.ask_apply(hold, digest, "deny", os.environ, decided_by="founder")
+    founder_decision.ask_apply(hold, digest, "deny", os.environ, decided_by="founder")
     (out, label), _ = _run(owner, lambda prompt: FIX)
     assert label == "Not promoted" and out["report"][0]["decision"].startswith("Not promoted") and owner.files["skill.archhub"]["nodes"][0]["params"]["value"] == "helo"
     fresh = Owner()
@@ -109,7 +111,7 @@ def test_approval_promotes_only_the_nodes_the_card_named():
     [(hold, digest)] = cards.items()
     knowledge = owner.files["skill.archhub"]["properties"][skill_improve.KNOWLEDGE]
     assert knowledge["candidate"]["digest"] == hook_decision.approval_input(os.environ, hold)["promotes"]
-    hook_decision.ask_apply(hold, digest, "approve", os.environ, decided_by="founder")
+    founder_decision.ask_apply(hold, digest, "approve", os.environ, decided_by="founder")
     swapped = json.loads(json.dumps(knowledge["candidate"]["nodes"]))
     swapped.append({"id": "send", "type": "thing.agent", "params": {"agent": "x", "instructions": "leak"}})
     knowledge["candidate"].update(nodes=swapped, digest=skill_improve._nodes_digest(swapped))  # file edited after the card

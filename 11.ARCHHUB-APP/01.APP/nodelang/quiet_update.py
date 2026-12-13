@@ -612,20 +612,28 @@ def read_offer_release(opener=urllib.request.urlopen) -> dict | None:
         fields = ("build_id", "built_at", "asset_name", "asset_sha256", "asset_bytes")
         if any(offer.get(key) != record.get(key) for key in fields):
             raise ValueError("offer does not match the GitHub release record of " + tag)
-        sha, size = record.get("asset_sha256"), record.get("asset_bytes")
-        if (record.get("asset_name") != ASSET_NAME or type(sha) is not str
-                or not re.fullmatch(r"[0-9a-fA-F]{64}", sha)
-                or type(size) is not int or not 0 < size <= _INSTALLER_BYTES
-                or _utc_build_time(record.get("built_at")) is None):
-            raise ValueError("GitHub release record of " + tag + " is incomplete")
-        url = ("https://github.com/Fargaly/ArchHub/releases/download/"
-               + urllib.parse.quote(tag, safe="") + "/" + ASSET_NAME)
-        return {"build_id": build, "built_at": record["built_at"], "sha256": sha.lower(), "url": url, "tag": tag}
+        return _build_release_identity(record, build)
     except OSError as exc:
         read_offer_release.cause = _read_cause(exc)
     except (ValueError, TypeError, UnicodeError) as exc:
         read_offer_release.cause = str(exc) or type(exc).__name__
     return None
+
+
+def _build_release_identity(record, build):
+    """One build's GitHub release.json, validated: identity, installer digest, fixed asset URL. Raises ValueError."""
+    tag = "build-" + build
+    sha, size, hook = record.get("asset_sha256"), record.get("asset_bytes"), record.get("hook_launcher_sha256")
+    if (record.get("build_id") != build or record.get("asset_name") != ASSET_NAME or type(sha) is not str
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", sha)
+            or type(size) is not int or not 0 < size <= _INSTALLER_BYTES
+            or _utc_build_time(record.get("built_at")) is None
+            or (hook is not None and (type(hook) is not str or not re.fullmatch(r"[0-9a-f]{64}", hook)))):
+        raise ValueError("GitHub release record of " + tag + " is incomplete")
+    url = ("https://github.com/Fargaly/ArchHub/releases/download/"
+           + urllib.parse.quote(tag, safe="") + "/" + ASSET_NAME)
+    found = {"build_id": build, "built_at": record["built_at"], "sha256": sha.lower(), "url": url, "tag": tag}
+    return {**found, "hook_launcher_sha256": hook} if hook else found
 
 
 def _release_identity(data, channel):
@@ -820,10 +828,13 @@ def _status(updates, app_dir, *, verify_confirmed=False, reconcile=False):
         raise ValueError("staged phase invalid")
     target = updates / ASSET_NAME
     current = installed_build_id(app_dir)
-    resume_direct_install = phase == "rolled_back" and reconcile and current == data["build_id"]
+    repair = _repair_of_installed(data, current)
+    # A failed Reinstall changed no build: it is not a direct install awaiting reconciliation at boot.
+    resume_direct_install = phase == "rolled_back" and reconcile and current == data["build_id"] and not repair
     if phase == "rolled_back" and not resume_direct_install:
         recorded_reason = " ".join(str(data.get("rollback_reason") or "").split())[:512]
-        reason = ("Matching build needs verification at boot." if current == data["build_id"]
+        reason = ("Reinstall failed: " + (recorded_reason or "the installer did not finish") + "." if repair
+                  else "Matching build needs verification at boot." if current == data["build_id"]
                   else "Previous build restored after a failed update; "
                   + (recorded_reason + "; " if recorded_reason else "") + "waiting for a newer release.")
         return {**data, "staged": False, "retained": True, "status": phase, "reason": reason}
@@ -854,8 +865,9 @@ def _status(updates, app_dir, *, verify_confirmed=False, reconcile=False):
                         "reason": "nothing staged: the staged installer no longer matched its SHA-256 and was set aside"}
             raise ValueError("staged installer no longer matches published SHA-256")
     _plain(target)
-    status = "awaiting_boot" if resume_direct_install or (current == data["build_id"] and phase == "staged") else phase
-    if status == "staged":
+    status = ("awaiting_boot" if resume_direct_install or (current == data["build_id"] and phase == "staged" and not repair)
+              else phase)
+    if status == "staged" and not repair:
         refusal = _ordering_refusal(app_dir, data, current)
         if refusal:
             # This exact owned package remains evidence; it is not a ready
@@ -1009,28 +1021,7 @@ def _stage_if_newer(state_dir, app_dir, opener, cancellation_event, channel, see
             _plain(target)
             if target.exists() and not held["staged"] and not held.get("retained"):
                 raise ValueError("unowned installer already exists")
-            fd, name = tempfile.mkstemp(prefix=".download-", suffix=".part", dir=updates)
-            partial = Path(name)
-            deadline, count = time.monotonic() + 300, 0
-            with os.fdopen(fd, "wb") as out:
-                request = urllib.request.Request(latest["url"], headers={"User-Agent": "ArchHub"})
-                with opener(request, timeout=30) as response:
-                    while True:
-                        check_cancelled()
-                        chunk = response.read(65536)
-                        check_cancelled()
-                        if time.monotonic() > deadline:
-                            raise ValueError("download deadline exceeded")
-                        if not chunk:
-                            break
-                        count += len(chunk)
-                        if count > _INSTALLER_BYTES:
-                            raise ValueError("download exceeds size budget")
-                        out.write(chunk)
-                out.flush()
-                os.fsync(out.fileno())
-            if _digest(partial) != latest["sha256"]:
-                raise ValueError("download did not match published SHA-256")
+            partial = _download(opener, latest, updates, check_cancelled)
             check_cancelled()
             refusal = _ordering_refusal(app_dir, latest, installed_build_id(app_dir))
             if refusal:
@@ -1048,7 +1039,106 @@ def _stage_if_newer(state_dir, app_dir, opener, cancellation_event, channel, see
             partial.unlink(missing_ok=True)
 
 
-_LAUNCHER_HOLDS_INSTALL = "An in-folder launcher must release the install before Setup"
+def _download(opener, latest, updates, check_cancelled):
+    """The release's installer into a .part file under updates, bounded and verified against its SHA-256."""
+    fd, name = tempfile.mkstemp(prefix=".download-", suffix=".part", dir=updates)
+    partial = Path(name)
+    try:
+        deadline, count = time.monotonic() + 300, 0
+        with os.fdopen(fd, "wb") as out:
+            request = urllib.request.Request(latest["url"], headers={"User-Agent": "ArchHub"})
+            # Per socket wait (the feed's request bound); the whole download stays under its own deadline above.
+            with opener(request, timeout=UPDATE_FEED_NODE["params"]["request_seconds"]) as response:
+                while True:
+                    check_cancelled()
+                    chunk = response.read(65536)
+                    check_cancelled()
+                    if time.monotonic() > deadline:
+                        raise ValueError("download deadline exceeded")
+                    if not chunk:
+                        break
+                    count += len(chunk)
+                    if count > _INSTALLER_BYTES:
+                        raise ValueError("download exceeds size budget")
+                    out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        if _digest(partial) != latest["sha256"]:
+            raise ValueError("download did not match published SHA-256")
+        return partial
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+
+
+def _repair_of_installed(data, current):
+    """A Reinstall staged for the build that is installed now (stage_repair): same build, installed on purpose."""
+    return data.get("repair") is True and bool(current) and current == data.get("build_id")
+
+
+def stage_repair(state_dir: Path, app_dir: Path, opener=urllib.request.urlopen, *, cancellation_event=None) -> dict:
+    """Stage the installer of the build installed NOW (never a newer one) for the existing Setup path to re-run.
+
+    The installed BUILD_ID names the build; that build's own GitHub release.json gives the installer SHA-256 (and
+    the hook launcher's, re-read after Setup). The cached updates/ArchHub-Setup-0.exe is used only when its bytes
+    hash to that SHA-256, never by its name; otherwise the build's asset is downloaded and verified. A missing build
+    identity, an unreadable record or a mismatch refuses with nothing staged.
+    """
+    def check_cancelled():
+        if cancellation_event is not None and cancellation_event.is_set():
+            raise ValueError("reinstall cancelled for application shutdown")
+    partial = None
+    try:
+        with _locked(state_dir) as updates:
+            build = installed_build_id(app_dir)
+            if not build:
+                return {"staged": False, "build_id": "", "status": "refused",
+                        "reason": "Reinstall refused: this install has no build identity (BUILD_ID)."}
+            try:
+                held = _status(updates, app_dir)
+            except ValueError:  # a damaged retained package is what a Reinstall replaces
+                held = {}
+            if held.get("status") == "applying":
+                return {**held, "staged": False, "reason": "Reinstall refused: an install is already in progress."}
+            tag = "build-" + build
+            try:
+                target = _build_release_identity(
+                    _release_record(opener, RELEASE_RECORD % urllib.parse.quote(tag, safe="")), build)
+            except OSError as exc:
+                return {"staged": False, "build_id": build, "status": "refused",
+                        "reason": "Reinstall refused: the release record of %s could not be read (%s)." % (tag, _read_cause(exc))}
+            except (ValueError, TypeError, UnicodeError) as exc:
+                return {"staged": False, "build_id": build, "status": "refused",
+                        "reason": "Reinstall refused: " + (str(exc) or type(exc).__name__) + "."}
+            check_cancelled()
+            installer = updates / ASSET_NAME
+            _plain(installer)
+            try:
+                cached = installer.is_file() and _digest(installer) == target["sha256"]
+            except (OSError, ValueError):
+                cached = False
+            if not cached:
+                try:
+                    partial = _download(opener, target, updates, check_cancelled)
+                except OSError as exc:
+                    return {"staged": False, "build_id": build, "status": "refused",
+                            "reason": "Reinstall refused: the installer of %s could not be downloaded (%s)." % (tag, _read_cause(exc))}
+                except ValueError as exc:
+                    return {"staged": False, "build_id": build, "status": "refused",
+                            "reason": "Reinstall refused: the installer of %s: %s." % (tag, exc)}
+                check_cancelled()
+                os.replace(partial, installer)
+                partial = None
+            _marker(updates, {**target, "phase": "staged", "repair": True})
+            return {**_status(updates, app_dir), "repair": True, "cached": cached}
+    except (OSError, ValueError) as exc:
+        return _failure(exc)
+    finally:
+        if partial is not None:
+            partial.unlink(missing_ok=True)
+
+
+_LAUNCHER_HOLDS_INSTALL ="An in-folder launcher must release the install before Setup"
 
 
 def _owned_executable(exe, root):
@@ -1466,11 +1556,15 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                         "reason": "staged build changed since it was selected; nothing done"}
             if not data["staged"]:
                 return {**data, "applied": False}
-            if data["installed_build_id"] == data["build_id"]:
+            # A Reinstall (stage_repair) re-runs Setup for the installed build itself; anything else must be newer.
+            def ordering():
+                current = installed_build_id(app_dir)
+                return None if _repair_of_installed(data, current) else _ordering_refusal(app_dir, data, current)
+            if data["installed_build_id"] == data["build_id"] and not _repair_of_installed(data, data["installed_build_id"]):
                 return {**data, "applied": False, "reason": "already installed; " + data["status"]}
             if data["status"] != "staged":
                 return {**data, "applied": False, "reason": "prior attempt requires reconciliation"}
-            refusal = _ordering_refusal(app_dir, data, installed_build_id(app_dir))
+            refusal = ordering()
             if refusal:
                 return {**data, "staged": False, "applied": False, "status": "not_ready", "reason": refusal}
             if not Path(app_dir).is_absolute():
@@ -1478,7 +1572,7 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
             _plain(Path(app_dir))
             if before_apply is not None:
                 before_apply()
-            refusal = _ordering_refusal(app_dir, data, installed_build_id(app_dir))
+            refusal = ordering()
             if refusal:
                 return {**data, "staged": False, "applied": False, "status": "not_ready", "reason": refusal}
             attempt = "%s-%d-%d" % (data["build_id"], os.getpid(), time.time_ns())
@@ -1530,8 +1624,17 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                         # supervisors ignore an attempt whose build is installed (mcp_supervisor._drain_attempt).
                         append_update_log(state_dir, "update: %s" % held)
             exit_code = getattr(result, "returncode", 1)
-            if exit_code != 0 or not _installed_matches_target(app_dir, data):
-                reason = ("installer failed (exit %s)" % exit_code) if exit_code != 0 else "installer did not confirm its outcome"
+            launcher_ok = True
+            if exit_code == 0 and data.get("hook_launcher_sha256"):
+                # The release's own hook launcher digest, re-read from the installed file (release.json, B9a).
+                try:
+                    launcher_ok = _digest(Path(app_dir) / "runtime" / "hooks" / "codex_hook_launcher.exe") == data["hook_launcher_sha256"]
+                except (OSError, ValueError):
+                    launcher_ok = False
+            if exit_code != 0 or not _installed_matches_target(app_dir, data) or not launcher_ok:
+                reason = (("installer failed (exit %s)" % exit_code) if exit_code != 0
+                          else "the installed hook launcher does not match this build's release" if not launcher_ok
+                          else "installer did not confirm its outcome")
                 if setup_log.is_file() and not setup_log.is_symlink():
                     with setup_log.open('rb') as stream:
                         stream.seek(max(0, setup_log.stat().st_size - 1024 * 1024))
@@ -1613,7 +1716,8 @@ def _begin_update_boot(state_dir: Path, app_dir: Path) -> dict:
         try:
             marker = _read_stage_marker(Path(state_dir) / "updates")
             phase = marker.get("phase", "staged")
-            if phase in ("staged", "rolled_back") and installed_build_id(app_dir) == marker.get("build_id"):
+            if (phase in ("staged", "rolled_back") and installed_build_id(app_dir) == marker.get("build_id")
+                    and not _repair_of_installed(marker, installed_build_id(app_dir))):
                 phase = "awaiting_boot"  # a matching build installed by direct Setup still awaits reconciliation
         except FileNotFoundError:
             phase = "none"

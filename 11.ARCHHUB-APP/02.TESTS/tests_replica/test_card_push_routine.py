@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+import founder_decision
+
 from nodelang import hook_decision as hd
 from nodelang import whatsapp_approvals as wa
 from nodelang import whatsapp_link
@@ -44,7 +46,7 @@ def test_the_routine_exemptions_ship_off_and_each_asks(profile, tmp_path, monkey
     """Codex release review 2026-12-09: until their blockers are fixed, a measuring command outside his folders, a
     delete in an agent sandbox, a known dry run and a workbook write each ask again, as in build 0b5c1c3."""
     monkeypatch.setattr(hd, "ROUTINE_EXEMPTIONS", False)
-    hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
+    hd.write_permissions({"runMode": "Ask me"}, capability=founder_decision.CAPABILITY)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     box = profile / "50.TOOLING" / "53.AGENT-TOOLS" / "53.10-RELEASE-BUILD"
@@ -52,7 +54,7 @@ def test_the_routine_exemptions_ship_off_and_each_asks(profile, tmp_path, monkey
                          ("helm upgrade site ./chart --dry-run", elsewhere), (RM + "wt-fix", box)):
         assert _bash(command, cwd).get("hold"), command
     assert not hd.documentation_write("excel_write_cells", {"path": str(profile / "ledger.xlsx"), "cells": []})
-    assert not hd._agent_sandbox(box / "wt-fix", os.environ)
+    # (the agent-sandbox check itself is removed by the admission 84e076a2c751 sweep; the delete above still asks)
 
 
 def _bash(command, cwd):
@@ -71,22 +73,24 @@ def _sandbox(workspace):
 
 # ---- 1. routine agent work never makes a card ------------------------------------------------------------------
 
-def test_a_delete_inside_an_agent_sandbox_never_makes_a_card(profile):
+def test_a_delete_inside_an_agent_sandbox_is_judged_as_his_data_again(profile):
+    """Admission 84e076a2c751 sweep: the agent-sandbox walk (resolve and scandir of the operand before the decision) is
+    removed, so a delete in a _WIP*/wt-* sandbox is judged like any delete in his folders, as in build
+    20261207-1836-0b5c1c3: it never runs unasked."""
     box = _sandbox(profile)
-    # A Git Bash /c/ operand now asks: PowerShell reads it as a different folder (Codex release review aed0e64d3d82).
     for command in (RM + str(box / "_WIP-trial" / "uvcache"),
                     RM + "_WIP-trial/uvcache",
                     RM + str(box / "wt-fix"),                                    # a landed worktree
                     RM + str(box / "_WIP-trial" / "uvcache")
                     + " && powershell -NoProfile -Command \"Get-CimInstance Win32_OperatingSystem\""):  # + free RAM
         decision = _bash(command, box)
-        assert decision["verdict"] == "allow" and not decision.get("hold"), (command, decision)
+        assert decision["verdict"] in ("ask", "refuse"), (command, decision)
 
 
 @pytest.mark.parametrize("command", ["tasklist", "ls -la", "free -m", "systeminfo",
                                      "powershell -NoProfile -Command \"Get-CimInstance Win32_OperatingSystem\""])
 def test_reading_and_measuring_never_makes_a_card_even_in_ask_me_outside_his_folders(tmp_path, command):
-    hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
+    hd.write_permissions({"runMode": "Ask me"}, capability=founder_decision.CAPABILITY)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     decision = _bash(command, elsewhere)
@@ -95,13 +99,13 @@ def test_reading_and_measuring_never_makes_a_card_even_in_ask_me_outside_his_fol
 
 @pytest.mark.parametrize("mode", ["Ask me", "Run, ask for risky"])
 def test_git_status_and_log_never_make_a_card_in_his_folders(profile, mode):
-    hd.write_permissions({"runMode": mode}, writer=hd.SETTINGS_WRITER)
+    hd.write_permissions({"runMode": mode}, capability=founder_decision.CAPABILITY)
     for command in ("git status", "git log --oneline -3"):
         assert not _bash(command, profile / "10.PRODUCT" / "app").get("hold"), (mode, command)
 
 
 def test_a_command_that_changes_something_still_asks_in_ask_me_outside_his_folders(tmp_path):
-    hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
+    hd.write_permissions({"runMode": "Ask me"}, capability=founder_decision.CAPABILITY)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     for command in ("git status > out.txt", "git branch -D main", "wmic process call create calc", "wmic os get /format:x.xsl",
@@ -137,11 +141,11 @@ def test_a_tool_that_sends_content_to_a_model_is_never_a_plain_read(profile, too
     """Codex release review cf31411ef3d0: meeting.minutes is labelled read, yet sends the transcript to a model route;
     in Plan only it must not run, and in Ask me it waits on his card."""
     call = {"tool_name": tool, "cwd": str(profile), "tool_input": {"source": "C:/rec/meeting.mp4"}}
-    hd.write_permissions({"runMode": "Plan only"}, writer=hd.SETTINGS_WRITER)
+    hd.write_permissions({"runMode": "Plan only"}, capability=founder_decision.CAPABILITY)
     assert hd.classify({"tool": tool, "input": call["tool_input"]}, os.environ)[0] == "send"
     planned = hd.decide(call, "claude-code")
     assert planned["verdict"] == "refuse", planned
-    hd.write_permissions({"runMode": "Ask me"}, writer=hd.SETTINGS_WRITER)
+    hd.write_permissions({"runMode": "Ask me"}, capability=founder_decision.CAPABILITY)
     asked = hd.decide(call, "claude-code")
     assert asked["verdict"] == "ask" and asked.get("hold"), asked
 
@@ -227,7 +231,7 @@ def test_a_registry_read_label_is_never_trusted_in_plan_only(profile):
     """Codex release review bfbb61da9730: social.whatsapp_messages is labelled read yet writes founder requests to the
     Workshop; the label never makes a call a read, so Plan only does not run it."""
     call = {"tool_name": "social.whatsapp_messages", "cwd": str(profile), "tool_input": {"limit": 5}}
-    hd.write_permissions({"runMode": "Plan only"}, writer=hd.SETTINGS_WRITER)
+    hd.write_permissions({"runMode": "Plan only"}, capability=founder_decision.CAPABILITY)
     assert hd.classify({"tool": call["tool_name"], "input": call["tool_input"]}, os.environ)[0] != "read"
     assert hd.decide(call, "claude-code")["verdict"] != "allow"
 
@@ -247,10 +251,8 @@ def test_an_empty_personal_area_is_still_his_data_and_a_link_is_never_opened(tmp
     area = tmp_path / "drive" / "01.PERSONAL"
     (area / "empty").mkdir(parents=True)
     assert hd._founder_targets(RM + str(area), str(tmp_path), dict(os.environ))
-    opened = []
-    monkeypatch.setattr(hd.os, "scandir", lambda p: opened.append(p) or (_ for _ in ()).throw(OSError()))
-    monkeypatch.setattr(Path, "is_symlink", lambda self: True)
-    assert hd._holds_personal(tmp_path / "drive") is False and opened == []
+    # (the personal-area holder scan is removed by the admission 84e076a2c751 sweep: it opened the operand before
+    # the decision; the area itself stays protected by its name, above)
 
 
 def test_the_isolate_profile_folder_itself_raises_a_card_even_when_empty(tmp_path):
@@ -277,7 +279,6 @@ def test_the_isolate_profile_folder_itself_raises_a_card_even_when_empty(tmp_pat
 def test_a_drive_root_is_his_data_even_when_nothing_can_be_read(tmp_path, monkeypatch):
     """Codex release review 9705bae20127: a drive root holding an unregistered personal area is protected even when the
     scan cannot tell (Python before 3.12 reports an unreadable reparse check as a junction)."""
-    monkeypatch.setattr(hd, "_holds_personal", lambda path: False)
     drive = os.path.splitdrive(str(tmp_path))[0] + "\\"
     assert hd._founder_targets(RM + drive, str(tmp_path), dict(os.environ))
     assert hd._drive_root(Path(drive)) and not hd._drive_root(tmp_path)
@@ -347,9 +348,8 @@ def test_both_readings_reach_the_elsewhere_check_and_e_personal_stays_named(tmp_
     environment = {**os.environ, "USERPROFILE": home, "LOCALAPPDATA": home + "/AppData/Local"}
     operand = "/" + drive[0].lower() + "/home/00.ARCHUB/tmp"  # Git Bash: inside 00.ARCHUB; PowerShell: <drive>/c/...
     assert hd._deletes_elsewhere({"command": RM + operand}, str(tmp_path), environment)
-    holder = tmp_path / "drive"
-    (holder / "01.PERSONAL" / "cv").mkdir(parents=True)          # an unregistered personal area, found by its name
-    assert hd._founder_targets(RM + str(holder), str(tmp_path), environment)
+    # The folder-holding-a-personal-area scan is removed by the admission 84e076a2c751 sweep (it opened the operand
+    # before the decision): a holder outside his folders is judged as in build 20261207-1836-0b5c1c3 (open item).
 
 
 def test_a_sandbox_holding_a_link_or_a_private_folder_is_not_routine(profile, tmp_path):
@@ -398,7 +398,7 @@ def test_only_posts_sends_his_deletes_and_payments_reach_his_phone(profile, tmp_
     sandbox = _permit("Bash", {"command": RM + str(_sandbox(profile) / "_WIP-trial" / "uvcache")}, profile, "delete")
     revit = _permit("mcp__archhub_agent_coordination__revit_execute_csharp", {"code": "x"}, profile, "other")
     assert hd.needs_founder(post) and hd.needs_founder(his_delete)
-    assert not hd.needs_founder(sandbox)                            # routine: never his phone
+    assert hd.needs_founder(sandbox)  # the sandbox exemption is removed (84e076a2c751 sweep): his delete again
     assert not hd.needs_founder(revit)                              # a host card waits in the app, never a ping
 
 

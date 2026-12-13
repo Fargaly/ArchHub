@@ -15,6 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import founder_decision
+
 
 @pytest.mark.parametrize("tool, expected", [("Read", 0), ("Write", 2)])
 def test_hook_database_failure_blocks_effects(monkeypatch, capsys, tool, expected):
@@ -94,7 +96,7 @@ def test_the_hook_refuses_a_host_write_whose_program_is_switched_off_even_when_a
 
     path = state_directory() / ("settings" + ".json")
     path.parent.mkdir(parents=True, exist_ok=True)
-    hook_decision.write_permissions({"tools": {"revit": "Allowed", "revit_execute_csharp": "Allowed"}}, writer=hook_decision.SETTINGS_WRITER)
+    hook_decision.write_permissions({"tools": {"revit": "Allowed", "revit_execute_csharp": "Allowed"}}, capability=founder_decision.CAPABILITY)
     call = {"tool_name": "mcp__archhub__revit_execute_csharp", "tool_input": {"code": "return 1;"}}
     path.write_text(json.dumps({"host_" "effects": {"revit": False}}), encoding="utf-8")
     assert hook_decision.mode_verdict(hook_decision.normalize(call, "claude"), "write",
@@ -149,6 +151,258 @@ def test_plan_only_and_risky_modes_apply_to_effects():
                                      {"mode": "Run, ask for risky"}) == ("ask", "risky-action")
 
 
+@pytest.mark.parametrize("session, data, tools, expected", [
+    # a typed verb on his own Revit on this PC under a program-only Allowed: no sharing card, but the outbound-risk
+    # check holds it as the installed build did (effects r5, 4b0a22526a19 #2)
+    ("", {"engine": "revit.verb", "params": {"operation": "revit.set_parameter", "value": "A"}}, {"revit": "Allowed"},
+     ("ask", "risky-action")),
+    # relayed from another machine: keeps Review before sharing whatever he Allowed
+    ("archhub-remote-relay", {"engine": "revit.verb", "params": {"operation": "revit.set_parameter", "value": "A"}},
+     {"revit": "Allowed"}, ("ask", "review-before-sharing")),
+    # an engine that itself shares or uploads leaves his account: keeps Review before sharing
+    ("", {"engine": "excel.share_workbook", "params": {"path": "C:\\w\\a.xlsx"}}, {"office": "Allowed"},
+     ("ask", "review-before-sharing")),
+    # a typed verb whose target is a network share leaves his PC
+    ("", {"engine": "revit.verb", "params": {"operation": "revit.export", "path": "\\\\server\\share\\a.ifc"}},
+     {"revit": "Allowed"}, ("ask", "review-before-sharing")),
+    # free code can write or send anywhere: an Allowed local script always keeps the sharing check
+    ("", {"engine": "revit.verb", "params": {"code": 'doc.SaveAs(@"\\\\server\\share\\a.rvt");'}},
+     {"revit": "Allowed"}, ("ask", "review-before-sharing")),
+    ("", {"engine": "revit.verb", "params": {"code": 'new WebClient().UploadFile(u, f);'}}, {"revit": "Allowed"},
+     ("ask", "review-before-sharing")),
+    ("", {"engine": "revit.verb", "params": {"code": 'p.Set("A");'}}, {"revit": "Allowed"},
+     ("ask", "review-before-sharing")),
+], ids=["local-verb", "relayed", "share-engine", "unc-verb", "unc-script", "upload-script", "plain-script"])
+def test_a_host_allowed_skips_the_sharing_card_only_for_a_local_host_effect(session, data, tools, expected):
+    """Design owner, Codex effects judges c5b633f161a4 and 712a6a8b959c: only a typed verb with a local target skips
+    the sharing card; a relayed call, a sending engine, an off-PC target and any free script keep it (fail closed)."""
+    from nodelang import hook_decision
+    permissions = hook_decision.read_permissions(os.environ)
+    permissions["tools"] = tools
+    event = {"tool": "host.exec", "input": data, "cwd": "", "session": session}
+    assert hook_decision.mode_verdict(event, "send", permissions, os.environ,
+                                      {"mode": "Run, ask for risky"}) == expected
+
+
+def _host_verdict(tool, data, action, tools, mode, event_out=None, review=True):
+    from nodelang import hook_decision
+    permissions = hook_decision.read_permissions(os.environ)
+    permissions["tools"] = tools
+    permissions["reviewBeforeSharing"] = review
+    event = {"tool": tool, "input": data, "cwd": "", "session": ""}
+    if event_out is not None:
+        event_out.append(event)
+    return hook_decision.mode_verdict(event, action, permissions, os.environ, {"mode": mode})
+
+
+@pytest.mark.parametrize("mode, tool, action", [
+    ("Run, ask for risky", "host.exec", "send"),  # route 1: his Allowed in an asking run mode
+    ("Approved up front", "write", "write"),      # route 2: Approved up front (the canvas {host, code} form)
+], ids=["allowed", "approved-up-front"])
+@pytest.mark.parametrize("program, destructive, edit", [
+    ("max", ("resetMaxFile #noPrompt", 'saveMaxFile @"C:\\\\scene.max"', "delete $"), "$.wirecolor = red"),
+    ("acad", ("acDoc.CloseAndSave(path);", "Application.DocumentManager.MdiActiveDocument.CloseAndSave(path);"),
+     "var line = new Line(p1, p2); btr.AppendEntity(line);"),
+], ids=["max", "acad"])
+def test_the_one_risky_decision_holds_an_allowed_delete_on_every_route_but_runs_an_edit(
+        mode, tool, action, program, destructive, edit):
+    """Coordinator e81cf: one risky-action decision on every allow route for a program with no effect check; plain
+    edits he Allowed still run, and only Run without asking skips it. A host.exec script keeps the sharing check
+    (Codex effects judge 712a6a8b959c), so the risky decision is shown with Review before sharing switched off."""
+    def data(code):
+        return ({"engine": program + ".exec", "params": {"code": code}} if tool == "host.exec"
+                else {"host": program, "code": code})
+    for code in destructive:
+        assert _host_verdict(tool, data(code), action, {program: "Allowed"}, mode, review=tool != "host.exec") == \
+            ("ask", "risky-action"), code
+        if tool == "host.exec":
+            assert _host_verdict(tool, data(code), action, {program: "Allowed"}, mode) == \
+                ("ask", "review-before-sharing"), code
+    # Effects r5 (4b0a22526a19 #2, installed shape): a program-only Allowed host.exec edit in Run, ask for risky is
+    # held by the outbound-risk check; on the Approved-up-front route the edit runs.
+    assert _host_verdict(tool, data(edit), action, {program: "Allowed"}, mode, review=tool != "host.exec") == (
+        ("ask", "risky-action") if tool == "host.exec" else None)
+    assert _host_verdict(tool, data(destructive[0]), action, {program: "Allowed"}, "Run without asking",
+                         review=tool != "host.exec") is None
+
+
+@pytest.mark.parametrize("mode, tool, action", [
+    ("Run, ask for risky", "host.exec", "send"), ("Approved up front", "write", "write"),
+], ids=["allowed", "approved-up-front"])
+def test_revit_risky_words_card_like_every_program(mode, tool, action):
+    """Effects review 853be2354b30 #3 (design owner: remove, fail closed): the program-wide Revit route that ran a
+    delete or sync under his Allowed with only the effect check is removed; it waits on the risky-action card like
+    every other program. An edit still runs. Shown with Review before sharing off: a host.exec script keeps the
+    sharing check (Codex effects judge 712a6a8b959c)."""
+    def data(code):
+        return ({"engine": "revit.verb", "params": {"code": code}} if tool == "host.exec"
+                else {"host": "revit", "code": code})
+    for code, risky in (("Doc.Delete(new ElementId(7));", True), ("Doc.SynchronizeWithCentral(t, s);", True),
+                        ('w.LookupParameter("Mark").Set("A1");', False)):
+        verdict = _host_verdict(tool, data(code), action, {"revit": "Allowed"}, mode, review=tool != "host.exec")
+        # effects r5 (installed shape): under a program-only Allowed the host.exec edit is held too
+        assert verdict == (("ask", "risky-action") if risky or tool == "host.exec" else None), code
+        if tool == "host.exec":
+            assert _host_verdict(tool, data(code), action, {"revit": "Allowed"}, mode) == \
+                ("ask", "review-before-sharing"), code
+
+
+@pytest.mark.parametrize("operation", ["revit.delete_elements", "revit.sync_with_central", "revit.save_as"])
+def test_a_typed_revit_verb_under_allowed_makes_no_card_and_goes_to_the_effect_check(operation):
+    """Design owner: effects review 853be2354b30 #3 is accepted for scripts only. A typed Revit verb (an operation,
+    no script in the call) under the tool's own Allowed makes no card: it runs marked for B11's effect check. Under a
+    program-only Allowed the installed build's outbound-risk check holds it (effects r5, 4b0a22526a19 #2, design
+    owner: the installed shape wins). The same delete sent as a script waits on the card (control)."""
+    events = []
+    typed = {"engine": "revit.verb", "params": {"operation": operation, "ids": [7]}}
+    assert _host_verdict("host.exec", typed, "send", {"host.exec": "Allowed"}, "Run, ask for risky", events,
+                         review=False) is None, operation
+    assert events[0].get("_effect_check") is True, operation
+    assert _host_verdict("host.exec", typed, "send", {"revit": "Allowed"}, "Run, ask for risky",
+                         review=False) == ("ask", "risky-action"), operation
+    script = {"engine": "revit.verb", "params": {"code": "Doc.Delete(new ElementId(7));"}}
+    assert _host_verdict("host.exec", script, "send", {"revit": "Allowed"}, "Run, ask for risky",
+                         review=False) == ("ask", "risky-action")
+
+
+def test_a_host_only_allowed_relay_script_that_sends_still_gets_its_card():
+    """Effects r5 (4b0a22526a19 #2, design owner: installed build's shape): a host-only Allowed (the program, not the
+    tool) no longer returns before the outbound-risk check. In Run, ask for risky with Review before sharing off, a
+    relay script with no destructive model call that sends outward is held, as the base held it."""
+    script = {"engine": "acad.exec", "params": {"code": 'var web = new System.Net.WebClient(); '
+                                                         'web.UploadString("https://example.org/in", "x");'}}
+    verdict = _host_verdict("host.exec", script, "send", {"acad": "Allowed"}, "Run, ask for risky", review=False)
+    assert verdict is not None and verdict[0] == "ask", verdict
+
+
+@pytest.mark.parametrize("mode", ["Run, ask for risky", "Approved up front"])
+def test_a_canvas_host_write_honours_its_hosts_ask_even_with_write_allowed(mode):
+    """Codex B8 P1 (reviews 2 and 3): _admit_write submits tool "write"; write Allowed must not bypass revit Ask, in
+    an asking run mode or Approved up front."""
+    assert _host_verdict("write", {"host": "revit", "code": "p.Set(3);"}, "write",
+                         {"write": "Allowed", "revit": "Ask"}, mode) == ("ask", "tool-ask")
+
+
+@pytest.mark.parametrize("code", [
+    "Doc.SynchronizeWithCentral(t, s);", "Doc.SaveCloudModel(id, guid, name);", "otherDoc.Close(true);",
+    "doc.CloseAndSave(path);", "saveMaxFile @\"C:\\\\x.max\"", "resetMaxFile #noPrompt", "doc.SaveAs(path, opts);",
+    "typeof(Document).GetMethod(\"De\" + \"lete\").Invoke(Doc, args);", "execute (\"save\" + \"MaxFile\")",
+    "Doc.GetType().InvokeMember(name, flags, null, Doc, args);", "delete $", "rs.DeleteObjects(ids)",
+    "sc.doc.Objects.Delete(guid, True)", "bpy.ops.wm.save_mainfile()", "bpy.data.objects.remove(obj)",
+    "Application.DocumentManager.MdiActiveDocument.CloseAndSave(path);", "typeof(Document).GetMethod(\"Delete\")",
+    # Codex B8 review 3: a delegate built at run time
+    "var f = (Func<ElementId,ICollection<ElementId>>)Delegate.CreateDelegate(\n"
+    "    typeof(Func<ElementId,ICollection<ElementId>>), Doc, \"De\"+\"lete\");\nf(id);",
+    "var m = typeof(Document).GetMethod(name); var d = m.CreateDelegate(t);",
+    "var call = Expression.Lambda<Action>(body).Compile(); call();", "dynamic d = Doc; d.Run(id);",
+])
+def test_the_risky_filter_holds_delete_save_close_sync_reset_and_dynamic_calls(code):
+    from nodelang.hook_decision import _risky_host_write
+    assert _risky_host_write({"code": code}), code
+
+
+@pytest.mark.parametrize("program, engine, code, risky", [
+    # Codex B8 review 4 item 3: the host runtime handles are the application; simple aliases of a document count
+    ("max", "max.python", "rt.delete(rt.objects)", True),
+    ("max", "max.python", "rt.resetMaxFile(rt.name('noPrompt'))", True),
+    ("max", "max.python", "import pymxs\npymxs.runtime.saveMaxFile(path)", True),
+    ("revit", "revit.execute_csharp", "var d = Doc;\nd.Delete(id);", True),
+    ("acad", "acad.execute_csharp", "Document d = acDoc;\nvar e = d;\ne.CloseAndSave(path);", True),
+    ("rhino", "rhino.exec", "d = scriptcontext.doc\nd.Objects.Delete(guid, True)", True),
+    ("rhino", "rhino.exec", "items = []\nd = items\nd.remove(x)", False),
+    # Codex B8 review 4 item 5: each language's comments, with or without a following space; never inside strings
+    ("rhino", "rhino.exec", "#rs.DeleteObjects(ids)\nx = 1", False),
+    ("max", "max.exec", "--resetMaxFile #noPrompt\n$.wirecolor = red", False),
+    ("max", "max.exec", "resetMaxFile #noPrompt -- reset the scene", True),
+    ("revit", "revit.execute_csharp", "int i = 3; i--; Doc.Delete(id);", True),
+    ("rhino", "rhino.exec", "label = 'see #1'; rs.DeleteObjects(ids)", True),
+    ("revit", "revit.execute_csharp", "var url = \"http://x\"; Doc.Delete(id); // done", True),
+])
+def test_the_risky_filter_knows_host_runtimes_aliases_and_each_languages_comments(program, engine, code, risky):
+    from nodelang.hook_decision import _risky_host_write, _script_language
+    assert _risky_host_write({"code": code}, _script_language(program, engine)) is risky, code
+
+
+@pytest.mark.parametrize("code, risky", [
+    # Codex B8 review 5, on the Python syntax tree: an f-string's expressions are code, literal text is not
+    ('label = f"{bpy.ops.object.delete()}"', True),
+    ('label = f"bpy.ops.object.delete() is the old way"', False),
+    # a # inside a string is not a comment, and the code exec runs is judged
+    ('label = "#"; exec("bpy.ops.object.delete()")', True),
+    ('exec("x = 1")', False),
+    ("exec(prefix + 'delete()')", True),  # built at run time
+    ("getattr(bpy.ops.object, name)()", True),
+    # aliases in statement order: reassignment drops one, and a later handle makes one again
+    ("d = scriptcontext.doc\nd = [1]\nd.remove(1)", False),
+    ("d = [1]\nd = scriptcontext.doc\nd.Objects.Delete(g)", True),
+    ("def f(:\n    pass", True),  # does not parse: asks
+])
+def test_python_host_code_is_judged_on_its_syntax_tree(code, risky):
+    from nodelang.hook_decision import _risky_host_write
+    assert _risky_host_write({"code": code}, "python") is risky, code
+
+
+@pytest.mark.parametrize("code, risky", [
+    # Codex B8 review 5 on the C# syntax tree (tree-sitter-c-sharp): verbatim text with "" and a trailing backslash is
+    # text, an interpolation hole is code, literal text is not
+    ('var p = @"C:\\temp\\"; Doc.Delete(id);', True),
+    ('var q = @"say ""hi"" then Doc.Delete(id)"; p.Set(1);', False),
+    ('var s = $"{Doc.Delete(id)}";', True),
+    ('var s = $"Doc.Delete(id) was the old way {n}";', False),
+    ('var s = $@"{uidoc.Document.Close(true)}";', True),
+    ('var f = (Func<ElementId, ICollection<ElementId>>)Delegate.CreateDelegate(t, Doc, "De" + "lete"); f(id);', True),
+    ('typeof(Document).GetMethod(name).Invoke(Doc, args);', True),
+    ('typeof(Wall).GetMethod("Flip").Invoke(w, null);', False),
+    ("dynamic d = Doc; d.Run(id);", True),
+    ("items.Remove(item); form.Close(); Application.Current.Dispatcher.Invoke(work);", False),
+    ("var x = ;", True),  # the parser does not accept it: asks
+])
+def test_csharp_host_code_is_judged_on_its_syntax_tree(code, risky):
+    from nodelang.hook_decision import _risky_host_write
+    assert _risky_host_write({"code": code}, "csharp") is risky, code
+
+
+@pytest.mark.parametrize("code, risky", [
+    # no maintained MAXScript grammar exists: what the rules cannot see through asks
+    ("execute (cmd + \"()\")", True),
+    ('fileIn "C:\\\\scripts\\\\cleanup.ms"', True),
+    ('python.Execute "import os"', True),
+    ('print "unterminated', True),
+    ("for o in objects do (o.wirecolor = red", True),  # unbalanced brackets
+    ("$.wirecolor = red\nfor o in selection do o.pos.z += 10", False),
+])
+def test_maxscript_the_rules_cannot_classify_fails_closed(code, risky):
+    from nodelang.hook_decision import _risky_host_write
+    assert _risky_host_write({"code": code}, "maxscript") is risky, code
+
+
+@pytest.mark.parametrize("code, risky", [
+    ("var d = Doc;\nd = other;\nd.Delete(id);", False),   # reassigned to something that is not a handle
+    ("var d = other;\nd = Doc;\nd.Delete(id);", True),
+])
+def test_a_csharp_alias_is_judged_by_what_it_holds_at_the_call(code, risky):
+    from nodelang.hook_decision import _risky_host_write
+    assert _risky_host_write({"code": code}, "csharp") is risky, code
+
+
+@pytest.mark.parametrize("code", [
+    "using (var t = new Transaction(Doc, \"x\")) { t.Start(); p.Set(3.0); t.Commit(); }",
+    "async Task Run() { await Task.Delay(1); }", "var rx = new Regex(\"a\"); m = re.compile(\"b\")",
+    "$.wirecolor = red", "Application.Current.Dispatcher.BeginInvoke(work);",
+    # coordinator e81cf (no card flood): ordinary collection and window calls on any other receiver
+    "items.Remove(item);", "Application.Current.Dispatcher.Invoke(work);", "form.Close();", "lookup.Remove(key);",
+    "Application.Current.MainWindow.Close();", "this.Close();", "typeof(Wall).GetMethod(\"Flip\")",
+    # Codex B8 review 3: ordinary collection, cache, dialog and UI calls; a Max user property named "Save"
+    "ids.Remove(id);", "cache.Remove(\"wall\");", "dialog.Close();", "rt.setUserProp(rt.selection[0], \"Save\", \"yes\")",
+    # comments and string literals are not calls
+    "// doc.Delete(id) was the old way\np.Set(1);", "/* resetMaxFile #noPrompt */ $.wirecolor = red",
+    "TaskDialog.Show(\"Note\", \"call doc.Delete(id) to remove it\");", "# rs.DeleteObjects(ids) later\nx = 1",
+])
+def test_the_risky_filter_lets_plain_edits_run(code):
+    from nodelang.hook_decision import _risky_host_write
+    assert not _risky_host_write({"code": code}), code
+
+
 @pytest.mark.parametrize("host", ["revit", "autocad", "max"])
 def test_host_write_always_asks_even_with_host_effects_enabled(host):
     from nodelang import hook_decision
@@ -200,7 +454,7 @@ def test_old_permit_cannot_be_consumed(monkeypatch):
     from nodelang import hook_decision
 
     hold, digest = _card()
-    hook_decision.ask_apply(hold, digest, "approve")
+    founder_decision.ask_apply(hold, digest, "approve")
     then = hook_decision.time.time()
     limit = hook_decision.APPROVAL_NODE["params"]["expire_seconds"]
     monkeypatch.setattr(hook_decision.time, "time", lambda: then + limit + 1)
@@ -208,6 +462,7 @@ def test_old_permit_cannot_be_consumed(monkeypatch):
 
 
 def test_stale_releasing_approval_has_unknown_outcome():
+    # legacy-input fixture: the planted rows below are deliberate migration input, as an older build left them
     from nodelang import hook_decision
 
     hold, _ = _card()
@@ -286,7 +541,7 @@ def test_a_decision_made_while_the_file_is_being_read_is_saved_once(decision, st
     from nodelang import hook_decision
     hold, digest = _card()
     _hold_reader_open(0.4)
-    assert hook_decision.ask_apply(hold, digest, decision)['status'] == status
+    assert founder_decision.ask_apply(hold, digest, decision)['status'] == status
     assert _rows()[hold]['status'] == status
     assert hook_decision._take_permit(digest, os.environ, _rows()[hold]['asker']) is (decision == 'approve')   # exactly one grant, or none
     assert hook_decision._take_permit(digest, os.environ, _rows()[hold]['asker']) is False
@@ -299,12 +554,12 @@ def test_an_approval_that_cannot_be_saved_stays_pending_and_the_click_can_be_rep
     reader = open(hook_decision._ask_path(os.environ), 'rb')                 # held for the whole first click
     try:
         with pytest.raises(ValueError, match='could not be saved'):
-            hook_decision.ask_apply(hold, digest, 'approve')
+            founder_decision.ask_apply(hold, digest, 'approve')
     finally:
         reader.close()
     assert _rows()[hold]['status'] == 'pending'                          # not `releasing`, not closed
     assert hook_decision._take_permit(digest, os.environ, _rows()[hold]['asker']) is False       # nothing was granted by the failed click
-    assert hook_decision.ask_apply(hold, digest, 'approve')['status'] == 'approved'
+    assert founder_decision.ask_apply(hold, digest, 'approve')['status'] == 'approved'
     assert hook_decision._take_permit(digest, os.environ, _rows()[hold]['asker']) is True
 
 
@@ -322,9 +577,9 @@ def test_an_action_that_ran_is_recorded_once_even_when_the_file_is_being_read_at
         _hold_reader_open(0.4)                                           # a reader arrives between the action and the finish
         return {'ok': True}
     monkeypatch.setattr(hook_decision, '_release_ask', release)
-    assert hook_decision.ask_apply(hold, digest, 'approve')['status'] == 'approved'
+    assert founder_decision.ask_apply(hold, digest, 'approve')['status'] == 'approved'
     assert ran == ['connector'] and _rows()[hold]['status'] == 'approved'
-    assert hook_decision.ask_apply(hold, digest, 'approve')['status'] == 'approved' and ran == ['connector']   # never replayed
+    assert founder_decision.ask_apply(hold, digest, 'approve')['status'] == 'approved' and ran == ['connector']   # never replayed
 
 
 def test_a_read_that_fails_for_a_moment_is_read_again_and_never_taken_for_an_empty_file(monkeypatch):
@@ -372,7 +627,7 @@ def test_two_writers_wait_for_each_other_instead_of_failing_at_once():
         assert ready.wait(2)
         threading.Timer(0.3, release.set).start()
         began = time.monotonic()
-        assert hook_decision.ask_apply(hold, digest, 'deny')['status'] == 'declined'
+        assert founder_decision.ask_apply(hold, digest, 'deny')['status'] == 'declined'
         assert time.monotonic() - began >= 0.25
     finally:
         release.set()
@@ -434,6 +689,7 @@ def test_a_push_to_someone_elses_public_repo_still_asks(monkeypatch, tmp_path):
 
 
 def test_listing_cards_never_starts_a_process(monkeypatch):
+    # legacy-input fixture: the planted rows below are deliberate migration input, as an older build left them
     import subprocess
     from nodelang import hook_decision
     calls, real = [], subprocess.run
@@ -540,8 +796,7 @@ def _ask_push(session, tmp_path):
 
 
 def _approve(hold):
-    from nodelang import hook_decision
-    assert hook_decision.ask_apply(hold, _rows()[hold]['input_digest'], 'approve')['status'] == 'approved'
+    assert founder_decision.ask_apply(hold, _rows()[hold]['input_digest'], 'approve')['status'] == 'approved'
 
 
 def test_another_askers_identical_command_is_not_released_by_this_cards_approval(tmp_path):
@@ -596,7 +851,28 @@ def test_a_withdrawn_card_releases_nothing(tmp_path):
     row = _rows()[first['hold']]
     hook_decision.withdraw_approval(os.environ, first['hold'], 'Claude')
     with pytest.raises(ValueError, match='closed'):
-        hook_decision.ask_apply(first['hold'], row['input_digest'], 'approve')
+        founder_decision.ask_apply(first['hold'], row['input_digest'], 'approve')
     assert hook_decision._take_permit(row['input_digest'], os.environ, row.get('asker')) is False
     assert _ask_push('session-a', tmp_path)['verdict'] == 'ask'
     assert _rows()[first['hold']]['status'] == 'withdrawn'
+
+
+def test_an_approved_permit_past_the_base_expiry_is_not_usable_without_a_new_card(tmp_path, monkeypatch):
+    """Admission 9ad101ffc6da (design owner ruling b): a permit's age starts when its card was made, as in build
+    20261207-1836-0b5c1c3; approving it never resets or extends that age. A card older than the expiry gives no
+    usable permit, so a fresh card is needed; a fresh one gives one use (control). Both cards are made by the hook and
+    approved through his Approve (the product path), never planted."""
+    from nodelang import hook_decision
+    expiry = hook_decision.APPROVAL_NODE["params"]["expire_seconds"]
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() - expiry - 5)   # the card is made before the expiry window
+    old = _ask_push('s-expiry', tmp_path)
+    monkeypatch.setattr(time, "time", now)
+    _approve(old['hold'])
+    row = _rows()[old['hold']]
+    assert hook_decision._take_permit_here(row['input_digest'], row['asker']) is False
+    fresh = _ask_push('s-expiry', tmp_path)
+    assert fresh['hold'] != old['hold']
+    _approve(fresh['hold'])
+    row = _rows()[fresh['hold']]
+    assert hook_decision._take_permit_here(row['input_digest'], row['asker']) is True

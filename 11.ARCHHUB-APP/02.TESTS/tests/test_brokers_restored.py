@@ -16,6 +16,7 @@ for _name in ("USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"):
     os.environ[_name] = str(_path)
 
 from nodelang.hook_decision import draft_only
+import founder_decision
 from nodelang.library_engines import library_catalogue
 from nodelang.native_agent_mcp import build_server
 from nodelang.native_host_tools import FOLDED_PROGRAMS, RESTORED_BROKERS, _program
@@ -157,6 +158,11 @@ def test_restored_brokers_are_catalogue_cards_and_gated_mcp_tools(monkeypatch):
             # this court's decision refuses everything, so the draft is refused by its rule before any engine.
             assert spec["kind"] != "read" and body.get("refused", "").endswith("Refused: court"), (spec["id"], body)
             outcomes[spec["id"]] = "refused"
+        elif spec.get("op") == "host.launch":
+            # dccc814c: a launch is admitted under the host it opens; called with no app it maps to no host_effects
+            # key and fails closed before any engine (test_native_host_tools proves the mapped and unmapped cases).
+            assert body.get("refused", "").endswith("Refused: no host_effects key admits launching ''"), (spec["id"], body)
+            outcomes[spec["id"]] = "refused"
         else:
             assert spec["kind"] != "read" and "host effect permission" in body.get("refused", ""), (spec["id"], body)
             outcomes[spec["id"]] = "refused"
@@ -194,7 +200,7 @@ def test_a_folded_write_through_revit_run_is_held_for_approve_not_run(monkeypatc
         monkeypatch.setitem(host_brokers.ENGINES, "revit.verb", mock_verb)
         monkeypatch.setitem(PIPELINE_ENGINES, "revit.verb", mock_verb)
         [card] = [c for c in hook_decision.ask_reviews() if c["id"] == body["approvalId"]]
-        approved = hook_decision.ask_apply(card["id"], card["input_digest"], "approve")
+        approved = founder_decision.ask_apply(card["id"], card["input_digest"], "approve")
         assert approved["status"] == "approved"
         assert len(ran) == 1 and ran[0].get("operation") == "revit.set_parameter_by_name"
 
@@ -230,7 +236,7 @@ def test_an_outlook_draft_runs_without_approve_and_a_send_is_held_until_approved
         assert held.get("status") == "Waiting for approval" and held.get("approvalId"), held
         assert len(sent) == 1, "a send never reaches Outlook before Approve"
         [card] = [c for c in hook_decision.ask_reviews() if c["id"] == held["approvalId"]]
-        assert hook_decision.ask_apply(card["id"], card["input_digest"], "approve")["status"] == "approved"
+        assert founder_decision.ask_apply(card["id"], card["input_digest"], "approve")["status"] == "approved"
         assert sent[1:] == [("outlook.reply_draft", "https://example.com/p")]
     finally:
         if before is None:

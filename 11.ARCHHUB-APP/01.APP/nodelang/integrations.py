@@ -8,8 +8,10 @@ permission class for the one decision (hook_decision) and the one Approve card, 
 The owners keep their engines and data; a row names the engine as 'module:function'. The layer holds no data file.
 Tokens never enter a row: `account` names a D-075 account kind only.
 """
+import contextvars
 import inspect
 import sys
+import uuid
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -34,6 +36,9 @@ INTEGRATIONS_NODE = {'id': 'integrations.layer', 'params': {
     'social_budget_s': 2.5,    # the connections owner's own status read
     'node_seconds': 600}}      # a derived canvas node's run budget
 LAYER = INTEGRATIONS_NODE['params']
+# Tools added after every tool became one layer (D-076): over the budget these go to the long tail first, so no tool an
+# agent called directly before moves behind integrations.call (Codex test review 2d9fbd0bd48f).
+ADDED_AFTER_LAYER = frozenset(('whatsapp.delete', 'whatsapp.keep_chats', 'telegram.messages', 'telegram.send'))
 # The Library category of a derived node, from the integration type.
 NODE_CATEGORY = {'capability': 'connect', 'connection': 'connect', 'host': 'connectors', 'model': 'models',
                  'mcp': 'connectors', 'skill': 'skills', 'recurring': 'skills', 'core': 'workshop'}
@@ -268,12 +273,13 @@ INTEGRATIONS = [
         tool('whatsapp.reply', 'write', 'send-others', 'native_agent_mcp:whatsapp_reply', admits=True,
              context='workshop',
              params={'chat_id': ('text', REQUIRED), 'text': ('text', REQUIRED), 'to_name': ('text', '')})]),
-    # D-077: Telegram is a linked account beside WhatsApp; its send holds itself exactly as WhatsApp's does.
+    # D-077: Telegram is a linked account beside WhatsApp; its send passes admit() and his card like every send to a
+    # person (the review on 98708ce26: the delegated Saved-Messages check is no substitute for his card).
     integration('telegram', 'Telegram', 'connection', 'telegram_link', icon='workshop', account='linked',
                 health='integrations:_telegram_health', triggers=('a message arrives',), tools=[
         tool('telegram.messages', 'read', 'read', 'native_agent_mcp:telegram_messages', untrusted=True,
              context='workshop', params={'contact': ('text', ''), 'since': ('integer', 0)}),
-        tool('telegram.send', 'write', 'send-others', 'native_agent_mcp:telegram_send', admits=True,
+        tool('telegram.send', 'write', 'send-others', 'native_agent_mcp:telegram_send',
              context='workshop',
              params={'chat_id': ('text', REQUIRED), 'text': ('text', REQUIRED), 'trigger': ('text', REQUIRED),
                      'quote_message_id': ('text', '')})]),
@@ -603,8 +609,11 @@ def admit(tool_name, data, session='', cwd=''):
     integration engine and the guard make into hook_decision.decide."""
     import os
     from .hook_decision import decide
+    # The asker is the verified MCP connection (CALLER_KEY) when one is bound: the card's dedupe, grouping and permit
+    # all key on it, so one connection's approval is never taken by another with the same client name.
+    key = CALLER_KEY.get()
     decision = decide({'tool_name': tool_name, 'tool_input': data, 'cwd': cwd or os.getcwd(),
-                       'session_id': session}, 'archhub')
+                       'session_id': (session or 'agent') + '|' + key if key else session}, 'archhub')
     why = '; '.join(decision.get('notes') or decision.get('rules') or [decision['verdict']])
     if decision['verdict'] in ('allow', 'organize'):
         return None
@@ -649,7 +658,7 @@ def mcp_function(spec, server=None):
 
     def run(**given):
         ctx = given.pop('ctx', None)
-        return call(spec['name'], given, _who(ctx), server=server)
+        return _call_as(ctx, spec['name'], given, server)
 
     parameters = [inspect.Parameter(key, inspect.Parameter.KEYWORD_ONLY, default=default,
                                     annotation=_annotation(kind, default))
@@ -670,10 +679,49 @@ def describe(spec):
 
 
 def _who(ctx):
+    """Display text only: the name the client gave (any client can give any name)."""
     try:
         return 'agent:' + ctx.session.client_params.clientInfo.name
     except Exception:  # noqa: BLE001 - a client that sends no name is still one agent session
         return 'agent'
+
+
+# The verified caller of the tool call running now: one key per MCP connection (its ServerSession), minted here and
+# never taken from the client; None for an in-process call with no outer connection. An Approve card's asker key,
+# dedupe, grouping and permit are this, so two connections never share a card or a permit.
+CALLER_KEY = contextvars.ContextVar('archhub_mcp_caller', default=None)
+
+
+def _session_key(ctx):
+    """The connection's key, or None with no live connection (an in-process call: the app's own agent loop, which
+    runs inside the caller's copied context and so keeps an outer connection's key)."""
+    if ctx is None:
+        return None
+    try:
+        session = ctx.session
+    except ValueError as outside:  # FastMCP's Context outside a request: no live connection object
+        import logging
+        logging.getLogger(__name__).debug("Tool call with no MCP connection: %s", type(outside).__name__)
+        session = None
+    if session is None:
+        return None
+    key = getattr(session, '_archhub_caller', None)
+    if not key:
+        key = 'mcp:' + uuid.uuid4().hex
+        try:
+            setattr(session, '_archhub_caller', key)
+        except Exception:  # noqa: BLE001 - a session that cannot carry it: this call alone
+            return 'call:' + uuid.uuid4().hex
+    return key
+
+
+def _call_as(ctx, name, arguments, server):
+    """One served tool call, with the connection's verified key bound for its whole run."""
+    token = CALLER_KEY.set(_session_key(ctx) or CALLER_KEY.get())
+    try:
+        return call(name, arguments, _who(ctx), server=server)
+    finally:
+        CALLER_KEY.reset(token)
 
 
 def annotations(spec):
@@ -688,10 +736,12 @@ def register(server, *, read_only=False):
     through integrations.search / integrations.call (reads) / integrations.call_write (Zapier's agentic mode)."""
     _derive()
     present = len(server._tool_manager._tools)
-    offered = [spec for row in INTEGRATIONS for spec in row['tools']
-               if spec['engine'] is not None and not spec['hand'] and (not read_only or spec['class'] == 'read')]
+    offered = [spec for row in INTEGRATIONS for spec in row['tools'] if spec['engine'] is not None and not spec['hand']]
+    offered.sort(key=lambda spec: spec['name'] in ADDED_AFTER_LAYER)  # stable: earlier tools keep their order, first
     room = max(0, LAYER['tool_budget'] - present - 3)
     direct, tail = (offered, []) if present + len(offered) <= LAYER['tool_budget'] else (offered[:room], offered[room:])
+    if read_only:  # the read-only server serves the reads of the same split: a tool is direct in both or in neither
+        direct, tail = [s for s in direct if s['class'] == 'read'], [s for s in tail if s['class'] == 'read']
     for spec in direct:
         server.add_tool(mcp_function(spec, server), name=spec['name'], description=describe(spec),
                         annotations=annotations(spec))
@@ -732,14 +782,14 @@ def _register_meta(server, tail, read_only):
         """Run one read-only ArchHub integration tool found with integrations.search."""
         if name not in tail or not is_read(name):
             raise ValueError('%s is not a read reached here; use integrations.call_write.' % name)
-        return call(name, arguments, _who(ctx), server=server)
+        return _call_as(ctx, name, arguments, server)
 
     def integrations_call_write(name: str, ctx: Context, arguments: dict | None = None) -> dict:
         """Run one ArchHub integration tool that writes, sends or acts. Its class decides; effects wait for the
         user's Approve card exactly as the direct tool does."""
         if name not in tail or is_read(name):
             raise ValueError('%s is a read; use integrations.call.' % name)
-        return call(name, arguments, _who(ctx), server=server)
+        return _call_as(ctx, name, arguments, server)
 
     for fn in (integrations_call, integrations_call_write):  # real objects: get_type_hints finds the Context here
         fn.__annotations__ = {'name': str, 'ctx': Context, 'arguments': dict | None, 'return': dict}
@@ -853,7 +903,7 @@ def _keep(identity, future):
     try:
         _HEALTH[identity] = (time.monotonic(), future.result())
     except Exception as error:  # noqa: BLE001 - one broken probe is one row's plain reason, never the page
-        _HEALTH[identity] = (time.monotonic(), {'state': 'Off', 'reason': 'Its check failed: %s' % error,
+        _HEALTH[identity] = (time.monotonic(), {'state': 'Off', 'reason': 'Check failed: %s' % type(error).__name__,
                                                 'fix': 'Check again'})
     _RUNNING.pop(identity, None)
 

@@ -351,10 +351,8 @@ def execute_saved_skill(skill_path: Path | str, file_path: Path | str) -> str:
             node.setdefault("params", {})["value"] = str(file_path)
             break
 
-    def invoke(engine, effect, params, feeds):
-        return effect(params, feeds)
-
-    result = run_document(document, invoke=invoke)
+    from .enforce import guard_effect  # the shared effect boundary: a saved skill's host engines are judged there too
+    result = run_document(document, invoke=guard_effect)
     if not result.get("succeeded"):
         errors = [str(row.get("error")) for row in result.get("results", {}).values() if row.get("error")]
         return "Skill failed: " + ("; ".join(errors) if errors else "the skill did not finish.")

@@ -29,23 +29,81 @@ const {chromium} = require('playwright');
     const row = await page.locator('[data-hbrow="approval:' + input.one + '"]').innerText();
     for (const words of [input.who, input.what, input.where]) assert.ok(row.includes(words), 'the row says ' + words + ': ' + row);
     assert.ok(!/app:ask:|session-[0-9a-f]{6}|[{}]/.test(row), 'no ids or JSON on the row: ' + row);
-    // One click: the card closes within 1 s.
-    const started = Date.now();
+    // One click closes its card in <= 1 s, end to end (founder; range-review ruling 5d4a56748e8b): from just before
+    // the click to the frame the card is gone (no Approve button, no row, not pending), both on the browser's clock
+    // (performance.now), so runner delay is on neither side. The server confirm (api.approve -> answerApproval ->
+    // settleCard) and the close after it are logged per stage for diagnosis only. The gate runs one heavy job at a
+    // time: a miss here is real product slowness.
+    await page.evaluate(id => {
+      const seen = window.__approveOne = {};
+      const fetchIt = window.fetch;
+      window.fetch = async (...call) => {
+        const body = typeof call[1]?.body === 'string' ? call[1].body : '';
+        // The first list read STARTED after the confirm is api.approve's own refreshApprovals (it runs right after
+        // settleCard in the same continuation); later polls are not taken for it.
+        const relist = seen.confirmAt !== undefined && !seen.relistStarted && body.includes('"listApprovals"');
+        if (relist) seen.relistStarted = true;
+        const answer = await fetchIt(...call);
+        if (seen.confirmAt === undefined && body.includes('"answerApproval"') && body.includes(id)) seen.confirmAt = window.performance.now();
+        // api.approve re-reads the list after the confirm (refreshApprovals): its answer is the last chance to bring
+        // the card back, so the court keeps sampling until that re-read has landed.
+        if (relist) answer.clone().text().finally(() => { seen.relisted = true; });
+        return answer;
+      };
+      // Closed = no Approve button, no row, and the card no longer pending. Checked every frame after the confirm; a
+      // card that comes back un-counts the close (the last close is kept).
+      const closed = () => !document.querySelector('[data-hbok="' + id + '"], [data-hbrow="approval:' + id + '"]')
+        && window.ArchHubAPI.getSnapshot().approvals.find(card => card.id === id)?.status !== 'pending';
+      const frame = () => {
+        if (seen.confirmAt !== undefined) {
+          if (!closed()) seen.closedAt = undefined;
+          else if (seen.closedAt === undefined) seen.closedAt = window.performance.now();
+        }
+        if (!seen.stop) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    }, input.one);
+    const confirm = page.waitForResponse(answer => {
+      if (!answer.url().endsWith('/api/universal/workshop')) return false;
+      const body = answer.request().postDataJSON() || {};
+      return body.function === 'answerApproval' && body.args?.[1] === input.one;
+    }, {timeout: 30000});
+    await page.evaluate(() => { window.__approveOne.clickAt = window.performance.now(); });
     await one.click();
-    await page.waitForFunction(id => !document.querySelector('[data-hbok="' + id + '"]')
-      && window.ArchHubAPI.getSnapshot().approvals.find(card => card.id === id)?.status !== 'pending', input.one, {timeout: 1000});
-    const oneMs = Date.now() - started;
-    console.log('APPROVE-ONE-MS=' + oneMs);
-    assert.ok(oneMs <= 1000, 'one Approve closed its card in ' + oneMs + ' ms');
+    assert.equal((await confirm).ok(), true, 'the owner confirmed the release');
+    await page.waitForFunction(() => window.__approveOne.closedAt !== undefined && window.__approveOne.relisted, null,
+      {timeout: 30000});
+    // Two more frames after the re-read, so a card it brought back is seen (and un-counts the close) before the read.
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const {confirmAt, closedAt} = await page.evaluate(() => { window.__approveOne.stop = true; return window.__approveOne; });
+    assert.ok(await page.evaluate(id => !document.querySelector('[data-hbok="' + id + '"], [data-hbrow="approval:' + id + '"]')
+      && window.ArchHubAPI.getSnapshot().approvals.find(card => card.id === id)?.status !== 'pending', input.one),
+      'the card stays closed after the list re-read');
+    assert.ok(confirmAt !== undefined && closedAt !== undefined, 'the page saw the confirm and the close');
+    const {clickAt} = await page.evaluate(() => window.__approveOne);
+    const oneMs = closedAt - clickAt;
+    console.log('APPROVE-ONE-MS=' + Math.round(oneMs) + ' (confirm ' + Math.round(confirmAt - clickAt) + ' ms, close after it '
+      + Math.round(closedAt - confirmAt) + ' ms)');
+    assert.ok(oneMs >= 0 && oneMs <= 1000, 'one Approve closed its card ' + Math.round(oneMs) + ' ms after the click');
     assert.ok(!(await pending()).includes(input.one));
-    // Approve all: every other card, from one button.
-    const all = page.locator('[data-hbokall]');
-    assert.ok((await all.innerText()).includes('Approve all'));
-    const began = Date.now();
-    await all.click();
-    await page.waitForFunction(() => !(window.ArchHubAPI.getSnapshot().approvals || []).some(card => card.status === 'pending'), null, {timeout: 30000});
-    console.log('APPROVE-ALL-MS=' + (Date.now() - began));
-    assert.equal(await page.locator('[data-hbokall]').count(), 0, 'nothing left to approve');
+    // Approve all (Canvas Workshop dock) decides only cards marked bulkApprove (e81cf): these Posts leave his account and
+    // the group is real (pick-only, e20b78c1), so none qualifies. The dock says so in plain words; no dead button.
+    await page.locator('[data-home-task="' + input.task + '"]').first().dblclick();
+    const all = page.locator('[data-dock-workshop] [data-ws-approve-all]');
+    const none = page.locator('[data-dock-workshop] [data-ws-approve-none]');
+    await none.waitFor({timeout: 30000});
+    assert.equal(await none.innerText(), 'Nothing here can be approved all at once');
+    assert.equal(await all.count(), 0, 'no Approve all while nothing can be approved at once');
+    const group = input.group || [];
+    const actions = await page.evaluate(() => (window.ArchHubAPI.getSnapshot().approvals || []).filter(card => card.approvalKind !== 'group'));
+    assert.deepEqual(actions.filter(card => card.status === 'approved').map(card => card.id), [input.one], 'only his one Approve decided');
+    assert.equal(actions.filter(card => card.status === 'pending').length, input.count - 1 - (group.length ? 1 : 0), 'every other card still waits');
+    if (group.length) {
+      assert.equal(await page.locator('[data-dock-workshop] [data-ws-group]').getByRole('button', {name: 'Approve all'}).count(), 0, 'no Approve all on the group in the dock');
+      await page.goto(input.url);
+      await page.locator('[data-hbgroup]').waitFor({timeout: 30000});
+      assert.equal(await page.locator('[data-hbgroupok]').count(), 0, 'no Approve all on the group on Home');
+    }
     const alerts = await page.locator('[role="alert"]').allInnerTexts();
     // Gate 98cc3fe: no false "graph changed ... Retry" banner after a successful Approve all.
     assert.ok(!alerts.some(text => /could not be approved|did not respond|changed while|Retry/.test(text)), alerts.join(' | '));

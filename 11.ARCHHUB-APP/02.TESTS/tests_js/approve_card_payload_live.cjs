@@ -25,12 +25,13 @@ const {chromium} = require('playwright');
     await page.goto(input.url);
     await page.waitForFunction(ids => ids.every(id => window.ArchHubAPI?.getSnapshot().approvals?.some(card => card.id === id)), [input.post, input.push, input.empty])
       .catch(async error => { throw Error(error.message + ' approvals=' + await page.evaluate(() => JSON.stringify((window.ArchHubAPI?.getSnapshot().approvals || []).map(c => [c.id, c.status]))) + ' page=' + (await page.locator('body').innerText()).slice(0, 300)); });
-    // The bell lists every held action; "Review · <title>" opens its Approve card (the n-th of that title, in list order).
+    // Each held action is a node on its agent's session canvas (opened from its Home row); the node's "Review" opens its
+    // Approve card. (The bell popover lists notices only since the shell design of 2d33db6b.)
     const open = async id => {
-      const pending = await page.evaluate(() => window.ArchHubAPI.getSnapshot().approvals.filter(c => ['pending', 'postponed', 'stale', 'refused', 'contested'].includes(c.status)).map(c => [c.id, c.title]));
-      const title = pending.find(([key]) => key === id)[1], nth = pending.filter(([, t]) => t === title).findIndex(([key]) => key === id);
-      await page.locator('button[aria-label="Notifications"]').first().click();
-      await page.getByRole('dialog', {name: 'Notifications'}).getByRole('button', {name: 'Review · ' + title, exact: true}).nth(nth).click();
+      const node = page.getByLabel('Workflow canvas', {exact: true}).locator('.react-flow__node[data-id="' + input.nodes[id] + '"]');
+      if (!(await node.count())) await page.locator('[data-home-task="' + input.task + '"]').first().dblclick();
+      await node.waitFor({state: 'attached'});
+      await node.getByRole('button', {name: 'Review', exact: true}).click();
       const card = page.locator('section[role="dialog"][aria-modal="true"] [data-ask-card][data-approval="' + id + '"]');
       await card.waitFor();
       return card;

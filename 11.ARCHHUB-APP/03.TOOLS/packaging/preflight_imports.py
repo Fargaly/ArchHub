@@ -34,6 +34,8 @@ def import_closure(source, entries=ENTRIES):
         seen.add(name)
         candidates = [root.joinpath(*name.split('.')).with_suffix('.py') for root in roots]
         candidates += [root.joinpath(*name.split('.'), '__init__.py') for root in roots]
+        if name.startswith('packaging.windows.'):  # build_release.ps1 $productAreas: packaging/windows/ = 15.RELEASES/windows/
+            candidates.append(source.joinpath('..', '15.RELEASES', 'windows', *name.split('.')[2:]).with_suffix('.py'))
         path = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
         if not path.is_file():
             continue  # Standard library, external dependency, or an imported attribute.

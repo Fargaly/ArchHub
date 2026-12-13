@@ -373,6 +373,13 @@ def autocad_verb(params: Mapping[str, object], feeds: Mapping[str, object]):
     grant = feeds.get("grant") if isinstance(feeds, Mapping) else None
     if grant is not None and "grant" not in arguments:
         arguments["grant"] = grant
+    if "_acad_effect" in params:
+        # Released by its own Canvas Approve card: the grant binds exactly the reviewed layer write.
+        from .clean_autocad_adapter import layer_effect
+        from .hook_decision import canvas_revit_grant
+        reviewed = params["_acad_effect"] if isinstance(params["_acad_effect"], Mapping) else {}
+        effect = layer_effect(op, params, reviewed.get("drawing_target") or {})
+        arguments = {"grant": canvas_revit_grant(op, effect), "mods_store": params.get("mods_store"), **effect}
     answer = invoke(op, {**arguments, "instance": str(params.get("session") or "").strip()})
     rows = answer.get("result")
     return {"out": rows, **({"receipt": answer["receipt"]} if answer.get("receipt") else {})}, "%s on %s" % (

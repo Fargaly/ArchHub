@@ -12,6 +12,7 @@ from mcp import types
 
 from nodelang import workshop_mailbox, workshop_tasks
 from nodelang.baboom_work_presence import (
+    BaboomWorkPresence,
     baboom_pose_motion,
     baboom_reduced_motion,
     baboom_shown_tick,
@@ -189,6 +190,16 @@ def test_compact_result_keeps_its_full_report_and_task_reference():
     assert len(shown.bubble) <= 72
     assert shown.task_id == "task-123"
     assert shown.report == report
+    # the compact line is the report's own opening words, cut at 71 and closed with an ellipsis: never empty
+    assert shown.state == "done" and shown.task_name == "Check the drawings" and shown.badge is False
+    assert shown.bubble == "Checked each drawing. Checked each drawing. Checked each drawing. Check…"
+    # the same finished row made by an agent, or by a release before created_by, stays silent
+    for creator in ({"created_by": "agent-7"}, {}):
+        quiet = baboom_work_presence([{
+            "id": "task-123", "status": "DONE", "title": "Check the drawings", **creator,
+            "result": report, "updated_at": now.isoformat(),
+        }], now=now)
+        assert quiet == BaboomWorkPresence("idle", "", "idle", False, "", "", ""), creator
 
 
 def test_far_future_completion_is_not_a_current_success():
@@ -198,12 +209,18 @@ def test_far_future_completion_is_not_a_current_success():
     assert shown.state == "idle"
 
 
-def test_structured_failure_keeps_the_reason_and_safe_outcome():
+@pytest.mark.parametrize("creator", [{"created_by": "founder"}, {"created_by": "agent-7"}, {}],
+                         ids=["founder", "other-creator", "no-creator"])
+def test_structured_failure_keeps_the_reason_and_safe_outcome(creator):
     now = datetime.now(timezone.utc)
     shown = baboom_work_presence([{
-        "id": "publish-pdf", "status": "DONE", "title": "Publish PDF", "updated_at": now.isoformat(), "created_by": "founder",
+        "id": "publish-pdf", "status": "DONE", "title": "Publish PDF", "updated_at": now.isoformat(), **creator,
         "result": {"ok": False, "status": "failed", "error": "Destination is read-only", "details": "No files written"},
     }], now=now)
+    if creator != {"created_by": "founder"}:  # an agent's own task, or a row with no creator: no line, no task
+        assert shown == BaboomWorkPresence("idle", "", "idle", False, "", "", "")
+        return
+    assert shown.bubble == "Destination is read-only\nNo files written" and shown.task_name == "Publish PDF"
     assert shown.state == "error"
     assert "Destination is read-only" in shown.bubble
     assert shown.report == "Destination is read-only\nNo files written"

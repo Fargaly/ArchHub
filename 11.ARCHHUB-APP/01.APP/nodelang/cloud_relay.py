@@ -420,7 +420,8 @@ def run_remote_effect(tool: object, arguments: object, *, require_access=None) -
     if engine not in ENGINES:
         raise PermissionError("not a host engine: %r" % (engine,))
     params = args.get("params") if isinstance(args.get("params"), Mapping) else {}
-    out, label = ENGINES[str(engine)](dict(params), {})
+    from .enforce import guard_effect  # the shared effect boundary binds and judges the engine it dispatches
+    out, label = guard_effect(str(engine), ENGINES[str(engine)], dict(params), {})
     answer = dict(out) if isinstance(out, Mapping) else {"out": out}
     answer["ok"] = True
     answer["label"] = str(label)
@@ -683,6 +684,20 @@ class CloudRelay:
         self.answered += 1
         return {"task": str(task["id"]), "ok": ok, "result": text}
 
+    def _run_effect(self, tool, args):
+        """(held, answer): an answer the program held itself (B11) is his Approve card for that exact call, as the
+        canvas and native routes do (never ok with nothing to approve). His Approve runs it once through the card's
+        remote replay (hook_decision._release_ask: run_remote_effect, as a release)."""
+        from .enforce import held_engine_result
+        from .hook_decision import _RELEASING, held_effect_card
+        answer = self.host_effect(tool, args)
+        summary = "" if _RELEASING.get(False) else held_engine_result(answer)
+        if not summary:
+            return None, answer
+        card = held_effect_card(tool, args, summary, self.environment)
+        return {"held": True, "verdict": "ask", "tool": str(tool or ""), "ran": False, "rules": ["risky-action"],
+                "hold": card, "summary": summary}, answer
+
     def _answer_host_effect(self, task: Mapping[str, object]) -> dict:
         """canvas.run, host.exec or connector.call, only after decide() allows it."""
         try:
@@ -693,7 +708,9 @@ class CloudRelay:
             if tool not in EFFECT_TOOLS:
                 raise PermissionError("not a remote effect: %r" % (tool,))
             held = self._hold_or_refuse(tool, args)
-            ok, text = True, bounded_json(held if held is not None else self.host_effect(tool, args))
+            if held is None:
+                held, answer = self._run_effect(tool, args)
+            ok, text = True, bounded_json(held if held is not None else answer)
         except Exception as exc:
             ok, text = False, "%s: %s" % (type(exc).__name__, exc)
         self._call(RESULT_PATH % str(task["id"]), {"ok": ok, "result": text[:8000]})
@@ -708,7 +725,9 @@ class CloudRelay:
             request = json.loads(str(task.get("directive") or ""))
             if not isinstance(request, Mapping):
                 raise ValueError("a Workshop step is {agent, method, params}")
-            held = self._hold_or_refuse(request.get("method"), request.get("params"))
+            method = request.get("method")
+            # decide() sees the Workshop send it is: a bare "send_message" read as a send leaving his account.
+            held = self._hold_or_refuse("workshop.send" if method == "send_message" else method, request.get("params"))
             ok, text = True, bounded_json(held if held is not None else self.workshop_caller(
                 request.get("agent"), request.get("method"), request.get("params")))
         except Exception as exc:  # the refusal IS the answer; never a silent drop

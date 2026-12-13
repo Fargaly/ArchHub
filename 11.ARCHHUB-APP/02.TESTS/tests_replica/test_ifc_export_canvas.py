@@ -62,7 +62,7 @@ def transport(monkeypatch,target,*,malformed=False,expected_setup=None):
 @pytest.mark.parametrize('version,native,folder',[('IFC4','IFC4RV','90% Design'),('IFC2x3','IFC2x3CV2','RFI #42'),('IFC4.3','IFC4x3RV','تنسيق')])
 def test_normal_approve_releases_once_and_reads_exact_output(project,monkeypatch,version,native,folder):
     from nodelang import settings_owner,session_files as files,nodeslib_v2_engines as nodes
-    from nodelang.hook_decision import ask_apply
+    from founder_decision import ask_apply
     assert nodes._WRITE_GRANT_VERIFIER is None
     settings_owner.preference_settings('setAppearance',['Projects.IFC version',version])
     path,target,card=start(project,folder);calls=transport(monkeypatch,target)
@@ -82,8 +82,9 @@ def test_normal_refusal_preserves_output_and_uses_no_unapproved_host(project,mon
     from nodelang.nograph_server import JsonFile,r_settings_action
     from nodelang.user_paths import state_directory
     from nodelang import settings_owner,session_files as files
-    from nodelang.hook_decision import ask_apply
-    path,target,card=start(project);calls=transport(monkeypatch,target,malformed=change=='malformed')
+    from founder_decision import ask_apply
+    # A session takes its workspace's Session scope only when it belongs to that workspace (cd87a397).
+    path,target,card=start(project,properties={'project':'court'} if change=='session setting' else None);calls=transport(monkeypatch,target,malformed=change=='malformed')
     if change=='deny':
         assert ask_apply(card['id'],card['input_digest'],'deny')['status']=='declined'
         with pytest.raises(ValueError):ask_apply(card['id'],card['input_digest'],'approve')
@@ -157,7 +158,8 @@ def test_catalogue_declares_real_file_and_list_parameters(project):
 @pytest.mark.parametrize('later_error',[False,True])
 def test_two_exports_report_each_approved_node_independently(project,monkeypatch,later_error):
     from nodelang import session_files as files
-    from nodelang.hook_decision import ask_apply,ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     root,source=project;folder=root/'Issued';folder.mkdir();first,second=folder/'Coordination.ifc',folder/'Issue.ifc'
     if later_error:second.write_bytes(b'Preserve the existing issue')
     item=next(row for row in files.catalogue() if row['id']=='file_export_ifc');document=files.new_document('Two IFC exports')
@@ -223,7 +225,7 @@ def test_settings_three_scope_roundtrip_import_reset_and_node_binding(project, i
 
 def test_setup_settings_run_ask_and_stale_approval(project, monkeypatch):
     from nodelang import settings_owner, session_files as files
-    from nodelang.hook_decision import ask_apply
+    from founder_decision import ask_apply
     identity = 'Projects.IFC export setup'
     settings_owner.preference_settings('setAppearance', [identity, 'From Projects'])
     path, target, card = start(project)
@@ -279,7 +281,7 @@ def test_saved_node_and_wired_setup_reach_ask(project, stored, wired, expected):
 
 @pytest.mark.parametrize('setup,label',[('Revit default','Named: Revit default'),('','Revit default')])
 def test_inherited_setup_approved_to_adapter(project,monkeypatch,setup,label):
-    from nodelang.hook_decision import ask_apply
+    from founder_decision import ask_apply
     _,target,card=start(project,properties={'settings':{'Projects.IFC export setup':setup}})
     assert 'Setup: '+label in card['text']
     calls=transport(monkeypatch,target,expected_setup=setup)
@@ -289,7 +291,8 @@ def test_inherited_setup_approved_to_adapter(project,monkeypatch,setup,label):
 @pytest.mark.parametrize('entry', ['canvas', 'agent', 'revoked', 'wire', 'stale', 'host-refusal', 'canvas-refuse', 'agent-refuse'])
 def test_sheet_creation_uses_reviewed_model_and_title_block(project, monkeypatch, entry):
     from nodelang import clean_revit_adapter as adapter, settings_owner, session_files as files
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     root, source = project
     settings_owner.preference_settings('setAppearance', ['Projects.Title block', 'Office A1 title block'])
     from nodelang import enforce
@@ -399,6 +402,28 @@ def test_sheet_compiler_refuses_invalid_pending_request(project, change):
     assert not checked['ok']
     assert any(row['code'] == 'E0009' for row in checked['diagnostics'])
 
+@pytest.mark.parametrize('change', [None, 'layers', 'coordinates', 'missing layers', 'extra argument'])
+def test_dwg_compiler_binds_layers_and_coordinates(project, change):
+    from nodelang.enforce import inspect_pending
+    from nodelang.nodeslib_v2_engines import dwg_export_request
+    root, source = project
+    pending = dwg_export_request({'project_id':'court', 'session':'48884', 'document':str(source), 'path':str(root/'CAD package'),
+                                  'views':[41, 52], 'version':'2018', 'setup':''}, {}, {'id':'fixture'})['pending_write']
+    assert set(pending['content']) == {'project_id','session','document','path','version','setup','views','layers','shared_coords'}
+    if change == 'layers':
+        pending['content']['layers'] = 'Custom'
+    elif change == 'coordinates':
+        pending['content']['shared_coords'] = 'yes'
+    elif change == 'missing layers':
+        pending['content'].pop('layers')
+    elif change == 'extra argument':
+        pending['content']['unexpected'] = True
+    checked = inspect_pending(pending)
+    if change is None:
+        assert checked['ok'], checked['diagnostics']
+    else:
+        assert not checked['ok'] and any(row['code'] == 'E0009' for row in checked['diagnostics'])
+
 def test_sheet_catalogue_and_saved_node_default(project):
     from nodelang import nodeslib_v2_engines as nodes, session_files as files
     items = {item['id']: item for item in files.catalogue()}
@@ -490,7 +515,8 @@ def test_pdf_paper_format_at_export_transport(project, monkeypatch, global_size,
 def test_registered_dwg_export_review_and_file_set(project, monkeypatch, mode):
     from pathlib import Path
     from nodelang import clean_revit_adapter as adapter, session_files as files, settings_owner
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     root, source = project
     import os
     import ezdwg
@@ -695,7 +721,8 @@ def test_reviewed_dwg_references(project, monkeypatch, version, signature, kind,
     from pathlib import Path
     import ezdwg
     from nodelang import clean_revit_adapter as adapter, session_files as files
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     if not os.environ.get('ARCHHUB_QA_ACADSHARP_DLL'):
         pytest.skip('Independent linked-DWG writer requires the ACadSharp QA DLL.')
     # DomCR/ACadSharp samples/sample_AC1027.dwg, sample_AC1032.dwg and image.JPG.

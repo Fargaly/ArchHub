@@ -50,6 +50,74 @@ ROUTER_FILE = 'router.json'
 
 
 _SERVER = None  # the running NoGraphServer (one per app process)
+def _decision_holder():
+    """D-085: the decision capability the server took at start, held in this closure only (never a module attribute,
+    env, argv or disk, never handed to a child). Only these calls use it: the Approve/WhatsApp decision, the
+    Settings > Hooks permissions write, the startup tool-mode migration and his Home click "These numbers are mine"
+    (whatsapp_link.confirm_founders). give() fills it once; drop() empties it.
+    Limit: in-process code can still reach a closure cell or call these routes; no agent-written code runs in this
+    process (D-085), so this stops casual and accidental use, not a determined in-process attacker."""
+    held = []
+
+    def give(token):
+        if not held and type(token) is str:
+            held.append(token)
+
+    def drop():
+        held.clear()
+
+    def decide(request):
+        from .hook_decision import decide as one_decision
+        return one_decision({**request, 'capability': held[0] if held else None})
+
+    def write_permissions(changes, path):
+        from .hook_decision import write_permissions as write
+        return write(changes, None, path, held[0] if held else None)
+
+    def migrate_tool_modes():
+        from .hook_decision import migrate_tool_modes as migrate
+        return migrate(capability=held[0] if held else None)
+
+    def serve_decisions():
+        from .hook_decision import serve_decisions as serve
+        return serve(None, held[0] if held else None)
+
+    def confirm_founders():
+        from .whatsapp_link import confirm_founders as confirm
+        return confirm(held[0] if held else None)
+    return give, drop, decide, write_permissions, migrate_tool_modes, serve_decisions, confirm_founders
+
+
+(_give_capability, _drop_capability, _server_decide, _server_write_permissions, _server_migrate,
+ _server_decisions, _server_confirm_founders) = _decision_holder()
+
+_BROKER_HEALTH = {'down': ''}   # why the decision channel is not open ('' = open); shown on Home while set
+_BROKER_BACKOFF = (1.0, 30.0)   # first wait and the longest wait between tries, in seconds
+
+
+def _keep_broker(once=False) -> bool:
+    """Open the decision broker; with once=False keep trying with backoff until it opens. True when open."""
+    from .hook_decision import _serves
+    pause = _BROKER_BACKOFF[0]
+    opened = False
+    while not opened:
+        if _serves():   # this process already holds this state folder's broker (a second server in-process)
+            opened = True
+            break
+        try:
+            _server_decisions()
+            opened = True
+            break
+        except Exception as error:  # noqa: BLE001 - pywintypes.error too; Home shows it and held calls wait
+            _BROKER_HEALTH['down'] = str(error) or type(error).__name__
+            logging.getLogger(__name__).warning('Decision broker not started: %s', error)
+        if once:
+            break
+        time.sleep(pause)
+        pause = min(pause * 2, _BROKER_BACKOFF[1])
+    if opened:
+        _BROKER_HEALTH['down'] = ''
+    return opened
 
 
 from .cloud_session import DesktopAccessRefused
@@ -231,6 +299,11 @@ class NoGraphServer:
         self.httpd = QuietThreadingHTTPServer((host, port), self._handler())
         global _SERVER
         _SERVER = self
+        from .hook_decision import open_decision_capability
+        try:
+            _give_capability(open_decision_capability())
+        except PermissionError as issued:  # issued earlier in this process: the first server already holds it
+            logging.getLogger(__name__).info('Decision capability kept by the first server: %s', issued)
         self.thread = None
         self.cloud_relay = None
         self.studio_tunnel = None  # ArchHub on any device: this Studio opened from the account (studio_tunnel.py)
@@ -344,11 +417,19 @@ class NoGraphServer:
             migrate_legacy_cloud_token()
         except (OSError, ValueError) as error:
             logging.getLogger(__name__).warning('Legacy cloud token not migrated: %s', type(error).__name__)
+        # the held-call broker first: only the process holding its pipe decides anything (D-085 rev 2); a failed
+        # start is retried with backoff and shown on Home, never a silent refusal of his clicks (Codex 313b07ae #4)
+        if not _keep_broker(once=True):
+            threading.Thread(target=_keep_broker, name='archhub-decision-broker', daemon=True).start()
         try:  # once per install: his existing Allowed rules are signed by the settings owner, so no save is needed
-            from .hook_decision import migrate_tool_modes
-            migrate_tool_modes()
-        except (OSError, ValueError, ImportError) as error:
+            _server_migrate()
+        except (OSError, ValueError, ImportError, PermissionError) as error:
             logging.getLogger(__name__).warning('Tool modes not migrated: %s', type(error).__name__)
+        try:  # D-085 rev 2: permits live in this run's memory; open ones from before close into ONE Home notice
+            from .hook_decision import settle_unsealed_approvals
+            settle_unsealed_approvals()
+        except (OSError, ValueError) as error:
+            logging.getLogger(__name__).warning('Earlier approvals not settled: %s', type(error).__name__)
         if self.desktop_access is not None:  # the installed app, once, off the boot path: wire existing task nodes
             from .workshop_tasks import wire_existing_canvases
             def wire_canvases(state_dir=self.state_dir):
@@ -411,9 +492,10 @@ class NoGraphServer:
             telegram_link.resume_in_background()  # and a Telegram account the user signed in
             from . import whatsapp_approvals
             from .hook_decision import needs_founder
-            whatsapp_approvals.watch_in_background(_list_approvals, _decide_from_whatsapp, needs_founder)
+            # Both watchers end with this server (close() sets _closing): a closed app leaves no thread on his store.
+            whatsapp_approvals.watch_in_background(_list_approvals, _decide_from_whatsapp, needs_founder, self._closing)
             from . import whatsapp_responder  # D-080: ArchHub answers WhatsApp/Telegram through any installed agent
-            whatsapp_responder.watch_in_background()
+            whatsapp_responder.watch_in_background(self._closing)
         except Exception as refused:  # noqa: BLE001 - Home stays up; the next sign-in or change retries
             print('  account    : restore skipped -- %s' % refused, flush=True)
         try:
@@ -891,6 +973,7 @@ class NoGraphServer:
                 'first_run': self.studio_first_run is True,
                 'mouse_double_click_ms': _mouse_double_click_ms(),
                 'home_load_ms': runtime_params['home_load_ms'],
+                'toast_visible_ms': runtime_params['toast_visible_ms'],  # Home's notices before the canvas is read
                 # The dock is drawn from his one saved layout at the first frame: no default layout shows first.
                 'dock_layout': (None if self.desktop_access is not None
                                 else dock_layout(settings=self.files['settings'])['dockLayout']),
@@ -2281,21 +2364,24 @@ def _watcher(request_id=''):
 
 
 def _answer_approval(request_id, kind, root, digest, decision, remember=""):
-    from .hook_decision import decide
     if kind in ('ask', 'canvas'):
-        return decide({'approval': 'ask', 'id': root, 'digest': digest, 'decision': decision, 'remember': remember})
+        return _server_decide({'approval': 'ask', 'id': root, 'digest': digest, 'decision': decision,
+                               'remember': remember})
     if kind == 'group' and not remember:
-        return decide({'approval': 'group', 'id': root, 'digest': digest, 'decision': decision})
+        return _server_decide({'approval': 'group', 'id': root, 'digest': digest, 'decision': decision})
     if remember:
         raise ValueError('This approval cannot be remembered.')
     owners = {'hostskills': _host_skills, 'watcher': _watcher}
     if kind not in owners:
         raise ValueError('This approval kind is not served here.')
-    return decide({'approval': kind, 'owner': owners[kind](request_id), 'id': root, 'digest': digest,
+    return _server_decide({'approval': kind, 'owner': owners[kind](request_id), 'id': root, 'digest': digest,
                    'decision': decision})
 
 
 def _seen_group_notice(group):
+    if group.startswith('hook-health:'):  # the one health record, whichever vendor it names
+        from .hook_health import seen
+        return seen()
     if group.startswith('social-post:'):  # a withdrawn social card's notice (same OK button on Home)
         return _social().notice_seen(group)
     from .hook_decision import group_notice_seen
@@ -2320,15 +2406,17 @@ def _social():
 
 def _decide_from_whatsapp(kind, root, digest, decision, receipt):
     """His ✅/❌ or أيوة/لأ in his WhatsApp channel (whatsapp_approvals): the same one decision as the app's Approve."""
-    from .hook_decision import decide
     if kind in ('ask', 'canvas'):
-        return decide({'approval': 'ask', 'id': root, 'digest': digest, 'decision': decision, 'receipt': receipt})
+        return _server_decide({'approval': 'ask', 'id': root, 'digest': digest, 'decision': decision,
+                               'receipt': receipt})
     if kind == 'group':
-        return decide({'approval': 'group', 'id': root, 'digest': digest, 'decision': decision, 'receipt': receipt})
+        return _server_decide({'approval': 'group', 'id': root, 'digest': digest, 'decision': decision,
+                               'receipt': receipt})
     owners = {'social': _social, 'watcher': _watcher}
     if kind not in owners:
         raise ValueError('This approval is decided in the app.')
-    return decide({'approval': kind, 'owner': owners[kind](), 'id': root, 'digest': digest, 'decision': decision})
+    return _server_decide({'approval': kind, 'owner': owners[kind](), 'id': root, 'digest': digest,
+                           'decision': decision})
 
 
 def _list_approvals():
@@ -2337,7 +2425,85 @@ def _list_approvals():
     member_of = {m['id']: g for g in groups if g['status'] == 'pending' for m in g['members'] if m['status'] == 'pending'}
     asks = [{**card, 'group': member_of[card['id']]['id'], 'groupBulk': member_of[card['id']]['bulkApprove']}
             if card['id'] in member_of else card for card in ask_reviews()]
-    return _watcher().reviews() + _host_skills().reviews() + asks + groups + _social().reviews()
+    return (_watcher().reviews() + _host_skills().reviews() + asks + groups + _social().reviews() + _whatsapp_paused()
+            + _hook_health_notices())
+
+
+def _whatsapp_paused():
+    """WhatsApp cannot decide approvals until he says which linked numbers are his (whatsapp_link.
+    approvals_paused_notice): a Home card with the exact ids founder_candidates() would record, as phone numbers, and
+    his one click "These numbers are mine" (confirmWhatsAppNumbers, his Studio session only). No QR, no pairing."""
+    from . import whatsapp_link
+    paused = getattr(whatsapp_link, 'approvals_paused_notice', None)  # shortcut: B13's recovery lands with t1g-b13-wabridge; no card before it
+    if paused is None or not paused():
+        return []
+    ids = list(whatsapp_link.founder_candidates())
+    numbers = [_whatsapp_number(jid) for jid in ids]
+    text = ('Approving from your phone is paused until you confirm these linked numbers are yours.' if ids
+            else 'Approving from your phone is paused. Your linked numbers have not reported yet; check again in a moment.')
+    return [{'id': 'whatsapp:numbers', 'approvalKind': 'health', 'status': 'failed', 'title': 'WhatsApp approvals paused',
+             'who': 'WhatsApp', 'notice': {'text': text, 'numbers': numbers, 'action': 'confirm-numbers' if ids else None,
+                                           'detail': 'Linked ids: ' + (', '.join(ids) or 'none yet'),
+                                           'who': 'ArchHub', 'seen': False}}]
+
+
+def _whatsapp_number(jid):
+    """A WhatsApp id as he knows it: a phone id (<digits>[:device]@s.whatsapp.net) as +<digits>; a private linked id
+    (@lid) has no number to show, so it reads as one plainly (its raw id stays under Advanced)."""
+    user, _, server = str(jid).partition('@')
+    digits = user.split(':')[0]
+    return '+' + digits if server == 's.whatsapp.net' and digits.isdigit() else 'A linked number (private id)'
+
+
+def _confirm_whatsapp_numbers():
+    """His click on the Home card, through his Studio session (an agent has no session: refused at the route). The
+    running app's capability records the numbers; without it whatsapp_link.confirm_founders refuses."""
+    result = _server_confirm_founders()
+    return {'ok': True, **(result if isinstance(result, dict) else {})}
+
+
+def _hook_health_notices():
+    """A failing agent safety check (the native launcher denies the vendor's calls) is a Home notice until it answers again."""
+    from .hook_health import health
+    held = health()
+    if not held:
+        return []
+    cause = str(held.get('cause') or 'unknown')
+    # The launcher names its vendor; a record without one is Codex's (written before the launcher served others).
+    who, client = _HOOK_HEALTH_VENDORS.get(held.get('vendor', 'codex'), ('An agent', None))
+    plain, action = next(((words, act) for marker, words, act in _HOOK_HEALTH_WORDS if marker in cause),
+                         ("ArchHub's safety check failed.", None))
+    action = action if client or action != 'repair' else None  # an unknown vendor has no channel to repair
+    fix = {'repair': 'ArchHub > Settings > Agents > %s > Review channel repair, then Apply reviewed repair' % who,
+           'reinstall': 'reinstall ArchHub'}.get(action, 'retry the call; if it keeps failing, reinstall ArchHub')
+    # Use lens: the plain cause; the launcher's raw cause (paths) and the fix sit behind Advanced (spec §6).
+    return [{'id': 'hook-health:' + (client or 'agent'), 'approvalKind': 'health', 'status': 'failed',
+             'title': who + ' safety check failed', 'who': who,
+             'notice': {'text': '%s is paused: %s' % (who, plain.format(who=who)), 'action': action,
+                        **({'repair': client} if action == 'repair' else {}),
+                        'detail': '%s calls are stopped: %s. Fix: %s.' % (who, cause, fix),
+                        'who': 'ArchHub', 'at': held.get('at'), 'seen': False}}]
+
+
+# The launcher's vendor names (codex-hook-launcher Vendor::name) -> the name he knows and its agent-channel client.
+_HOOK_HEALTH_VENDORS = {'codex': ('Codex', 'codex'), 'claude-code': ('Claude', 'claude'), 'gemini-cli': ('Gemini', 'gemini')}
+
+
+# The native launcher's causes (03.TOOLS/tools/codex-hook-launcher/src/main.rs, hook_health.py) in plain words.
+# Each cause's one real action: 'repair' (the channel repair re-registers a drifted entry) or 'reinstall' (the install's
+# own files are broken; re-registering cannot help); None when neither fixes it.
+_HOOK_HEALTH_WORDS = (
+    ('Python interpreter is missing', "ArchHub's Python is missing.", 'reinstall'),
+    ('hook decision is missing', "ArchHub's safety check file is missing.", 'reinstall'),
+    ('could not start', "ArchHub's safety check could not start.", 'reinstall'),
+    ('cannot find itself', "ArchHub's safety check launcher is damaged.", 'reinstall'),
+    ('not inside an install', "ArchHub's safety check launcher is damaged.", 'reinstall'),
+    ('hook decision exited', "ArchHub's safety check stopped without a usable answer.", 'reinstall'),
+    ('gave no answer within', "ArchHub's safety check took too long to answer.", None),
+    ('registered without', "{who}'s link to ArchHub is set up wrong.", 'repair'),
+    ('launcher was given', "{who}'s link to ArchHub is set up wrong.", 'repair'),
+    ('health record', "ArchHub cannot read the safety check's status.", None),
+)
 
 
 # Studio action -> owner method; each owner keeps one plain file under settings/.
@@ -2359,6 +2525,7 @@ OWNER_ACTIONS = {
     # Every Approve/Deny card goes through the one decision (hook_decision.decide).
     'answerApproval': (str, _answer_approval),
     'seenGroupNotice': (str, lambda _request, group: _seen_group_notice(group)),
+    'confirmWhatsAppNumbers': (str, lambda _request: _confirm_whatsapp_numbers()),
 }
 
 
@@ -2377,6 +2544,9 @@ def _list_notifications():
     from .settings_owner import declared_values, quiet_hours
     wanted = declared_values(_SERVER.files['settings'].read(), 'Connections')
     quiet = quiet_hours(wanted['Quiet hours from'], wanted['Quiet hours until'], time.strftime('%H:%M'))
+    if _BROKER_HEALTH['down']:  # D-085: his approvals cannot reach waiting agents until the channel opens
+        add('health', 'decision-broker', 'Approvals are paused: ArchHub could not open its decision channel '
+            '(%s). Retrying.' % _BROKER_HEALTH['down'][:120])
     for card in _list_approvals():
         if card.get('status') == 'pending' and not card.get('group'):  # a grouped card is told once, as its group
             add('approval', card['id'], card.get('title') or 'Approval needed', card.get('taskId') or card.get('work') or '', card['id'])
@@ -2471,7 +2641,7 @@ def r_workshop(s, req):
             factory, method = OWNER_ACTIONS[function]
             try:
                 return {'ok': True, 'result': method(factory(body.get('request_id') or ''), *(body.get('args') or []))}
-            except (ValueError, TypeError) as refused:
+            except (ValueError, TypeError, PermissionError) as refused:
                 return {'ok': True, 'result': {'ok': False, 'error': str(refused)}}
         if function == 'createTask':
             return {'ok': True, 'result': _create_task(s, *(body.get('args') or []))}
@@ -2825,7 +2995,7 @@ def r_settings_action(s, req):
         return {'ok': True, 'result': result}
     if function in ('readPermissions', 'setPermissions'):
         # Run mode and per-tool modes: parameters the one decision (hook_decision.decide) reads.
-        from .hook_decision import read_permissions, write_permissions, SETTINGS_WRITER, RUN_MODES, TOOL_MODES, RULE_MODES, RULE_VIOLATIONS, WORKSPACE_RULES
+        from .hook_decision import read_permissions, SETTINGS_WRITER, RUN_MODES, TOOL_MODES, RULE_MODES, RULE_VIOLATIONS, WORKSPACE_RULES
         path = s.settings_dir / 'permissions.json'
         try:
             if function == 'setPermissions' and args and isinstance(args[0], dict):
@@ -2833,7 +3003,7 @@ def r_settings_action(s, req):
                     raise ValueError('Use the scoped Approvals controls to change the locked mode.')
             # This route, behind the Studio session token, is the only writer of tool modes; it signs them.
             values = (read_permissions(None, path, SETTINGS_WRITER) if function == 'readPermissions'
-                      else write_permissions(args[0] if args else None, None, path, SETTINGS_WRITER))
+                      else _server_write_permissions(args[0] if args else None, path))
         except ValueError as refused:
             raise Refused(str(refused)) from refused
         return {'ok': True, 'result': {**values, 'runModes': list(RUN_MODES), 'toolModes': list(TOOL_MODES),
@@ -3399,10 +3569,9 @@ def r_social_approvals(s, req):
 
 def r_social_approve(s, req):
     """The user's Approve or Deny on one exact post: the one decision (hook_decision.decide)."""
-    from .hook_decision import decide
     body = req.body or {}
     root, digest, word = body.get('delegation'), body.get('input_digest'), body.get('decision')
-    card = decide({'approval': 'social', 'owner': _social(), 'id': root, 'digest': digest, 'decision': word})
+    card = _server_decide({'approval': 'social', 'owner': _social(), 'id': root, 'digest': digest, 'decision': word})
     decided = 'denied' if card['status'] == 'denied' else 'approved'
     return {'ok': True, 'delegation': root, 'input_digest': digest, 'decision': decided, 'status': card['status'],
             'card': card, **({'message': card['error']} if card.get('error') else {})}

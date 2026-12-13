@@ -17,6 +17,9 @@ def desk(tmp_path, monkeypatch):
         path.mkdir(parents=True)
         monkeypatch.setenv(name, str(path))
     state = root / "LOCALAPPDATA" / "ArchHub"
+    # One state root, as in the app: the server opened on `state` and the hook decision the connector call asks both
+    # resolve it. Without this the suite's per-test ARCHHUB_TEST_STATE_DIR (conftest) took the card elsewhere.
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(state))
     from nodelang.host_exec import LISTERS, INVOKERS, _LABELS, connector_call, register_connector
     from nodelang.nograph_server import NoGraphServer, r_settings_action, r_workshop
 

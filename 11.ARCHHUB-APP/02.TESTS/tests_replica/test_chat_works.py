@@ -11,6 +11,8 @@ def profile(tmp_path, monkeypatch):
     for name in ('LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME', 'TEMP', 'TMP'):
         monkeypatch.setenv(name, str(tmp_path / name))
         (tmp_path / name).mkdir()
+    # The account lookup asks Windows (SHGetFolderPathW), which fails closed unless the temp profile's Roaming exists.
+    (tmp_path / 'USERPROFILE' / 'AppData' / 'Roaming').mkdir(parents=True)
     monkeypatch.delenv('ARCHHUB_TEST_STATE_DIR', raising=False)
     yield tmp_path
 
@@ -81,8 +83,8 @@ def _refusal(body):
     """The composer route as the Studio calls it: a refusal is a 400 with the reason, and the Studio puts the draft back."""
     from types import SimpleNamespace
     from nodelang.nograph_server import NoGraphServer, Refused
-    owner = SimpleNamespace(admit_chat=lambda: (lambda: False))
-    handler = SimpleNamespace(body=lambda: body)
+    owner = SimpleNamespace(admit_chat=lambda: (lambda: False), ensure_current_desktop_access=lambda admission: None)
+    handler = SimpleNamespace(body=lambda: body, connection=SimpleNamespace(settimeout=lambda seconds: None))
     with pytest.raises(Refused) as refused:
         NoGraphServer._router_chat(owner, handler)
     return refused.value
@@ -114,15 +116,42 @@ def test_a_refused_baboom_start_from_home_leaves_no_empty_session_but_an_existin
     assert not _active(fresh) and _active(existing)
 
 
-def test_home_baboom_start_sends_before_it_opens_so_a_refusal_keeps_the_draft_on_home():
-    """ui.jsx: Home → New session → BABOOM no longer opens the session first and drops the refusal; it takes the start
-    path that opens only once answered and otherwise puts the typed text back in the Home composer (toast = reason)."""
+@pytest.mark.parametrize('mode', ['answered', 'refused', 'unanswered'])
+@pytest.mark.parametrize('agent', ['BABOOM', 'claude'])
+def test_home_start_sends_before_it_opens_so_a_refusal_keeps_the_draft_on_home(tmp_path, monkeypatch, agent, mode):
+    """On the compiled Studio in a real browser: Home → send makes the session and posts fresh:true for it; the session
+    opens only once the agent answered; a refused or unanswered start keeps Home and puts the typed text back.
+    BABOOM and an @claude start take the same path: no agent has its own Home start branch."""
+    import json
+    import os
+    import subprocess
     from pathlib import Path
-    ui = (Path(__file__).resolve().parents[2] / '01.APP/nodelang/studio/ui.jsx').read_text(encoding='utf-8')
-    start = ui[ui.index("if(u.route==='home'&&!taskId&&!onSent){"):]
-    start = start[:start.index('if (typeof t.answer')]
-    assert "agent==='BABOOM'" not in start
-    assert start.index('fresh:true') < start.index('if(answered){await u.openTaskFile') < start.index('setDraft(current => current.text ? current : {text')
+    from test_task_session_roundtrip import _isolate, _Studio
+    root = Path(__file__).resolve().parents[2]
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    subprocess.run(['node', '--max-old-space-size=512', '03.TOOLS/packaging/compile_studio.cjs'], cwd=root, check=True,
+                   capture_output=True, timeout=180, creationflags=flags)
+    browser_cache = os.environ.get('PLAYWRIGHT_BROWSERS_PATH', '') or subprocess.check_output(
+        ['node', '-p', "require('node:path').join(require('node:os').userInfo().homedir,'AppData/Local/ms-playwright')"],
+        text=True, creationflags=flags).strip()
+    _isolate(monkeypatch, tmp_path / 'desk')
+    (tmp_path / 'desk' / 'USERPROFILE' / 'AppData' / 'Roaming').mkdir(parents=True)
+    from nodelang.nograph_server import NoGraphServer
+    monkeypatch.setattr(NoGraphServer, '_probe_hosts', staticmethod(lambda: []))
+    state = tmp_path / 'desk' / 'LOCALAPPDATA' / 'ArchHub'
+    state.mkdir()
+    server = NoGraphServer(state).start()
+    client = _Studio(server)
+    try:
+        result = subprocess.run(['node', '02.TESTS/tests_js/home_start_live.cjs'],
+                                input=json.dumps({'url': server.public_url, 'cookie': server._cookie_token,
+                                                  'browserCache': browser_cache, 'mode': mode, 'agent': agent}),
+                                cwd=root, capture_output=True, text=True, encoding='utf-8', timeout=300, creationflags=flags)
+        print(result.stdout)
+        assert result.returncode == 0 and 'HOMESTART OK %s %s' % (agent, mode) in result.stdout, result.stdout + result.stderr
+    finally:
+        client.close()
+        server.close()
 
 
 @pytest.mark.parametrize('question', ['Who are you?', 'Are you a human?'])

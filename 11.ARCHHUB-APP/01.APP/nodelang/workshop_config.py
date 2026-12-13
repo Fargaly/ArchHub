@@ -382,18 +382,82 @@ def render_decision_hook(vendor, *, install_root):
     script = stop.with_name(Path(hook_decision.__file__).name)
     if vendor not in _HOOK_CLIENTS or not script.is_file():
         return {}
-    _, flag, before, _, timeout = _HOOK_CLIENTS[vendor]
-    hook = {"type": "command", "command": _render_hook_command(vendor, python, script, flag), "timeout": timeout}
+    _, flag, before, after, timeout = _HOOK_CLIENTS[vendor]
+    launcher = codex_launcher(stop.parents[1])
+    # The native launcher (no Python needed) is every vendor's pre-tool entry, so a broken decision is a deny, never
+    # a pass; and Claude's/Gemini's after-tool entry. Only bytes matching the shipped manifest are ever registered.
+    from .hook_drift import launcher_untrusted
+    cause = launcher_untrusted(launcher)
+    if cause:
+        _launcher_notice(cause)
+        raise WorkshopConfigRefused(cause)
+    native = ("& " if vendor in ("codex", "gemini-cli") else "") + '"%s"' % str(launcher).replace("\\", "/")
+    seconds = timeout // 1000 if vendor == "gemini-cli" else timeout  # Gemini counts its hook timeout in ms
+    # Codex's entry keeps its first spelling (the launcher's default agent), so repair never rewrites a correct one.
+    pre = " --within %d" % seconds if vendor == "codex" else " --vendor %s --within %d" % (flag, seconds)
+    hook = {"type": "command", "command": native + pre, "timeout": timeout}
+    if vendor == "claude-code":
+        hook["onFailure"] = "block"  # Claude's documented "block the action when a hook fails" (Gemini has none)
     group = {"hooks": [hook]}
     if vendor == "gemini-cli":
         hook["name"] = "archhub-hook-decision"
         group["matcher"] = ".*"
-    return {before: [group]}
+    # Every vendor's after-tool event (Claude PostToolUse, Gemini AfterTool, Codex PostToolUse) closes a pending card
+    # whose call already ran. The launcher answers at once (no Python) unless this session has a pending card; it
+    # never blocks.
+    if vendor == "codex" and not launcher_answers_after(launcher, vendor):
+        # A launcher that refuses --after codex answers with a deny, and on Codex's PostToolUse a deny replaces the
+        # tool's result: its after-tool entry is written only once the installed launcher answers it with a no-op.
+        return {before: [group]}
+    later = json.loads(json.dumps(group))
+    later["hooks"][0]["command"] = native + " --after %s --within %d" % (vendor, seconds)
+    later["hooks"][0].pop("onFailure", None)
+    if vendor == "gemini-cli":
+        later["hooks"][0]["name"] = "archhub-after-tool"
+    return {before: [group], after: [later]}
+
+
+def launcher_answers_after(launcher, vendor) -> bool:
+    """True when this (already sha-verified) launcher answers its --after mode for vendor with the no-op {}: probed
+    with an empty call, its state folder a temp one so a refusal never reaches Home."""
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="archhub-probe-") as state:
+        try:
+            limit = _HOOK_CLIENTS[vendor][4]  # never longer than the agent itself waits for this hook
+            done = subprocess.run([str(launcher), "--after", vendor, "--within", str(limit)], input=b"{}",
+                                  capture_output=True, timeout=limit, env={**os.environ, "ARCHHUB_TEST_STATE_DIR": state},
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return done.returncode == 0 and json.loads(done.stdout or b"null") == {}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
+
+def _launcher_notice(cause):
+    """Home's hook notice (the launcher's own health record, hook_health) for a launcher repair will not register."""
+    from .hook_health import HEALTH_FILE, state_directory
+    path = Path(state_directory(os.environ)) / "hooks" / HEALTH_FILE
+    record = {"failing": True, "cause": cause, "at": time.time(), "fix": "Reinstall ArchHub", "seen": False}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + ".%d.tmp" % os.getpid())
+        temporary.write_text(json.dumps(record), encoding="utf-8")
+        os.replace(temporary, path)
+    except OSError as error:  # the refusal still stands; only Home's notice is missing
+        sys.stderr.write("ArchHub: the hook notice was not written (%s).\n" % error)
+
+
+CODEX_LAUNCHER = "codex_hook_launcher.exe"
+
+
+def codex_launcher(install_root) -> Path:
+    return Path(install_root) / "runtime" / "hooks" / CODEX_LAUNCHER  # built by 03.TOOLS/tools/codex-hook-launcher
 
 
 def _is_decision_hook(hook, script):
     parts = _hook_command_parts(hook)
-    return parts is not None and os.path.normcase(os.path.normpath(parts[1])) == os.path.normcase(os.path.normpath(str(script)))
+    names = {os.path.normcase(os.path.normpath(str(path))) for path in (script, codex_launcher(Path(script).parents[1]))}
+    return parts is not None and os.path.normcase(os.path.normpath(parts[1])) in names
 
 
 def hook_drift_report(home, *, codex_home=None):
@@ -676,7 +740,8 @@ def remove_stop_hook(vendor, *, home, install_root, receipt=None, backup_dir, co
     result = copy.deepcopy(existing)
     decision = script.with_name("hook_decision.py")
     ours = {_STOP_HOOKS[vendor][0]: lambda h: _stop_hook_role(h, vendor, script) == "ours",
-            _HOOK_CLIENTS[vendor][2]: lambda h: _is_decision_hook(h, decision)}
+            _HOOK_CLIENTS[vendor][2]: lambda h: _is_decision_hook(h, decision),
+            _HOOK_CLIENTS[vendor][3]: lambda h: _is_decision_hook(h, decision)}
     touched = False
     for event, is_ours in ours.items():
         groups = events.get(event)
@@ -803,7 +868,10 @@ def _hook_command_parts(hook):
     # so a gate routed through the launcher is still the same adapter (workspace propagation rule, 2026-12-06).
     if len(tokens) >= 3 and Path(tokens[1]).name.casefold() == "hook_entry.py":
         tokens = [tokens[0], *tokens[2:]]
-    if command[end:].strip() or len(tokens) not in (2, 4):
+    if (not command[end:].strip() and len(tokens) in (3, 5) and Path(tokens[0]).is_absolute()
+            and Path(tokens[0]).name.casefold() == CODEX_LAUNCHER):
+        return tokens[0], tokens[0], tuple(tokens[1:])  # Codex's native launcher: the exe is its own script
+    if command[end:].strip() or len(tokens) not in (2, 4, 6):  # 6: the retired codex_hook_launcher.py ... --within N
         return None
     python, script = Path(tokens[0]), Path(tokens[1])
     if not python.is_absolute() or not script.is_absolute():
@@ -847,8 +915,19 @@ def _runner_broken(hook, vendor):
     return _claude_bash_broken(hook, vendor) or _codex_powershell_broken(hook, vendor)
 
 
-def merge_client_hooks(existing, managed, *, vendor, known_owned_commands):
-    """Leave equivalent commands byte-identical; keep existing groups and matchers."""
+def _normalized(hook, desired):
+    """ArchHub's own decision entry with its safety settings restored: our timeout (above the launcher's deadline),
+    never async (a background hook cannot block), and onFailure exactly as rendered. Other keys stay."""
+    out = {k: v for k, v in hook.items() if k not in ("async", "asyncRewake", "onFailure")}
+    out.update(command=desired["command"], timeout=desired["timeout"])
+    if "onFailure" in desired:
+        out["onFailure"] = desired["onFailure"]
+    return out
+
+
+def merge_client_hooks(existing, managed, *, vendor, known_owned_commands, normalize=False):
+    """Leave equivalent commands byte-identical; keep existing groups and matchers. normalize: ArchHub's own
+    decision entries get their safety settings back (_normalized)."""
     import copy
     if type(existing) is not dict or vendor not in _HOOK_CLIENTS:
         raise WorkshopConfigRefused("invalid client settings")
@@ -869,28 +948,33 @@ def merge_client_hooks(existing, managed, *, vendor, known_owned_commands):
         equivalent = any(_hook_command_identity(h) == identity and not _runner_broken(h, vendor)
                          for g in groups for h in g["hooks"])
         replaced = False
+        had_hooks = [bool(group["hooks"]) for group in groups]
         for group in groups:
             hooks = []
             for hook in group["hooks"]:
                 current = _hook_command_identity(hook)
                 if current == identity and _runner_broken(hook, vendor):
                     # Same adapter, spelling broken under the client's shell: rewrite the command only.
-                    hooks.append({**hook, "command": desired["command"]})
+                    hooks.append(_normalized(hook, desired) if normalize else {**hook, "command": desired["command"]})
                     replaced = True
                 elif current == identity:
-                    hooks.append(hook)
+                    hooks.append(_normalized(hook, desired) if normalize else hook)
                 elif current in owned:
-                    if equivalent:
-                        # Retire only the duplicate; preserve the surviving command.
-                        if Path(current[1]).name.casefold() != "pretooluse_validate.py":
+                    # Codex entries the native launcher stands in for (the scripts themselves stay where they are).
+                    stood_in_for = ("hook_decision.py", "codex_hook_launcher.py")
+                    if equivalent or (replaced and Path(current[1]).name.casefold() in stood_in_for):
+                        # Retire only the duplicate; preserve the surviving command. A direct Codex hook_decision
+                        # (or old Python launcher) entry goes once the launcher stands in its place.
+                        if Path(current[1]).name.casefold() not in ("pretooluse_validate.py", *stood_in_for):
                             hooks.append(hook)
                     else:
-                        # Preserve matcher, group, timeout and other user metadata.
-                        hooks.append({**hook, "command": desired["command"]})
+                        # Preserve matcher, group and other user metadata (ours: safety settings restored).
+                        hooks.append(_normalized(hook, desired) if normalize else {**hook, "command": desired["command"]})
                         replaced = True
                 else:
                     hooks.append(hook)
             group["hooks"] = hooks
+        groups = [g for g, had in zip(groups, had_hooks) if g["hooks"] or not had]  # a group we emptied goes
         if not equivalent and not replaced:
             groups.extend(copy.deepcopy(additions))
         events[event] = groups
@@ -942,10 +1026,19 @@ def plan_client_hook_install(vendor, *, home, install_root, python_executable=No
         decision = render_decision_hook(vendor, install_root=stop_root)
         if decision:
             # The same decision under either interpreter is ours: a pythonw spelling moves back to python.exe, never doubles.
+            # The direct hook_decision entry is ours too (every vendor): the launcher replaces it, never runs beside it.
+            python, stop = installed_stop_hook(stop_root)
+            identities = [(os.path.normcase(os.path.normpath(str(python))),
+                           os.path.normcase(os.path.normpath(str(stop.with_name("hook_decision.py")))),
+                           ("--vendor", _HOOK_CLIENTS[vendor][1]))]
+            if vendor == "codex":
+                # the retired Python launcher's entry (unreleased branch builds): also replaced
+                identities.append((os.path.normcase(os.path.normpath(str(python))),
+                                   os.path.normcase(os.path.normpath(str(stop.with_name("codex_hook_launcher.py")))),
+                                   ("--vendor", _HOOK_CLIENTS[vendor][1], "--within", str(_HOOK_CLIENTS[vendor][4]))))
             owned = [(os.path.normcase(os.path.normpath(str(Path(i[0]).with_name(name)))),) + i[1:]
-                     for i in (_hook_command_identity(g["hooks"][0]) for gs in decision.values() for g in gs) if i
-                     for name in ("python.exe", "pythonw.exe")]
-            merged = merge_client_hooks(merged, decision, vendor=vendor, known_owned_commands=owned)
+                     for i in identities for name in ("python.exe", "pythonw.exe")]
+            merged = merge_client_hooks(merged, decision, vendor=vendor, known_owned_commands=owned, normalize=True)
             for event, groups in decision.items():
                 managed[event] = managed.get(event, []) + groups
     changed = existing != merged

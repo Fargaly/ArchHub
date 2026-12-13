@@ -948,14 +948,16 @@ def test_double_click_opens_archhub_and_a_drag_keeps_the_pinned_corner(tmp_path,
 
         monkeypatch.setattr(window._position_writer, "save", slow_save)
         drag()
-        assert started.wait(2) and not release.is_set()
+        # The drag handler has returned while the save is still held: the disk work is off the GUI thread.
+        # Each wait below is on the save job itself, never a wall-clock window: a loaded disk only makes it later.
+        assert started.wait() and not release.is_set()
         release.set()
-        window._position_jobs.submit(lambda: None).result(timeout=4)
+        window._position_jobs.submit(lambda: None).result()
         app.processEvents()
         assert QToolTip.isVisible() and "Drag BABOOM again to retry" in QToolTip.text()
         window._position_path = position_path
         drag()
-        window._position_jobs.submit(lambda: None).result(timeout=4)
+        window._position_jobs.submit(lambda: None).result()
         saved = json.loads(position_path.read_text(encoding="utf-8"))
         assert abs(saved["x"] - start.x()) > 4
         assert opened == []

@@ -13,6 +13,8 @@ from urllib.error import HTTPError
 
 import pytest
 
+import founder_decision
+
 from nodelang import native_agent_mcp as native
 from nodelang.clean_revit_adapter import _call as signed_broker_call
 
@@ -88,7 +90,7 @@ def approved(rig, monkeypatch, name, arguments=None):
     monkeypatch.setitem(host_exec.INVOKERS, "archhub.commands",
                         lambda action, given: ran.append(release(action, given)) or ran[-1])
     [card] = [c for c in hook_decision.ask_reviews() if c["id"] == held["approvalId"]]
-    assert hook_decision.ask_apply(card["id"], card["input_digest"], "approve")["status"] == "approved"
+    assert founder_decision.ask_apply(card["id"], card["input_digest"], "approve")["status"] == "approved"
     assert len(ran) == 1
     return ran[0]
 

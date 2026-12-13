@@ -88,24 +88,27 @@ def test_legacy_absolute_save_keeps_bytes_and_external_stays_absolute(tmp_path):
     path.write_text(json.dumps(doc, separators=(',', ':')), encoding='utf-8')
     before = path.read_bytes()
     opened = owner.dispatch({'action': 'open', 'path': str(path)})['document']
-    owner.dispatch({'action': 'save', 'path': str(path), 'document': opened})
+    # Each save continues from the saved document, as the window does: a save from a stale base is merged (d2f2ba9b).
+    save = lambda doc: json.loads(json.dumps(owner.dispatch({'action': 'save', 'path': str(path), 'document': doc})['document']))
+    opened = save(opened)
     assert path.read_bytes() == before
     opened['title'] = 'Metadata edit only'
-    owner.dispatch({'action': 'save', 'path': str(path), 'document': opened})
+    opened = save(opened)
     assert read_document(path)['nodes'][0]['params']['value'] == str(source)
     outside = tmp_path / 'outside.txt'
     outside.write_text('External', encoding='utf-8')
     opened['nodes'][0]['params']['value'] = str(outside)
-    owner.dispatch({'action': 'save', 'path': str(path), 'document': opened})
+    opened = save(opened)
     assert read_document(path)['nodes'][0]['params']['value'] == str(outside)
     opened['nodes'][0]['params']['value'] = str(source)
-    owner.dispatch({'action': 'save', 'path': str(path), 'document': opened})
+    save(opened)
     assert read_document(path)['nodes'][0]['params']['value'] == 'old.txt'
 
 
 def test_relative_write_uses_existing_approve_and_readback(tmp_path):
     from nodelang.session_files import SessionFiles, read_document, new_document
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     doc = new_document('Portable output')
     target = tmp_path / 'output.txt'
     doc['nodes'] = [{'id': 'write', 'type': 'thing.file.write',
@@ -222,7 +225,8 @@ def test_named_workspace_root_follows_settings_relocation(tmp_path, monkeypatch)
 
 
 def test_approved_wired_content_is_written_without_parameter_definitions(tmp_path):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     from nodelang.session_files import SessionFiles, new_document, read_document
 
     target = tmp_path / 'approved.txt'

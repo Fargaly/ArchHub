@@ -55,7 +55,8 @@ def test_native_nodes_edit_run_approve_history_and_fork(tmp_path, monkeypatch, v
     from nodelang.agent_work import history as read_history, fork, project
     from nodelang.agent_status import read_transcript
     from nodelang.session_files import run_document, write_document
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     document, first, second = fixture_document(tmp_path, vendor, monkeypatch)
     agent, read, write, shell = document['nodes']
     assert agent['params']['model'] == 'fixture-model'
@@ -159,7 +160,8 @@ def test_empty_declare_appears_without_fabricated_tool(tmp_path, monkeypatch):
 def test_forked_write_still_needs_approval_and_deny_writes_nothing(tmp_path, monkeypatch):
     from nodelang.agent_work import fork
     from nodelang.session_files import run_document
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     document, _, _ = fixture_document(tmp_path, 'claude', monkeypatch)
     write = document['nodes'][2]
     ids = fork(document, write['id'])

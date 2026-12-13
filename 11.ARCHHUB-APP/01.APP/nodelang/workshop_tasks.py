@@ -1301,8 +1301,10 @@ def retire_declared_sessions(history):
     touched, nor any file. A live member of a retired row is re-joined to its own real work session when it has one,
     else it is declared only. Returns the retired task ids.
     """
-    with history._transaction(write=True):
-        _ensure(history)
+    # Read only: this runs on every boot open, and a write lock here locked out every other writer while nothing
+    # qualified (test_workshop_retention_lock). Writes happen below, per retired row only.
+    _ensure(history)
+    with history._transaction():
         found = [dict(zip(("id", "project", "session_path"), row)) for row in history._db.execute(
             "SELECT id, project, session_path FROM workshop_tasks WHERE id LIKE 'session-%' AND IFNULL(archived,0)=0 "
             "AND IFNULL(trim(purpose),'')!='' AND IFNULL(created_by,'') NOT IN ('', 'founder', 'You')").fetchall()]

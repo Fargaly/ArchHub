@@ -24,6 +24,22 @@ from uuid import uuid4
 from . import canvas_documents
 from .computer_tools import needs_approval
 
+
+def _host_engine_card(engine, params):
+    """A host engine the effect boundary would hold (his Ask, or a delete/save/reset he has not approved) waits at
+    the card with its run continuation instead of failing there (hook_decision.host_engine_hold)."""
+    from .hook_decision import host_engine_hold
+    return host_engine_hold(engine, params).startswith('card:')
+
+
+def rhino_bake_held(engine):
+    """A Canvas Rhino bake waits at the card with its run continuation, unless Rhino host effects are on."""
+    if engine != 'rhino.bake_geometry':
+        return False
+    from .host_brokers import _rhino_effect_allowed
+    return not _rhino_effect_allowed()
+
+
 MAX_BYTES = 8 * 1024 * 1024
 # Windows readers must close metadata handles before another request replaces the file.
 _METADATA_LOCK = threading.RLock()
@@ -243,6 +259,24 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
         if _RELEASING.get(False) and params.get('_param_effect') != effect:
             raise ValueError('The values or the target model changed after approval. Run again.')
         params = {**params, '_param_effect': effect}
+    # A renumber/rename waits at its own card showing each element's new number and name.
+    renumber_write = engine == 'revit.renumber_rename'
+    if renumber_write:
+        from .nodeslib_v2_engines import renumber_effect
+        from .clean_revit_adapter import sheet_target as renumber_model
+        effect = renumber_effect(params, feeds, renumber_model(params.get('instance') or params.get('session')))
+        if _RELEASING.get(False) and params.get('_renumber_effect') != effect:
+            raise ValueError('The elements, formats or the target model changed after approval. Run again.')
+        params = {**params, '_renumber_effect': effect}
+    # An AutoCAD layer write waits at its own card bound to the drawing it was asked on.
+    from .clean_autocad_adapter import LAYER_WRITE_OPS
+    layer_write = engine == 'autocad.verb' and params.get('operation') in LAYER_WRITE_OPS
+    if layer_write:
+        from .clean_autocad_adapter import drawing_target, layer_effect
+        effect = layer_effect(params['operation'], params, drawing_target(params.get('session') or params.get('instance')))
+        if _RELEASING.get(False) and params.get('_acad_effect') != effect:
+            raise ValueError('The layer values or the target drawing changed after approval. Run again.')
+        params = {**params, '_acad_effect': effect}
     exports ={'revit.export_ifc': 'ifc', 'revit.export_dwg': 'dwg'}
     export = exports.get(engine)
     if export:
@@ -302,7 +336,7 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
         if _RELEASING.get(False) and params.get('_quantities_model') != model:
             raise ValueError('The Revit model changed after approval. Run again.')
         params = {**params, '_quantities_model': model}
-    if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or param_write or quantities_write or engine in ('thing.file.write', 'script.python', 'account.share') or needs_approval(engine, params))):
+    if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or param_write or renumber_write or layer_write or quantities_write or engine in ('thing.file.write', 'script.python', 'account.share') or rhino_bake_held(engine) or needs_approval(engine, params) or _host_engine_card(engine, params))):
         from .agent_work import request_approval
         card = request_approval(node, params, feeds, continuation=continuation)
         return {'approvalId': card['id']}, 'Waiting for approval'
@@ -352,13 +386,32 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
     effect = PIPELINE_ENGINES[engine]
     if invoke is None:
         raise ValueError('This engine needs the application effect boundary')
-    if engine == 'host.exec':
-        from functools import partial
-        output, display = invoke(engine, partial(effect, node=node, continuation=continuation), params, feeds)
-        if display == 'Failed' and output.get('result') is None:
-            raise ValueError(output['log'])
-        return output, display
-    return invoke(engine, effect, params, feeds)
+    from .enforce import HostEffectHeld, held_engine_result
+    try:
+        if engine == 'host.exec':
+            from functools import partial
+            output, display = invoke(engine, partial(effect, node=node, continuation=continuation), params, feeds)
+            if display == 'Failed' and output.get('result') is None:
+                raise ValueError(output['log'])
+        else:
+            output, display = invoke(engine, effect, params, feeds)
+    except HostEffectHeld as held:  # the boundary held it: his one Approve card, never a failed node
+        return _held_card(node, params, feeds, continuation, held.summary or held.rule)
+    # The engine held itself (B11's effect check): the same card, its counts in the summary and its effect facts in the
+    # replay, so Approve sends the bridge the receipt of exactly this run. An approved run that went beyond its
+    # receipt is held again by the bridge and is a new card, even inside a release.
+    summary = held_engine_result(output)
+    if summary:
+        from .native_host_tools import effect_facts, held_effect
+        return _held_card(node, params, feeds, continuation, summary, effects=effect_facts(held_effect(output)))
+    return output, display
+
+
+def _held_card(node, params, feeds, continuation, summary, effects=None):
+    """A held host effect is his one Approve card (agent_work.request_approval): Waiting for approval, card linked."""
+    from .agent_work import request_approval
+    card = request_approval(node, params, feeds, continuation=continuation, summary=summary, effects=effects)
+    return {'approvalId': card['id']}, 'Waiting for approval'
 
 
 def new_document(title='Untitled'):
@@ -1960,8 +2013,9 @@ def run_document(document, **options):
     """Settings › Agents › Running agents at once: above it a new top-level run waits in line; Model calls per run caps it."""
     # A run started from inside a run (a nested or skill run, at any depth) uses its parent's slot: no self-wait.
     from .hook_decision import RUN_DOCUMENT, approval_scope
+    owner = RUN_DOCUMENT.get() or document  # the session document; anything else cannot run (validate refuses it)
     if (not options.get('pure_only') and not options.get('plan_only') and not options.get('depth')
-            and approval_scope(RUN_DOCUMENT.get() or document, os.environ)['mode'] == 'Plan only'):
+            and isinstance(owner, dict) and approval_scope(owner, os.environ)['mode'] == 'Plan only'):
         return _plan_only_run(document, **options)
     if options.get('depth') or options.get('plan_only') or options.get('pure_only') or _HOLDING.get(None):
         return _run_document(document, **options)
@@ -3851,6 +3905,8 @@ def follow_to_account(identity, removed=False):
     if shared and removed:
         return  # removing a shared copy here never removes the owner's session
     _path, whole, account = _shared_state()
+    if not account:
+        return  # signed out: nothing to follow to, and no thread per save; restore at sign-in sends what is missing
     if not shared and not files_follow_account() and identity not in (whole.get(account) or {}).get('out', []):
         return
     from . import account_sync

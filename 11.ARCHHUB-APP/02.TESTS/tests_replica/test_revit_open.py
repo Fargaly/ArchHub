@@ -245,7 +245,240 @@ def test_exec_cancels_runtime_template_paths_even_if_script_catches(fixture_exe,
 def test_exec_runtime_guard_detaches_on_success_or_failure(fixture_exe, code):
     result = run(fixture_exe, "/exec", {"code": code, "transaction": False},
                  active=True, external_path="C:/fixture/model.rvt")
-    assert result["answer"]["status"] == ("error" if code in ("throw", "fail") else "ok")
+    # A model opened mid-run (OpenDocumentFile raises DocumentOpened) holds the run (Codex 712a6a8b959c).
+    assert result["answer"]["status"] == ("error" if code in ("throw", "fail") else "held" if code == "external-file" else "ok")
     assert result["opening_handlers"] == 0
     if code.startswith("external-"):
         assert result["Opens"] + result["file_opens"] == 1
+
+
+# B11: every /exec is judged by what it DID; protection is on by default, only an exact approval receipt lifts it.
+def _receipt(code, deleted=0, attempted=(), title="Fixture", version="v1"):
+    import hashlib
+    return {"code_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(), "deleted_count": deleted,
+            "attempted": list(attempted), "document": {"path": "", "title": title, "version": version}}
+
+
+@pytest.mark.parametrize("transaction", [True, False])
+@pytest.mark.parametrize("flag", [None, False, 0])  # absent, or a caller trying to switch protection off
+def test_a_run_that_deletes_is_rolled_back_into_one_held_result(fixture_exe, transaction, flag):
+    body = {"code": "delete", "transaction": transaction, **({} if flag is None else {"hold_effects": flag})}
+    result = run(fixture_exe, "/exec", body, active=True)
+    answer = result["answer"]
+    assert answer["status"] == "held" and answer["held"] == "risky-action", answer
+    assert answer["deleted_count"] == 3 and answer["attempted"] == [] and answer["rolled_back"] is True
+    assert answer["categories"] == [{"name": "Walls", "count": 2}, {"name": "Doors", "count": 1}]
+    assert answer["code_sha256"] == _receipt("delete")["code_sha256"]
+    document = dict(answer["document"])
+    assert document.pop("incarnation") and document == {"path": "", "title": "Fixture", "version": "v1#0"}
+    assert result["group_starts"] == result["group_rollbacks"] == 1 and result["group_assimilates"] == 0
+    assert result["gone"] == 0 and result["effect_handlers"] == 0 and result["open_groups"] == 0
+
+
+def test_a_plain_edit_commits_with_no_hold(fixture_exe):
+    result = run(fixture_exe, "/exec", {"code": "probe"}, active=True)
+    assert result["answer"]["status"] == "ok" and "held" not in result["answer"]
+    assert result["Commits"] == 1 and result["group_assimilates"] == 1 and result["group_rollbacks"] == 0
+    assert result["effect_handlers"] == 0
+
+
+@pytest.mark.parametrize("kind", ["save", "save-as", "sync", "close"])
+@pytest.mark.parametrize("caught", [False, True])
+def test_the_scripts_own_save_is_refused_and_held_his_own_save_after_goes_through(fixture_exe, kind, caught):
+    """Revit refuses a save while the run's group is open; the refusal is attributed to the script's call site."""
+    count = {"save": "saves", "save-as": "saves_as", "sync": "syncs", "close": "closes"}[kind]
+    code = kind + ("-catch" if caught else "")
+    inside = run(fixture_exe, "/exec", {"code": code}, active=True)
+    assert inside["answer"]["status"] == "held" and inside["answer"]["attempted"] == [kind], inside["answer"]
+    assert inside["answer"]["deleted_count"] == 0 and inside[count] == 0
+    assert inside["group_rollbacks"] == 1 and inside["effect_handlers"] == 0 and inside["open_groups"] == 0
+    after = run(fixture_exe, "/exec", {"code": code}, active=True, his_after=[kind])
+    assert after["answer"]["status"] == "held" and after[count] == 1  # his own, after the run: never cancelled
+
+
+@pytest.mark.parametrize("kind", ["save", "close"])
+def test_the_scripts_save_of_a_model_it_opened_is_cancelled_at_its_call_site(fixture_exe, kind):
+    result = run(fixture_exe, "/exec", {"code": kind + "-new", "transaction": False}, active=True)
+    assert result["answer"]["status"] == "held" and result["answer"]["attempted"] == ["open a model", kind], result["answer"]
+    assert result["opened_saves"] == 0
+
+
+@pytest.mark.parametrize("kind", ["save", "close"])
+def test_a_save_that_is_not_the_scripts_own_call_is_never_cancelled(fixture_exe, kind):
+    """His action admitted through a nested message pump during the run: not the script's call site."""
+    result = run(fixture_exe, "/exec", {"code": kind + "-pump", "transaction": False}, active=True)
+    assert result["opened_saves"] == 1, result["answer"]  # his own save or close went through, never cancelled
+    assert result["answer"]["status"] == "held" and result["answer"]["attempted"] == ["open a model"]  # opened mid-run
+
+
+def test_a_delete_in_another_open_model_is_rolled_back_too(fixture_exe):
+    result = run(fixture_exe, "/exec", {"code": "delete-other", "transaction": False}, active=True, second_doc=True)
+    answer = result["answer"]
+    assert answer["status"] == "held" and answer["deleted_count"] == 1 and answer["other_documents"] == ["Other"], answer
+    assert result["other_gone"] == 0 and result["group_starts"] == result["group_rollbacks"] == 2
+
+
+@pytest.mark.parametrize("transaction", [True, False])
+def test_a_delete_warning_is_answered_with_rollback_never_a_dialog(fixture_exe, transaction):
+    """Founder binding: a suppressed warning is always Cancel/rollback, never OK or Revit's default button."""
+    result = run(fixture_exe, "/exec", {"code": "delete-warning", "transaction": transaction}, active=True)
+    answer = result["answer"]
+    assert answer["status"] == "held" and answer["failures"] == ["Elements will be deleted."], answer
+    assert result["gone"] == 0 and result["modal_dialogs"] == 0 and result["effect_handlers"] == 0
+
+
+def test_an_unknown_dialog_is_cancelled_and_held(fixture_exe):
+    result = run(fixture_exe, "/exec", {"code": "dialog"}, active=True)
+    assert result["answer"]["status"] == "held" and result["answer"]["dialogs"] == ["Dialog_Revit_Unknown"]
+    assert result["modal_dialogs"] == 0 and result["effect_handlers"] == 0
+
+
+@pytest.mark.parametrize("code", ["UIApp.PostCommand(id);", "UIApp.Idling += (s, e) => Doc.Delete(ids);",
+                                  "ExternalEvent.Create(handler).Raise();"])
+def test_calls_that_run_after_the_window_are_held_before_the_script_runs(fixture_exe, code):
+    result = run(fixture_exe, "/exec", {"code": code}, active=True)
+    assert result["answer"]["status"] == "held" and result["answer"]["attempted"] == ["deferred call"]
+    assert result["Calls"] == 0 and result["group_starts"] == 0
+
+
+def test_a_second_run_while_one_is_active_is_refused(fixture_exe):
+    result = run(fixture_exe, "/exec", {"code": "delete"}, active=True, busy=True)
+    assert result["answer"]["status"] == "error" and "still active" in result["answer"]["error"]
+    assert result["Calls"] == 0 and result["group_starts"] == 0
+
+
+def test_a_run_the_watchdog_abandoned_is_held_unverified_and_rolled_back_when_it_returns(fixture_exe):
+    result = run(fixture_exe, "/exec", {"code": "delete"}, active=True, stall=True)
+    assert result["answer"]["status"] == "held" and result["answer"]["unverified"] is True
+    assert result["answer"]["abandoned"] is True and result["answer"]["rolled_back"] is False
+    assert result["late"]["status"] == "held" and result["gone"] == 0 and result["group_rollbacks"] == 1
+
+
+@pytest.mark.parametrize("code,transaction", [("probe", True), ("delete", False)])
+def test_a_commit_with_no_change_signal_is_rolled_back_and_held_as_unverified(fixture_exe, code, transaction):
+    """No DocumentChanged after a commit is not "no effect": fail closed into one card."""
+    result = run(fixture_exe, "/exec", {"code": code, "transaction": transaction}, active=True, silent_commit=True)
+    answer = result["answer"]
+    assert answer["status"] == "held" and answer["unverified"] is True and answer["deleted_count"] == 0, answer
+    assert result["group_rollbacks"] == 1 and result["group_assimilates"] == 0 and result["effect_handlers"] == 0
+
+
+def test_an_app_level_run_that_changes_nothing_is_kept(fixture_exe):
+    result = run(fixture_exe, "/exec", {"code": "probe", "transaction": False}, active=True)
+    assert result["answer"]["status"] == "ok" and result["group_assimilates"] == 1
+
+
+# Approvals run the held run and the approved run in ONE bridge process (as in Revit, where the core stays loaded):
+# the receipt carries the card's approval id and each model's incarnation, which only that process knows.
+def approved(fixture_exe, code, transaction=True, between=(), receipt=None, again=False, forged=None, **state):
+    result = run(fixture_exe, "/exec", {"code": code, "transaction": transaction}, active=True,
+                 approve={"between": list(between), "receipt": receipt or {}, "again": again,
+                          **({"forged": forged} if forged else {})}, **state)
+    assert result["first"]["status"] == "held", result["first"]  # a card is only made for a run the bridge held
+    return result
+
+
+# Codex effects judge c5b633f161a4: a receipt ArchHub did not issue is no approval. The caller copies every fact of a
+# genuine receipt (code, model, counts, an approval id) but cannot make ArchHub's MAC: the run is held, nothing deleted.
+@pytest.mark.parametrize("forged", ["object", "no_mac", "wrong_key"])
+def test_a_receipt_archhub_did_not_issue_is_refused_and_the_run_is_held(fixture_exe, forged):
+    result = approved(fixture_exe, "delete", forged=forged)
+    assert result["answer"]["status"] == "held" and result["answer"]["deleted_count"] == 3, result["answer"]
+    assert result["gone"] == 0 and result["group_assimilates"] == 0
+
+
+# Ruled revert broker 6b62f088e (installed-build behaviour): ArchHub never replays a held run after his card, so it
+# never deletes, saves or syncs on its own after the card. A model's version (GUID + NumberOfSaves) cannot prove the
+# model is unchanged since the card (Codex: edits after the card neither change the GUID nor count as a save).
+# Every approved attempt, matching receipt or not, is refused with one fixed reason; the script is not run again.
+REPLAY_REFUSED = "ArchHub does not repeat a held run in Revit; do it in Revit yourself or split the script"
+
+
+def assert_never_replayed(result):
+    assert result["answer"] == {"status": "error", "error": REPLAY_REFUSED}, result["answer"]
+    assert result["Calls"] == 1, result  # the held run only: the approved attempt never ran the script
+    assert result["gone"] == 0 and result["other_gone"] == 0 and result["group_assimilates"] == 0, result
+    assert result["saves"] == 0 and result["saves_as"] == 0 and result["syncs"] == 0 and result["saved_by_title"] == {}
+
+
+@pytest.mark.parametrize("code,transaction,between,receipt,second_doc", [
+    ("delete", True, [], None, False),
+    ("delete", True, [], {"document": {"title": "Elsewhere"}}, False),
+    ("delete", True, [], {"document": {"version": "v0#0"}}, False),
+    ("delete", True, [], {"document": {"incarnation": "another-open"}}, False),
+    ("delete", True, [], {"code_sha256": "0" * 64}, False),
+    ("delete", True, [], {"approval_id": None}, False),
+    ("delete", True, [], {"bound": {"deleted": []}}, False),
+    ("delete", True, ["other_ids"], None, True),
+    ("delete", True, ["other_model"], None, True),
+    ("sync", True, [], None, False), ("sync-catch", True, [], None, False),
+    ("save", True, [], None, False), ("save-catch", True, [], None, False),
+    ("save-as-catch", True, [], None, False),
+    ("delete-save", True, [], None, False),
+    ("save-catch", True, ["reload"], None, False), ("save-catch", True, ["saves_a"], None, False),
+    ("save-catch", True, [], None, True),
+    ("save-new", False, [], None, False), ("save-new", False, ["change_b"], None, False),
+    ("save-new", False, ["saves_b"], None, False), ("save-new", False, ["reopen_b"], None, False),
+    ("save-new", False, ["b_no_group"], None, False), ("save-new", False, ["version_error"], None, False),
+    ("save-new-gone", False, [], None, False), ("save-new-delete", False, [], None, False),
+])
+def test_an_approved_run_is_never_replayed_by_archhub(fixture_exe, code, transaction, between, receipt, second_doc):
+    result = approved(fixture_exe, code, transaction=transaction, between=between, receipt=receipt,
+                      **({"second_doc": True} if second_doc else {}))
+    assert_never_replayed(result)
+
+
+def test_an_approval_used_again_is_refused_again_and_nothing_runs(fixture_exe):
+    result = approved(fixture_exe, "delete", again=True)
+    assert_never_replayed(result)
+    assert result["third"] == {"status": "error", "error": REPLAY_REFUSED}, result["third"]
+
+
+def test_the_held_run_still_names_the_model_his_card_shows(fixture_exe):
+    """The card is unchanged: the held run still names the model and version the script tried to save."""
+    result = approved(fixture_exe, "save-catch")
+    [target] = result["first"]["targets"]
+    assert (target["kind"], target["path"], target["title"], target["version"]) == ("save", "", "Fixture", "v1#0")
+    assert target["incarnation"]
+    assert_never_replayed(result)
+
+
+def test_a_delete_in_a_model_the_script_opened_is_undone_by_closing_it_unsaved(fixture_exe):
+    """Codex 712a6a8b959c: model B is opened mid-run (no group), so the run is held and B, which the run changed, is
+    closed without saving: its delete is gone with it. Approving never runs it again (ruled revert broker 6b62f088e)."""
+    result = approved(fixture_exe, "save-new-delete", transaction=False)
+    first = result["first"]
+    assert first["status"] == "held" and "open a model" in first["attempted"] and first["not_undone"] == [], first
+    assert_never_replayed(result)
+
+
+@pytest.mark.parametrize("change", [None, "change_b", "saves_b"])
+def test_an_open_model_whose_group_cannot_start_is_never_replayed_after_approve(fixture_exe, change):
+    """Codex 712a6a8b959c: B open but refusing its transaction group. Approving runs nothing and saves nothing."""
+    result = approved(fixture_exe, "save-new", transaction=False, between=["b_no_group"] + ([change] if change else []))
+    assert_never_replayed(result)
+
+
+def test_a_second_model_that_refuses_its_group_holds_the_run_and_nothing_is_deleted(fixture_exe):
+    """The red case: a delete in a model with no group survived a held run. Now nothing runs at all."""
+    result = run(fixture_exe, "/exec", {"code": "delete-other", "transaction": False}, active=True, second_doc=True,
+                 second_refuses_group=True)
+    answer = result["answer"]
+    assert answer["status"] == "held" and answer["attempted"] == ["change a model ArchHub could not protect"], answer
+    assert result["other_gone"] == 0 and result["gone"] == 0 and result["Calls"] == 0  # the script never ran
+    assert result["group_starts"] == result["group_rollbacks"] == 1                     # A's group, rolled back
+
+
+# Codex 712a6a8b959c: the card names the exact elements and model; approving still deletes nothing by ArchHub.
+def test_the_held_run_names_the_exact_elements_and_approving_deletes_nothing(fixture_exe):
+    result = approved(fixture_exe, "delete", second_doc=True)
+    [bound] = result["first"]["bound"]["deleted"]
+    assert (bound["title"], bound["ids"]) == ("Fixture", ["11", "12", "21"]), bound
+    assert_never_replayed(result)
+
+
+def test_a_save_revit_did_not_name_the_model_of_is_never_guessed(fixture_exe):
+    """Two models open and Revit refused the save without saying which: approving it saves nothing."""
+    result = approved(fixture_exe, "save-catch", second_doc=True)
+    assert result["first"]["targets"] == [{"kind": "save", "path": None, "title": None, "version": None, "incarnation": None}]
+    assert_never_replayed(result)

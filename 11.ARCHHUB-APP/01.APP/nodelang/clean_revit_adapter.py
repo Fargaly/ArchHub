@@ -2267,11 +2267,11 @@ def invoke(op_id: str, arguments: Mapping[str, object]) -> dict:
             )
         sessions = live_sessions()
         target = arguments.get("sheet_target") if op_id == "revit.create_sheets" else None
-        if op_id == "revit.set_parameter_by_name":
-            # A parameter write lands only in the reviewed model: no named target, no write.
+        if op_id in ("revit.set_parameter_by_name", "revit.renumber_rename"):
+            # A parameter or renumber write lands only in the reviewed model: no named target, no write.
             target = arguments.get("model_target")
             if not isinstance(target, Mapping) or not target.get("project_id") or not target.get("pid"):
-                raise RevitUnreachable("The parameter write names no reviewed Revit model.")
+                raise RevitUnreachable("The write names no reviewed Revit model.")
         elif op_id not in _REVIT_WRITE_OPS and isinstance(arguments.get("model_target"), Mapping):
             # A read bound to one model (a run's reads, or what an approval reviewed) refuses any other document.
             target = arguments["model_target"]

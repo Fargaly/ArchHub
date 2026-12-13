@@ -71,7 +71,8 @@ def test_remote_revit_read_is_answered_by_the_nograph_server(monkeypatch, tmp_pa
                          "directive": json.dumps({"tool": "revit.sessions", "args": {}})})
     server = NoGraphServer(tmp_path).start()
     try:
-        assert server.cloud_relay is not None
+        # eecfe016 (SLOWHOME): the relay starts on the warm-up thread after listen, never holding "server up"
+        assert _until(lambda: server.cloud_relay is not None)
         assert _until(lambda: _Cloud.results)
         path, body = _Cloud.results[0]
         assert path == cloud_relay.RESULT_PATH % "t1"

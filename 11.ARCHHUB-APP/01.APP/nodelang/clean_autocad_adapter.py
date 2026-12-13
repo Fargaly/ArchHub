@@ -137,6 +137,57 @@ AUTOCAD_WRITE_OPS = frozenset({
     "autocad.layer_modify", "autocad.linetype_load", *_FLAG_VERBS,
 })
 AUTOCAD_VERBS = _READ_OPS | AUTOCAD_WRITE_OPS
+# Layer writes released by their own Canvas Approve card (typed autocad-layer request kind).
+LAYER_WRITE_OPS = AUTOCAD_WRITE_OPS - {"autocad.linetype_load"}
+_LAYER_STYLE_OPS = {"autocad.layer_create", "autocad.layer_modify"}
+
+
+def drawing_target(instance=None) -> dict:
+    """The one AutoCAD session and the drawing open in it: what a layer write's card reviews."""
+    sessions = broker_sessions("acad")
+    wanted = str(instance or "").strip()
+    if wanted:
+        sessions = [s for s in sessions if wanted in (str(s.get("pid")), str(s.get("port")))]
+    if len(sessions) != 1:
+        raise AutoCADUnreachable("Open one AutoCAD drawing with the ArchHub add-in loaded%s." % (
+            " as %s" % wanted if wanted else ""))
+    session = sessions[0]
+    answer = _call(session["port"], "/exec", {"code": _IDENTITY, "transaction_name": "ArchHub read"})
+    identity = answer.get("result")
+    if answer.get("status") != "ok" or not isinstance(identity, list) or len(identity) != 3 or not identity[2]:
+        raise AutoCADUnreachable("Cannot identify the target AutoCAD drawing.")
+    return {"port": session["port"], "pid": session.get("pid"), "document": identity[0],
+            "path": identity[1], "project_id": str(identity[2]).strip("{}")}
+
+
+_IDENTITY = "result = new [] {Doc.Name, Doc.Database.Filename, Doc.Database.FingerprintGuid};"
+
+
+def layer_request(operation: str, params: Mapping[str, object]) -> dict:
+    """The exact layer write: a DXF-legal name and, for create/modify, an allowed colour, linetype, lineweight."""
+    if operation not in LAYER_WRITE_OPS:
+        raise ValueError("%s is not an AutoCAD layer write" % operation)
+    name = sanitize_symbol_name(params.get("name"), kind="layer")
+    if operation == "autocad.layer_delete" and name.lower() in _PROTECTED_LAYERS:
+        raise ValueError("layer %s belongs to AutoCAD and cannot be deleted" % name)
+    if operation not in _LAYER_STYLE_OPS:
+        return {"name": name}
+    color, linetype, lineweight = (params.get(k) for k in ("color", "linetype", "lineweight"))
+    return {"name": name,
+            # The Library's number default is 0, never a layer colour: it means "leave the colour".
+            "color": _color(color) if color not in (None, "", 0) else None,
+            "linetype": sanitize_symbol_name(linetype, kind="linetype") if linetype not in (None, "") else "",
+            "lineweight": normalize_lineweight(lineweight) if lineweight not in (None, "") else None}
+
+
+def layer_effect(operation: str, params: Mapping[str, object], target: Mapping[str, object]) -> dict:
+    """The exact layer write a Canvas Approve card shows and binds (same shape as parameter_effect)."""
+    content = {**layer_request(operation, params), "drawing_target": dict(target)}
+    verb = operation[len("autocad.layer_"):].replace("_", "-")
+    pending = {"kind": "autocad-layer", "operation": operation, "intent": "ACADLAYER",
+               "author": "archhub/canvas", "why": "Change the reviewed layer in the AutoCAD drawing.",
+               "target": "autocad://layer-%s/%s" % (verb, target.get("project_id", "")), "content": content}
+    return {**content, "pending_write": pending}
 
 
 def _script_for(op_id: str, arguments: Mapping[str, object]) -> str | None:
@@ -242,6 +293,15 @@ def invoke(op_id: str, arguments: Mapping[str, object]) -> dict:
     script = _script_for(op_id, arguments)  # refuses bad arguments before any host is asked
     sessions = broker_sessions("acad")
     wanted = str(arguments.get("instance") or "").strip()
+    target = arguments.get("drawing_target") if op_id in LAYER_WRITE_OPS else None
+    if op_id in LAYER_WRITE_OPS:
+        # A layer write lands only in the reviewed drawing: no named target, no write.
+        if not isinstance(target, Mapping) or not target.get("project_id") or not target.get("pid"):
+            raise AutoCADUnreachable("The layer write names no reviewed AutoCAD drawing.")
+        wanted = str(target.get("port") or "")
+        script = ('if (Doc.Name != %s || Doc.Database.Filename != %s || Doc.Database.FingerprintGuid.Trim(\'{\', \'}\') != %s) '
+                  'throw new System.InvalidOperationException("The approved AutoCAD drawing changed.");\n'
+                  % tuple(_cs(target.get(k)) for k in ("document", "path", "project_id"))) + script
     if wanted:
         sessions = [s for s in sessions if wanted in (str(s.get("pid")), str(s.get("port")))]
     if not sessions:
@@ -251,6 +311,8 @@ def invoke(op_id: str, arguments: Mapping[str, object]) -> dict:
         raise AutoCADUnreachable("%d AutoCAD sessions answer (ports %s); name one as instance"
                                  % (len(sessions), ", ".join(str(s["port"]) for s in sessions)))
     session = sessions[0]
+    if target and target.get("pid") != session.get("pid"):
+        raise AutoCADUnreachable("The approved AutoCAD session changed.")
     answer = _call(session["port"], "/exec", {
         "code": script, "transaction_name": "ArchHub write" if write_grant else "ArchHub read"})
     if answer.get("status") != "ok":
@@ -266,5 +328,5 @@ def invoke(op_id: str, arguments: Mapping[str, object]) -> dict:
     return result
 
 
-__all__ = ["AUTOCAD_VERBS", "AUTOCAD_WRITE_OPS", "AutoCADUnreachable", "invoke",
-           "normalize_lineweight", "sanitize_symbol_name"]
+__all__ = ["AUTOCAD_VERBS", "AUTOCAD_WRITE_OPS", "AutoCADUnreachable", "LAYER_WRITE_OPS", "drawing_target", "invoke",
+           "layer_effect", "layer_request", "normalize_lineweight", "sanitize_symbol_name"]

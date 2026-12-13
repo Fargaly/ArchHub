@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import founder_decision
+
 from nodelang import hook_decision
 
 
@@ -201,26 +203,26 @@ def _fresh_store(tmp_path, monkeypatch):
 def test_the_startup_migration_never_reruns_after_the_signing_key_is_deleted(tmp_path, monkeypatch):
     secrets_store, path = _fresh_store(tmp_path, monkeypatch)
     path.write_text(json.dumps({"tools": {"revit_execute_csharp": "Allowed"}}), encoding="utf-8")
-    assert hook_decision.migrate_tool_modes() is True
+    assert hook_decision.migrate_tool_modes(capability=founder_decision.CAPABILITY) is True
     assert hook_decision.read_permissions()["tools"] == {"revit_execute_csharp": "Allowed"}
     secrets_store.delete_api_key(hook_decision.tool_modes_providers(path.parent)[0])  # a shell agent removes the credential
     held = json.loads(path.read_text(encoding="utf-8"))
     held["tools"]["host.exec"] = "Allowed"
     path.write_text(json.dumps(held), encoding="utf-8")
-    assert hook_decision.migrate_tool_modes() is False
+    assert hook_decision.migrate_tool_modes(capability=founder_decision.CAPABILITY) is False
     assert "Allowed" not in hook_decision.read_permissions()["tools"].values()
 
 
 def test_an_older_signed_copy_put_back_is_rejected(tmp_path, monkeypatch):
     _, path = _fresh_store(tmp_path, monkeypatch)
-    writer = hook_decision.SETTINGS_WRITER
-    hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Allowed"}}, path=path, writer=writer)
+    writer = founder_decision.CAPABILITY  # the settings route's capability (D-085)
+    hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Allowed"}}, path=path, capability=writer)
     older = path.read_text(encoding="utf-8")
     assert hook_decision.read_permissions(path=path)["tools"] == {"revit_execute_csharp": "Allowed"}
-    hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Off"}}, path=path, writer=writer)
+    hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Off"}}, path=path, capability=writer)
     path.write_text(older, encoding="utf-8")  # a shell agent restores the copy that still said Allowed
     assert "Allowed" not in hook_decision.read_permissions(path=path)["tools"].values()
-    hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Allowed"}}, path=path, writer=writer)
+    hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Allowed"}}, path=path, capability=writer)
     assert hook_decision.read_permissions(path=path)["tools"] == {"revit_execute_csharp": "Allowed"}
 
 
@@ -228,13 +230,13 @@ def test_another_profile_saving_keeps_his_signed_allowed(tmp_path, monkeypatch):
     """Gate 98cc3fe: the signing key and version floor were one per Windows user while the store file is per profile,
     so a QA profile's save raised the shared floor and silently dropped his Allowed. Each profile keeps its own."""
     _fresh_store(tmp_path, monkeypatch)
-    writer = hook_decision.SETTINGS_WRITER
+    writer = founder_decision.CAPABILITY  # the settings route's capability (D-085)
     his, rig = tmp_path / "his" / STORE, tmp_path / "rig" / STORE
     for path in (his, rig):
         path.parent.mkdir(parents=True)
-    hook_decision.write_permissions({"tools": {"acad_execute_csharp": "Allowed"}}, path=his, writer=writer)
+    hook_decision.write_permissions({"tools": {"acad_execute_csharp": "Allowed"}}, path=his, capability=writer)
     for _ in range(3):  # the other profile saves several times after his
-        hook_decision.write_permissions({"tools": {"max_execute_python": "Off"}}, path=rig, writer=writer)
+        hook_decision.write_permissions({"tools": {"max_execute_python": "Off"}}, path=rig, capability=writer)
     assert hook_decision.read_permissions(path=his)["tools"] == {"acad_execute_csharp": "Allowed"}
     assert hook_decision.read_permissions(path=rig)["tools"] == {"max_execute_python": "Off"}
     assert hook_decision.tool_modes_providers(his.parent) != hook_decision.tool_modes_providers(rig.parent)
@@ -244,6 +246,7 @@ def test_another_profile_saving_keeps_his_signed_allowed(tmp_path, monkeypatch):
 
 
 def test_a_file_signed_by_the_earlier_unscoped_key_still_verifies_after_the_update(tmp_path, monkeypatch):
+    # legacy-input fixture: the planted signed file below is deliberate migration input, as an older build left it
     secrets_store, path = _fresh_store(tmp_path, monkeypatch)
     import hmac as _hmac
     key = "k" * 43
@@ -257,10 +260,31 @@ def test_a_file_signed_by_the_earlier_unscoped_key_still_verifies_after_the_upda
     assert hook_decision.read_permissions(path=path)["tools"] == tools
     # His next save moves the profile onto its own key and floor; the unscoped names are left untouched.
     hook_decision.write_permissions({"tools": {**tools, "acad_execute_csharp": "Allowed"}}, path=path,
-                                    writer=hook_decision.SETTINGS_WRITER)
+                                    capability=founder_decision.CAPABILITY)
     assert hook_decision.read_permissions(path=path)["tools"] == {**tools, "acad_execute_csharp": "Allowed"}
     assert secrets_store.load_api_key(hook_decision.TOOLS_VERSION_PROVIDER) == "1"
     assert secrets_store.load_api_key(hook_decision.tool_modes_providers(path.parent)[1]) == "2"
+
+
+def test_a_scanner_holding_the_tool_modes_file_delays_the_save_and_never_fails_it(tmp_path, monkeypatch):
+    """Once in a gate run the save above hit WinError 5 on os.replace in its temp folder: nothing of ours held the
+    file, a scanner opening the file just written did (no delete sharing, so Windows refuses the swap). A handle
+    opened that way holds the file for 0.2 s; the save waits it out (session_files._metadata_io) and lands."""
+    import threading
+    path = _fresh_store(tmp_path, monkeypatch)[1]
+    hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Allowed"}}, path=path,
+                                    capability=founder_decision.CAPABILITY)  # B10 (D-085): the settings route capability
+    held = open(path, "rb")
+    timer = threading.Timer(0.2, held.close)
+    timer.start()
+    try:
+        saved = hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Allowed",
+                                                           "acad_execute_csharp": "Allowed"}}, path=path,
+                                                capability=founder_decision.CAPABILITY)  # B10 (D-085): the settings route capability
+    finally:
+        timer.join()
+        held.close()
+    assert saved["tools"] == {"revit_execute_csharp": "Allowed", "acad_execute_csharp": "Allowed"}
 
 
 @pytest.mark.parametrize("command", ["npm run build", "git status", "vercel whoami", "fly status", "fly logs",
@@ -300,7 +324,9 @@ def _release_build(tmp_path, monkeypatch=None, body=None, repo=True, github="gov
             assert done.returncode == 0, done.stderr
     if monkeypatch is not None:
         on_main = github == "governed" and body is None
-        monkeypatch.setattr(hook_decision, "_on_github_main", lambda commit: on_main and len(commit) == 40)
+        # the standing yes (and this GitHub check) is gone (admission 84e076a2c751 sweep): kept for the record only
+        monkeypatch.setattr(hook_decision, "_on_github_main", lambda commit: on_main and len(commit) == 40,
+                            raising=False)
     return build.as_posix()
 
 
@@ -313,12 +339,14 @@ def _no_card(decision):
     "-Repository Fargaly/ArchHub",  # the real publish: standing yes
     "-DryRun",  # the script's default repository
 ], ids=["dry-run-card", "publish", "default-repo"])
-def test_the_governed_release_publish_runs_under_the_standing_yes(tmp_path, monkeypatch, tail):
+def test_the_governed_release_publish_asks_like_any_publish(tmp_path, monkeypatch, tail):
+    """Admission 84e076a2c751 sweep: the standing yes probed the script path (realpath, is_file, git) before the
+    decision; it is removed, so the governed publish asks like any publish, as in build-20261207-1836-0b5c1c3."""
     build = _release_build(tmp_path, monkeypatch)
     command = (f"cd {build} && GH_TOKEN=$(gh auth token) timeout 600 pwsh -NoProfile -File {build}/{_RELEASE} "
                f"-ReleaseDirectory '{_release_out()}' -ExpectedSourceRevision {_head(build)} {tail}")
     decision = _decide_in(tmp_path, monkeypatch, {}, {"tool_name": "Bash", "tool_input": {"command": command}})
-    assert _no_card(decision), decision
+    assert decision["verdict"] == "ask" and "money-or-deploy" in decision["rules"], decision
 
 
 def _head(build):
@@ -589,7 +617,7 @@ def test_first_startup_keeps_his_allowed_revit_with_no_save_and_later_unsigned_r
     path.write_text(json.dumps(stored), encoding="utf-8")
     NoGraphServer(state).start().close()  # the next startup signs nothing again
     assert "host.exec" not in hook_decision.read_permissions()["tools"]
-    assert hook_decision.migrate_tool_modes() is False
+    assert hook_decision.migrate_tool_modes(capability=founder_decision.CAPABILITY) is False
 
 
 def test_a_tool_mode_saved_through_the_settings_route_counts(tmp_path, monkeypatch):

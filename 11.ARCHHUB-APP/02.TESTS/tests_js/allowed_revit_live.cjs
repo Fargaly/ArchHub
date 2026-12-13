@@ -20,6 +20,16 @@ const {chromium} = require('playwright');
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/api/universal/desktop-access', route => route.fulfill({
       json: {ok: true, admitted: true, state: 'admitted', subject: 'allowed-revit-test', email: 'allowed@example.test'}}));
+    // A loaded machine (the gate's one-process run): the first owner read answers after the panel's 8 s budget.
+    // It must still show; before, the panel stayed on its error until Retry and the input never appeared (30 s).
+    let slowed = false;
+    await page.route('**/api/universal/settings-action', async route => {
+      if (!slowed && route.request().postDataJSON()?.function === 'readPermissions') {
+        slowed = true;
+        await new Promise(resolve => setTimeout(resolve, 9000));
+      }
+      await route.continue();
+    });
     const openHooks = async () => {
       await page.goto(input.url);
       // His path: Settings, Agents, the Tool rules row of "What agents may do" (it opens Settings > Hooks).
@@ -37,9 +47,11 @@ const {chromium} = require('playwright');
     await page.getByRole('button', {name: 'Add tool'}).click();
     const mode = page.locator('select[aria-label="Mode for Revit"]');
     await mode.waitFor({timeout: 10000});
+    const saveLanded = page.waitForResponse(answer => answer.url().endsWith('/api/universal/settings-action')
+      && answer.request().postDataJSON()?.args?.[0]?.tools?.Revit === 'Allowed', {timeout: 0});
     await mode.selectOption('Allowed');
     await page.waitForFunction(() => document.querySelector('select[aria-label="Mode for Revit"]')?.value === 'Allowed');
-    await page.waitForTimeout(500);  // the save answer lands
+    await saveLanded;  // the settings owner's own answer, never a fixed pause (a 500 ms sleep lost the race under load)
     // Reload: the choice comes back from the settings owner, not from the page.
     await openHooks();
     const after = page.locator('select[aria-label="Mode for Revit"]');

@@ -181,6 +181,8 @@ def broker_call(service: str, route: str, body=None, *, port=None, timeout=10.0)
         return {"ok": True, "port": row["port"],
                 "document": (answer.get("document") or answer.get("document_title") or answer.get("title") or
                              answer.get("document_name") or row.get("document") or ""), **answer}
+    if (service, route) in JUDGED_BROKER_ROUTES:
+        body = with_receipt(body)  # every route's script for a judged host passes here: an approved card's receipt
     answer = _call(row["port"], route, body, timeout=timeout)
     return {"ok": answer.get("status") == "ok", "port": row["port"],
             "document": (answer.get("document") or answer.get("document_title") or answer.get("title") or
@@ -355,6 +357,63 @@ def _bridge_call(url: str, body: Mapping[str, object] | None = None, timeout: fl
         raise BridgeRefused("the bridge refused the call (HTTP %d): %s"
                             % (status, answer.get("error") or "no reason given"))
     return answer
+
+
+# B11 effect check: the Revit and Max bridges judge EVERY run by what it did (on by default; no flag turns it off).
+# The one thing ArchHub adds, at the two broker chokepoints every route passes (native command, canvas node,
+# workflow, relay, host verb), is the receipt of a card he approved: the effect facts that card was made for
+# (code sha256, model, counts). The bridge commits that exact run only within them; anything else is a new card.
+def effect_hold() -> dict:
+    """The receipt goes out ONCE per approval (Codex post-rebase review 1): the first host dispatch of the release, which
+    is the approved attempt itself, takes it; any later dispatch in the same release (a downstream node with the same
+    code) gets none and is judged afresh. It carries the card's id, which the bridge also honours only once."""
+    from .hook_decision import _CLAIMED_ASK
+    claimed = _CLAIMED_ASK.get()
+    row = (claimed or {}).get("row") or {}
+    facts = (row.get("replay") or {}).get("effects")
+    if not isinstance(facts, Mapping) or claimed.get("effects_used"):
+        return {}
+    claimed["effects_used"] = True
+    payload = (row.get("replay") or {}).get("payload") or {}
+    attempt = str((payload.get("node") or {}).get("id") or (row.get("replay") or {}).get("action") or "")
+    return {"effects_receipt": {**facts, "approval_id": str(row.get("id") or ""), "attempt": attempt}}
+
+
+# The receipt API, the same for every host whose bridge judges its runs (B11: Revit, 3ds Max; others plug in here):
+# - a signed broker host registers its (service, route) in JUDGED_BROKER_ROUTES and broker_call attaches the receipt;
+# - a Python-bridge engine sends with_receipt(body) instead of body.
+# The bridge honours a receipt once (its approval_id) and only for the exact code and model it names.
+JUDGED_BROKER_ROUTES = {("revit", "/exec")}
+
+# The request signature proves ArchHub sent a body, not that ArchHub wrote every field in it, so a receipt carries its
+# own MAC: the receipt as exact JSON text, and hex HMAC-SHA256(bridge secret, RECEIPT_LABEL + text). The bridges
+# (RevitMCPCore.ReadReceipt, max_mcp_startup._verified_receipt) honour a receipt only when it verifies.
+RECEIPT_LABEL = "archhub-effects-receipt|"
+RECEIPT_FIELDS = ("effects_receipt", "effects_receipt_mac")
+
+
+def receipt_mac(text: str, *, secret: str | None = None) -> str:
+    import hashlib
+    import hmac
+    from .host_bridge_auth import ensure_secret
+    key = secret if secret is not None else ensure_secret()
+    return hmac.new(key.encode("utf-8"), (RECEIPT_LABEL + text).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def signed_receipt(receipt: Mapping[str, object], *, secret: str | None = None) -> dict:
+    """The body fields that carry one ArchHub-issued receipt."""
+    text = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
+    return {"effects_receipt": text, "effects_receipt_mac": receipt_mac(text, secret=secret)}
+
+
+def with_receipt(body):
+    """body without any receipt a caller put in it, plus ArchHub's own signed receipt for the card it claimed, when
+    this dispatch is the approved attempt (Codex effects judge c5b633f161a4: a caller-made receipt must never count)."""
+    if not isinstance(body, Mapping):
+        return body
+    clean = {key: value for key, value in body.items() if key not in RECEIPT_FIELDS}
+    hold = effect_hold()
+    return {**clean, **signed_receipt(hold["effects_receipt"])} if hold else clean
 
 
 # The development host server waited 240 s for a host's answer. A graph node
@@ -702,7 +761,8 @@ def max_exec(params: Mapping[str, object], feeds: Mapping[str, object]):
         return {"out": _http(base + "/ping", timeout=8)}, "MaxMCP answers"
     # MaxMCP reads the MAXScript from "script" (max_mcp_startup.py _run_kind).
     try:
-        return {"out": _bridge_call(base + "/exec_maxscript", {"script": code}, timeout=_exec_wait(params))}, "ran in 3ds Max"
+        body = with_receipt({"script": code})
+        return {"out": _bridge_call(base + "/exec_maxscript", body, timeout=_exec_wait(params))}, "ran in 3ds Max"
     except BridgeRefused as refused:
         return _honest("3ds Max: %s" % refused)
 
@@ -727,7 +787,8 @@ def max_python(params: Mapping[str, object], feeds: Mapping[str, object]):
     if not code:
         return _honest("no Python code to run in 3ds Max")
     try:
-        return {"out": _bridge_call(base + "/exec", {"code": code}, timeout=_exec_wait(params))}, "ran in 3ds Max"
+        body = with_receipt({"code": code})
+        return {"out": _bridge_call(base + "/exec", body, timeout=_exec_wait(params))}, "ran in 3ds Max"
     except BridgeRefused as refused:
         return _honest("3ds Max: %s" % refused)
 
@@ -936,7 +997,9 @@ def rhino_bake_geometry(params: Mapping[str, object], feeds: Mapping[str, object
     if not (_RELEASING.get(False) or has_grant or _rhino_effect_allowed()):
         from .agent_work import request_approval
         card = request_approval(
-            {"id": str(params.get("_node_id") or "rhino-bake"), "type": "rhino.bake_geometry", "title": "Bake geometry"},
+            # The release runs this node as a one-node document, which needs a position (agent_work.release).
+            {"id": str(params.get("_node_id") or "rhino-bake"), "type": "rhino.bake_geometry", "title": "Bake geometry",
+             "position": {"x": 0, "y": 0}},
             dict(params),
             dict(feeds) if isinstance(feeds, Mapping) else {},
             continuation=None,

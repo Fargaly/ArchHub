@@ -242,11 +242,50 @@ def test_every_tool_is_on_the_mcp_connector_with_typed_arguments(tmp_path, monke
     server = build_server(_registry_catalogue=True)
     names = {tool.name for tool in server._tool_manager.list_tools()}
     assert {spec["name"] for row in integrations.rows("capability") for spec in row["tools"]} <= names
+    # Independent release contract: registry and connector must not drift together.
+    required = object()
+    expected = {
+        'shell.run': (False, False, {'command': ('string', required), 'cwd': ('string', ''), 'shell': ('string', 'powershell'), 'timeout_s': ('number', 0)}),
+        'file.read': (True, False, {'path': ('string', required), 'offset': ('integer', 0), 'limit': ('integer', 2000)}),
+        'file.write': (False, False, {'path': ('string', required), 'content': ('string', required)}),
+        'file.edit': (False, False, {'path': ('string', required), 'old': ('string', required), 'new': ('string', required), 'replace_all': ('boolean', False)}),
+        'web.search': (True, True, {'query': ('string', required), 'limit': ('integer', 8)}),
+        'web.fetch': (True, True, {'url': ('string', required), 'max_chars': ('integer', 0), 'mode': ('string', 'text'), 'budget': ('integer', 0), 'go': ('string', '')}),
+        'memory.search': (True, False, {'query': ('string', required), 'limit': ('integer', 8)}),
+        'memory.list': (True, False, {'limit': ('integer', 50), 'offset': ('integer', 0)}),
+        'memory.write': (False, False, {'text': ('string', required), 'kind': ('string', 'fact'), 'id': ('string', ''), 'supersedes': ('string', ''), 'source': ('string', '')}),
+        'read_image': (True, True, {'source': ('string', required), 'question': ('string', ''), 'model': ('string', '')}),
+        'watch_video': (True, True, {'source': ('string', required), 'question': ('string', ''), 'frames': ('integer', 0), 'model': ('string', ''), 'language': ('string', 'auto')}),
+        'meeting.minutes': (True, True, {'source': ('string', required), 'title': ('string', ''), 'language': ('string', 'auto'), 'route': ('string', ''), 'style': ('string', '')}),
+        'browse_read': (True, True, {'url': ('string', required), 'selector': ('string', ''), 'timeout_s': ('integer', None), 'max_chars': ('integer', None), 'mode': ('string', 'text'), 'budget': ('integer', 0), 'go': ('string', '')}),
+        'browse_act': (False, False, {'url': ('string', required), 'action': ('string', required), 'selector': ('string', required), 'text': ('string', ''), 'timeout_s': ('integer', None)}),
+        'desktop_read': (True, False, {'window': ('string', ''), 'max_items': ('integer', None)}),
+        'desktop_act': (False, False, {'window': ('string', required), 'element': ('string', required), 'action': ('string', required), 'text': ('string', ''), 'idle_seconds': ('integer', None)}),
+        'skill_adopt': (False, False, {'text': ('string', ''), 'path': ('string', ''), 'name': ('string', '')}),
+        'skill_teach': (True, False, {'skill': ('string', required)}),
+    }
+    assert {spec['name'] for row in integrations.rows('capability') for spec in row['tools']} == set(expected)
+    served = {tool.name: tool for tool in server._tool_manager.list_tools()}
+    for name, (read, untrusted, fields) in expected.items():
+        tool = served[name]
+        assert tool.annotations.readOnlyHint is read, name
+        assert tool.annotations.destructiveHint is (not read), name
+        assert tool.annotations.openWorldHint is (True if untrusted else None), name
+        schema = tool.parameters
+        assert schema['type'] == 'object', name
+        assert schema['additionalProperties'] is False, name
+        assert schema.get('required', []) == [k for k, (_, d) in fields.items() if d is required], name
+        wanted = {k: ({'anyOf': [{'type': kind}, {'type': 'null'}], 'default': None} if default is None else
+                      {'type': kind, **({} if default is required else {'default': default})})
+                  for k, (kind, default) in fields.items()}
+        assert {k: {a: b for a, b in v.items() if a != 'title'} for k, v in schema['properties'].items()} == wanted, name
     rows = {row["action"]["tool"]: row for row in describe_agent_tools(server._tool_manager.list_tools())}
     for read in ("file.read", "web.search", "web.fetch", "memory.search", "memory.list", "read_image", "watch_video"):
         assert rows[read]["read_only"] is True
     for write in ("shell.run", "file.write", "file.edit", "memory.write"):
         assert rows[write]["read_only"] is False
+    for name, (read, _, _) in expected.items():
+        assert rows[name]['read_only'] is read, name
 
 
 def test_every_tool_is_a_canvas_node_with_typed_sockets(tmp_path, monkeypatch):
@@ -295,8 +334,37 @@ def test_two_providers_call_the_same_tool_with_identical_results(tmp_path, monke
 
     results = []
     for provider in (openai_style, text_json_style):
-        run = run_agentic_tool_loop(provider, specs, [{"role": "user", "content": "read it"}])
+        offered, responses, dispatched = [], [], []
+        manager_call = server._tool_manager.call_tool
+        async def observed_call(name, arguments, **kwargs):
+            dispatched.append((name, dict(arguments)))
+            return await manager_call(name, arguments, **kwargs)
+        def observed_provider(transcript, schemas):
+            offered.append([s for s in schemas if s['function']['name'] == 'file_read'])
+            if transcript[-1].get('role') == 'tool':
+                responses.append(json.loads(transcript[-1]['content']))
+            return provider(transcript, schemas)
+        with monkeypatch.context() as patch:
+            patch.setattr(server._tool_manager, 'call_tool', observed_call)
+            run = run_agentic_tool_loop(observed_provider, specs, [{"role": "user", "content": "read it"}])
         assert run["steps"][0]["ok"] is True
+        expected_schema = {'type': 'function', 'function': {'name': 'file_read',
+            'description': 'Read a text file by absolute path: lines offset..offset+limit and the total line count.',
+            'parameters': {'type': 'object', 'additionalProperties': False, 'properties': {
+                'path': {'title': 'Path', 'type': 'string'},
+                'offset': {'default': 0, 'title': 'Offset', 'type': 'integer'},
+                'limit': {'default': 2000, 'title': 'Limit', 'type': 'integer'}}, 'required': ['path']}}}
+        assert offered == [[expected_schema], [expected_schema]]
+        assert dispatched == [('file.read', args)]
+        assert run['answer'] == 'done' and run['model_turns'] == 2 and run['stopped'] is False
+        assert len(run['steps']) == 1 and run['steps'][0]['tool'] == 'file_read'
+        assert run['steps'][0]['args'] == args
+        assert len(responses) == 1
+        assert responses[0]['result']['text'] == 'shared line\n'
+        expected_result = {'ok': True, 'path': str(target), 'text': 'shared line\n',
+                           'offset': 0, 'lines': 1, 'total_lines': 1}
+        assert responses == [{'ok': True, 'status': 'ok', 'result': expected_result}]
+        assert run['steps'][0]['summary'] == json.dumps(expected_result, ensure_ascii=False, sort_keys=True, separators=(',', ':'))[:220]
         results.append((run["steps"][0]["args"], run["steps"][0]["summary"]))
     assert results[0][0] == results[1][0], results
     assert results[0][1] == results[1][1], results

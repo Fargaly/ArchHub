@@ -1,7 +1,9 @@
 // The bridge's own check before anything leaves (spec §9.7, broker reviews of 15086a34 and 0801d3dd).
 // A row acts only for the founder's own request:
-//   - "card:<id>:<sha256 of the exact text>": his Approve on that card, for this very text, used once,
-//     queued within cardWindowS;
+//   - "card2:<id>:<sha256 of card-v2, the chat and the exact sent text>": his Approve on that card, for this chat and
+//     this very text, used once, queued within cardWindowS (whatsapp_link.card_trigger);
+//   - "card:<id>:<sha256 of the exact sent text>": a card approved by an older release, the 0b5c1c3 rule exactly;
+//     the two prefixes never share a digest rule, so no approved text can stand for another format's digest;
 //   - "approval:<card id>:<input digest>:<sha256 of the exact text>": the app telling him in his own channel chat
 //     that an Approve card waits (or how it was decided); his channel only, this very text, used once, queued
 //     within cardWindowS (nodelang/whatsapp_approvals writes these; send() never accepts them);
@@ -15,7 +17,7 @@
 //     reply (by the sender WhatsApp reports) only as a text that quotes that very reply.
 // Anything this bridge itself sent (its outbox message ids) can never be a trigger, so agent output
 // cannot renew its own permission. Identity is the sender WhatsApp reports, never message text.
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 
 // A marker is present when anything is at its path, a dangling link included (lstat, never followed).
@@ -91,7 +93,7 @@ export function outboxMessage(row, quotedText = '') {
 // [state, message_id, error] for a row once sock.sendMessage answered. A revoke ends 'revoke_sent' with the revoke's
 // own id (WhatsApp took it), never 'sent', so it is never taken for a message this bridge wrote; no id back = unconfirmed.
 export function outboxResult(row, sent) {
-  if (row.kind !== 'delete') return ['sent', sent?.key?.id || '', null];
+  if (row.kind !== 'delete') return ['sent', sent?.key?.id || row.message_id || '', null];
   return sent?.key?.id ? ['revoke_sent', sent.key.id, null] : ['failed', null, 'WhatsApp did not confirm the revoke'];
 }
 
@@ -99,13 +101,19 @@ export function outboxResult(row, sent) {
 export const nextRow = (db) => db.prepare(
   "SELECT seq, chat, text, kind, ref, ref_from_me, trigger, created FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1").get();
 
+// A row counts as used unless it failed before any send was tried: a row whose send was tried keeps its message id,
+// whatever happened after (Codex effects review c5b633f161a4), so a card or trigger is never freed by a later failure.
+const USED = "(COALESCE(state, '') != 'failed' OR message_id IS NOT NULL)";
+
 export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS, followups = false,
   noticePerHour, noticeDedupeS, channelNow = channel, revoke = false }) {  // notice limits: Settings › WhatsApp; missing = refused
-  if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
+  // reads older messages from the phone and sends nothing; a card approves one plain text, never a history request
+  if (row.kind === 'history') return !/^card2?:/.test(String(row.trigger || ''));
   // A window or limit that is missing or not a number refuses the send (fail closed): never a NaN compare.
   if (![triggerWindowS, cardWindowS].every((n) => Number.isFinite(n) && n > 0)) return false;
   const trigger = row.trigger || '';
   if (!trigger) return false;
+  if (reactsOnApprovalNote(row, db, channelDb)) return false;  // only his phone decides a card (B13)
   // "revoke:<message id>": delete for everyone one agent message in his channel chat (whatsapp_link.delete writes
   // these; send() never does). Only that message, held in this bridge's own store as from_me in his channel as it is
   // set now (channelNow, read per row), and only a text this bridge itself sent: never his own words.
@@ -128,7 +136,7 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
     // a notice stored by an older release carries the digest of its bare text: it still counts (50d717688dfe)
     const bare = 'notice:' + createHash('sha256').update(String(row.text ?? ''), 'utf8').digest('hex');
     const older = 'notice:' + createHash('sha256').update(String(row.text ?? '').replace(/^\s*🤖\s?/u, ''), 'utf8').digest('hex');
-    const repeat = db.prepare("SELECT 1 FROM outbox WHERE trigger IN (?, ?, ?) AND seq != ? AND COALESCE(state, '') != 'failed' AND created > ?")
+    const repeat = db.prepare("SELECT 1 FROM outbox WHERE trigger IN (?, ?, ?) AND seq != ? AND " + USED + " AND created > ?")
       .get(trigger, bare, older, row.seq, now - noticeDedupeS);
     const hour = db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE trigger LIKE 'notice:%' AND seq != ? AND state IN ('sending', 'sent') AND created > ?")
       .get(row.seq, now - 3600).n;
@@ -138,23 +146,26 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   if (trigger.startsWith('approval:')) {
     const digest = trigger.split(':').pop();
     const text = createHash('sha256').update(String(row.text), 'utf8').digest('hex');
-    const reused = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND COALESCE(state, '') != 'failed'")
+    const reused = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND " + USED)
       .get(trigger, row.seq);
     return Boolean(channel) && row.chat === channel && row.kind === 'text' && digest === text && !reused
       && now - Number(row.created) <= cardWindowS;
   }
-  if (trigger.startsWith('card:')) {
+  if (trigger.startsWith('card:') || trigger.startsWith('card2:')) {
     // a card approves one text reply; the digest covers agentText, so any other kind (a reaction sends raw text) refuses
     if ((row.kind || 'text') !== 'text' || row.ref) return false;
+    const v2 = trigger.startsWith('card2:');
     const digest = trigger.split(':').pop();
-    // his Approve covers this chat and these exact sent words (whatsapp_link.card_digest)
-    // 'card-v2' marks this format: a base card's digest of its bare text can never match it (c291d8dd188d)
-    const text = createHash('sha256').update('card-v2\n' + String(row.chat) + '\n' + agentText(row.text), 'utf8').digest('hex');
-    // one card is used once whatever digest an older release wrote for it: the reuse check is by card id (453858463ae3)
-    // compared in JavaScript, never by a SQL length (a non-BMP id counts differently there; 54afeecb2fa4)
-    const card = trigger.slice(0, trigger.length - digest.length);
-    const reused = db.prepare("SELECT trigger FROM outbox WHERE trigger LIKE 'card:%' AND seq != ? AND COALESCE(state, '') != 'failed'")
-      .all(row.seq).some((r) => r.trigger === trigger || String(r.trigger).startsWith(card));
+    const sent = agentText(row.text);
+    // card2: his Approve covers this chat and these exact sent words (whatsapp_link.card_digest);
+    // card: an older release's card, the 0b5c1c3 rule: the digest of the outgoing text itself
+    const text = createHash('sha256').update(v2 ? 'card-v2\n' + String(row.chat) + '\n' + sent : sent, 'utf8').digest('hex');
+    // one card is used once whatever prefix or digest wrote it: the reuse check is by card id (453858463ae3), compared in
+    // JavaScript, never by a SQL length (a non-BMP id counts differently there; 54afeecb2fa4)
+    const id = trigger.slice(trigger.indexOf(':') + 1, trigger.length - digest.length);   // '<card id>:'
+    const reused = db.prepare("SELECT trigger FROM outbox WHERE (trigger LIKE 'card:%' OR trigger LIKE 'card2:%') AND seq != ?"
+      + ' AND ' + USED).all(row.seq)
+      .some((r) => r.trigger === trigger || String(r.trigger).startsWith('card:' + id) || String(r.trigger).startsWith('card2:' + id));
     return digest === text && !reused && now - Number(row.created) <= cardWindowS;
   }
   const ask = db.prepare('SELECT chat, ts FROM asks WHERE id = ?').get(trigger);
@@ -170,9 +181,90 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
   // Only a text this bridge sent is "ours": history and read rows record someone else's message id as their anchor.
   const ours = db.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent' AND COALESCE(kind, 'text') = 'text'")
     .get(reply.quoted, reply.chat);
-  const used = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND COALESCE(state, '') != 'failed'")
+  const used = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND " + USED)
     .get(trigger, row.seq);
   return Boolean(ours && !used);
+}
+
+// One outbox action, as link.mjs runs it every outboxPollMs (one at a time): the next approved row (history paced,
+// sends never wait), claimed once, authorized before anything leaves, then settled with the socket's own answer.
+// Here so the real dispatch is driven with a fake socket in tests; link.mjs hands over its live socket.
+// admitted(chat): his chat choice read again at dispatch; authorized(row): authorize() with the bridge's values.
+// The reason a refused older "card:" row carries (whatsapp_link.LEGACY_CARD_REASON is the same words).
+export const LEGACY_CARD_REASON = 'This approval was made in the old format; approve again';
+
+// A message id in WhatsApp's own shape (Baileys generateMessageIDV2: '3EB0' + 18 upper hex), chosen before sending.
+export const ownMessageId = () => '3EB0' + randomBytes(9).toString('hex').toUpperCase();
+
+export function outboxDispatcher(db, params, signKey = null) {
+  if (!db.prepare('PRAGMA table_info(outbox)').all().some((c) => c.name === 'sig')) db.exec('ALTER TABLE outbox ADD COLUMN sig TEXT');
+  // B13: a sent row carries this run's signature over (seq, chat, text, message id), so the app binds an approval note
+  // to the message WhatsApp took, never to a message_id anything else wrote into the row.
+  if (!db.prepare('PRAGMA table_info(outbox)').all().some((c) => c.name === 'sign_error')) db.exec('ALTER TABLE outbox ADD COLUMN sign_error TEXT');
+  const signSent = db.prepare('UPDATE outbox SET sig = ? WHERE seq = ?');
+  const signFailed = db.prepare('UPDATE outbox SET sign_error = ? WHERE seq = ?');
+  // The quoted text comes only from the destination chat: an id from another chat never carries its words along.
+  const quotedText = db.prepare('SELECT text FROM messages WHERE id = ? AND chat = ?');
+  const oldestIn = db.prepare('SELECT id, from_me, ts FROM messages WHERE chat = ? AND ts > 0 ORDER BY ts LIMIT 1');
+  const claim = db.prepare("UPDATE outbox SET state = 'sending' WHERE seq = ? AND state = 'approved'");
+  const finish = db.prepare('UPDATE outbox SET state = ?, message_id = ?, error = ? WHERE seq = ?');
+  const stampTry = db.prepare('UPDATE outbox SET done = ? WHERE seq = ?');
+  const stampId = db.prepare("UPDATE outbox SET message_id = ? WHERE seq = ? AND state = 'sending'");
+  return async (live, { authorized, admitted, now }) => {
+    let own = null;
+    let row = nextRow(db);
+    if (row?.kind === 'history' && !historyTurn(db, now, params)) row = nextSend(db);  // paced; sends never wait
+    if (!row || claim.run(row.seq).changes !== 1) return;
+    if (row.kind === 'history') stampTry.run(Math.floor(now), row.seq);  // counts toward the pace even if it fails
+    if (!authorized(row)) {
+      // an older release's "card:" approval never vanishes: it fails visibly, and whatsapp_link tells its card and asker
+      if (String(row.trigger || '').startsWith('card:')) finish.run('failed', null, LEGACY_CARD_REASON, row.seq);
+      else finish.run('refused', null, 'not asked for by the user', row.seq);
+      return;
+    }
+    try {
+      const key = row.ref ? { remoteJid: row.chat, id: row.ref, fromMe: !!row.ref_from_me } : null;
+      if (row.kind === 'history' && !admitted(row.chat)) {
+        // His chat choice is read again at dispatch: a request queued before he dropped the chat never reaches the phone.
+        finish.run('failed', null, 'chat is not in the chosen chats', row.seq);
+      } else if (row.kind === 'history') {
+        // Ask the phone for the messages before an anchor (given, else the oldest held); they arrive as
+        // messaging-history.set. A given anchor (ref, text = its unix time) reaches a chat with nothing held.
+        const oldest = row.ref ? { id: row.ref, from_me: row.ref_from_me, ts: Number(row.text) } : oldestIn.get(row.chat);
+        if (!oldest) { finish.run('failed', null, 'no message in this chat to page back from', row.seq); return; }
+        await live.fetchMessageHistory(params.historyPage,
+          { remoteJid: row.chat, id: oldest.id, fromMe: !!oldest.from_me }, oldest.ts);
+        finishHistory(db, row.seq);
+      } else if (row.kind === 'read') {
+        await live.readMessages([key]);
+        finish.run('read', row.ref, null, row.seq);
+      } else {
+        const [content, options] = outboxMessage(row, row.ref ? quotedText.get(row.ref, row.chat)?.text || '' : '');
+        // Provenance before anything leaves (B7): a text or reaction goes with an id chosen here and kept on its row first,
+        // so WhatsApp's echo of it (which can arrive before sendMessage resolves) is already known as ours.
+        own = row.kind === 'delete' ? null : ownMessageId();
+        if (own) stampId.run(own, row.seq);
+        const sent = await live.sendMessage(row.chat, content, own ? { ...options, messageId: own } : options);
+        const result = outboxResult({ ...row, message_id: own }, sent);
+        finish.run(...result, row.seq);
+        // B13: the sent row is signed over the id WhatsApp took (its answer, else the id it was sent with)
+        // A signing failure never un-sends the row (c5b633f161a4): it stays sent with its id, unsigned (so it never counts
+        // as his decision), and the failure is kept apart in sign_error and the bridge log.
+        if (result[0] === 'sent' && result[1]) {
+          try { signSent.run(sentSig(signKey, row, result[1]), row.seq); }
+          catch (error) {
+            const why = String(error?.message || error).slice(0, 300);
+            signFailed.run(why, row.seq);
+            process.stderr.write(`outbox ${row.seq}: sent, signing failed: ${why}
+`);
+          }
+        }
+      }
+    } catch (error) {
+      // a send that was tried keeps its id (it may have landed), so its card stays used (USED in authorize)
+      finish.run('failed', own, String(error?.message || error).slice(0, 300), row.seq);
+    }
+  };
 }
 
 // An edit of an earlier message (WhatsApp's protocol edit, or its edited-message wrapper). Never stored: an edit can
@@ -182,6 +274,113 @@ export const isEdit = (m) => Boolean(m?.message?.editedMessage || m?.message?.pr
 
 // The decision reactions kept from his channel (✅ approve, ❌ deny; nodelang/whatsapp_approvals decides).
 export const DECISION_EMOJI = new Set(['✅', '❌']);
+
+// Rows that can decide an Approve card are signed by this bridge (B13, D-085 rev 2): an HMAC over exactly what WhatsApp
+// delivered, under the key the running app hands over on this process's stdin (never env, argv or disk). The app
+// (whatsapp_approvals.verify_bridge_event) acts only on a row whose sig matches the key it holds, so a row written into
+// link.sqlite3 by anything else, or under another run's key, decides nothing. The signed bytes are
+// whatsapp_approvals.bridge_event_material: the JSON of [id, chat, sender, fromMe (true/false), ts, text, target, emoji].
+export const rowSig = (key, [id, chat, sender, fromMe, ts, text, target, emoji]) => (key?.length >= 32
+  ? createHmac('sha256', key).update(JSON.stringify([id, chat, sender, Boolean(fromMe), ts, text ?? null, target ?? null,
+    emoji ?? null]), 'utf8').digest('hex') : null);
+// B13 recovery at each connect: a decision reaction in his channel stored under an earlier run's key (that run ended
+// before the app read it) is asked of WhatsApp's own history again, never re-signed from this store. The page before
+// the newest such reaction holds its note with the note's reactions; keep() signs them under this run's key.
+export function recoverChannel(db, key, chan, now, windowS = 3600) {
+  if (!chan || !key?.length) return false;
+  const stale = db.prepare('SELECT id, chat, target, sender, from_me, emoji, ts, sig FROM reactions WHERE chat = ? AND ts >= ?'
+    + ' ORDER BY ts DESC').all(chan, Math.floor(now - windowS))
+    .find((r) => r.sig !== rowSig(key, [r.id, r.chat, r.sender, r.from_me, r.ts, null, r.target, r.emoji]));
+  return Boolean(stale) && db.prepare("INSERT INTO outbox (chat, text, state, created, kind, ref, ref_from_me) SELECT ?, ?,"
+    + " 'approved', ?, 'history', ?, ? WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE kind = 'history' AND chat = ? AND ref = ?"
+    + " AND state = 'approved')").run(chan, String(stale.ts + 1), Math.floor(now), stale.id, stale.from_me ? 1 : 0, chan,
+    stale.id).changes === 1;
+}
+// A message this account sent, as WhatsApp delivers it back (live echo or a history page): its outbox row in his
+// channel, with that very text and that message id, is signed under this run's key (a note sent by an earlier run is
+// thus bound again from what WhatsApp itself reports, never from the row alone).
+export function resignSent(db, key, m, chan) {
+  const text = m?.message?.conversation ?? m?.message?.extendedTextMessage?.text;
+  if (!key?.length || !chan || m?.key?.remoteJid !== chan || !m.key.fromMe || !m.key.id || typeof text !== 'string') return 0;
+  const row = db.prepare("SELECT seq, chat, text FROM outbox WHERE message_id = ? AND chat = ? AND state = 'sent'").get(m.key.id, chan);
+  if (!row || agentText(row.text) !== text) return 0;
+  return db.prepare('UPDATE outbox SET sig = ? WHERE seq = ?').run(sentSig(key, row, m.key.id), row.seq).changes;
+}
+// One sent outbox row: whatsapp_approvals._sent_event checks the same bytes.
+export const sentSig = (key, row, messageId) => rowSig(key, ['sent:' + row.seq, row.chat, '', true, 0,
+  createHash('sha256').update(String(row.text ?? ''), 'utf8').digest('hex'), messageId, null]);
+// This account's own ids as the bridge reports them in status.json (whatsapp_link._verified_ids checks the same bytes).
+export const statusSig = (key, dir, ids) => rowSig(key, ['status', dir, '', false, 0, ids.join(','), null, null]);
+// The first stdin line (hex of 32 to 64 bytes; the app sends 32), or an empty key when it is missing or malformed.
+export const readKey = (stream) => new Promise((done) => {
+  let text = '';
+  let over = false;
+  const finish = () => {
+    if (over) return;
+    over = true;
+    stream.removeListener('data', more);
+    const line = text.split('\n')[0].trim();
+    done(Buffer.from(/^(?:[0-9a-f]{2}){32,64}$/.test(line) ? line : '', 'hex'));
+  };
+  const more = (chunk) => { text += chunk; if (text.includes('\n')) { stream.pause(); finish(); } };
+  stream.setEncoding('utf8');
+  stream.on('data', more);
+  stream.once('end', finish);
+});
+// The decision reactions one WhatsApp message carries in his channel, as [id, chat, target, sender, fromMe 0/1, emoji,
+// ts]: a live reaction message (its own key; it reacts to reactionMessage.key), or the reactions a message holds when
+// it comes back from WhatsApp's history (each with the reacting message's own key). One reaction has one id on both
+// paths, so a reaction that arrives both ways is one row and one decision.
+export function reactionsIn(m, chan) {
+  if (!chan || m?.key?.remoteJid !== chan) return [];
+  const live = m.message?.reactionMessage;
+  const found = live ? [{ key: m.key, target: live.key?.id, text: live.text, ts: Number(m.messageTimestamp || 0) }]
+    : (m.reactions || []).map((r) => ({ key: r.key, target: m.key.id, text: r.text,
+      ts: Math.floor(Number(r.senderTimestampMs || 0) / 1000) }));
+  return found.filter((r) => r.key?.id && r.target && DECISION_EMOJI.has(r.text))
+    .map((r) => [r.key.id, chan, r.target, r.key.participant || r.key.remoteJid || '', r.key.fromMe ? 1 : 0, r.text, r.ts]);
+}
+// A reaction ArchHub would send onto one of its approval notes (in this store or the main number's): never sent, so no
+// agent can put a decision emoji on a card note through the bridge.
+export const reactsOnApprovalNote = (row, ...stores) => row.kind === 'react' && Boolean(row.ref) && stores.some((s) =>
+  s.prepare("SELECT 1 FROM outbox WHERE message_id = ? AND trigger LIKE 'approval:%'").get(row.ref));
+// A decision reaction as WhatsApp delivered it: [id, chat, target, sender, fromMe 0/1, emoji, ts]. A redelivery of the
+// same reaction from WhatsApp replaces the row with the protocol's fields and this key's sig.
+export function reactionWriter(db, key) {
+  const put = db.prepare('INSERT INTO reactions (id, chat, target, sender, from_me, emoji, ts, sig) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    + ' ON CONFLICT(id) DO UPDATE SET chat = excluded.chat, target = excluded.target, sender = excluded.sender,'
+    + ' from_me = excluded.from_me, emoji = excluded.emoji, ts = excluded.ts, sig = excluded.sig');
+  return ([id, chat, target, sender, fromMe, emoji, ts]) => put.run(id, chat, target, sender, fromMe, emoji, ts,
+    rowSig(key, [id, chat, sender, fromMe, ts, null, target, emoji]));
+}
+// A message as WhatsApp delivered it: [id, chat, sender, name, fromMe 0/1, ts, text, quoted]. A held row keeps its
+// text (a seen media item is richer than its redelivery); it gets this key's sig only when its signed fields equal
+// what WhatsApp just delivered, so no row is ever signed for content the protocol did not carry.
+export function messageWriter(db, key) {
+  const put = db.prepare('INSERT INTO messages (id, chat, sender, name, from_me, ts, text, quoted, sig)'
+    + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET sig = excluded.sig'
+    + ' WHERE chat IS excluded.chat AND sender IS excluded.sender AND from_me IS excluded.from_me AND ts IS excluded.ts'
+    + ' AND text IS excluded.text AND quoted IS excluded.quoted');
+  return ([id, chat, sender, name, fromMe, ts, text, quoted]) =>
+    put.run(id, chat, sender, name, fromMe, ts, text, quoted, rowSig(key, [id, chat, sender, fromMe, ts, text, quoted, null]));
+}
+
+// B7 provenance (62358c5d3), kept as an extra filter before reactionWriter: it only refuses rows, never accepts one
+// that B13's signed-row check would refuse. A decision reaction [id, chat, target, sender, fromMe, emoji, ts] is the
+// bridge's own (an agent's whatsapp.react echoes back from_me, maybe before its outbox row has WhatsApp's id) when its
+// id is on an outbox row, or it is from_me on a message the bridge reacts on (an outbox 'react' row there in any
+// state: a send that threw may still have landed).
+export const bridgeOwnReaction = (db, [id, chat, target, , fromMe]) => Boolean(
+  db.prepare('SELECT 1 FROM outbox WHERE message_id = ?').get(id)
+  || (fromMe && db.prepare("SELECT 1 FROM outbox WHERE chat = ? AND ref = ? AND kind = 'react'").get(chat, target)));
+// The reactions row one incoming live reaction would store, or null: only a ✅/❌ in his channel, never the bridge's own.
+export function decisionReaction(db, m, chan) {
+  const reaction = m?.message?.reactionMessage;
+  if (!chan || m?.key?.remoteJid !== chan || !reaction?.key?.id || !DECISION_EMOJI.has(reaction.text)) return null;
+  const row = [m.key.id, chan, reaction.key.id, m.key.participant || m.key.remoteJid || '', m.key.fromMe ? 1 : 0, reaction.text,
+    Number(m.messageTimestamp || 0)];
+  return bridgeOwnReaction(db, row) ? null : row;
+}
 
 // Backfill after the link was down (founder 2026-12-07: messages sent while it was down never arrived).
 // WhatsApp's on-demand history (fetchMessageHistory, the existing 'history' outbox kind) returns the messages
@@ -211,6 +410,11 @@ export function openGapsPerChat(db) {
 // inferred gaps re-deliver old channel messages as new events before their age is checked. Off: openGaps keeps the
 // 0b5c1c3 per-chat rule and the bridge skips reconnect backfill; on once the responder checks age first.
 export const GAP_BACKFILL = false;
+// On each reconnect: the store-wide gap requests when GAP_BACKFILL is on (they end in backfill([]) too); off, exactly
+// 0b5c1c3's backfill([]) for asks whose message never arrived. One of the two always runs (Codex 4e76ce4420f7).
+export function reconnectBackfill(backfill, backfillGaps, gapOn = GAP_BACKFILL) {
+  if (gapOn) backfillGaps(); else backfill([]);
+}
 export const openGaps = (db, now, params) => (GAP_BACKFILL ? openGapsStoreWide(db, now, params) : openGapsPerChat(db));
 export function openGapsStoreWide(db, now, { activeDays = 30, silenceS = 3600 } = {}) {
   db.exec('CREATE TABLE IF NOT EXISTS gaps (chat TEXT PRIMARY KEY, since INTEGER)');
@@ -308,11 +512,22 @@ const plainFolder = (folder) => {
 // on a read path that a swapped parent folder can redirect. Off: the bridge only reads, as in 0b5c1c3; his picks are
 // still marked by the app (whatsapp_link.keep_only). On once the mark is written through an opened folder handle.
 export const CHOICE_MARK = false;
-export function allowedIn(folder, warn = () => {}, strict = false, { mark = CHOICE_MARK } = {}) {
+// A chat is admitted when it is in his choice (null = every chat). His ArchHub channel is kept because it is listed in
+// his choice (whatsapp_link writes it into every list), never as a bypass of the list (Codex release review 309655580551).
+export const admits = (only, chat) => Boolean(chat) && (!only || only.has(chat));
+// legacyEvery: the launcher's word (ARCHHUB_WA_LEGACY_EVERY, set by whatsapp_link.link() for a further number only)
+// that the first number holds the legacy list from before the picker. A further number with no file of its own then
+// keeps every chat, as at 0b5c1c3. The bridge never opens the first number's file itself (effects review 5eba21d02dba).
+// mainMark: the first number's allow.chosen, checked for presence only (lstat, never opened or followed) on every use:
+// the moment his choice there is marked, the launch word no longer applies (live revocation, no restart needed).
+export function allowedIn(folder, warn = () => {}, strict = false, { mark = CHOICE_MARK, legacyEvery = false, mainMark } = {}) {
   const marked = present(join(folder, 'allow.chosen'));  // anything there counts (fail closed: no chat widening)
   let found;
   try { found = JSON.parse(readFileSync(join(folder, 'allow.json'), 'utf8')); }
   catch (error) {
+    // only a truly absent file: a dangling link at that name is an unreadable choice (no chat)
+    if (error?.code === 'ENOENT' && strict && !marked && legacyEvery === true && mainMark && !present(mainMark)
+      && !present(join(folder, 'allow.json'))) return null;
     if (error?.code === 'ENOENT') return marked || strict ? new Set() : null;
     warn('allow.json unreadable:', error.message); return new Set();
   }

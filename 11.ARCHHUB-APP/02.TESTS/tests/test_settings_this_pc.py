@@ -95,7 +95,10 @@ def test_review_before_sharing_holds_a_send_that_leaves_the_account_on_the_appro
     on, off = checked_permissions({}), checked_permissions({"reviewBeforeSharing": False})
     assert on["reviewBeforeSharing"] is True  # design default: on
     assert mode_verdict(send, "send", on, {}) == ("ask", "review-before-sharing")
-    assert mode_verdict(send, "send", off, {}) is None  # Accept edits, switch off: never asks
+    # Switch off: review-before-sharing never asks. D-057 (640abf04) made Accept edits "Run, ask for risky", whose own
+    # rule still holds a send that leaves his account; "Run without asking" with the switch off runs it.
+    assert mode_verdict(send, "send", off, {}) == ("ask", "risky-action")
+    assert mode_verdict(send, "send", off, {}, {"mode": "Run without asking", "level": "Everywhere"}) is None
     assert mode_verdict(workshop, "send", on, {}) is None  # his own Workshop never leaves his account
     with pytest.raises(ValueError):
         checked_permissions({"reviewBeforeSharing": "yes"})

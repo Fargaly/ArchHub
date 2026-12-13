@@ -330,8 +330,15 @@ def send(chat_id: str, text: str, wait: float = 30.0, root: Optional[Path] = Non
     return {"ok": False, "state": "timeout", "reason": "Telegram has not confirmed yet; check the chat before resending."}
 
 
-def messages(contact: str = "", since: int = 0, limit: int = 50, root: Optional[Path] = None) -> dict:
-    """Stored messages after cursor `since`, oldest first; `contact` matches chat id, sender id or name."""
+def chat_title(chat_id: str, root: Optional[Path] = None) -> Optional[str]:
+    """One chat's title as the bridge stored it (names, by its exact id), read-only, one row; None if none."""
+    return messages(root=root, title_of=str(chat_id)).get("title")  # the module's own read-only store reader
+
+
+def messages(contact: str = "", since: int = 0, limit: int = 50, root: Optional[Path] = None, *,
+             title_of: str = "") -> dict:
+    """Stored messages after cursor `since`, oldest first; `contact` matches chat id, sender id or name.
+    title_of: instead, only that one chat's title ({"ok", "title"}; see chat_title)."""
     store = link_directory(root) / "link.sqlite3"
     if not store.exists():
         return {"ok": False, "state": status(root).get("state", "not_linked"), "messages": [], "next": since}
@@ -344,6 +351,11 @@ def messages(contact: str = "", since: int = 0, limit: int = 50, root: Optional[
         query += " AND (m.chat LIKE ? OR m.sender LIKE ? OR m.name LIKE ? OR (SELECT name FROM names WHERE id = m.chat) LIKE ?)"
         args += [needle] * 4
     with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
+        if title_of:  # names by its exact id, one row (a chat with no stored messages still has its title)
+            named = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'names'").fetchone()
+            found = db.execute("SELECT name FROM names WHERE id = ? LIMIT 1", (title_of,)).fetchone() if named else None
+            return {"ok": True, "title": found[0].strip() if found and isinstance(found[0], str) and found[0].strip()
+                    else None}
         rows = db.execute(query + " ORDER BY m.seq LIMIT ?", args + [limit]).fetchall()
     found = [{"chat_id": chat, "chat": title or chat, "group": chat.startswith("-"), "sender": sender, "name": name,
               "from_me": bool(mine), "ts": ts, "text": text, "message_id": message_id}

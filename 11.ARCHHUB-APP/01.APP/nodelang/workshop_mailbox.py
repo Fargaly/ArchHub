@@ -96,6 +96,12 @@ def application_history(source=None, *, read_only=False, busy_timeout_seconds: f
                 if selected._db.execute("SELECT 1 FROM conversations WHERE id=?", (ROOM,)).fetchone() is None:
                     selected.ensure_conversation(ROOM)
                 selected._db.execute("CREATE TABLE IF NOT EXISTS workshop_waiting(message_id TEXT PRIMARY KEY, target TEXT NOT NULL)")
+                # A new user's first store holds the delivery receipts and read cursors from its first open, as every
+                # upgraded store does: a reader polling a receipt never meets "no such table" before the first push.
+                # Once the tables exist these statements take no write lock.
+                from .workshop_live import SCHEMA as LIVE_SCHEMA
+                selected._db.execute(LIVE_SCHEMA)
+                selected._db.execute(WORKSHOP_CURSOR_SCHEMA.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1))
                 # F419: no index held reply_to, so delivery_events walked every receipt for each message of every
                 # agent's poll (15 connectors at a core each). The declared index; once it exists this takes no write lock.
                 from .conversation_history import WORKSHOP_SEND_INDEXES

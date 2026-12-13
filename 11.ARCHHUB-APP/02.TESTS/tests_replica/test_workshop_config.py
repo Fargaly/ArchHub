@@ -41,11 +41,19 @@ def _record(folder, connection, suffix, text):
     (folder / "connections" / (connection + suffix)).write_text(text)
 
 
-def test_state_dir_follows_the_application(tmp_path):
-    assert slc.app_state_dir({"LOCALAPPDATA": str(tmp_path), 'APPDATA': str(tmp_path), 'TEMP': str(tmp_path), 'TMP': str(tmp_path)}) == tmp_path / "ArchHub-Test" / "workshop"
+def test_state_dir_follows_the_application(tmp_path, monkeypatch):
+    # bda1454e (TESTISO): Workshop state follows the one resolver, user_paths.state_directory: %LOCALAPPDATA%/ArchHub
+    # (the ArchHub-Test channel folder is retired), with no LOCALAPPDATA the home's AppData/Local/ArchHub.
+    assert slc.app_state_dir({"LOCALAPPDATA": str(tmp_path), 'APPDATA': str(tmp_path), 'TEMP': str(tmp_path), 'TMP': str(tmp_path)}) == tmp_path / "ArchHub" / "workshop"
     assert slc.app_state_dir({"LOCALAPPDATA": "x", "ARCHHUB_TEST_STATE_DIR": str(tmp_path)}) == tmp_path / "workshop"
-    with pytest.raises(slc.WorkshopConfigRefused):
-        slc.app_state_dir({})
+    # No LOCALAPPDATA: the isolated home's own AppData/Local/ArchHub/workshop, exactly (never a drive root).
+    home = tmp_path / "home"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    assert slc.app_state_dir({}) == home / "AppData" / "Local" / "ArchHub" / "workshop"
+    # A relative state folder is still refused, never resolved against the working directory.
+    with pytest.raises(ValueError, match="absolute"):
+        slc.app_state_dir({"ARCHHUB_STATE_DIR": "relative-state"})
 
 
 def test_explicit_trusted_directories_round_trip_without_wildcard_expansion(install,tmp_path):

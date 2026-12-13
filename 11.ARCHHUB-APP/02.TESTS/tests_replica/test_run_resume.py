@@ -45,7 +45,8 @@ def running(tmp_path, monkeypatch):
 
 
 def approve(result, decision='approve'):
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     card = next(c for c in ask_reviews() if c['id'] == result['approvalId'])
     return ask_apply(card['id'], card['input_digest'], decision)
 
@@ -202,6 +203,10 @@ def test_compiled_browser_uses_same_run_and_existing_approve_card(running):
     from nodelang.nograph_server import NoGraphServer
     from nodelang import session_files
     path, counts, _run = running
+    # The Studio this server serves is built from this checkout (studio/compiled is not in git), as test_approval_scope does.
+    subprocess.run(['node', '--max-old-space-size=512', '03.TOOLS/packaging/compile_studio.cjs'],
+                   cwd=Path(__file__).resolve().parents[2], check=True, capture_output=True, timeout=180,
+                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     recovery_path = path.parent / 'recovery.archhub'
     target = path.parent / 'recovered.txt'
     target.write_text('Already written', encoding='utf-8')
@@ -527,7 +532,8 @@ def test_run_budget_stops_deterministically_and_nothing_polls(running, monkeypat
     before = {thread.ident for thread in threading.enumerate()}
     paused = run()
     assert paused['run']['budget_s'] == sum(canvas_documents.BUDGET_DEFAULT['seconds'] for _ in range(3))
-    assert {thread.ident for thread in threading.enumerate()} <= before
+    assert {thread.ident for thread in threading.enumerate()} <= before, [
+        thread.name for thread in threading.enumerate() if thread.ident not in before]
     assert counts == {'one': 1, 'two': 0, 'three': 0}
     approve(paused)
     assert counts == {'one': 1, 'two': 1, 'three': 1}
@@ -566,7 +572,8 @@ def test_automation_history_follows_effect_approval_on_the_same_run(tmp_path, mo
     from threading import Event
     from nodelang import canvas_documents, session_files
     from nodelang.canvas_triggers import TriggerService
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
 
     monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path / 'state'))
     path, output = tmp_path / 'scheduled-write.archhub', tmp_path / 'output.txt'

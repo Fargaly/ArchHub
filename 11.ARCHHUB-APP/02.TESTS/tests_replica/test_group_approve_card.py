@@ -12,8 +12,16 @@ from pathlib import Path
 
 import pytest
 
+import founder_decision
+
 from nodelang import whatsapp_approvals as wa
 from nodelang import whatsapp_link
+
+
+@pytest.fixture(autouse=True)
+def bridge_signs(monkeypatch):
+    """The rows here play what the spawned bridge signed (test-only signing helper, D-085 rev 2)."""
+    founder_decision.bridge_signs_rows(monkeypatch)
 
 GROUP_CHAT = "1203630@g.us"
 FOUNDER = ["971500000001@s.whatsapp.net"]
@@ -61,6 +69,7 @@ def _set_triage(hold, **values):
 
 def _legacy(count):
     """Cards as his store holds them today: no triage, no asker, no rule (made before both existed)."""
+    # legacy-input fixture: these planted rows are deliberate migration input, as an older build left them
     hd = _hd()
 
     def change(path):
@@ -92,11 +101,11 @@ def test_every_new_card_has_exactly_one_kind_and_a_legacy_card_reads_as_approval
 
 
 def test_a_question_card_is_answered_never_approved():
-    hd = _hd()
+    _hd()
     hold, digest = _delete('q')
     _set_triage(hold, kind='question')
     with pytest.raises(ValueError, match='reply with your answer'):
-        hd.ask_apply(hold, digest, 'approve')
+        founder_decision.ask_apply(hold, digest, 'approve')
     assert _rows()[hold]['status'] == 'pending'
 
 
@@ -124,7 +133,7 @@ def test_a_store_that_cannot_be_read_lists_no_group_and_releases_nothing(monkeyp
         patch.setattr(hd, '_read_holds', lambda path: (_ for _ in ()).throw(OSError('busy')))
         assert hd.ask_groups() == []
         with pytest.raises(OSError):
-            hd.group_apply(groups[0]['id'], 'deny_all')
+            founder_decision.group_apply(groups[0]['id'], 'deny_all')
     assert {row['status'] for row in _rows().values()} == {'pending'}
 
 
@@ -143,7 +152,7 @@ def test_a_group_freezes_its_members_when_shown_and_later_cards_open_a_new_group
     assert len(groups) == 2
     newer = next(g for g in groups if g['id'] != group['id'])
     assert [(m['id'], m['input_digest']) for m in newer['members']] == [third, fourth]
-    result = hd.group_apply(group['id'], 'deny_all')
+    result = founder_decision.group_apply(group['id'], 'deny_all')
     assert {r['id'] for r in result['results']} == {first[0], second[0]}
     assert _rows()[third[0]]['status'] == 'pending' and _rows()[fourth[0]]['status'] == 'pending'
 
@@ -174,39 +183,97 @@ def test_a_real_group_is_pick_only():
     [group] = hd.ask_groups()
     assert group['bulkApprove'] is False
     with pytest.raises(ValueError, match='Approve each request'):
-        hd.group_apply(group['id'], 'approve_all')
+        founder_decision.group_apply(group['id'], 'approve_all')
     assert {row['status'] for row in _rows().values()} == {'pending'}
     member = group['members'][0]                                  # picking one still works
-    assert hd.ask_apply(member['id'], member['input_digest'], 'approve')['status'] == 'approved'
+    assert founder_decision.ask_apply(member['id'], member['input_digest'], 'approve')['status'] == 'approved'
 
 
-def _unsure_pair(recoverable=True, founder=False):
-    holds = [_delete(n, rule='tool-ask') for n in ('a', 'b')]
-    for hold, _ in holds:
-        _set_triage(hold, recoverable=recoverable, founderData=founder)
-    return holds
-
-
-@pytest.mark.parametrize('recoverable, founder', [(False, False), (True, True)])
-def test_approve_all_is_refused_unless_every_member_is_recoverable_and_not_his_data(recoverable, founder):
+def _workspace(git=True):
+    """His registered workspace in the temp profile (settings/workspaces.json), a git work tree unless git=False."""
+    import subprocess
     hd = _hd()
-    _unsure_pair(recoverable, founder)
+    folder = Path(os.environ['TEMP']) / ('project-git' if git else 'project-plain')
+    folder.mkdir(exist_ok=True)
+    if git:
+        subprocess.run(['git', 'init', '-q', str(folder)], check=True, capture_output=True)
+    settings = hd._settings_dir(os.environ)
+    settings.mkdir(parents=True, exist_ok=True)
+    held = json.loads((settings / 'workspaces.json').read_text(encoding='utf-8')) \
+        if (settings / 'workspaces.json').exists() else {'roots': []}
+    held['roots'].append({'root_id': folder.name, 'path': str(folder), 'label': folder.name, 'settings': {}})
+    (settings / 'workspaces.json').write_text(json.dumps(held), encoding='utf-8')
+    return folder
+
+
+def _card(tool, data, cwd, rule='tool-ask', action='write', session='session-a'):
+    """One held call, made the way decide() makes it (its triage worked out by the real classifier)."""
+    hd = _hd()
+    event = {'tool': tool, 'input': data, 'vendor': 'claude-code', 'session': session, 'cwd': str(cwd)}
+    digest = hd._call_digest(event, action, rule)
+    hold = hd._remember(event, action, rule, digest, 'Claude: ' + tool, os.environ,
+                        replay={'kind': 'permit', 'tool': tool, 'arguments': data, 'cwd': str(cwd)})
+    assert hold
+    return hold, digest
+
+
+def _unsure_pair():
+    """Two real, recoverable edits: Write to files in his registered git workspace, held as tool-ask (unsure)."""
+    folder = _workspace()
+    return [_card('Write', {'file_path': str(folder / name), 'content': 'x'}, folder) for name in ('a.md', 'b.md')]
+
+
+def test_no_card_is_bulk_approvable_not_even_a_write_git_could_restore():
+    """Codex effects review 853be2354b30 #5 and #6: a .git folder's presence was taken as proof a write can be undone,
+    and Approve all let a group's effects run. Both are removed (fail closed): no card is ever recoverable and no
+    group can be approved at once; a send, a delete, a host-model write, a shell line or a file outside git never were."""
+    hd = _hd()
+    holds = _unsure_pair()
+    assert all(hd._triage(_rows()[hold])['recoverable'] is False for hold, _ in holds)
     [group] = hd.ask_groups()
     assert group['class'] == 'unsure' and group['bulkApprove'] is False
     with pytest.raises(ValueError):
-        hd.group_apply(group['id'], 'approve_all')
+        founder_decision.group_apply(group['id'], 'approve_all')
+    assert all(_rows()[hold]['status'] == 'pending' for hold, _ in holds)
+    folder, plain = Path(os.environ['TEMP']) / 'project-git', _workspace(git=False)
+    others = [_card('mcp__mail__send_email', {'to': 'x@example.com', 'body': 'hi'}, folder, action='send'),
+              _card('Bash', {'command': 'rm -rf "%s"' % (folder / 'old')}, folder, action='delete'),
+              _card('Write', {'host': 'revit', 'code': 'x', 'file_path': str(folder / 'm.rvt')}, folder,
+                    rule='host-effect-approval'),
+              _card('Bash', {'command': 'echo x > "%s"' % (folder / 'c.md')}, folder, action='shell'),
+              _card('Write', {'file_path': str(plain / 'd.md'), 'content': 'x'}, plain),
+              _card('Write', {'file_path': str(folder / '.claude' / 'settings.json'), 'content': '{}'}, folder,
+                    rule='security-config')]
+    for hold, _ in others:
+        assert hd._triage(_rows()[hold])['recoverable'] is False, _rows()[hold]
 
 
-def test_approve_all_copies_the_frozen_pair_into_each_permit_and_each_releases_once_for_its_own_asker():
+def test_approve_all_is_refused_unless_every_member_is_recoverable_and_not_his_data():
+    """Real calls only: a group of edits outside any git work tree is unsure but not recoverable."""
+    hd = _hd()
+    plain = _workspace(git=False)
+    for name in ('a.md', 'b.md'):
+        _card('Write', {'file_path': str(plain / name), 'content': 'x'}, plain)
+    [group] = hd.ask_groups()
+    assert group['class'] == 'unsure' and group['bulkApprove'] is False
+    with pytest.raises(ValueError):
+        founder_decision.group_apply(group['id'], 'approve_all')
+
+
+def test_approve_all_opens_no_permit_and_each_card_is_approved_on_its_own():
+    """Codex effects review 853be2354b30 #5: Approve all is removed, so it can carry no substituted replay. A refused
+    Approve all opens no permit; each member is still approved on its own card, once, for its own asker."""
     hd = _hd()
     holds = _unsure_pair()
     [group] = hd.ask_groups()
-    assert group['bulkApprove'] is True
-    result = hd.group_apply(group['id'], 'approve_all')
-    assert [r['outcome'] for r in result['results']] == ['approved', 'approved']
+    assert group['bulkApprove'] is False
+    with pytest.raises(ValueError):
+        founder_decision.group_apply(group['id'], 'approve_all')
     for hold, digest in holds:
         row = _rows()[hold]
-        assert row['permit_snapshot'] == {'group': group['id'], 'id': hold, 'digest': digest}
+        assert row['status'] == 'pending' and 'permit_snapshot' not in row
+        assert hd._take_permit(digest, os.environ, row['asker'], card=hold) is False
+        founder_decision.ask_apply(hold, digest, 'approve')
         stranger = dict(row['asker'], session='session-z')
         assert hd._take_permit(digest, os.environ, stranger, card=hold) is False
         assert hd._take_permit(digest, os.environ, row['asker'], card=hold) is True
@@ -216,7 +283,7 @@ def test_approve_all_copies_the_frozen_pair_into_each_permit_and_each_releases_o
 def test_a_permit_whose_copied_snapshot_does_not_match_is_never_taken():
     hd = _hd()
     hold, digest = _delete('a', rule='tool-ask')
-    hd.ask_apply(hold, digest, 'approve', snapshot={'group': 'g', 'id': hold, 'digest': digest})
+    founder_decision.ask_apply(hold, digest, 'approve', snapshot={'group': 'g', 'id': hold, 'digest': digest})
     assert hd._take_permit(digest, os.environ, _rows()[hold]['asker'], card=hold) is False   # no such group lists it
 
     def tamper(path):
@@ -226,7 +293,7 @@ def test_a_permit_whose_copied_snapshot_does_not_match_is_never_taken():
     hd._with_ask_file(os.environ, tamper)
     assert hd._take_permit(digest, os.environ, _rows()[hold]['asker'], card=hold) is False
     with pytest.raises(ValueError):
-        hd.ask_apply(hold, digest, 'approve', snapshot={'group': 'g', 'id': hold, 'digest': 'other'})
+        founder_decision.ask_apply(hold, digest, 'approve', snapshot={'group': 'g', 'id': hold, 'digest': 'other'})
 
 
 # ---- deny all: never a silent close (§4.3 rule 10) ----
@@ -235,7 +302,7 @@ def test_deny_all_on_a_real_group_leaves_a_notice_until_he_has_seen_it():
     hd = _hd()
     _delete('a'), _delete('b')
     [group] = hd.ask_groups()
-    result = hd.group_apply(group['id'], 'deny_all', decided_by='founder')
+    result = founder_decision.group_apply(group['id'], 'deny_all', decided_by='founder')
     assert result['decided'] == 2
     for row in _rows().values():
         assert row['status'] == 'declined' and row['record']['decided']['outcome'] == 'denied'
@@ -243,11 +310,11 @@ def test_deny_all_on_a_real_group_leaves_a_notice_until_he_has_seen_it():
     [shown] = hd.ask_groups()
     assert shown['status'] == 'closed' and shown['notice']['seen'] is False
     assert 'nothing ran' in shown['notice']['text'] and 'founder' in shown['notice']['text']
-    again = hd.group_apply(group['id'], 'deny_all', decided_by='someone else')   # repeated: changes nothing
+    again = founder_decision.group_apply(group['id'], 'deny_all', decided_by='someone else')   # repeated: changes nothing
     assert again['decided'] == 0 and hd.ask_groups()[0]['notice'] == shown['notice']
     hd.group_notice_seen(group['id'])
     assert hd.ask_groups() == []
-    hd.group_apply(group['id'], 'deny_all')                                     # a seen notice never comes back
+    founder_decision.group_apply(group['id'], 'deny_all')                                     # a seen notice never comes back
     assert hd.ask_groups() == []
 
 
@@ -255,8 +322,8 @@ def test_the_notice_never_says_nothing_ran_for_a_member_already_approved_on_its_
     hd = _hd()
     first, _second = _delete('a'), _delete('b')
     [group] = hd.ask_groups()
-    hd.ask_apply(first[0], first[1], 'approve')
-    hd.group_apply(group['id'], 'deny_all', decided_by='founder')
+    founder_decision.ask_apply(first[0], first[1], 'approve')
+    founder_decision.group_apply(group['id'], 'deny_all', decided_by='founder')
     text = hd.ask_groups()[0]['notice']['text']
     assert text == 'Denied 1 by founder, nothing ran for them; 1 were already decided on their own'
 
@@ -283,8 +350,8 @@ def test_the_notice_is_written_before_any_member_closes(monkeypatch):
     with monkeypatch.context() as patch:   # only this patch is undone; the temp profile stays
         patch.setattr(hd, 'ask_apply', broken)
         with pytest.raises(OSError):
-            hd.group_apply(group['id'], 'deny_all')
-    hd.group_apply(group['id'], 'deny_all')
+            founder_decision.group_apply(group['id'], 'deny_all')
+    founder_decision.group_apply(group['id'], 'deny_all')
     [shown] = hd.ask_groups()
     assert shown['status'] == 'closed' and shown['notice']['seen'] is False
 
@@ -300,13 +367,13 @@ def test_app_and_group_decisions_at_once_give_one_outcome_per_member_and_skip_cl
     def app():
         start.wait()
         try:
-            picked['card'] = hd.ask_apply(holds[1][0], holds[1][1], 'approve')['status']
+            picked['card'] = founder_decision.ask_apply(holds[1][0], holds[1][1], 'approve')['status']
         except ValueError as closed:
             picked['card'] = str(closed)
 
     def whole():
         start.wait()
-        picked['group'] = hd.group_apply(group['id'], 'deny_all', receipt={'via': 'whatsapp', 'message': 'm1'})
+        picked['group'] = founder_decision.group_apply(group['id'], 'deny_all', receipt={'via': 'whatsapp', 'message': 'm1'})
 
     workers = [threading.Thread(target=app), threading.Thread(target=whole)]
     [w.start() for w in workers]
@@ -331,6 +398,7 @@ def root(tmp_path, monkeypatch):
     whatsapp_link.set_channel(GROUP_CHAT, tmp_path)
     monkeypatch.setattr(whatsapp_link, "_links", lambda base=None: {"whatsapp-link/session.json": tmp_path})
     monkeypatch.setattr(whatsapp_link, "status", lambda base=None: {"state": "linked", "me_ids": FOUNDER})
+    founder_decision.his_numbers(monkeypatch, FOUNDER)   # his numbers, confirmed in Studio (B13)
     monkeypatch.setattr(wa, "_quiet", lambda moment: False)   # daytime: quiet hours are not under test here
     return tmp_path
 
@@ -340,9 +408,7 @@ def _db(root):
 
 
 def _sent(root, message_id):
-    with _db(root) as db:
-        seq = db.execute("SELECT MIN(seq) FROM outbox WHERE state = 'approved'").fetchone()[0]
-        db.execute("UPDATE outbox SET state = 'sent', message_id = ? WHERE seq = ?", (message_id, seq))
+    founder_decision.bridge_sends(root / "whatsapp" / "link.sqlite3", [message_id])   # the real dispatch signs it
 
 
 def _say(root, message_id, text, quoted="gnote"):
@@ -355,8 +421,8 @@ def _react(root, message_id, emoji, target="gnote"):
     with _db(root) as db:
         db.execute("CREATE TABLE IF NOT EXISTS reactions (id TEXT PRIMARY KEY, chat TEXT, target TEXT, sender TEXT,"
                    " from_me INTEGER, emoji TEXT, ts INTEGER)")
-        db.execute("INSERT INTO reactions VALUES (?,?,?,?,?,?,?)",
-                   (message_id, GROUP_CHAT, target, FOUNDER[0], 1, emoji, int(time.time())))
+        db.execute("INSERT INTO reactions VALUES (?,?,?,?,?,?,?)",   # his phone: from_me=0 (B13)
+                   (message_id, GROUP_CHAT, target, FOUNDER[0], 0, emoji, int(time.time())))
 
 
 def _cards():
@@ -368,8 +434,8 @@ def _cards():
 
 def _decide(kind, card_id, digest, decision, receipt):
     hd = _hd()
-    return hd.decide({'approval': 'group' if kind == 'group' else 'ask', 'id': card_id, 'digest': digest,
-                      'decision': decision, 'receipt': receipt})
+    return hd.decide(founder_decision.server_request({'approval': 'group' if kind == 'group' else 'ask', 'id': card_id,
+                                                      'digest': digest, 'decision': decision, 'receipt': receipt}))
 
 
 def _posted_group(root):
@@ -443,8 +509,9 @@ def test_a_group_is_decided_only_in_its_own_profile(tmp_path):
     other = {**os.environ, 'LOCALAPPDATA': str(tmp_path / 'other'), 'APPDATA': str(tmp_path / 'other')}
     (tmp_path / 'other').mkdir()
     with pytest.raises(ValueError):
-        hd.decide({'approval': 'group', 'id': group['id'], 'digest': hd._members_sha(group['members']),
-                   'decision': 'deny'}, environment=other)
+        hd.decide(founder_decision.server_request({'approval': 'group', 'id': group['id'],
+                                                   'digest': hd._members_sha(group['members']), 'decision': 'deny'}),
+                  environment=other)
     assert {row['status'] for row in _rows().values()} == {'pending'}
 
 
@@ -462,7 +529,37 @@ def test_an_old_group_never_decides_a_request_made_after_it_was_shown():
         held['holds'][first]['at'] = time.time() + 60
         hd._write_holds(path, held)
     hd._with_ask_file(os.environ, newer)
-    hd.group_apply(group['id'], 'deny_all', os.environ)
+    founder_decision.group_apply(group['id'], 'deny_all', os.environ)
     rows = _rows()
     assert rows[first]['status'] == 'pending'
     assert {rows[m['id']]['status'] for m in group['members'] if m['id'] != first} == {'declined'}
+
+
+def test_listing_writes_nothing_and_no_write_ever_follows_a_planted_link(tmp_path):
+    """Effects review a521a0be82fa: with two matching pending holds, opening the list found a new group and wrote the
+    approvals file through a fixed ask-approvals.tmp that followed an existing link. Listing now writes nothing; a
+    decision writes through a unique, exclusively created temp file, and refuses when the file itself is a link."""
+    hd = _hd()
+    first, second = _delete('a'), _delete('b')
+    path = hd._ask_path(os.environ)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("his file", encoding="utf-8")
+    planted = path.with_suffix(".tmp")                    # the old fixed temp name, linked to his file
+    os.symlink(victim, planted)
+    before, names = path.read_bytes(), sorted(p.name for p in path.parent.iterdir())
+    [group] = hd.ask_groups()
+    assert [(m['id'], m['input_digest']) for m in group['members']] == [first, second]
+    assert path.read_bytes() == before and sorted(p.name for p in path.parent.iterdir()) == names   # nothing written
+    assert victim.read_text(encoding="utf-8") == "his file"
+    result = founder_decision.group_apply(group['id'], 'deny_all')     # a decision writes beside it, never through the link
+    assert {r['id']: r['outcome'] for r in result['results']} == {first[0]: 'declined', second[0]: 'declined'}
+    assert victim.read_text(encoding="utf-8") == "his file" and planted.is_symlink()
+    assert sorted(p.name for p in path.parent.iterdir()) == names                 # no temp file left behind
+    third = _delete('c')
+    elsewhere = tmp_path / "elsewhere.json"               # the approvals file itself replaced by a link
+    os.replace(path, elsewhere)
+    os.symlink(elsewhere, path)
+    kept = elsewhere.read_bytes()
+    with pytest.raises(ValueError, match="could not be saved"):   # refused: nothing written through the link
+        founder_decision.ask_apply(third[0], third[1], 'deny')
+    assert elsewhere.read_bytes() == kept and path.is_symlink()

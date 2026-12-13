@@ -10,6 +10,8 @@ import os
 
 import pytest
 
+import founder_decision
+
 from nodelang import hook_decision
 
 MODES = ("Ask me", "Run without asking", hook_decision.APPROVED_UP_FRONT)
@@ -248,7 +250,7 @@ def test_a_folder_holding_a_document_asks_with_count_and_size_and_his_yes_runs_i
     row = hook_decision._read_holds(hook_decision._ask_path(env))["holds"][decision["hold"]]
     assert row["payload"]["what"].startswith("Delete 93.MIXED (") and "items" in row["payload"]["what"], row["payload"]
     assert "KB" in row["payload"]["what"] and str(folder) in row["payload"]["target"]
-    hook_decision.ask_apply(decision["hold"], row["input_digest"], "approve", env)
+    founder_decision.ask_apply(decision["hold"], row["input_digest"], "approve", env)
     assert _remove(env, work, folder)["verdict"] == "allow"  # one click from him lets it run
 
 
@@ -300,3 +302,65 @@ def test_a_push_to_another_remote_asks(tmp_path):
                  upstream="https://github.com/someoneelse/ArchHub.git")
     decision = _call(env, repo, "Bash", "git push upstream main")
     assert decision["verdict"] == "ask", decision
+
+
+def test_unsealed_approvals_from_before_the_update_make_one_notice_not_a_card_flood(tmp_path):
+    """D-085 update step: 12 approvals decided before the update and not yet used carry no seal. On first start they
+    close into ONE Home notice listing them and make no card; each agent is told once to ask again; its next ask is its
+    normal single card. The step runs once."""
+    work, env = _guard_rig(tmp_path)
+    folders = []
+    for number in range(12):
+        folder = _empty_shells(work / "90.ARCHIVE" / ("93.OLD-%02d" % number))
+        (folder / "a" / "brief.docx").write_bytes(b"x" * 64)
+        folders.append(folder)
+    store = hook_decision._ask_path(env)
+    holds = [_remove(env, work, folder)["hold"] for folder in folders]
+    held = json.loads(store.read_text(encoding="utf-8"))
+    for hold in holds:  # as a build before D-085 left them: approved, permit open, no seal
+        held["holds"][hold].update(status="approved", permit_open=True)
+        held["holds"][hold]["record"]["decided"] = {"who": "founder", "when": "2026-12-10T00:00:00Z", "outcome": "approved"}
+    store.write_text(json.dumps(held), encoding="utf-8")
+    pending = lambda: [r for r in hook_decision._read_holds(store)["holds"].values() if r.get("status") == "pending"]
+
+    assert hook_decision.settle_unsealed_approvals(env) == 12
+    notices = [g for g in hook_decision.ask_groups(env) if g.get("notice")]
+    assert [g["notice"]["text"] for g in notices] == ["12 earlier approvals need a fresh yes"], notices
+    assert len(notices[0]["members"]) == 12 and pending() == []           # one list, no new card
+    for folder in folders:                                                 # each waiting agent: one plain refusal
+        told = _remove(env, work, folder)
+        assert told["verdict"] == "refuse" and told["rules"] == ["fresh-yes-needed"], told
+    assert pending() == []
+    for folder in folders:                                                 # its next ask: its normal single card
+        assert _remove(env, work, folder)["verdict"] == "ask"
+        assert _remove(env, work, folder)["verdict"] == "ask"             # asking twice is still one card
+    assert len(pending()) == 12
+    assert hook_decision.settle_unsealed_approvals(env) == 0               # ran once
+    assert len([g for g in hook_decision.ask_groups(env) if g.get("notice")]) == 1
+
+
+def test_restart_replacements_and_the_notice_are_bounded(tmp_path, monkeypatch):
+    """Codex d45f1036 #6: the per-asker cap on replacement cards is checked under the insert lock, and the notice
+    lists at most _NOTICE_MEMBERS (its text still counts all)."""
+    monkeypatch.setattr(hook_decision, "_REPLACEMENT_CAP", 5)
+    monkeypatch.setattr(hook_decision, "_NOTICE_MEMBERS", 4)
+    work, env = _guard_rig(tmp_path)
+    folders = []
+    for number in range(12):
+        folder = _empty_shells(work / "90.ARCHIVE" / ("93.CAP-%02d" % number))
+        (folder / "a" / "brief.docx").write_bytes(b"x" * 64)
+        folders.append(folder)
+    store = hook_decision._ask_path(env)
+    holds = [_remove(env, work, folder)["hold"] for folder in folders]
+    held = json.loads(store.read_text(encoding="utf-8"))
+    for hold in holds:
+        held["holds"][hold].update(status="approved", permit_open=True)
+        held["holds"][hold]["record"]["decided"] = {"who": "founder", "when": "2026-12-10T00:00:00Z", "outcome": "approved"}
+    store.write_text(json.dumps(held), encoding="utf-8")
+    assert hook_decision.settle_unsealed_approvals(env) == 12
+    [notice] = [g for g in hook_decision.ask_groups(env) if g.get("notice")]
+    assert notice["notice"]["text"] == "12 earlier approvals need a fresh yes" and len(notice["members"]) == 4
+    for folder in folders:
+        assert _remove(env, work, folder)["rules"] == ["fresh-yes-needed"]
+    verdicts = [_remove(env, work, folder)["verdict"] for folder in folders]
+    assert verdicts.count("ask") == 5 and verdicts.count("refuse") == 7, verdicts

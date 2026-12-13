@@ -92,12 +92,16 @@ finally:
   const context=await browser.newContext({viewport:{width:1680,height:1000}});
   await context.addCookies([{name:'archhub_studio',value:input.cookie,url:input.url}]);
   const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  // The desktop is admitted only for a verified ArchHub account (spec 9.5): a court stands in for that answer, as
+  // the other Studio courts do; without it Home stays on the sign-in boot and data-home-ready never appears.
+  await page.route('**/api/universal/desktop-access',route=>route.fulfill({json:{ok:true,admitted:true,state:'admitted',subject:'agentwork-test',email:'agentwork@example.test'}}));
   await page.goto(input.url);await page.locator('[data-home-ready]').waitFor({state:'attached',timeout:60000});
   for(const vendor of ['codex','claude']){
-   // The agents' own list opens from "Agents on this PC" (design app.js:313, 599); the header counts filter Home.
-   await page.getByRole('button',{name:'Agents on this PC',exact:true}).click();
+   // The approved Home (ea8d6c296) shows each agent's task as a row on the board; a double-click opens its canvas
+   // (ds_home2.jsx data-home-task, onDoubleClick -> open). "Agents on this PC" left Home on purpose.
    await page.waitForFunction(()=>/^\d+ working · \d+ idle$/.test(window.ArchHubAPI.getSnapshot().agentSummary));
-   await page.locator('[data-agent-task="'+input.tasks[vendor].taskId+'"]').dblclick();
+   await page.locator('button[title="Home"][aria-label="Home"]').click();  // back to the board (as agentcanvas.cjs)
+   await page.locator('[data-home-task="'+input.tasks[vendor].taskId+'"]').first().dblclick();
    try{await page.locator('.react-flow__node[data-id="start"]').waitFor();}
    catch(e){console.log(JSON.stringify(await page.evaluate(()=>{const s=window.ArchHubAPI.getSnapshot();return {file:s.sessionFile,opening:s.graphOpening,notice:s.connectionNotice,nodes:s.graph.nodes.map(n=>({id:n.id,title:n.title})),text:document.body.innerText.slice(-1500)};})));console.log(JSON.stringify(errors));throw e;}
    const opens=[];
@@ -156,11 +160,13 @@ finally:
    assert.equal(heldRun,false);
    saveReply.resolve();await runSeen.promise;
    runReply.resolve();
-   try{await page.locator('[data-ask-card]').waitFor();}
+   // The held step's card shows in its approval pop and in the node inspector at once (ui.jsx: "it shows this same card").
+   const askCard=page.locator('[data-ask-card][data-approval]').first();
+   try{await askCard.waitFor();}
    catch(error){console.log(JSON.stringify(await page.evaluate(()=>({text:document.body.innerText.slice(-3000),graph:window.ArchHubAPI.getSnapshot().graph,approvals:window.ArchHubAPI.getSnapshot().approvals}))));throw error;}
    await page.unroute('**/api/session-files',hold);
    assert.equal((await command('proof',vendor)).written,false);
-   await page.locator('[data-ask-card]').getByRole('button',{name:'Approve',exact:true}).click();
+   await askCard.getByRole('button',{name:/^Approve\b/}).click();  // its name carries the Enter key hint (ui.jsx)
    await page.locator('[data-ask-card]').getByText('Released',{exact:true}).first().waitFor();
    assert.equal((await command('proof',vendor)).written,true);
    await page.getByRole('dialog').press('Escape');
@@ -177,6 +183,7 @@ finally:
  }finally{
   if(browser)await browser.close();child.stdin.end();
   await new Promise(resolve=>child.exitCode===null?child.once('exit',resolve):resolve());
-  if(profile){const resolved=path.resolve(profile);assert.equal(path.dirname(resolved),path.resolve('.cache'));assert.ok(path.basename(resolved).startsWith('agentwork-'));assert.equal(fs.lstatSync(resolved).isSymbolicLink(),false);fs.rmSync(resolved,{recursive:true,maxRetries:10,retryDelay:100});}
+  // Both sides as real paths: Python's resolve() follows a junction in the checkout path, path.resolve() does not.
+  if(profile){const resolved=path.resolve(profile);assert.equal(path.dirname(fs.realpathSync(resolved)),fs.realpathSync(path.resolve('.cache')));assert.ok(path.basename(resolved).startsWith('agentwork-'));assert.equal(fs.lstatSync(resolved).isSymbolicLink(),false);fs.rmSync(resolved,{recursive:true,maxRetries:10,retryDelay:100});}
  }
 })().catch(e=>{console.error(e);process.exitCode=1;});

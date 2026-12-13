@@ -2,6 +2,9 @@
 
 ## Next build
 
+- Revit code an agent runs is judged by what it did: a delete, save, sync or close is rolled back or stopped and comes to you as one Approve card with counts; plain edits run with no card. Allowed for Revit/Max code means you trust that agent with your model; ArchHub catches mistakes (deletes, saves), not a deliberately hostile script.
+- 3ds Max: an agent's delete, save or reset is rolled back and refused, with no card ("3ds Max can't undo this safely through ArchHub yet; do it in Max yourself or split the script"), until a later update re-adds an approval tied to the exact scene and objects. Plain edits still run.
+- Revit: an approval that no longer matches the run (another model, a model that changed or was reopened, another script, or an approval already used) runs nothing at all; the run is held and you are asked again.
 - WhatsApp connects only as a linked device; the Meta Cloud API (WhatsApp Business) route is removed (D-075).
 - WhatsApp: link your own WhatsApp to ArchHub as a linked device on your PC (scan a QR in WhatsApp > Linked devices), more than one number, chat and group names, chat search and older history without a new scan. Agents act on WhatsApp only on your own request; a 🤖 reaction on a message asks ArchHub to answer it. Link credentials are encrypted at rest and the link key is held by your ArchHub account, not the PC. Agent output can never renew its own permission to send.
 - Your work follows your account: registered workspaces, Workshop tasks, your Look and Connections settings and wrapped connection keys reach any PC where you sign in with the same email. Sync .archhub files defaults to ArchHub account; Off, Office server, OneDrive and Google Drive remain. A workspace folder a PC does not have shows as unavailable.
@@ -15,6 +18,8 @@
 - Updates: agent hook runs no longer postpone an update forever.
 - archhub.io and api.archhub.io send security headers.
 - Docs, website and Cockpit now describe Approved up front, Approve all, phone approvals, account portability and BABOOM's own window as the app behaves.
+- Only your own Approve decides (D-085): an agent can no longer approve a card for you. An approval you gave that an agent had not used yet when ArchHub closed or updated needs a fresh yes: Home shows one notice listing them, and each agent asks again once. While ArchHub is closed, an action that needs your approval says "Open ArchHub to approve". An agent can't approve by accident or through ArchHub's tools; only a deliberately forged broker running as your Windows user could.
+- The gate's cross-vendor reviewer runs on a fixed model with up to 20 minutes per review, so a default-model change can't block or pass it.
 
 ## 20261207-1836-0b5c1c3
 

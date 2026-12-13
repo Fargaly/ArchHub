@@ -582,7 +582,8 @@ def test_pause_serializes_run_admission_and_leaves_approved_runs_available(profi
     from threading import Event
     from nodelang import session_files
     from nodelang.canvas_triggers import TriggerService
-    from nodelang.hook_decision import ask_apply, ask_reviews
+    from founder_decision import ask_apply
+    from nodelang.hook_decision import ask_reviews
     from nodelang.nograph_server import JsonFile
 
     path = profile / 'automatic.archhub'

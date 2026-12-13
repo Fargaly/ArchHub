@@ -2859,7 +2859,8 @@ pub fn analyze_artifact(pending: &Value, context: &Value) -> Report {
     } else {
         let content = &pending["content"];
         if (target.starts_with("revit://") || target.starts_with("autocad://") || pending.get("host").is_some())
-            && pending["kind"] != "sheet-create"
+            && pending["kind"] != "sheet-create" && pending["kind"] != "parameter-set" && pending["kind"] != "renumber-rename"
+            && pending["kind"] != "autocad-layer"
             && (pending["kind"] != "model" || pending["format"] != "host-parameter-edit-v1") {
             emit("E0010", "a host target cannot be disguised as another artifact kind");
         }
@@ -2885,6 +2886,103 @@ pub fn analyze_artifact(pending: &Value, context: &Value) -> Report {
                     emit("E0009", "sheet creation must bind the reviewed model, sheet rows and selected title block");
                 }
             }
+            Some("parameter-set") => {
+                // nodeslib_v2_engines.parameter_effect: the reviewed model, elements, parameter name and value.
+                let model = &content["model_target"];
+                let id = model["project_id"].as_str().unwrap_or("");
+                let valid_model = model.as_object().is_some_and(|m| m.len() == 5)
+                    && !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && model["port"].as_u64().is_some_and(|port| (1..=65535).contains(&port))
+                    && model["pid"].as_u64().is_some_and(|pid| pid > 0)
+                    && model["document"].as_str().is_some_and(|s| !s.is_empty())
+                    && model["path"].is_string() && target == format!("revit://parameter-set/{id}");
+                let element_id = |v: &Value| v.as_u64().is_some_and(|n| n > 0)
+                    || v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 19 && s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0'));
+                let valid_elements = content["elements"].as_array().is_some_and(|rows| !rows.is_empty()
+                    && rows.iter().all(|row| row.as_object().is_some_and(|r| r.get("id").is_some_and(element_id))));
+                let valid_name = content["name"].as_str().is_some_and(|s| !s.trim().is_empty() && !s.chars().any(char::is_control));
+                let value = &content["value"];
+                let valid_value = value.as_str().is_some_and(|s| !s.chars().any(char::is_control)) || value.is_number() || value.is_boolean();
+                if pending["operation"] != "revit.set_parameter_by_name" || pending["intent"] != "PARAMSET"
+                    || pending["author"] != "archhub/canvas" || !valid_model || !valid_elements || !valid_name || !valid_value
+                    || !content.as_object().is_some_and(|c| c.len() == 4 && ["elements", "name", "value", "model_target"].iter().all(|k| c.contains_key(*k))) {
+                    emit("E0009", "parameter write must bind the reviewed model, element ids, parameter name and scalar value");
+                }
+            }
+            Some("renumber-rename") => {
+                // nodeslib_v2_engines.renumber_effect: the reviewed model, ordered unique element ids and
+                // number/name formats of literal text plus {index}, {index:d} or {index:0Nd} only.
+                let model = &content["model_target"];
+                let id = model["project_id"].as_str().unwrap_or("");
+                let valid_model = model.as_object().is_some_and(|m| m.len() == 5)
+                    && !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && model["port"].as_u64().is_some_and(|port| (1..=65535).contains(&port))
+                    && model["pid"].as_u64().is_some_and(|pid| pid > 0)
+                    && model["document"].as_str().is_some_and(|s| !s.is_empty())
+                    && model["path"].is_string() && target == format!("revit://renumber-rename/{id}");
+                let element_id = |v: &Value| v.as_u64().filter(|n| *n > 0).or_else(|| v.as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 19 && s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0'))
+                    .and_then(|s| s.parse::<u64>().ok()));
+                let ids: Vec<Option<u64>> = content["elements"].as_array().map(|rows| rows.iter()
+                    .map(|row| row.as_object().and_then(|r| r.get("id")).and_then(element_id)).collect()).unwrap_or_default();
+                let valid_elements = !ids.is_empty() && ids.iter().all(Option::is_some)
+                    && ids.iter().collect::<BTreeSet<_>>().len() == ids.len();
+                let index_format = |v: &Value| v.as_str().is_some_and(|s| {
+                    let mut rest = s;
+                    s.chars().count() <= 128 && loop {
+                        let Some(c) = rest.chars().next() else { break true };
+                        if c == '{' {
+                            let Some(len) = ["{index}", "{index:d}"].iter().find(|t| rest.starts_with(**t)).map(|t| t.len())
+                                .or_else(|| (rest.len() >= 11 && rest.starts_with("{index:0") && matches!(rest.as_bytes()[8], b'1'..=b'9')
+                                    && rest[9..].starts_with("d}")).then_some(11)) else { break false };
+                            rest = &rest[len..];
+                        } else if c == '}' || c.is_control() {
+                            break false;
+                        } else {
+                            rest = &rest[c.len_utf8()..];
+                        }
+                    }
+                });
+                let some_format = ["number_pattern", "name_pattern"].iter().any(|k| content[*k].as_str().is_some_and(|s| !s.is_empty()));
+                if pending["operation"] != "revit.renumber_rename" || pending["intent"] != "RENUMBER"
+                    || pending["author"] != "archhub/canvas" || !valid_model || !valid_elements
+                    || !index_format(&content["number_pattern"]) || !index_format(&content["name_pattern"]) || !some_format
+                    || !content.as_object().is_some_and(|c| c.len() == 4 && ["elements", "number_pattern", "name_pattern", "model_target"].iter().all(|k| c.contains_key(*k))) {
+                    emit("E0009", "renumber/rename must bind the reviewed model, unique element ids and reviewed index formats");
+                }
+            }
+            Some("autocad-layer") => {
+                // clean_autocad_adapter.layer_effect: the reviewed drawing, a DXF-legal layer name and, for
+                // create/modify, an ACI colour, a linetype name and an AutoCAD lineweight (or unset).
+                let operation = pending["operation"].as_str().unwrap_or("");
+                let verb = operation.strip_prefix("autocad.layer_").unwrap_or("");
+                let style = matches!(verb, "create" | "modify");
+                let known = style || matches!(verb, "delete" | "set_current" | "freeze" | "thaw" | "lock" | "unlock" | "hide" | "show");
+                let drawing = &content["drawing_target"];
+                let id = drawing["project_id"].as_str().unwrap_or("");
+                let valid_drawing = drawing.as_object().is_some_and(|m| m.len() == 5)
+                    && !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && drawing["port"].as_u64().is_some_and(|port| (1..=65535).contains(&port))
+                    && drawing["pid"].as_u64().is_some_and(|pid| pid > 0)
+                    && drawing["document"].as_str().is_some_and(|s| !s.is_empty())
+                    && drawing["path"].is_string() && target == format!("autocad://layer-{}/{id}", verb.replace('_', "-"));
+                // security.py sanitize_symbol_name: trimmed, 1-255 characters, no control or DXF-forbidden character.
+                let symbol = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty() && s == s.trim() && s.chars().count() <= 255
+                    && !s.chars().any(|c| c.is_control() || "<>/\\\":;?*|,=`".contains(c)));
+                let valid_name = symbol(&content["name"])
+                    && !(verb == "delete" && content["name"].as_str().is_some_and(|s| matches!(s.to_lowercase().as_str(), "0" | "defpoints")));
+                const LINEWEIGHTS: [i64; 27] = [-3, -2, -1, 0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70,
+                                                80, 90, 100, 106, 120, 140, 158, 200, 211];
+                let fields: &[&str] = if style { &["name", "color", "linetype", "lineweight", "drawing_target"] } else { &["name", "drawing_target"] };
+                let valid_style = !style || ((content["color"].is_null() || content["color"].as_u64().is_some_and(|c| (1..=255).contains(&c)))
+                    && (content["linetype"] == "" || symbol(&content["linetype"]))
+                    && (content["lineweight"].is_null() || content["lineweight"].as_i64().is_some_and(|w| LINEWEIGHTS.contains(&w))));
+                if !known || pending["intent"] != "ACADLAYER" || pending["author"] != "archhub/canvas"
+                    || !valid_drawing || !valid_name || !valid_style
+                    || !content.as_object().is_some_and(|c| c.len() == fields.len() && fields.iter().all(|k| c.contains_key(*k))) {
+                    emit("E0009", "layer write must bind the reviewed drawing, a DXF-legal layer name and allowed colour, linetype and lineweight");
+                }
+            }
             Some(kind @ ("ifc-export" | "dwg-export")) => {
                 let dwg = kind == "dwg-export";
                 let operation = if dwg { "revit.export_dwg" } else { "revit.export_ifc" };
@@ -2892,9 +2990,15 @@ pub fn analyze_artifact(pending: &Value, context: &Value) -> Report {
                     emit("E0010", "CAD/BIM export requires its selected typed export rule");
                 }
                 let fields = ["project_id", "session", "document", "path", "version", "setup", "views"];
-                if !content.as_object().is_some_and(|c| c.len() == fields.len() && fields.iter().all(|k| c.contains_key(*k)))
+                // DWG also carries Settings > Projects layer standard and coordinates (reviewed request since 1798abdc).
+                let extra: &[&str] = if dwg { &["layers", "shared_coords"] } else { &[] };
+                if !content.as_object().is_some_and(|c| c.len() == fields.len() + extra.len()
+                        && fields.iter().chain(extra).all(|k| c.contains_key(*k)))
                     || pending["operation"] != operation {
                     emit("E0009", "CAD/BIM export requires the exact operation and seven request fields");
+                }
+                if dwg && (!matches!(content["layers"].as_str(), Some("" | "AIA" | "ISO13567")) || !content["shared_coords"].is_boolean()) {
+                    emit("E0009", "DWG export requires the Office or ISO 13567 layer standard and a yes/no coordinates choice");
                 }
                 let local_path = |value: &Value, suffix: &str| {
                     value.as_str().is_some_and(|s| {

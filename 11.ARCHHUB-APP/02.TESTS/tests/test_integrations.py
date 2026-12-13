@@ -74,6 +74,40 @@ def test_one_declaration_appears_as_mcp_tool_command_node_and_settings_row(layer
     assert row['state'] == 'Ready' and row['tools'] == [{'name': 'court.echo', 'op': 'read', 'class': 'read'}]
 
 
+_LEAK = ' '.join(('key ' + 'sk-court', 'https://someone' + ':' + 'pw' + '@example.invalid/x', 'a.person' + '@example.invalid'))
+
+
+def test_a_broken_health_probe_shows_a_fixed_reason_and_the_type_only(layer):
+    """Integrations rerun of 0931be40b: a probe's exception text can carry a key, a credential-bearing URL or
+    personal data; Settings shows "Check failed" and the exception type, never the text."""
+    integrations, declare = layer
+
+    def probe():
+        raise RuntimeError(_LEAK)
+    declare(integrations.integration('court-broken-probe', 'Broken probe', 'capability', 'test', health=probe))
+    deadline = time.monotonic() + 10
+    while True:  # the probe's answer is kept by its done-callback, which can land just after the read
+        row = next(r for r in integrations.settings_rows(budget=2) if r['id'] == 'court-broken-probe')
+        if row['reason'] != 'Still checking' or time.monotonic() > deadline:
+            break
+    assert (row['state'], row['reason'], row['fix']) == ('Off', 'Check failed: RuntimeError', 'Check again')
+    assert 'sk-court' not in repr(row) and 'example.invalid' not in repr(row)
+
+
+def test_a_tool_call_outside_a_request_logs_no_exception_text(layer, caplog):
+    """Same sweep: the no-connection debug line names the exception type only."""
+    integrations, _declare = layer
+
+    class Outside:
+        @property
+        def session(self):
+            raise ValueError(_LEAK)
+    caplog.set_level('DEBUG', logger=integrations.__name__)
+    assert integrations._session_key(Outside()) is None
+    assert 'Tool call with no MCP connection: ValueError' in caplog.text
+    assert 'sk-court' not in caplog.text and 'example.invalid' not in caplog.text
+
+
 def test_a_declaration_that_breaks_the_contract_or_carries_a_secret_is_refused(layer):
     integrations, declare = layer
     with pytest.raises(ValueError, match='contract'):
@@ -238,3 +272,20 @@ def test_telegram_is_a_linked_connection_whose_send_waits_for_approve(layer, mon
     assert 'telegram.send' in _tools(server) and 'whatsapp.tell_founder' in _tools(server)
     answer = native_agent_mcp.telegram_send('12345', 'hello', trigger='not-his-message')
     assert answer['state'] == 'held_for_approval' and held == [('12345', 'hello')]
+
+
+def test_a_telegram_send_from_mcp_or_canvas_gets_his_card_not_a_direct_run(layer, monkeypatch):
+    """Integrations+social review on 98708ce26 #1 (design owner: delete admits=True only): telegram.send no longer
+    skips admit(). Called through the one guard (MCP and canvas both reach integrations.call), it gets his card like
+    every other send to a person; the engine (and its own Saved-Messages check) is never reached before he decides."""
+    integrations, _declare = layer
+    from nodelang import telegram_link
+    spec = integrations.find('telegram.send')[1]
+    assert spec['admits'] is False and integrations.needs_approval('telegram.send')
+    sent, asked = [], []
+    monkeypatch.setattr(telegram_link, 'send', lambda *a, **k: sent.append((a, k)) or {'state': 'sent'})
+    monkeypatch.setattr(integrations, 'admit', lambda name, given, session: asked.append((name, given)) or {
+        'state': 'held_for_approval', 'approval': 'card-1'})
+    answer = integrations.call('telegram.send', {'chat_id': '12345', 'text': 'hello', 'trigger': 'any-saved-message'})
+    assert answer['state'] == 'held_for_approval' and asked and asked[0][0] == 'telegram.send', answer
+    assert sent == [], sent

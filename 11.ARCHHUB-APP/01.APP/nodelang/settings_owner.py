@@ -1797,12 +1797,16 @@ def whatsapp_bridge_ranges():
             if spec['group'] == 'WhatsApp' and 'min' in spec and 'max' in spec}
 
 
-def whatsapp_settings():
-    """The WhatsApp rows' User values in one read, keyed by storageKey (the whatsapp_* owners)."""
-    try:  # a read only: no settings file is created for it
-        held = json.loads(Path(whatsapp_bridge_settings()[0]).read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError):
-        held = {}
+def whatsapp_settings(snapshot=None):
+    """The WhatsApp rows' User values in one read, keyed by storageKey (the whatsapp_* owners). snapshot: the settings
+    file already read by the caller (whatsapp_link._live), so every value comes from that one read."""
+    if snapshot is not None:
+        held = snapshot
+    else:
+        try:  # a read only: no settings file is created for it
+            held = json.loads(Path(whatsapp_bridge_settings()[0]).read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            held = {}
     held = held if isinstance(held, dict) else {}
     def checked(spec, value):  # a hand-edited value outside the row's type or range counts as unset
         if spec.get('fixed') and spec['type'] == 'number':

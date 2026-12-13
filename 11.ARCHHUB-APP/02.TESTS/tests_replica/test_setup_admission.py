@@ -325,10 +325,10 @@ def court(tmp_path_factory):
     return root / "out" / "connector-admission-court.exe", root / "code"
 
 
-def _setup(court, tmp_path, app, runtime, *extra):
+def _setup(court, tmp_path, app, runtime, *extra, python=sys.executable):
     exe, code = court
     done = subprocess.run([str(exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/app=" + str(app),
-                           "/runtime=" + str(runtime), "/python=" + sys.executable, "/code=" + str(code),
+                           "/runtime=" + str(runtime), "/python=" + str(python), "/code=" + str(code),
                            "/refused=" + str(tmp_path / "refused.txt"), "/seen=" + str(tmp_path / "seen.txt"), *extra],
                           capture_output=True, timeout=180)
     refused = tmp_path / "refused.txt"
@@ -387,3 +387,25 @@ def test_compiled_fresh_install_proceeds_with_an_empty_runtime_left_by_an_uninst
     app, runtime, _fixture = _layout(tmp_path)  # ArchHub-Runtime exists, no supervisor script, no environment
     code, refused, _seen = _setup(court, tmp_path, app, runtime, "/python=" + str(tmp_path / "missing" / "python.exe"))
     assert (code, refused) == (0, "") and (app / "payload.txt").exists()
+
+
+def test_compiled_repair_with_the_python_missing_installs_when_no_supervisor_runs(court, tmp_path):
+    """Repair ArchHub's worst case: the install's Python is gone but its supervisor script is still in the runtime.
+    No process runs that script, so nothing needs draining: the reinstall goes ahead (it used to refuse forever)."""
+    app, runtime, _fixture = _layout(tmp_path)
+    (runtime / "mcp_supervisor.py").write_text("# left by an earlier run\n", encoding="utf-8")
+    code, refused, _seen = _setup(court, tmp_path, app, runtime, python=tmp_path / "missing" / "python.exe")
+    assert (code, refused) == (0, "") and (app / "payload.txt").exists()
+
+
+def test_compiled_repair_with_the_python_missing_still_holds_for_a_live_supervisor(court, tmp_path):
+    """The same missing Python beside a supervisor that IS running (any interpreter): Setup holds, nothing touched."""
+    app, runtime, fixture = _layout(tmp_path)
+    proc = _start(_legacy_supervisor(runtime), app, fixture, report=False)
+    try:
+        _init(proc)
+        code, refused, _seen = _setup(court, tmp_path, app, runtime, python=tmp_path / "missing" / "python.exe")
+    finally:
+        _stop(proc)
+    assert code != 0 and "installed Python environment is missing" in refused
+    assert not (app / "payload.txt").exists()

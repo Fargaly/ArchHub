@@ -4,6 +4,9 @@
   "source_sha256": "6662455cc0f55648d29a95f21278cb6946a1630f370b43bde6f6e4fcf3cb140a",
   "intents": {
     "SHEETCREATE": {"source": "Projects title block for reviewed Revit sheet creation. Each write binds the current model, requested sheets and selected title block to one approval.", "scope": ["revit://sheet-create/"]},
+    "PARAMSET": {"source": "Parameter write waits at its own Approve card showing the exact values; the release binds the reviewed Revit model, elements, parameter name and value to one approval (f50a4381).", "scope": ["revit://parameter-set/"]},
+    "RENUMBER": {"source": "Renumber / rename waits at its own Approve card showing each element's new number and name; the release binds the reviewed Revit model, ordered element ids and index formats to one approval.", "scope": ["revit://renumber-rename/"]},
+    "ACADLAYER": {"source": "An AutoCAD layer write (create, modify, delete, set current, freeze/thaw, lock/unlock, hide/show) waits at its own Approve card showing the exact layer values; the release binds the reviewed drawing, layer name, colour, linetype and lineweight to one approval.", "scope": ["autocad://layer-create/", "autocad://layer-modify/", "autocad://layer-delete/", "autocad://layer-set-current/", "autocad://layer-freeze/", "autocad://layer-thaw/", "autocad://layer-lock/", "autocad://layer-unlock/", "autocad://layer-hide/", "autocad://layer-show/"]},
     "DWGEXPORT": {"source": "Projects DWG export through the reviewed Canvas action in its private registered workspace.", "scope": ["workspace-roots/"]},
     "IFCEXPORT": {"source": "Founder whole-app completion 2026-11-20; scoped Revit IFC export through the existing caller, approval, registered private project and trusted adapter. Static admission grants no execution or live host authority.", "scope": ["workspace-roots/"]},
     "SELFEXT-RUNTIME": {

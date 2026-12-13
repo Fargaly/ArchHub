@@ -22,7 +22,8 @@ def test_release_packs_with_the_python_version_setup_supplies():
     yaml = pytest.importorskip('yaml')
     installer = (ROOT / '../15.RELEASES/installer/ArchHub.iss').read_text(encoding='utf-8')
     version = re.search(r"PythonFile = 'python-([\d.]+)-amd64.exe'", installer)[1]
-    workflow = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8'))
+    # The release workflow lives at the repository root, beside 15.RELEASES (one level above ROOT).
+    workflow = yaml.safe_load((ROOT / '../.github/workflows/release.yml').read_text(encoding='utf-8'))
     steps = {step.get('id'): step for step in workflow['jobs']['build']['steps']}
     assert steps['runtime_python']['with']['python-version'] == version
     assert steps['runtime_python']['with']['update-environment'] is False

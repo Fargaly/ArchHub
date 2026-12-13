@@ -633,7 +633,7 @@ def test_a_founder_exception_waives_only_its_named_finding_under_its_record_and_
     real = ("`nodelang/hook_decision.py:5232` — The new broker accepts SID and launcher-path identity without "
             "authenticating the application instance. A same-user impostor can return `taken:true`, clearing an "
             "approval requirement. This broker path is new.")
-    real_key, real_base = "761bd9614c20f002c4588219d629180d4f82c343970f985332309ff57457ef0b", "build-20261207-1836-0b5c1c3"
+    real_key, real_base = "761bd9614c20f002c4588219d629180d4f82c343970f985332309ff57457ef0b", "0b5c1c3d3ee5de97b9db678a30101730171c5e26"
     assert ti.excepted(real_key, real_base, [real]) and not ti.excepted(real_key, "build-next", [real])
     reviews = tmp_path / "reviews"
     monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(reviews))
@@ -662,3 +662,68 @@ def test_a_founder_exception_waives_only_its_named_finding_under_its_record_and_
         assert len(held(record, bad)) == 1, bad  # (e) a malformed exceptions file: no exception
     assert len(held({**record, "reviewer_exit": 1}, entry)) == 1  # (f) a failed reviewer run
     assert len(held({**record, "blocking": None}, entry)) == 1  # (g) no parsed scope block
+
+
+def test_a_test_exception_binds_record_output_and_base(tmp_path, monkeypatch):
+    reviews = tmp_path / "reviews"
+    monkeypatch.setenv("ARCHHUB_REVIEW_DIR", str(reviews))
+    reviews.mkdir()
+    base = "0b5c1c3d3ee5de97b9db678a30101730171c5e26"
+    record = {"verdict": "reject", "writer_vendor": "codex", "reviewer_vendor": "claude",
+              "reviewer_model": "m", "reviewer_exit": 0}
+    # Exercise the shipped entries before replacing the fixed exceptions path with a disposable file.
+    for key, output in (
+        ("e514a08e2d9013461b7f6450909c54503d5e36245bd0e1c5ed0f6869dc07956d",
+         "6055f2f39dfec8ec37d48b9d52baff29e71a0ee919d69a5f28fa1ee72e827879"),
+        ("a7681764f8de513fa849913e1342a45416706b6e42f233f122c279458d0cd5e2",
+         "7ead4b940b50c1e5ac6a537349b0283f4574684b05827d4231869186d4c8a599"),
+        ("c4fdec275c9a24f75d1df58e1f5d066632ddeb5fa788aceee100529abef191ed",
+         "8760594b3e0e0f5c20875564797973299713e333f624628f911fc79210be5a8e"),
+    ):
+        (reviews / f"{key}.json").write_text(json.dumps({**record, "digest": key, "reviewer_output_sha256": output}))
+        assert ti.approved(key, base=base)
+        assert not ti.approved(key, base="build-next")
+        assert not ti.approved(key)
+
+    exceptions = tmp_path / "gate-exceptions.json"
+    monkeypatch.setattr(ti, "EXCEPTIONS", exceptions)
+    changes = {"calc.py": (CODE, CODE.replace("x * 2", "x * 3")),
+               "test_calc.py": (TEST, TEST.replace("price(2) == 4", "price(2) == 6"))}
+    key = ti.digest(changes, ti.findings(changes))
+    record = {**record, "digest": key, "reviewer_output_sha256": "1" * 64, "blocking": ["finding"]}
+    entry = {"kind": "test", "record": key, "base": base, "reviewer_output_sha256": "1" * 64,
+             "finding_sha256": [hashlib.sha256(b"finding").hexdigest()]}
+    admitted = lambda rec, exc, at=base, scoped=False: (
+        (reviews / f"{key}.json").write_text(json.dumps(rec)),
+        exceptions.write_text(exc if isinstance(exc, str) else json.dumps({"exceptions": [exc]})),
+        ti.approved(key, base=at, scoped=scoped))[2]
+    assert admitted(record, entry)
+    assert not admitted(record, {**entry, "record": "0" * 64})
+    assert not admitted({**record, "digest": "0" * 64}, entry)
+    assert not admitted({**record, "reviewer_output_sha256": "0" * 64}, entry)
+    assert not admitted(record, {**entry, "reviewer_output_sha256": "0" * 64})
+    assert not admitted(record, entry, at="build-next")
+    assert not admitted(record, {**entry, "base": "build-next"})
+    assert not admitted(record, {**entry, "kind": "effects"})
+    assert not admitted(record, {k: v for k, v in entry.items() if k != "kind"})
+    assert not admitted(record, entry, scoped=True)
+    assert admitted(record, {**entry, "kind": "effects"}, scoped=True)
+    assert admitted(record, {k: v for k, v in entry.items() if k != "kind"}, scoped=True)
+    assert not admitted({**record, "reviewer_exit": 1}, entry)
+    assert not admitted({k: v for k, v in record.items() if k != "reviewer_model"}, entry)
+    for invalid in ({"writer_vendor": "unknown"}, {"reviewer_vendor": "unknown"}, {"reviewer_vendor": "codex"}):
+        assert not admitted({**record, **invalid}, entry)
+    for bad in ("{not json", json.dumps([entry]), json.dumps({"exceptions": {}}),
+                json.dumps({"exceptions": [entry, None]})):
+        assert not admitted(record, bad), bad
+
+    # Both the per-commit and whole-range checks must pass the judged base to approved.
+    assert admitted(record, entry)
+    monkeypatch.setattr(ti, "git", lambda *_: "commit\n")
+    monkeypatch.setattr(ti, "commit_changes", lambda *_: changes)
+    monkeypatch.setattr(ti, "range_changes", lambda *_: changes)
+    assert ti.check_range("repo", base, "HEAD") == []
+    assert len(ti.check_range("repo", "build-next", "HEAD")) == 1
+    monkeypatch.setattr(ti, "commit_changes", lambda *_: {})
+    assert ti.check_range("repo", base, "HEAD") == []
+    assert len(ti.check_range("repo", "build-next", "HEAD")) == 1

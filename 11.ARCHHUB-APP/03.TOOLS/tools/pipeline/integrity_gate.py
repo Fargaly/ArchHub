@@ -186,13 +186,20 @@ def review_dir() -> Path:
     return Path(os.environ.get("ARCHHUB_REVIEW_DIR") or Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "ArchHub" / "test-reviews")
 
 
-def excepted(key: str, base, blocking) -> bool:
-    """A founder-recorded exception names this record, this base and every blocking line (by sha256).
+def excepted(key: str, base, blocking, *, kind="effects", reviewer_output_sha256=None) -> bool:
+    """A founder exception binds record and base, plus effects findings or a test review's output sha256.
     Read from this checkout at a fixed path, never an override; anything malformed is no exception."""
     try:
         entries = json.loads(EXCEPTIONS.read_text(encoding="utf-8"))["exceptions"]
+        if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+            return False
+        if kind == "test":
+            return any(e.get("kind") == "test" and e.get("record") == key and e.get("base") == base
+                       and reviewer_output_sha256 and e.get("reviewer_output_sha256") == reviewer_output_sha256
+                       for e in entries)
         found = {hashlib.sha256(line.encode("utf-8")).hexdigest() for line in blocking}
-        return any(isinstance(e.get("finding_sha256"), list) and e.get("record") == key and e.get("base") == base
+        return any(e.get("kind", "effects") == kind == "effects" and isinstance(e.get("finding_sha256"), list)
+                   and e.get("record") == key and e.get("base") == base
                    and found <= set(e["finding_sha256"]) for e in entries)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
@@ -200,7 +207,8 @@ def excepted(key: str, base, blocking) -> bool:
 
 def approved(key: str, writers=(), scoped=False, base=None) -> bool:
     """scoped: an effects record also needs a clean reviewer exit and an explicitly empty blocking list, or a
-    reject whose only cause is blocking lines a founder exception names for this record and base (D-085 rev 3)."""
+    reject whose only cause is blocking lines a founder exception names for this record and base (D-085 rev 3).
+    A test reject needs a clean reviewer exit and an exception bound to its record, output sha256 and base."""
     try:
         record = json.loads((review_dir() / f"{key}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -208,8 +216,9 @@ def approved(key: str, writers=(), scoped=False, base=None) -> bool:
     writer, reviewer = str(record.get("writer_vendor", "")).lower(), str(record.get("reviewer_vendor", "")).lower()
     output = str(record.get("reviewer_output_tail") or "").lower()
     blocking = record.get("blocking")
-    waived = (scoped and record.get("verdict") == "reject" and isinstance(blocking, list) and blocking != []
-              and excepted(key, base, blocking))
+    waived = (record.get("verdict") == "reject" and record.get("reviewer_exit") == 0
+              and ((isinstance(blocking, list) and blocking != [] and excepted(key, base, blocking)) if scoped
+                   else excepted(key, base, (), kind="test", reviewer_output_sha256=record.get("reviewer_output_sha256"))))
     return ((record.get("verdict") == "approve" or waived) and record.get("digest") == key
             and record.get("reviewer_model") and not any(refusal in output for refusal in REVIEW_REFUSALS)
             and writer in VENDORS and reviewer in VENDORS and writer != reviewer and reviewer not in writers
@@ -266,11 +275,11 @@ def check_range(repo, base, rev):
     for sha in git(repo, "rev-list", "--no-merges", f"{base}..{rev}").split():
         changes = commit_changes(repo, sha)
         rows = findings(changes)
-        if rows and not approved(digest(changes, rows)):
+        if rows and not approved(digest(changes, rows), base=base):
             refused.append((sha, rows))
     whole = range_changes(repo, base, rev)
     rows = findings(whole)
-    if rows and not refused and not approved(digest(whole, rows)):
+    if rows and not refused and not approved(digest(whole, rows), base=base):
         refused.append((f"{base[:10]}..{rev[:10]}", rows))
     return refused
 

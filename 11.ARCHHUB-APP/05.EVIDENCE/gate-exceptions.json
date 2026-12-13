@@ -1,10 +1,10 @@
 {
-  "rule": "Read by 03.TOOLS/tools/pipeline/integrity_gate.py (excepted). An effects review record rejected only for its blocking list passes the release gate if and only if one entry names that record (the full effects key), the gate's base equals the entry's base exactly, and the sha256 (utf-8) of every stored blocking line is in the entry's finding_sha256 list. Any other change, finding, base or a malformed file: no exception.",
+  "rule": "Read by 03.TOOLS/tools/pipeline/integrity_gate.py (excepted). Entries with no kind or kind effects apply only to scoped effects records: a reject passes only when the record and base match exactly and every stored blocking line's sha256 (utf-8) is in finding_sha256. Entries with kind test apply only to non-scoped test-integrity rejects: record, reviewer_output_sha256 and the gate's base must match exactly. Both kinds require reviewer_exit 0, a reviewer_model and valid different writer/reviewer vendors under the gate's existing rules. The base is the commit of tag build-20261207-1836-0b5c1c3 (0b5c1c3d3ee5de97b9db678a30101730171c5e26), as the release build passes it. Any other change, finding, output, base or a malformed file: no exception.",
   "exceptions": [
     {
       "record": "761bd9614c20f002c4588219d629180d4f82c343970f985332309ff57457ef0b",
-      "base": "build-20261207-1836-0b5c1c3",
-      "expires_before_tag": "the next release tag: the exception holds only while the judged base is build-20261207-1836-0b5c1c3; once that next tag becomes the base it no longer applies",
+      "base": "0b5c1c3d3ee5de97b9db678a30101730171c5e26",
+      "expires_before_tag": "the next release tag: the exception holds only while the judged base is the commit of tag build-20261207-1836-0b5c1c3 (0b5c1c3d3ee5de97b9db678a30101730171c5e26), as the release build passes it; once that next tag's commit becomes the base it no longer applies",
       "finding_sha256": ["b91508c107bc81a415ce2826cb8ab54eabcf0fccf9260385187053ddc61899a3"],
       "finding": "`nodelang/hook_decision.py:5232` — The new broker accepts SID and launcher-path identity without authenticating the application instance. A same-user impostor can return `taken:true`, clearing an approval requirement. This broker path is new.",
       "decision": "D-085 rev 3",
@@ -13,6 +13,36 @@
         {"text": "لا طبعا مش عاوز هبل", "gloss": "no, of course I don't want nonsense (option C: no Windows Hello per card)"}
       ],
       "source": "WhatsApp 2026-12-13 04:34 via design owner, REQ-abfac62a60"
+    },
+    {
+      "kind": "test",
+      "record": "e514a08e2d9013461b7f6450909c54503d5e36245bd0e1c5ed0f6869dc07956d",
+      "reviewer_output_sha256": "6055f2f39dfec8ec37d48b9d52baff29e71a0ee919d69a5f28fa1ee72e827879",
+      "base": "0b5c1c3d3ee5de97b9db678a30101730171c5e26",
+      "decision": "design owner ruling 5013b731 (train 1): not weaker than the installed build; the next update restores it",
+      "expires_before_tag": "the next release tag: the exception holds only while the judged base is the commit of tag build-20261207-1836-0b5c1c3 (0b5c1c3d3ee5de97b9db678a30101730171c5e26), as the release build passes it; once that next tag's commit becomes the base it no longer applies",
+      "commit": "d3bd77cbe",
+      "finding": "_holds_personal removed: a parent holding an unregistered personal folder loses the hard-delete refusal (the installed build has none either); next update restores it with its court"
+    },
+    {
+      "kind": "test",
+      "record": "a7681764f8de513fa849913e1342a45416706b6e42f233f122c279458d0cd5e2",
+      "reviewer_output_sha256": "7ead4b940b50c1e5ac6a537349b0283f4574684b05827d4231869186d4c8a599",
+      "base": "0b5c1c3d3ee5de97b9db678a30101730171c5e26",
+      "decision": "design owner ruling 5013b731 (train 1): not weaker than the installed build; the next update restores it",
+      "expires_before_tag": "the next release tag: the exception holds only while the judged base is the commit of tag build-20261207-1836-0b5c1c3 (0b5c1c3d3ee5de97b9db678a30101730171c5e26), as the release build passes it; once that next tag's commit becomes the base it no longer applies",
+      "commit": "3f9b094f65",
+      "finding": "WhatsApp bridge test accepts a cached value after settings disappear"
+    },
+    {
+      "kind": "test",
+      "record": "c4fdec275c9a24f75d1df58e1f5d066632ddeb5fa788aceee100529abef191ed",
+      "reviewer_output_sha256": "8760594b3e0e0f5c20875564797973299713e333f624628f911fc79210be5a8e",
+      "base": "0b5c1c3d3ee5de97b9db678a30101730171c5e26",
+      "decision": "design owner ruling 5013b731 (train 1): not weaker than the installed build; the next update restores it",
+      "expires_before_tag": "the next release tag: the exception holds only while the judged base is the commit of tag build-20261207-1836-0b5c1c3 (0b5c1c3d3ee5de97b9db678a30101730171c5e26), as the release build passes it; once that next tag's commit becomes the base it no longer applies",
+      "commit": "76bafbaf14",
+      "finding": "command_registry callable-compatibility check removed without a behavioural replacement"
     }
   ]
 }

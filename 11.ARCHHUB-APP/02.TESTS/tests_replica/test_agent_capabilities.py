@@ -71,10 +71,10 @@ def test_browse_acting_waits_for_approval_then_clicks(page, released):
         from nodelang.hook_decision import _RELEASING
         token = _RELEASING.set(False)
         try:
-            browse_page({'url': page, 'action': 'click', 'selector': '#go'})
+            browse_page({'url': page, 'action': 'click', 'selector': '#go', 'timeout_s': 60})
         finally:
             _RELEASING.reset(token)
-    out, _label = browse_page({'url': page, 'action': 'click', 'selector': '#go'})
+    out, _label = browse_page({'url': page, 'action': 'click', 'selector': '#go', 'timeout_s': 60})
     assert out['out']['ok'] is True and 'clicked' in out['text']
 
 

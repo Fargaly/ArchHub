@@ -14810,6 +14810,19 @@
         "02.TESTS/tests_js/home_dock_automate_whole_design.test.cjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "SINGLEINSTANCE": {
+      "source": "Workshop task a5558c2331ff4eb4993c24367df2cb44, founder builder request 2026-12-14: update relaunch shows the window; second launch focuses or takes over the existing instance; Approve surfaces broker failure. Branch-only; no release, push or user configs.",
+      "scope": [
+        "01.APP/nodelang/launcher.py",
+        "01.APP/nodelang/nograph_launcher.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/window_commands.py",
+        "02.TESTS/tests_replica/test_launcher_owner_forwarding.py",
+        "02.TESTS/tests_replica/test_update_release_path.py",
+        "02.TESTS/tests_replica/test_single_instance_relaunch.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

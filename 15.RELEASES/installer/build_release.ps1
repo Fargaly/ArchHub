@@ -88,7 +88,7 @@ $acompilerInputs = @(
     'tools/pipeline/pre_commit.py', 'tools/pipeline/install_hooks.py', 'tools/pipeline/record_observation.py',
     'tools/pipeline/package_compiler.py', 'tools/archhub-compiler/Cargo.toml', 'tools/archhub-compiler/Cargo.lock',
     'tools/archhub-compiler/rules.json', 'tools/archhub-compiler/src/lib.rs', 'tools/archhub-compiler/src/main.rs',
-    'tools/archhub-compiler/src/semantics.rs', 'tools/archhub-compiler/src/intent.rs', 'tools/archhub-compiler/src/deviation.rs',
+    'tools/archhub-compiler/src/semantics.rs', 'tools/archhub-compiler/src/intent.rs', 'tools/archhub-compiler/src/deviation.rs', 'tools/archhub-compiler/src/choices.rs',
     'tools/archhub-compiler/THIRD_PARTY.md',
     'tools/pipeline/package_hook_launcher.py', 'tools/codex-hook-launcher/Cargo.toml',
     'tools/codex-hook-launcher/Cargo.lock', 'tools/codex-hook-launcher/rust-toolchain.toml', 'tools/codex-hook-launcher/src/main.rs',

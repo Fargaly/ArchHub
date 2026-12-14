@@ -14799,6 +14799,17 @@
         "02.TESTS/tests_replica/test_opencode_plugin_shape.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "HOMENEEDSYOU": {
+      "source": "Workshop task be63276438fd4f88a20084fca911241b, founder builder request 2026-12-14: Needs you means only held approval, failed step or IN REVIEW. Unstarted and orphaned agent work is Queued; every count uses homeRows().needsYou. Branch-only change; no release, push or user configs.",
+      "scope": [
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/ds_library.jsx",
+        "02.TESTS/tests_js/home_rows.test.cjs",
+        "02.TESTS/tests_js/home_group_card.test.cjs",
+        "02.TESTS/tests_js/home_dock_automate_whole_design.test.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

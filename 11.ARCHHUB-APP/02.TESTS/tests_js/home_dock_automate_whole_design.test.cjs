@@ -676,3 +676,25 @@ test('Slice 1 Home whole-design match ([H1]..[H5]) at 1920x1032 and 944x968', as
     }
   }
 });
+
+test('Needs you count stays identical across Home, header, bell, dock and tabs with 101 queued tasks', async t => {
+  const browser = await chromium.launch({headless: true, executablePath: resolveBrowserExecutable()});
+  t.after(() => browser.close());
+  const {page, errors} = await mountStudioPage(browser, {width: 1440, height: 1000}, {beforeMount: () => {
+    const s = window.ArchHubAPI.getSnapshot();
+    s.tasks.push(...Array.from({length: 101}, (_, i) => ({id: 'queued-' + i, title: 'Queued work ' + i, status: 'PLANNED', updated_at: new Date().toISOString(), members: [{name: 'Builder', live: false}], plan: [], messages: []})));
+  }});
+  await page.locator('[data-hbgrp="plan"]').waitFor();
+  assert.equal(await page.locator('[data-hbgrp="plan"] [data-home-state="Needs you"]').count(), 0);
+  assert.equal(await page.locator('[data-hbgrp="plan"] [role="treeitem"]').count(), 102);
+  assert.equal(await page.locator('[data-design="header.need-you"]').innerText(), '1 need you');
+  assert.equal(await page.locator('.header-count').innerText(), '1');
+  assert.equal(await page.locator('[data-hbgrp="need"] .hbgh em').innerText(), '1');
+  assert.match(await page.locator('.hbb-sessions').innerText(), /1 need you/);
+  // Opening Canvas shows the same count on every tab, even the tab whose task has no pending decision.
+  await page.locator('[data-hbrow="t-echo"]').dblclick();
+  await page.locator('[data-design="tab.needs"]').first().waitFor();
+  assert.deepEqual(await page.locator('[data-design="tab.needs"]').allTextContents(), ['1', '1']);
+  assert.match(await page.locator('section[aria-label="Waiting for you"] .eyebrow').innerText(), /Waiting for you · 1/i);
+  assert.deepEqual(errors, []);
+});

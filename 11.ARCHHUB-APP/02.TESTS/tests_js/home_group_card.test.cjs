@@ -38,6 +38,7 @@ test('a denied real group stays as a notice row until seen, then leaves Home', (
   const seen = homeRows({...base, approvals: [closed]}, undefined);
   const row = Array.from(seen.sessionRows).find(r => r.id === 'approval:app:group:g1');
   assert.equal(row.notice.text, 'Denied 3 of 3 by founder, nothing ran');
-  assert.equal(seen.sectionOf(row), 'Needs you');
+  assert.equal(seen.sectionOf(row), 'Today');
+  assert.equal(seen.needsYou, 0, 'a decided notice needs no further decision');
   assert.deepEqual(approvalRows(homeRows({...base, approvals: [{...closed, notice: {...closed.notice, seen: true}}]}, undefined)), []);
 });

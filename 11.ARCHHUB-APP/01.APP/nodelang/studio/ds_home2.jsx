@@ -209,12 +209,13 @@
     const interruptedWork=row=>pieceOfWork(row)&&!row.workingNow&&!paused(row)&&
       (row.outcome==='interrupted'||window.UI.taskRowReason?.(row)==='interrupted'||row.outcome==='unknown'||!!row.stale||!(row.members||[]).some(isLiveMember));
     const sectionOf=row=>{
-      if(row.approval||waiting.has(row.id))return 'Needs you';  // a held run needs him, whoever is working
-      if(paused(row))return 'Paused';
+      if(held.some(card=>row.approval===card.id)||waiting.has(row.id))return 'Needs you';  // a held run needs him, whoever is working
+      if(row.notice)return 'Today';
       if(row.status==='IN REVIEW')return 'Needs you';
-      if(['failed','error'].includes(row.outcome))return 'Failed';
+      if([row.outcome,row.status].some(value=>/^(failed|error)$/i.test(value||''))||(row.activity||[]).some(step=>/^(failed|error)$/i.test(step.status||''))||Object.values(progressBag(row.progress)||{}).some(value=>/fail|error/i.test(typeof value==='object'?value?.status||value?.state||'':String(value))))return 'Failed';
+      if(paused(row))return 'Paused';
       if(row.workingNow&&!['DONE','ARCHIVED','STOPPED','FAILED','ERROR'].includes(row.status))return 'Working now';
-      if(interruptedWork(row)&&!row.stale)return 'Needs you';
+      if(!row.stale&&row.status!=='stale'&&(interruptedWork(row)||!row.fileOnly&&!row.notice&&!['DONE','ARCHIVED'].includes(row.status)))return 'Queued';
       if(row.status==='ARCHIVED'||row.stale||row.status==='stale'||['interrupted','unknown'].includes(row.outcome)||window.UI.taskRowReason(row)==='interrupted')return 'Older / archived';
       const date=new Date(row.updated_at||row.modified||row.updatedAt||0),today=new Date();today.setHours(0,0,0,0);
       return date>=today?'Today':'Older / archived';
@@ -979,7 +980,7 @@
               }}>{visibleTabs.map(tab => <div key={tab.id} className="v22g-tab" data-design={tab.id === task?.id ? 'tab.active' : undefined} data-active={tab.id === task?.id} draggable onDragStart={e => {e.dataTransfer.setData('text/archhub-tab', tab.id);e.dataTransfer.setData('task',tab.id);}} onDragOver={e => e.preventDefault()} onDrop={e => {e.preventDefault();const from=e.dataTransfer.getData('text/archhub-tab'),held=u.canvasTabs;const moved=held.tabs.find(t=>t.id===from);if(!moved||from===tab.id)return;const tabs=held.tabs.filter(t=>t.id!==from);tabs.splice(tabs.findIndex(t=>t.id===tab.id),0,moved);u.act(()=>u.saveCanvasTabs({...held,tabs}));}} onContextMenu={e => {e.preventDefault();u.show('Task tab menu',{id:tab.id});}} onAuxClick={event => { if (event.button === 1) executeAction('ui.select', () => u.act(() => u.closeTaskTab(tab.id)), event); }}>
                 <span className="v22g-tab-state" aria-hidden="true" style={{background:tab.id===task?.id && s.graph.nodes.some(node=>node.status==='Running') ? 'var(--color-accent)' : s.approvals.some(card=>card.work===tab.id && card.status==='pending') ? 'var(--color-warn)' : tasks.find(row=>row.id===tab.id)?.status==='DONE' ? 'var(--color-ok)' : 'var(--v22g-ink3)'}}/><button type="button" role="tab" aria-selected={tab.id === task?.id} data-preview={!tab.kept} onClick={event=>executeAction('ui.select',() => {if(tab.id!==task?.id)u.openTaskFile(tab.id);},event)} onDoubleClick={event => executeAction('ui.select', () => u.act(() => u.keepTaskTab(tab.id)), event)}>{tabTitle(tab)}{tabRemoved(tab) && <span className="v22g-tab-removed" data-design="tab.removed"> · Removed</span>}</button>
                 {/* Design tab: how many of this task's sessions need him (the one Home count: itself and its subsessions), and a dot while its file saves. */}
-                {(count => count > 0 && <span className="v22g-tab-needs" data-design="tab.needs" aria-label={count + (count === 1 ? ' needs you' : ' need you')} title={count + (count === 1 ? ' needs you' : ' need you')}>{count}</span>)((r => r.sessionRows.filter(row => r.shown(row) && r.needs(row) && (row.id === tab.id || row.parent === tab.id)).length)(homeRows(s, s.homeLayout)))}
+                {(count => count > 0 && <span className="v22g-tab-needs" data-design="tab.needs" aria-label={count + (count === 1 ? ' needs you' : ' need you')} title={count + (count === 1 ? ' needs you' : ' need you')}>{count}</span>)(homeRows(s, s.homeLayout).needsYou)}
                 {tab.id === task?.id && s.sessionDirty && <span className="v22g-tab-saving" data-design="tab.saving" role="status" aria-label="Saving" title="Saving"/>}
                 <button type="button" data-design={tab.id === task?.id ? 'tab.close' : undefined} aria-label={'Close ' + tabTitle(tab)} onClick={event=>executeAction('ui.select',() => u.act(() => u.closeTaskTab(tab.id)),event)}><Icon name="close" size={12} /></button>
               </div>)}{hiddenTabs.length>0&&<details className="v22g-tab-overflow"><summary>{hiddenTabs.length} more</summary><div role="menu" aria-label="More open tasks">{hiddenTabs.map(tab=><button key={tab.id} type="button" role="menuitem" onClick={event=>executeAction("ui.select",()=>{event.currentTarget.closest("details").open=false;return u.openTaskFile(tab.id);})}>{tabTitle(tab)}{tabRemoved(tab) ? ' · Removed' : ''}</button>)}</div></details>}<button type="button" className="dx-quiet" data-design="tab.add" aria-label="Open another task" title="Open another task" onClick={event => executeAction('ui.select', () => u.show('Open tasks'), event)}>+</button></div>
@@ -1016,8 +1017,8 @@
   const HB_T = {sessions: ['Sessions', 'tray'], projects: ['Projects', 'folder'], brain: ['Brain', 'brain'], community: ['Community', 'users'], news: ['New features', 'update'], account: ['Account', 'user']};
   const HB_DEF = () => ({v: 3, blocks: [{id: 'b1', type: 'sessions', w: 2, h: 4, p: {}}, {id: 'b2', type: 'projects', w: 1, h: 2, p: {}}, {id: 'b3', type: 'brain', w: 1, h: 2, p: {}},
     {id: 'b4', type: 'community', w: 1, h: 2, p: {}}, {id: 'b5', type: 'news', w: 1, h: 1, p: {}}, {id: 'b6', type: 'account', w: 1, h: 1, p: {}}]});
-  const HB_ST = [['need', 'Needs you', 'warn', 'bell'], ['run', 'Running', 'accent', 'play'], ['plan', 'Planned', 'ink-soft', 'clock'], ['done', 'Done', 'ok', 'check']];
-  const HB_SK = {'Needs you': 'need', Running: 'run', Planned: 'plan', Done: 'done'}, HB_O = {need: 0, run: 1, plan: 2, done: 3};
+  const HB_ST = [['need', 'Needs you', 'warn', 'bell'], ['run', 'Running', 'accent', 'play'], ['plan', 'Queued', 'ink-soft', 'clock'], ['done', 'Done', 'ok', 'check']];
+  const HB_SK = {'Needs you': 'need', Running: 'run', Queued: 'plan', Planned: 'plan', Done: 'done'}, HB_O = {need: 0, run: 1, plan: 2, done: 3};
   const boardOf = layout => layout?.board?.v === 3 && Array.isArray(layout.board.blocks) ? layout.board : HB_DEF();
   // Design (archhub-directions app.js): at phone width Home is a list, and a session opens on its thread.
   const PHONE = () => window.matchMedia('(max-width:760px)').matches;
@@ -1081,7 +1082,7 @@
     React.useEffect(() => { if (!s.approvedProjects && api.readApprovals) api.readApprovals().catch(() => {}); }, []);  // which projects are approved up front
     const proposals = (s.suggestions || []).filter(x => x && (x.text || x.title));
     const P = {
-      sessions: [['title', 'Title', 'text', 'Sessions'], ['project', 'Project', ['All', ...projects], 'All'], ['state', 'State', ['All', 'Needs you', 'Running', 'Planned', 'Done'], 'All'], ['agent', 'Agent', ['All', ...agents], 'All'],
+      sessions: [['title', 'Title', 'text', 'Sessions'], ['project', 'Project', ['All', ...projects], 'All'], ['state', 'State', ['All', 'Needs you', 'Running', 'Queued', 'Done'], 'All'], ['agent', 'Agent', ['All', ...agents], 'All'],
         ['group', 'Group by', ['State', 'Project', 'Agent', 'None'], 'State'], ['sort', 'Sort', ['Needs you first', 'Recent', 'Name'], 'Needs you first'], ['subs', 'Subsessions', ['Nested', 'Hidden'], 'Nested'],
         ['density', 'Density', ['Comfortable', 'Compact'], 'Comfortable'], ['show', 'Columns', ['Agent', 'Project', 'Progress', 'Time'], ['Agent', 'Project', 'Progress', 'Time'], 'multi']],
       projects: [['title', 'Title', 'text', 'Projects'], ['sort', 'Sort', ['Needs you first', 'Name'], 'Needs you first'], ['show', 'Show', ['Counts', 'Team', 'Canvases'], ['Counts', 'Team', 'Canvases'], 'multi']],
@@ -1153,7 +1154,7 @@
       const detail = !grp && r.notice.detail && fix !== 'done' ? <details className="hbr3" data-hbnoticedetail={r.approval}><summary>Advanced</summary><span dir="auto" style={{overflowWrap: 'anywhere'}}>{r.notice.detail}</span></details> : null;
       const items = grp ? grp.members.map((m, i) => <div key={m.id} className="hbr4" role="listitem" data-hbgroupitem={m.id}><span className="grid" style={{gap: 2, minWidth: 0}}><span dir="auto">{i + 1}. {m.what || m.title}{m.where ? ' in ' + m.where : ''}</span>{m.to ? <span dir="auto" data-hbgroupto={m.id}>To {m.to}</span> : null}{m.text ? <span dir="auto" data-hbgrouptext={m.id} style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{m.text}</span> : null}{m.missing ? <span data-hbgroupmissing={m.id}>{m.missing}</span> : null}</span><span className="fill" />
         {m.status === 'pending' ? <span className="hbacts"><Btn p sm plain disabled={!ready || !!m.missing} data-hbok={m.id} onClick={ev => executeAction('ui.select', () => approve(m.id), ev)}><Icon name="check" size={13} /> Approve</Btn><Btn sm plain data-hbno={m.id} onClick={ev => executeAction('ui.select', () => reject(m.id), ev)}>Reject</Btn></span> : <span className="hbtime">{m.status}</span>}</div>) : null;
-      return <div key={r.id} className={'hbrow s-need' + (kid ? ' kid' : '') + (show.includes('Agent') ? '' : ' noav')} data-hbrow={r.id} data-hbgroup={grp ? grp.id : undefined} data-home-state="Needs you" role="treeitem" aria-level={kid ? 2 : 1} tabIndex={0}>
+      return <div key={r.id} className={'hbrow s-' + (rows.needs(r) ? 'need' : 'plan') + (kid ? ' kid' : '') + (show.includes('Agent') ? '' : ' noav')} data-hbrow={r.id} data-hbgroup={grp ? grp.id : undefined} data-home-state={rows.sectionOf(r)} role="treeitem" aria-level={kid ? 2 : 1} tabIndex={0}>
         {show.includes('Agent') ? <window.UI.Av id={who} size={kid ? 22 : 26} /> : null}
         <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{fix === 'done' ? who + ' safety check repaired' : titleOf(r)}</b></div>
           <div className="hbr2">{sub}</div>{numbers}{detail}{grp && grp.class === 'real' ? <div className="hbr3">Each one changes something that cannot be undone, so approve them one by one.</div> : null}
@@ -1181,7 +1182,7 @@
       const item = r => <React.Fragment key={r.id}>{Row({r, b})}{kids(r).length ? <div className="hbkids" role="group">{kids(r).sort(cmp).map(k => Row({r: k, b, kid: true}))}</div> : null}</React.Fragment>;
       const groups = grp === 'None' ? [[null, '', null, null, top]] : grp === 'Project' ? projects.map(p => [p, p, null, 'folder', top.filter(r => projOf(r) === p)]) : grp === 'Agent' ? agents.map(a => [a, a, null, 'user', top.filter(r => agentOf(r) === a)])
         : HB_ST.map(([k, l, c, ic]) => [k, l, c, ic, top.filter(r => ['need', 'run', 'plan', 'done'][roll(r)] === k)]);
-      return <div role="tree" aria-label={pv(b, 'title')}>{groups.map(([k, l, c, ic, rs]) => k === null ? rs.map(item) : rs.length || (k === 'need' && !stF) ? <section className="hbgrp" key={k} data-hbgrp={k}><h3 className="hbgh" style={c ? {'--k': 'var(--color-' + c + ')'} : undefined}><Icon name={ic} size={13} /><span>{l}</span><em>{k === 'need' ? rs.reduce((n, r) => n + (stateOf(r) === 'need') + kidsOf(r).filter(x => match(x) && stateOf(x) === 'need').length, 0) : rs.length}</em></h3>{rs.length ? rs.map(item) : <p className="hbnone"><Icon name="check" size={13} /> Nothing waits for you.</p>}</section> : null)}</div>; };
+      return <div role="tree" aria-label={pv(b, 'title')}>{groups.map(([k, l, c, ic, rs]) => k === null ? rs.map(item) : rs.length || (k === 'need' && !stF) ? <section className="hbgrp" key={k} data-hbgrp={k}><h3 className="hbgh" style={c ? {'--k': 'var(--color-' + c + ')'} : undefined}><Icon name={ic} size={13} /><span>{l}</span><em>{k === 'need' ? rows.needsYou : rs.length}</em></h3>{rs.length ? rs.map(item) : <p className="hbnone"><Icon name="check" size={13} /> Nothing waits for you.</p>}</section> : null)}</div>; };
     const Zero = () => <div className="hbzero"><span className="hbzi"><Icon name="canvas" size={26} /></span><h2>What do you need?</h2><p>Say it in the box below. ArchHub starts a session with its own canvas and thread, and lists it here.</p></div>;
     // --- the side blocks ---
     const Projects = ({b}) => { if (!projects.length) return <div className="hbempty sm"><Icon name="folder" size={20} /><b>No projects yet</b><p>A project appears when its first session starts.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => u.go('settings/Projects'), ev)}>Add a project folder</Btn></div>;
@@ -1214,7 +1215,7 @@
         {show.includes('Agents') ? <div className="hbkv"><span>Agents on this PC</span><b>{ags.join(', ') || 'None found'}</b></div> : null}{show.includes('Devices') ? <div className="hbkv"><span>Signed in on</span><b>{(s.devices || []).map(d => d.name || d).join(', ') || 'This PC'}</b></div> : null}
         <div className="hbacts pad"><Btn sm plain onClick={ev => executeAction('ui.select', () => u.go('settings/You'), ev)}>Profile</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => u.go('settings/Connections'), ev)}>Connections</Btn></div></>; };
     const BODY = {sessions: Sessions, projects: Projects, brain: Brain, community: Community, news: News, account: Account};
-    const count = {sessions: b => { const n = all.filter(r => (pv(b, 'project') === 'All' || projOf(r) === pv(b, 'project')) && stateOf(r) === 'need').length; return n ? n + ' need you' : ''; },
+    const count = {sessions: b => { const n = rows.needsYou; return n ? n + ' need you' : ''; },
       projects: () => registeredProjects.length || '', brain: () => { const n = window.UI.officeRules ? window.UI.officeRules(s).length : 0; return n ? n + ' rules' : ''; }, community: () => '', news: () => s.update?.available ? '1 ready' : '', account: () => ''};
     // --- block chrome, parameters and menus ---
     const addMenu = () => Object.keys(HB_T).map(k => ['Add ' + HB_T[k][0], () => { const id = 'b' + Date.now(); edit(n => n.blocks.push({id, type: k, w: k === 'sessions' ? 2 : 1, h: 2, p: {}})); setCfg(id); }]);

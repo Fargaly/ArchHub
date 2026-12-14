@@ -91,3 +91,19 @@ test('one update word per updater state: "Up to date" only when the updater chec
   assert.equal(word({state: 'idle', release: {upToDate: false, latest: 'b2'}}), 'Release b2 is out');
   assert.equal(word({state: 'idle', release: {upToDate: true, latest: 'b2'}}), 'Up to date');
 });
+
+test('101 unstarted orphan tasks are Queued, never a decision for the founder', () => {
+  const tasks = Array.from({length: 101}, (_, i) => task('queued-' + i, {members: [{name: 'Builder', live: false}], plan: []}));
+  tasks.push(task('empty', {plan: []}), task('stale', {stale: true, members: [{live: false}]}));
+  const rows = homeRows({tasks, approvals: [], graphs: []});
+  assert.equal(rows.needsYou, 0);
+  assert.equal(rows.sessionRows.filter(row => rows.sectionOf(row) === 'Queued').length, 102);
+  assert.equal(rows.sectionOf(rows.sessionRows.find(row => row.id === 'stale')), 'Older / archived');
+});
+
+test('actual failed steps and review need a decision; a decided notice does not', () => {
+  const rows = homeRows({tasks: [task('error', {activity: [{id: 'step', status: 'Error'}]}), task('review', {status: 'IN REVIEW'}), task('failed', {status: 'FAILED'})],
+    approvals: [{id: 'notice', status: 'denied', approvalKind: 'group', notice: {seen: false}}], graphs: []});
+  assert.equal(rows.needsYou, 3);
+  assert.equal(rows.needs(rows.sessionRows.find(row => row.id === 'approval:notice')), false);
+});

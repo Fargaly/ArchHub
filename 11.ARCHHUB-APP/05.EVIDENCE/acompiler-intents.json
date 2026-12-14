@@ -14786,6 +14786,19 @@
         "02.TESTS/tests_replica/test_integrity_gate.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "OPENCODE-NATIVE-TOOLS": {
+      "source": "Founder task d8134344189646e1bf9a12848b90df39, 2026-12-14: inject archhub-agent through the OpenCode plugin with identity accepted by the native owner; update registration documentation, add behavioral tests, run targeted tests and commit on a branch off main. No release or personal client configuration edits.",
+      "scope": [
+        "01.APP/nodelang/assistant_registration.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/workshop/opencode-plugin.mjs",
+        "02.TESTS/tests_js/opencode_v2_plugin.test.cjs",
+        "02.TESTS/tests_replica/test_ng_workshop.py",
+        "02.TESTS/tests_replica/test_opencode_is_recognised_and_connected.py",
+        "02.TESTS/tests_replica/test_opencode_plugin_shape.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

@@ -1641,9 +1641,12 @@ def test_a_tray_start_never_shows_the_window(arguments, tray_available, shown):
     from nodelang.nograph_launcher import _show_unless_tray
 
     calls = []
-    window = SimpleNamespace(show=lambda: calls.append("show"))
+    activation = []
+    window = SimpleNamespace(show=lambda: calls.append("show"), isMinimized=lambda: False, winId=lambda: 0,
+                             raise_=lambda: activation.append("raise"), activateWindow=lambda: activation.append("activate"))
     assert _show_unless_tray(window, arguments, tray_available) is (not shown)
     assert calls == (["show"] if shown else [])
+    assert activation == (["raise", "activate"] if shown else [])
 
 
 _STUB_NETWORK = """import io, urllib.request

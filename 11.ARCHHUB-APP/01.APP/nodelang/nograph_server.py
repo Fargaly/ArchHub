@@ -67,6 +67,10 @@ def _decision_holder():
         held.clear()
 
     def decide(request):
+        if _BROKER_HEALTH['down']:
+            return {'ok': False, 'status': 'pending',
+                    'error': 'Approval broker unavailable: %s. Nothing was approved. Retrying; try again when connected.'
+                    % _BROKER_HEALTH['down']}
         from .hook_decision import decide as one_decision
         return one_decision({**request, 'capability': held[0] if held else None})
 

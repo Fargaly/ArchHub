@@ -686,6 +686,28 @@ def _hand_to_profile_holder(port, state, arguments):
     return "forwarded" if _forward_launch_arguments(port, arguments) else ""
 
 
+def _handoff_existing_profile(state, arguments):
+    """Reconcile the existing IPC owner before starting another server, even with a fresh mutex."""
+    try:
+        port = int((Path(state) / 'launcher-ipc-port').read_text(encoding='ascii'))
+    except (OSError, ValueError):
+        return False
+    if not 1 <= port <= 65535 or _verified_launch_owner(port) is None:
+        return False
+    outcome = _hand_to_profile_holder(port, state, arguments)
+    if outcome == 'released':
+        return False  # takeover confirmed the previous owner exited
+    if outcome == 'forwarded':
+        print('  window     : launch handed to the existing profile owner', flush=True)
+    else:
+        print('  window     : %s' % _held_port_outcome(port, _front_running_archhub, _message_box), flush=True)
+    return True  # a failed send never authorises a second server beside a verified owner
+
+
+if _profile_instance.handle is not None and _handoff_existing_profile(state_dir, sys.argv[1:]):
+    _profile_instance.close()
+    raise SystemExit(0)
+
 if _profile_instance.handle is None:
     for _attempt in range(12):
         try:

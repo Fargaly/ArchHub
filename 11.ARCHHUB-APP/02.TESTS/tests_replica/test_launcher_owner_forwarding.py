@@ -109,6 +109,26 @@ def test_ask_baboom_reaches_a_launcher_the_update_reopened_in_the_tray(tmp_path)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="the installed launcher is Windows-only")
+def test_an_existing_ipc_owner_receives_a_launch_before_another_server_starts(tmp_path):
+    root = tmp_path / "ArchHub"
+    owner, port = _owner(root, "--tray")
+    state = tmp_path / 'state'
+    state.mkdir(exist_ok=True)
+    (state / 'launcher-ipc-port').write_text(str(port), encoding='ascii')
+    script = SECOND.replace('f["_forward_launch_arguments"](int(sys.argv[3]), sys.argv[4:])',
+                            'f["_handoff_existing_profile"](sys.argv[3], sys.argv[4:])')
+    environment = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "01.APP"), *sys.path])}
+    try:
+        second = subprocess.run([sys.executable, '-c', script, str(ROOT / '01.APP/nodelang/launcher.py'),
+                                 str(root / 'nodelang/launcher.py'), str(state)],
+                                capture_output=True, text=True, timeout=60, env=environment, creationflags=NO_WINDOW)
+        assert second.returncode == 0, second.stdout + second.stderr
+        assert _received(root, owner) == []
+    finally:
+        owner.kill()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the installed launcher is Windows-only")
 @pytest.mark.parametrize("where,flag", [
     ("elsewhere", "--tray"),     # a foreign program: same interpreter and flag, not this product's launcher
     ("ArchHub", "--anything"),   # this launcher with a launch shape the owner check does not admit

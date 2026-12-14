@@ -1,7 +1,9 @@
 """The Studio's window buttons call the existing Qt window, not another owner."""
 import json
+import ctypes
 import logging
 import math
+import os
 import re
 import threading
 import time
@@ -18,6 +20,13 @@ def show_again(window):
     if window.isMinimized():
         window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
     window.show()
+    if os.name == 'nt' and (handle := int(window.winId())):
+        # wscript's hidden startup flag can suppress Qt's first ShowWindow.
+        # This second native show overrides it without unmaximising the window.
+        user32 = ctypes.WinDLL('user32', use_last_error=True)
+        user32.ShowWindow.argtypes = (ctypes.c_void_p, ctypes.c_int)
+        user32.ShowWindow.restype = ctypes.c_int
+        user32.ShowWindow(handle, 5)  # SW_SHOW, preserving the restored window state
 
 
 class WindowCommands(QObject):

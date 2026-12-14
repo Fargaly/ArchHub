@@ -176,7 +176,10 @@ def _show_unless_tray(window, arguments, tray_available):
     """
     in_tray = '--tray' in arguments and tray_available
     if not in_tray:
-        window.show()
+        from .window_commands import show_again
+        show_again(window)
+        window.raise_()
+        window.activateWindow()
     return in_tray
 
 

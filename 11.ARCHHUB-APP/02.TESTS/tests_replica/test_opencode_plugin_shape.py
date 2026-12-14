@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -25,6 +27,13 @@ def machine(tmp_path, monkeypatch):
     module = install / "nodelang" / "workshop" / "opencode-plugin.mjs"
     module.parent.mkdir(parents=True)
     module.write_text(FAKE_MODULE, encoding="utf-8")
+    (install / "nodelang" / "native_agent_mcp.py").touch()
+    python = install / ".venv" / "Scripts" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    (install / ".venv" / "pyvenv.cfg").write_text("executable = " + sys.executable + "\n")
+    shutil.copyfile(Path(registration.__file__).with_name("mcp_supervisor.py"),
+                    install / "nodelang" / "mcp_supervisor.py")
     (install / "BUILD_METADATA.json").write_text("{}", encoding="utf-8")
     home = tmp_path / "home"
     (home / ".config" / "opencode" / "plugins").mkdir(parents=True, exist_ok=True)
@@ -54,6 +63,27 @@ def test_node_loads_the_shape_opencode_2_validates(machine):
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     assert json.loads(out) == {"id": "archhub-workshop", "setup": "function", "server": "function",
                                "named": "function", "same": True}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not on PATH")
+def test_generated_loader_supplies_the_native_entry_to_both_apis(machine):
+    result = registration.register_opencode(machine.install, machine.state, consent=True, environment=machine.env)
+    assert result["state"] == "registered"
+    assert (machine.state.parent / "ArchHub-Runtime" / "mcp_supervisor.py").is_file()
+    module = machine.install / "nodelang/workshop/opencode-plugin.mjs"
+    module.write_text("export function createWorkshopPlugin(options){return async()=>options;}\n"
+                      "export function createWorkshopPluginV2(options){return async()=>options;}\n", encoding="utf-8")
+    probe = ("const m=await import(process.argv[1]);"
+             "console.log(JSON.stringify([await m.Workshop(),await m.default.setup()]));")
+    out = subprocess.run(["node", "--input-type=module", "-e", probe, machine.target.as_uri()],
+                         capture_output=True, text=True, timeout=30, check=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    first, second = json.loads(out)
+    assert first == second
+    expected = registration.managed_entry(machine.install, machine.state)
+    assert first["agent"]["command"] == [expected["command"], *expected["args"]]
+    assert first["agent"]["environment"]["ARCHHUB_COORDINATION_VENDOR"] == "opencode"
+    assert first["agent"]["cwd"] == str(machine.install)
 
 
 def test_start_rewrites_an_older_archhub_plugin(machine):

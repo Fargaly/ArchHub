@@ -167,3 +167,35 @@ test('his own MCP servers reach OpenCode as one local server: V2 through ctx.mcp
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('native ArchHub tools reach both plugin APIs with a stable connector session', async () => {
+  const dir = tmpRoot();
+  const { createWorkshopPlugin, createWorkshopPluginV2 } = await import(moduleUrl);
+  const directory = path.join(dir, 'workspace');
+  fs.mkdirSync(directory);
+  const agent = { command: ['python.exe', '-I', '-B', 'mcp_supervisor.py', 'install'],
+    environment: { ARCHHUB_COORDINATION_VENDOR: 'opencode' } };
+  const set = [];
+  try {
+    const hooks = await createWorkshopPlugin({ stateDirectory: dir, agent })({ client: {}, directory });
+    const config = { mcp: { other: { type: 'remote', url: 'https://example.invalid' } } };
+    await hooks.config(config);
+    const entry = config.mcp['archhub-agent'];
+    assert.equal(entry.enabled, true);
+    assert.deepEqual(entry.command, agent.command);
+    assert.equal(entry.environment.ARCHHUB_COORDINATION_VENDOR, 'opencode');
+    assert.ok(entry.environment.OPENCODE_SESSION_ID || entry.environment.ARCHHUB_EXTERNAL_SESSION_ID);
+    const again = {};
+    await hooks.config(again);
+    assert.deepEqual(again.mcp['archhub-agent'], entry);
+    assert.equal(config.mcp.other.url, 'https://example.invalid');
+    const ctx = fakeCtx(directory, []);
+    ctx.mcp = { transform: async edit => edit({ set: (name, config) => set.push([name, config]) }) };
+    await createWorkshopPluginV2({ stateDirectory: dir, agent })(ctx);
+    assert.equal(set[0][0], 'archhub-agent');
+    assert.deepEqual(set[0][1].environment, entry.environment);
+  } finally {
+    await closePlugin();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

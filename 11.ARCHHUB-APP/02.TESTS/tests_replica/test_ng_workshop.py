@@ -333,6 +333,19 @@ print(json.dumps({'lock_errors':0}))
                 return_value={'runtime':'codex', 'pid':os.getpid(), 'created_at':0}):
             self.assertEqual(_default_context(), {'threadId':'actual-codex'})
 
+    def test_opencode_connector_identity_is_accepted_without_faking_a_conversation(self):
+        from nodelang.native_agent_mcp import _default_context
+        environment = {'ARCHHUB_COORDINATION_VENDOR': 'opencode',
+            'ARCHHUB_EXTERNAL_SESSION_ID': 'plugin-process-session', 'CODEX_THREAD_ID': 'inherited-codex'}
+        with patch.dict(os.environ, environment, clear=True):
+            context = _default_context()
+            self.assertEqual(context, {'archhub/sessionID': 'mcp:opencode:plugin-process-session'})
+            identity, runtime, _ = mailbox._identity(context, None)
+            self.assertEqual(runtime, 'opencode')
+            self.assertIn('OpenCode', identity['sender_label'])
+            os.environ['OPENCODE_SESSION_ID'] = 'ses_actual'
+            self.assertEqual(_default_context(), {'ai.opencode/sessionID': 'ses_actual'})
+
     def test_app_worker_yields_after_one_effect_but_finishes_next_tick(self):
         class Transport:
             def __init__(self):

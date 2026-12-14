@@ -66,6 +66,10 @@ def _default_context():
         return {"goose/sessionID": os.environ["GOOSE_SESSION_ID"]}
     if os.environ.get("ANTIGRAVITY_SESSION_ID") and selected in ("", "antigravity", "antigravity-ide"):
         return {"antigravity/sessionID": os.environ["ANTIGRAVITY_SESSION_ID"]}
+    # OpenCode's shared plugin MCP connection has no per-conversation metadata.
+    # Its plugin supplies a connector session; never invent a native ses_ address.
+    if selected == "opencode" and os.environ.get("ARCHHUB_EXTERNAL_SESSION_ID"):
+        return {"archhub/sessionID": "mcp:opencode:" + os.environ["ARCHHUB_EXTERNAL_SESSION_ID"]}
     return {}
 
 

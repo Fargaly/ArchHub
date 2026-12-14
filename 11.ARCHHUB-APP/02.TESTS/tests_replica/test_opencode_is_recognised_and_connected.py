@@ -29,9 +29,13 @@ def machine(tmp_path, monkeypatch):
     module = install / "nodelang" / "workshop" / "opencode-plugin.mjs"
     module.parent.mkdir(parents=True)
     module.write_text("export function createWorkshopPlugin(){}\n", encoding="utf-8")
+    (install / "nodelang" / "native_agent_mcp.py").touch()
+    python = install / ".venv" / "Scripts" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.touch()
     (install / "BUILD_METADATA.json").write_text("{}", encoding="utf-8")
     profile = tmp_path / "profile"
-    profile.mkdir()
+    profile.mkdir(exist_ok=True)
     state = tmp_path / "LocalAppData" / "ArchHub-Test"
     env = {"USERPROFILE": str(profile), "LOCALAPPDATA": str(tmp_path / "LocalAppData"), "PATH": "", 'APPDATA': str(tmp_path / "LocalAppData"), 'TEMP': str(tmp_path / "LocalAppData"), 'TMP': str(tmp_path / "LocalAppData")}
     monkeypatch.setattr(registration, "install_roots", lambda environment=None: (install, state))

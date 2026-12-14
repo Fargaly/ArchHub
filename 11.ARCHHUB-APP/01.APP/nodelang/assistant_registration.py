@@ -11,12 +11,14 @@ installer writes and removes for a client.
 * Codex: one ``[mcp_servers.SERVER_NAME]`` table appended to
   %USERPROFILE%\\.codex\\config.toml (or $CODEX_HOME), bytes before it kept.
   Codex hands CODEX_THREAD_ID to the server through ``env_vars``.
-* OpenCode: no MCP entry. OpenCode gives MCP servers no session identity, and
-  the native owner requires the real ``ses_...`` hook identity; OpenCode
-  attaches through the Workshop plugin instead. On consent one portable
-  plugin file is written to the OpenCode config folder: it imports this
-  install's opencode-plugin.mjs pinned by its sha256 and names this install's
-  Workshop state folder, and no session.
+* OpenCode: on consent one portable Workshop plugin is written to its config
+  folder, importing this install's opencode-plugin.mjs pinned by sha256.
+  Its V1 config hook and V2 MCP transform inject ``archhub-agent`` (the same
+  supervised native owner) alongside ``archhub-tools`` (custom connections).
+  A native OPENCODE_SESSION_ID is forwarded when available; otherwise the
+  plugin supplies a process-local connector session, never a guessed ``ses_``
+  conversation. Conversations in one process share that connector identity.
+  No hand-edited MCP entry or user-specific identity is needed.
 
 A differing entry of the same name, an unreadable config or a legacy entry
 (client_mcp_installation.LEGACY_NAMES) is reported and left untouched, except
@@ -407,12 +409,18 @@ def render_opencode_plugin(install_root, state_root) -> str:
     tools = {"command": [str(windowless_python(root / ".venv" / "Scripts" / "python.exe")), "-I", "-B", "-c",
                          GATEWAY_LOADER, str(root)],
              "cwd": str(root)}
-    options = "{stateDirectory:%s,tools:%s}" % (literal(state), json.dumps(tools, ensure_ascii=True))
+    entry = managed_entry(root, state_root)
+    agent = {"command": [entry["command"], *entry["args"]],
+             "environment": dict(entry["env"], ARCHHUB_COORDINATION_VENDOR="opencode"),
+             "cwd": str(root)}
+    options = "{stateDirectory:%s,tools:%s,agent:%s}" % (
+        literal(state), json.dumps(tools, ensure_ascii=True), json.dumps(agent, ensure_ascii=True))
     return ("// ArchHub Workshop for OpenCode, written by ArchHub on your consent.\n"
             "import {createWorkshopPlugin, createWorkshopPluginV2} from %s;\n"
-            "export const Workshop = createWorkshopPlugin(%s);\n"
-            "export default {id:\"archhub-workshop\", server:Workshop, setup:createWorkshopPluginV2(%s)};\n"
-            % (literal(module.as_uri() + "?revision=" + revision), options, options))
+            "const options = %s;\n"
+            "export const Workshop = createWorkshopPlugin(options);\n"
+            "export default {id:\"archhub-workshop\", server:Workshop, setup:createWorkshopPluginV2(options)};\n"
+            % (literal(module.as_uri() + "?revision=" + revision), options))
 
 
 def _archhub_workshop_loader(raw: bytes) -> bool:
@@ -462,6 +470,7 @@ def register_opencode(install_root, state_root, *, consent, environment=None) ->
     before = opencode_readiness(install_root, state_root, env)
     if consent is not True or before["state"] != "ready_to_register":
         return before
+    deploy_supervisor(install_root, state_root)
     target = Path(before["config"])
     target.parent.mkdir(parents=True, exist_ok=True)
     backup_dir = Path(state_root) / "private-client-backups"

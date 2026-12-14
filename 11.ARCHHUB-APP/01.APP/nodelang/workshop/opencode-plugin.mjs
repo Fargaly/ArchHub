@@ -99,11 +99,22 @@ export async function collectOpenCodeTurn(client, {sessionId, directory, reply, 
 // The person's own MCP servers reach OpenCode as one local MCP server (nodelang/custom_mcp_gateway.py):
 // V1 through the config hook, V2 through ctx.mcp.transform. tools = {command:[...], cwd}.
 const TOOLS_NAME='archhub-tools';
+const AGENT_NAME='archhub-agent';
+// MCP configuration belongs to the OpenCode process, not to one conversation.
+// Keep its connector identity stable across V1/V2 loads and supervisor restarts.
+const connectorSession=crypto.randomUUID();
 function toolsConfig(tools){
  if(!tools||!Array.isArray(tools.command)||!tools.command.length||tools.command.some(part=>typeof part!=='string'))return null;
  return {type:'local',command:[...tools.command],...(typeof tools.cwd==='string'?{cwd:tools.cwd}:{})};
 }
-export function createWorkshopPlugin({stateDirectory,tools}){
+function agentConfig(agent){
+ const config=toolsConfig(agent);
+ if(!config)return null;
+ return {...config,environment:{...agent.environment,ARCHHUB_COORDINATION_VENDOR:'opencode',
+  ...(process.env.OPENCODE_SESSION_ID?{OPENCODE_SESSION_ID:process.env.OPENCODE_SESSION_ID}:
+   {ARCHHUB_EXTERNAL_SESSION_ID:connectorSession})}};
+}
+export function createWorkshopPlugin({stateDirectory,tools,agent}){
  if(typeof stateDirectory!=='string'||!path.isAbsolute(stateDirectory))throw new Error('Explicit application transport state directory required');
  const runtimeDir=path.join(stateDirectory,'opencode-runtimes');
  const runtime=path.join(runtimeDir,process.pid+'.json');
@@ -111,7 +122,10 @@ export function createWorkshopPlugin({stateDirectory,tools}){
  const symbol=Symbol.for('archhub.workshop.opencodeserver');
  if(globalThis[symbol]&&globalThis[symbol].stateDirectory!==stateDirectory)throw new Error('This OpenCode process is attached to another transport state directory');
  const mcp=toolsConfig(tools);
- const hooks=mcp?{config:async config=>{config.mcp={...(config.mcp||{}),[TOOLS_NAME]:{...mcp,enabled:true}};}}:{};
+ const native=agentConfig(agent);
+ const hooks=mcp||native?{config:async config=>{config.mcp={...(config.mcp||{}),
+  ...(mcp?{[TOOLS_NAME]:{...mcp,enabled:true}}:{}),
+  ...(native?{[AGENT_NAME]:{...native,enabled:true}}:{})};}}:{};
  if(globalThis[symbol]){globalThis[symbol].clients.set(directory,client);return hooks;}
  const clients=new Map([[directory,client]]),busy=new Set(),queues=new Map(),seen=new Set();
  const peer=new PeerEndpoint({name:'opencode-workshop-'+process.pid,cwd:directory});await peer.start();
@@ -260,13 +274,17 @@ export function v1ClientFromV2(ctx){
   },
  }};
 }
-export function createWorkshopPluginV2({stateDirectory,tools}){
+export function createWorkshopPluginV2({stateDirectory,tools,agent}){
  const attach=createWorkshopPlugin({stateDirectory});
  const mcp=toolsConfig(tools);
+ const native=agentConfig(agent);
  return async ctx=>{
   if(mcp&&typeof ctx.mcp?.transform==='function'){
    // A tools failure never keeps the Workshop out of OpenCode.
    try{await ctx.mcp.transform(editor=>editor.set(TOOLS_NAME,mcp));}catch(error){console.error('ArchHub tools not added to OpenCode: '+error.message);}
+  }
+  if(native&&typeof ctx.mcp?.transform==='function'){
+   try{await ctx.mcp.transform(editor=>editor.set(AGENT_NAME,native));}catch(error){console.error('ArchHub native tools not added to OpenCode: '+error.message);}
   }
   const directory=ctx.location?.directory;
   if(typeof directory!=='string'||!directory){console.error('ArchHub Workshop: OpenCode gave no workspace folder; not attached');return;}

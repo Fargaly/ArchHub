@@ -349,6 +349,36 @@ def _answer(result: Mapping[str, object]) -> list:
     return rows
 
 
+_CITATION = re.compile(r"\s*\[\^[^\]]*\]")
+
+
+def action_items(page_text: str) -> list:
+    """The open action items of a Notion AI meeting note: the "- [ ]" lines under its "## Action Items" heading."""
+    items, inside = [], False
+    for line in str(page_text or "").splitlines():
+        if line.startswith("## "):
+            inside = line.strip().lower() == "## action items"
+            continue
+        if inside and line.lstrip().startswith("- [ ]"):
+            items.append(_CITATION.sub("", line.lstrip()[5:]).strip())
+    return [item for item in items if item]
+
+
+def meeting_notes(since: str = "", with_actions: bool = True, limit: int = 10, **kw) -> list:
+    """His Notion meeting notes created after `since` (ISO time; empty = all), newest first, at most `limit`, each
+    with its title, link, creation time and (with_actions) its open action items. Read only."""
+    rows = []
+    for answer in _answer(call_tool("notion-query-meeting-notes", {}, **kw)):
+        rows.extend(answer.get("results") or [] if isinstance(answer, Mapping) else [])
+    notes = [{"title": str(r.get("Title") or ""), "url": str(r.get("url") or ""), "created": str(r.get("Created time") or "")}
+             for r in rows if isinstance(r, Mapping) and str(r.get("Created time") or "") > str(since or "")]
+    notes = sorted(notes, key=lambda n: n["created"], reverse=True)[:max(0, int(limit))]
+    for note in notes if with_actions else ():
+        body = "\n".join(str(part.get("text") or "") for part in fetch_page(note["url"], **kw) if isinstance(part, Mapping))
+        note["actions"] = action_items(body)
+    return notes
+
+
 def add_row(database: str, properties: Mapping[str, object], content: str = "", **kw) -> list:
     """Add one row to an existing Notion database (R138: rows in his databases, never loose pages)."""
     if not isinstance(properties, Mapping) or not properties:

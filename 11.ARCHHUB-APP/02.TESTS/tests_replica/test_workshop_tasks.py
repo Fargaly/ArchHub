@@ -101,7 +101,7 @@ def test_two_agents_both_join_as_members_every_time(tmp_path, monkeypatch):
     assert bound["owner"]
     assert bound["agents"] == [bound["owner"]]
     assert bound["folders"] and bound["scope"] == bound["folders"][0]
-    assert bound["plan"][0]["status"] == "working"
+    assert bound['progress'][bound['plan'][0]] == 'working'
     assert bound["activity"][0]["status"] == "WIP"
     assert bound["session"]
     declare(second_id, "done")
@@ -132,8 +132,9 @@ def test_explicit_legacy_child_migration(tmp_path, monkeypatch):
         expected_wire = {'from': listing+'.value', 'to': count+'.items'}
         assert [{k: w[k] for k in ('from', 'to')} for w in wired['wires']
                 if w['from'].split('.')[0] in (listing, count)] == [expected_wire]
-        assert [(n['id'], n['type'], n['task']) for n in wired['nodes'] if n.get('task') == c['id']] == [
-            (listing, 'data.list', c['id']), (count, 'shape.count', c['id'])]
+        assert {(n['id'], n['type'], n['task']) for n in wired['nodes'] if n.get('task') == c['id']} == {
+            (listing, 'data.list', c['id']), (count, 'shape.count', c['id']),
+            ('project-' + c['id'], 'param.value', c['id']), ('host-' + c['id'], 'thing.host', c['id'])}
         from nodelang import session_files
         def graph(path):
             document = session_files.read_document(path)
@@ -304,14 +305,14 @@ def test_shared_canvas_keeps_two_tasks_subtasks_and_agent_results_separate(tmp_p
         assert next(n for n in files.read_document(path)["nodes"] if n["id"]==a_step["id"]) == a_step
         for row, peer, plan in [(a,"peer-a","Doors check"),(b,"peer-b","Revised schedule")]:
             view = workshop_tasks.open_session(history,row["id"],select=False)
-            assert view["plan"] == [plan] and [m["text"] for m in view["messages"]] == [peer]
+            assert view["plan"] == [plan, 'Review'] and [m["text"] for m in view["messages"]] == [peer]
             assert {r["output"] for r in view["activity"] if r.get("output")} == {peer}
         docs.edit(path,"Reviewer","remove selected step",lambda d:d.update(nodes=[n for n in d["nodes"] if n["id"]!=b_step["id"]],
                   wires=[w for w in d["wires"] if b_step["id"] not in (w["from"]["node"],w["to"]["node"])]),solve_changed=False)
-        assert workshop_tasks.handover(history,b["id"])["plan"] == []
+        assert workshop_tasks.handover(history,b["id"])["plan"] == ['Review']
         docs.undo_last(path,"Reviewer")
-        assert workshop_tasks.handover(history,b["id"])["plan"] == ["Revised schedule"]
-        assert workshop_tasks.handover(history,a["id"])["plan"] == ["Doors check"]
+        assert workshop_tasks.handover(history,b["id"])["plan"] == ["Revised schedule", 'Review']
+        assert workshop_tasks.handover(history,a["id"])["plan"] == ["Doors check", 'Review']
         assert files.read_document(path)["properties"]["taskContext"]["task"] == a["id"]
         workshop_tasks.set_status(history, b["id"], "DONE")
         assert files.session_fields(files.read_document(path),roots={})["state"] == "open"

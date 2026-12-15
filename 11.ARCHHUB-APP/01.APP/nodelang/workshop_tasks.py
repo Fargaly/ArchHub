@@ -559,7 +559,189 @@ def wire_task_nodes(document):
             document['wires'].append({'id': 'wire-' + node['id'], 'from': {'node': source[0], 'socket': source[1]},
                                       'to': {'node': node['id'], 'socket': 'task'}})
             taken.add((node['id'], 'task'))
+    _wire_work_record(document)
     return []
+
+
+def _wire_work_record(document):
+    """Keep one file-owned data path: project, host, ordered plan/record nodes.
+
+    Called inside the canvas owner's atomic edit for every author. Only generated
+    wires are repaired; explicit connections are checked, never overwritten.
+    """
+    context = (document.get('properties') or {}).get('taskContext') or {}
+    root = context.get('task')
+    if not root:
+        return
+    nodes = document['nodes']
+    # Earlier versions made a planned note and a second run card for the same
+    # named step. Keep the plan identity and move the recorded work onto it.
+    remap = {}
+    for recorded in list(nodes):
+        if not recorded['params'].get('workshop_step'):
+            continue
+        planned = next((n for n in nodes if n is not recorded and n['title'] == recorded['title']
+                        and n.get('workshopTask', root) == recorded.get('workshopTask', root)
+                        and type(n['params'].get('plan_order')) is int and not n['params'].get('workshop_step')), None)
+        if planned:
+            order = planned['params']['plan_order']
+            planned.update({k: v for k, v in recorded.items() if k not in ('id', 'position', 'params')})
+            planned['params'].update(recorded['params'], plan_order=order)
+            remap[recorded['id']] = planned['id']
+            nodes.remove(recorded)
+    if remap:
+        collapsed = {w['id'] for w in document['wires'] if w['from']['node'] != w['to']['node']
+                     and remap.get(w['from']['node'], w['from']['node']) == remap.get(w['to']['node'], w['to']['node'])
+                     and w['id'].startswith((TASK_WIRE, 'record-', 'wire-step-'))}
+        for wire in document['wires']:
+            for end in ('from', 'to'):
+                wire[end]['node'] = remap.get(wire[end]['node'], wire[end]['node'])
+        document['wires'] = [w for w in document['wires'] if w['id'] not in collapsed]
+        for node in nodes:
+            if (node.get('agentWork') or {}).get('owner') in remap:
+                node['agentWork']['owner'] = remap[node['agentWork']['owner']]
+            if node.get('parent') in remap:
+                node['parent'] = remap[node['parent']]
+            for key in ('children', 'frameMembers'):
+                if key in node:
+                    node[key] = list(dict.fromkeys(remap.get(identity, identity) for identity in node[key]))
+        for group in document['groups']:
+            group['nodes'] = list(dict.fromkeys(remap.get(identity, identity) for identity in group['nodes']))
+    by_task = {}
+    for node in nodes:
+        if type(node['params'].get('plan_order')) is int or node['params'].get('workshop_step'):
+            by_task.setdefault(node.get('workshopTask', root), []).append(node)
+        elif not node.get('fixed') and not node.get('agentWork') and node['type'] not in ('note', 'param.value'):
+            by_task.setdefault(node.get('workshopTask', root), [])
+    for task, steps in by_task.items():
+        steps.sort(key=lambda n: (n['params'].get('plan_order', len(nodes)), nodes.index(n)))
+        local = [n for n in nodes if n.get('workshopTask', root) == task]
+        project_id, host_id = 'project-' + task, 'host-' + task
+        project = next((n for n in local if n['id'] != project_id and n['type'] == 'param.value' and n.get('title', '').casefold() == 'project'), None)
+        project = project or next((n for n in local if n['id'] == project_id), None)
+        if project is None:
+            project = {'id': project_id, 'type': 'param.value', 'title': 'Project', 'workshopTask': task,
+                       'params': {'type': 'text', 'value': context.get('project') or ''},
+                       'position': {'x': 0, 'y': 320}}
+            nodes.append(project)
+        hosts = [n for n in local if n['type'] == 'thing.host']
+        host = next((n for n in hosts if n['id'] != host_id), None) or next(iter(hosts), None)
+        if host is None:
+            host = {'id': host_id, 'type': 'thing.host', 'title': 'ArchHub', 'workshopTask': task,
+                    'params': {'host': '', 'document': context.get('project_folder', '')},
+                    'position': {'x': 384, 'y': 320}}
+            nodes.append(host)
+        obsolete = {n['id'] for n in local if n['id'] in (project_id, host_id) and n is not project and n is not host}
+        if obsolete:
+            nodes[:] = [n for n in nodes if n['id'] not in obsolete]
+            document['wires'] = [w for w in document['wires'] if not any(w[end]['node'] in obsolete for end in ('from', 'to'))]
+        targets = {n['id'] for n in steps} | {host['id']}
+        document['wires'] = [w for w in document['wires'] if not (
+            w['to']['node'] in targets and w['id'].startswith((TASK_WIRE, 'record-', 'wire-step-')))]
+        chain = [(project, 'value', None), (host, 'sessions', 'project')]
+        chain += [(n, 'result' if n['params'].get('workshop_step') else 'next', 'task') for n in steps]
+        for (previous, output, _), (node, _, socket) in zip(chain, chain[1:]):
+            _socket(previous, 'source', {'id': output, 'type': 'any'})
+            _socket(node, 'target', {'id': socket, 'type': 'any'})
+            expected = {'node': previous['id'], 'socket': output}
+            existing = next((w for w in document['wires'] if w['to'] == {'node': node['id'], 'socket': socket}), None)
+            if existing and (existing['from'] != expected or existing.get('inferred') or existing.get('enabled') is False or existing.get('rule')):
+                raise ValueError('Work record must connect project, host and ordered steps through real inputs and outputs.')
+            if not existing:
+                document['wires'].append({'id': 'record-' + node['id'], 'from': expected,
+                                          'to': {'node': node['id'], 'socket': socket}})
+        held = context if task == root else next((n.get('taskContext', {}) for n in nodes if n['id'] == task), {})
+        for node in steps:
+            status = (held.get('progress') or {}).get(node['title'])
+            if status and not node['params'].get('workshop_step'):
+                node['params']['status'] = status
+
+
+def check_work_record(document):
+    """Run admission for ordinary workflow nodes, using only their real declared wires.
+
+    Incomplete drafts remain editable. A disconnected executable branch, missing
+    host/document, or unbound project cannot run and cannot be mistaken for work.
+    """
+    root = ((document.get('properties') or {}).get('taskContext') or {}).get('task')
+    if not root:
+        return
+    from .canvas_documents import THING_ENGINES
+    from .library_engines import library_item_ports
+    from .node_params import ports as node_ports, compatible
+    nodes = {n['id']: n for n in document['nodes']}
+    actual = [n for n in nodes.values() if not n.get('fixed') and not n.get('agentWork')
+              and not n['params'].get('workshop_step') and type(n['params'].get('plan_order')) is not int
+              and n['type'] not in ('note', 'param.value')]
+    if not actual:
+        return
+    def ports(node):
+        spec = THING_ENGINES.get(node['type'])
+        base = ({'source': spec['out'], 'target': spec['in']} if spec else
+                library_item_ports(node.get('item', ''), node['type']))
+        if node['type'] in ('script.python', 'skill'):
+            base = node.get('ports') or base
+        return node_ports(node, base)
+    wires = [w for w in document['wires'] if not w.get('inferred') and w.get('enabled') is not False]
+    for wire in wires:
+        if nodes[wire['from']['node']].get('agentWork') or nodes[wire['to']['node']].get('agentWork'):
+            continue
+        for end, side in (('from', 'source'), ('to', 'target')):
+            node = nodes[wire[end]['node']]
+            if node['type'] == 'note' or node['params'].get('workshop_step'):
+                continue
+            if wire[end]['socket'] not in {p['id'] for p in ports(node)[side]}:
+                raise ValueError('Work record has an unknown socket on ' + node['title'])
+        source, target = nodes[wire['from']['node']], nodes[wire['to']['node']]
+        if source['type'] != 'note' and target['type'] != 'note' and not source['params'].get('workshop_step') and not target['params'].get('workshop_step'):
+            output = next(p for p in ports(source)['source'] if p['id'] == wire['from']['socket'])
+            receiving = next(p for p in ports(target)['target'] if p['id'] == wire['to']['socket'])
+            if not compatible(output.get('type', 'any'), receiving.get('type', 'any'), receiving['id']):
+                raise ValueError('Work record wires must connect compatible input and output types.')
+    for task in {n.get('workshopTask', root) for n in actual}:
+        local = [n for n in actual if n.get('workshopTask', root) == task]
+        hosts = [n for n in local if n['type'] == 'thing.host']
+        if len(hosts) != 1 or not hosts[0]['params'].get('host') or not hosts[0]['params'].get('document'):
+            raise ValueError('Work record needs one explicit host and exact document location for each task.')
+        host = hosts[0]
+        aliases = {'cad': 'acad', 'autocad': 'acad'}
+        selected_host = aliases.get(host['params']['host'], host['params']['host'])
+        for node in local:
+            expected_host = node['type'].split('.')[0]
+            expected_host = aliases.get(expected_host, expected_host)
+            if expected_host in ('revit', 'acad', 'rhino', 'blender', 'max', 'excel', 'word', 'outlook') and expected_host != selected_host:
+                raise ValueError('Work record step uses the wrong host: ' + node['title'])
+        if selected_host in ('revit', 'acad', 'rhino', 'blender', 'max') and len(local) > 1 and not any(
+                n['type'].startswith('library.filter_') or n['type'] == 'shape.filter' for n in local):
+            raise ValueError('Work record needs a visible selection/filter node between its host and ordered steps.')
+        project_wire = next((w for w in wires if w['to'] == {'node': host['id'], 'socket': 'project'}), None)
+        project = nodes[project_wire['from']['node']] if project_wire else None
+        if not project or not project['params'].get('value'):
+            raise ValueError('Work record needs a named project wired to its host.')
+        reached, pending = {host['id']}, [host['id']]
+        while pending:
+            source = pending.pop()
+            for wire in wires:
+                target = wire['to']['node']
+                if wire['from']['node'] == source and target not in reached:
+                    reached.add(target)
+                    pending.append(target)
+        if any(n['id'] not in reached for n in local):
+            raise ValueError('Work record has a disconnected step: connect host, visible selection/filter, ordered steps and results.')
+        filters = {n['id'] for n in local if n['type'].startswith('library.filter_') or n['type'] == 'shape.filter'}
+        if selected_host in ('revit', 'acad', 'rhino', 'blender', 'max') and filters:
+            # Removing filters must disconnect every later operation from the host.
+            # A filter on a side branch cannot admit a direct host -> tag path.
+            bypass, pending = {host['id']}, [host['id']]
+            while pending:
+                source = pending.pop()
+                for wire in wires:
+                    target = wire['to']['node']
+                    if wire['from']['node'] == source and target not in bypass and target not in filters:
+                        bypass.add(target)
+                        pending.append(target)
+            if any(n['id'] in bypass for n in local if n is not host and n['id'] not in filters):
+                raise ValueError('Work record steps must consume the visible filter output before tag, compare or other operations.')
 
 
 def wire_existing_canvases(state_dir):
@@ -575,7 +757,7 @@ def wire_existing_canvases(state_dir):
     for path in sorted(sessions_directory().glob('*.archhub')):
         try:
             before = path.stat().st_mtime_ns
-            canvas_documents.edit(str(path), 'Migration', 'wire task nodes', wire_task_nodes, solve_changed=False)
+            canvas_documents.edit(str(path), 'Migration', 'wire task nodes', wire_task_nodes, solve_changed=False, undoable=False)
             wired += path.stat().st_mtime_ns != before
         except (OSError, ValueError):
             continue  # an unreadable or foreign file stays exactly as it is
@@ -1354,7 +1536,12 @@ def record_step(history, task, owner, label, title, status, result="", request="
         from .session_files import task_context
         context = task_context(document, task)
         root = document['properties']['taskContext']['task']
-        identity = 'step-' + sha256((owner if root == task else task + '\0' + owner).encode()).hexdigest()[:24]
+        current = [n for n in document['nodes'] if n['params'].get('workshop_step')
+                   and n['params'].get('session') == owner and n.get('workshopTask', root) == task]
+        active = next((n for n in reversed(current) if n['params'].get('status') == 'working'), None)
+        active = active or (current[-1] if current else None)
+        step_title = title if title is not None else active['title'] if active else row['title']
+        identity = 'step-' + sha256((task + '\0' + owner + '\0' + str(step_title)).encode()).hexdigest()[:24]
         if row.get('project') and 'project' not in document['properties']:  # a set session project wins
             context['project'] = row['project']
             if not context.get('workspace'):
@@ -1362,17 +1549,20 @@ def record_step(history, task, owner, label, title, status, result="", request="
                 roots, _ = read_registered_roots()
                 context['workspace'] = next((key for key, value in roots.items() if value.get('label') == row['project']), '')
         steps = [n for n in document['nodes'] if n.get('params', {}).get('workshop_step') and n.get('workshopTask',root) == task]
-        node = next((n for n in steps if n['id'] == identity), None)
+        node = next((n for n in document['nodes'] if n.get('workshopTask', root) == task
+                     and type(n['params'].get('plan_order')) is int and n['title'] == step_title), None)
+        node = node or next((n for n in steps if n['id'] == identity), None)
+        if node is not None:
+            node['type'] = 'thing.agent'
+            identity = node['id']
         if node is None:
             previous = steps[-1] if steps else next((n for n in document['nodes'] if n['id'] == ('start' if task == root else task)), None)
             from .canvas_documents import free_spot
-            node = {'id': identity, 'type': 'thing.agent', 'workshopTask':task, 'title': title or row['title'], 'params': {},
+            node = {'id': identity, 'type': 'thing.agent', 'workshopTask':task, 'title': step_title or row['title'], 'params': {},
                     'position': free_spot(document, (previous['position']['x'] + 384) if previous else 80, 80)}
+            node['params']['plan_order'] = 1 + max((n['params'].get('plan_order', -1) for n in document['nodes']
+                                                  if n.get('workshopTask', root) == task), default=-1)
             document['nodes'].append(node)
-            if previous:
-                document['wires'].append({'id': 'wire-' + identity,
-                    'from': {'node': previous['id'], 'socket': 'result' if previous in steps else 'value'},
-                    'to': {'node': identity, 'socket': 'task'}})
         if title is not None:
             node['title'] = title
         node['params'].update(workshop_step=True, agent=label, session=owner, status=status,
@@ -1399,6 +1589,7 @@ def record_step(history, task, owner, label, title, status, result="", request="
                     # The agent's own purpose counts once it joined this session with it.
                     belongs = called in (task, row.get('purpose'), request or None) or (
                         detail.get('work') == task and called == detail.get('request_id'))
+                    belongs = belongs and call.get('input', {}).get('task') == node['title']
             if belongs:
                 selected.append(call)
         transcript = {**transcript, 'calls': selected}
@@ -2199,7 +2390,7 @@ def _refresh_steps(path, held):
                 continue
             p = node['params']
             task = node.get('workshopTask', document['properties'].get('taskContext', {}).get('task'))
-            record_step(history, task, p['session'], p['agent'], None, p['status'], p.get('result', ''), settle=False)
+            record_step(history, task, p['session'], p['agent'], node['title'], p['status'], p.get('result', ''), settle=False)
         held['signature'] = (stamp(path), inputs)
 
 
@@ -2355,7 +2546,8 @@ def _held_context(document, *, roots=None, task_row=None):
         "agentAccess": {name: ("read-only" if name in read_only else "edit") for name in agents},
         "plan": session_plan(document, task),
         "handover": held["handover"] if isinstance(held.get("handover"), dict) else {},
-        "progress": held["progress"] if isinstance(held.get("progress"), dict) else {},
+        "progress": {**(held["progress"] if isinstance(held.get("progress"), dict) else {}),
+                     **{n['title']: n['params']['status'] for n in nodes if n['params'].get('workshop_step') and 'status' in n['params']}},
         "workflow": [{"id": node["id"], "type": node.get("type", ""), "title": node.get("title", "")} for node in nodes],
         "parameters": [{"id": node["id"], "params": node.get("params") or {}} for node in nodes],
         "activity": [{"id": node["id"], "status": node["result"].get("status", ""), "output": node["result"].get("output"),
@@ -3296,7 +3488,7 @@ def _apply_messages(document, rows, task):
 def _write_plan_nodes(document, titles, task):
     from .canvas_documents import free_spot
     root = document['properties']['taskContext']['task']
-    steps = sorted((n for n in document['nodes'] if n['type'] == 'note' and type(n['params'].get('plan_order')) is int
+    steps = sorted((n for n in document['nodes'] if type(n['params'].get('plan_order')) is int
                     and n.get('workshopTask', root) == task),
                    key=lambda n: n['params']['plan_order'])
     # Match unchanged steps first so inserting one at the start preserves every existing node and wire.
@@ -3307,16 +3499,22 @@ def _write_plan_nodes(document, titles, task):
         if node is not None:
             steps.remove(node)
     for order, title in enumerate(titles):
-        node = matched[order] or (steps.pop(0) if steps else None)
+        node = matched[order] or next((n for n in steps if not n['params'].get('workshop_step')), None)
+        if node in steps:
+            steps.remove(node)
         if node is None:
             node = {'id': uuid4().hex, 'type': 'note', 'params': {}, 'position': free_spot(document, 480, 80)}
             document['nodes'].append(node)
         node['title'] = title
         node['workshopTask'] = task
         node['params']['plan_order'] = order
+    recorded = [n for n in steps if n['params'].get('workshop_step')]
+    for offset, node in enumerate(recorded, len(titles)):
+        node['params']['plan_order'] = offset
+    steps = [n for n in steps if not n['params'].get('workshop_step')]
     removed = {n['id'] for n in steps}
     if removed:  # the generated task wires go with their step; wire_task_nodes rewires the rest below
-        document['wires'] = [w for w in document['wires'] if not (w['id'].startswith(TASK_WIRE) and
+        document['wires'] = [w for w in document['wires'] if not (w['id'].startswith((TASK_WIRE, 'record-')) and
                              (w['from']['node'] in removed or w['to']['node'] in removed))]
         if any(w[end]['node'] in removed for w in document['wires'] for end in ('from', 'to')) or any(
                 n.get('parent') or n.get('children') or n.get('frameMembers') for n in steps):

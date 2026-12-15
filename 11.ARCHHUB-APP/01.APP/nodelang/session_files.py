@@ -374,6 +374,10 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
     if engine == 'skill.improve':
         return _improve_skill(node, params, feeds, invoke=invoke, stopped=stopped, depth=depth)
     if engine == 'note':
+        if type(params.get('plan_order')) is int:
+            if params.get('status') != 'done':
+                raise ValueError('This planned step has no completed work recorded.')
+            return {'next': params.get('result', feeds.get('task'))}, node.get('title', 'Step')
         return {}, node.get('title', 'Note')
     if engine == 'script.python':
         from .host_exec import script_python
@@ -2091,6 +2095,11 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
         raise ValueError('Cycle detected: disconnect a feedback wire before Run')
     if plan_only:
         return {'ok': True, 'order': order}
+    if not pure_only:
+        from .workshop_tasks import check_work_record
+        check_work_record(document)
+        if any(nodes[key]['params'].get('workshop_step') for key in order):
+            raise ValueError('Historical work record: run the executable workflow for fresh results, not the saved evidence.')
     # SPEC 3.2: every run has an explicit budget: the session's Run budget (Session card › Parameters) when it sets one,
     # otherwise the sum of its nodes' own seconds.
     if budget_s is None and depth == 0:
@@ -2117,7 +2126,7 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
             raise ValueError('Library item and engine disagree')
         if entry:
             for side, wires, end in [('source', outgoing[key], 'from'), ('target', incoming[key], 'to')]:
-                base = node.get('ports') if engine in ('skill', 'script.python') else None
+                base = node.get('ports') if engine in ('skill', 'script.python') or engine == 'note' and type(node['params'].get('plan_order')) is int else None
                 sockets = {p['id'] for p in node_ports(node, base or entry['ports'])[side]}
                 if any(wire[end]['socket'] not in sockets for wire in wires):
                     raise ValueError('Unknown socket on '+node.get('title',key))
@@ -3168,7 +3177,7 @@ def session_plan(document, task=None):
     held = task_context(document, task)
     if isinstance(held.get('plan'), list):
         return list(held['plan'])
-    steps = [n for n in document['nodes'] if n['type'] == 'note' and type(n['params'].get('plan_order')) is int
+    steps = [n for n in document['nodes'] if type(n['params'].get('plan_order')) is int
              and n.get('workshopTask', root.get('task')) == held.get('task')]
     return [n['title'] for n in sorted(steps, key=lambda n: n['params']['plan_order'])]
 

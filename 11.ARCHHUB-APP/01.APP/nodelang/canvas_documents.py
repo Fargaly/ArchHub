@@ -133,6 +133,8 @@ def _run_model(params, feeds):
 
 
 def _run_agent(params, feeds):
+    if params.get('workshop_step') is True:
+        raise ValueError('Historical work record: use its executable workflow step for fresh results. Recorded evidence is not a live run.')
     if params.get('reference') is True:
         return {'agent': params.get('agent', '')}, params.get('agent') or 'No agent yet'
     from .workshop_mailbox import call
@@ -150,6 +152,8 @@ def _run_agent(params, feeds):
 
 def _run_host(params, feeds):
     host = str(params['host'])
+    if host == 'archhub':
+        return {'sessions': [{'project': feeds.get('project'), 'document': params.get('document', '')}], 'elements': []}, 'ArchHub workspace'
     if host in ('revit', 'acad'):
         from .host_brokers import broker_sessions
         sessions = broker_sessions(host)
@@ -330,7 +334,7 @@ THING_ENGINES = {
     'thing.you': {'pure': True, 'run': _run_you, 'in': [], 'out': [_port('profile')]},
     'thing.model': {'pure': False, 'run': _run_model, 'in': [_port('prompt', 'string'), _port('temperature', 'number'), _port('system', 'string')],
                     'out': [_port('text', 'string'), _port('model', 'string')]},
-    'thing.host': {'pure': True, 'run': _run_host, 'in': [], 'out': [_port('sessions', 'list'), _port('elements', 'list')]},
+    'thing.host': {'pure': True, 'run': _run_host, 'in': [_port('project')], 'out': [_port('sessions', 'list'), _port('elements', 'list')]},
     'thing.workspace': {'pure': True, 'run': _run_workspace, 'in': [], 'out': [_port('path', 'string'), _port('files', 'list')]},
     'thing.file': {'pure': True, 'run': _run_file, 'in': [], 'out': [_port('path', 'file'), _port('text', 'string')]},
     'thing.file.write': {'pure': False, 'run': _write_file, 'in': [], 'out': [_port('path', 'file')]},
@@ -799,7 +803,7 @@ def read(path, *, shared=False):
     return read_document(path, shared=shared)
 
 
-def edit(path, by, op, change, *, create_title=None, solve_changed=True, always_record=False):
+def edit(path, by, op, change, *, create_title=None, solve_changed=True, always_record=False, undoable=True):
     """Read-modify-write one .archhub file atomically; change(doc) returns the ids it touched."""
     from .session_files import new_document, read_document, write_document, validate, portable_parameters
     from .enforce import guard_effect
@@ -812,6 +816,9 @@ def edit(path, by, op, change, *, create_title=None, solve_changed=True, always_
             raise FileNotFoundError('No .archhub file at ' + str(path))
         document = copy.deepcopy(before) if before else new_document(create_title or Path(path).stem)
         touched = change(document) or []
+        if (document.get('properties') or {}).get('taskContext'):
+            from .workshop_tasks import wire_task_nodes
+            wire_task_nodes(document)
         portable_parameters(document, path, before)
         fixed = {node['id'] for node in (before or {}).get('nodes', []) if node.get('fixed')}
         if fixed - {node['id'] for node in document['nodes'] if node.get('fixed')}:
@@ -824,6 +831,8 @@ def edit(path, by, op, change, *, create_title=None, solve_changed=True, always_
         if not mutated and not always_record:
             return document, solved
         _stamp(document, before, by, op)
+        if not undoable:
+            document['properties']['history'][-1]['undoable'] = False
         write_document(path, document)
     return document, solved
 
@@ -833,9 +842,9 @@ def undo_last(path, by, *, expected_op=None):
     def change(document):
         history = document.get('properties', {}).get('history', [])
         if expected_op is None:
-            entry = next((h for h in reversed(history) if not h['op'].startswith('undo')), None)
+            entry = next((h for h in reversed(history) if not h['op'].startswith('undo') and h.get('undoable') is not False), None)
         else:
-            entry = next((h for h in reversed(history) if not
+            entry = next((h for h in reversed(history) if h.get('undoable') is not False and not
                           (h['op'] == 'edit in ArchHub' and h.get('view_only') is True)), None)
             if entry is None or entry['op'] != expected_op:
                 raise ValueError('The canvas changed after migration. Both files were preserved.')

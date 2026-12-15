@@ -2807,20 +2807,16 @@ api.forkNode=async id=>{const result=await sessionRequest('fork-node',{document:
 // Arrangement changes presentation only; keep in-flight pure-node results.
 // Tidy up arranges the document; the first view of a never-arranged file is arranged on screen only (opening never writes).
 const arrangeDocument=d=>{
- const session=d.nodes.find(n=>n.fixed&&n.type==='thing.session'),nodes=d.nodes.filter(n=>(!n.fixed&&(!session||(n.agentWork?.role!=='session'||n.params?.workshop_step&&!d.nodes.some(row=>row.agentWork?.owner===n.id)))||n===session)&&!n.parent),ids=new Set(nodes.map(n=>n.id));
+ const session=d.nodes.find(n=>n.fixed&&n.type==='thing.session'),nodes=d.nodes.filter(n=>(!n.fixed&&(!session||n.agentWork?.role!=='session'||n.params?.workshop_step)||n===session)&&!n.parent),ids=new Set(nodes.map(n=>n.id));
  const incoming=new Map(nodes.map(n=>[n.id,[]])),rank=new Map(),order=new Map(nodes.map((n,i)=>[n.id,i])),was=new Map(nodes.map(n=>[n.id,n.position]));
  for(const w of d.wires)if(ids.has(w.from.node)&&ids.has(w.to.node))incoming.get(w.to.node).push(w.from.node);
- const left=nodes.filter(n=>n!==session&&session&&incoming.get(session.id).includes(n.id));
- const pending=new Set(nodes.filter(n=>!left.includes(n)).map(n=>n.id));
- if(session){rank.set(session.id,0);pending.delete(session.id);}
- for(const n of left)rank.set(n.id,-1);
- while(pending.size){let changed=false;for(const id of pending){const sources=incoming.get(id);if(sources.every(key=>rank.has(key))){rank.set(id,Math.max(session&&id!==session.id?1:0,...sources.map(key=>rank.get(key)+1)));pending.delete(id);changed=true;}}if(!changed){for(const id of pending)rank.set(id,session&&id!==session.id?1:0);break;}}
+ const pending=new Set(nodes.map(n=>n.id));
+ while(pending.size){let changed=false;for(const id of pending){const sources=incoming.get(id);if(sources.every(key=>rank.has(key))){rank.set(id,Math.max(0,...sources.map(key=>rank.get(key)+1)));pending.delete(id);changed=true;}}if(!changed)throw Error('Cannot arrange a workflow with a dependency cycle.');}
  const columns=[];
- for(const n of nodes.filter(n=>!left.includes(n))){const r=rank.get(n.id);(columns[r]||=[]).push(n);}
+ for(const n of nodes){const r=rank.get(n.id);(columns[r]||=[]).push(n);}
  const rendered=new Map([...(document.querySelectorAll?.('[data-graph-node]') || [])].map(el=>[el.dataset.graphNode,{w:el.offsetWidth||300,h:el.offsetHeight||160}]));
  const size=n=>rendered.get(n.id)||{w:300,h:160};
  const grid=v=>Math.round(v/8)*8,y0=grid(session?.position.y||0);let x=grid(session?.position.x||0);
- if(left.length){let y=y0;const width=Math.max(...left.map(n=>size(n).w));for(const n of left){n.position={x:grid(x-width-96),y:grid(y)};y+=size(n).h+32;}}
  for(const column of columns){if(!column)continue;column.sort((a,b)=>{const source=n=>incoming.get(n.id).reduce((sum,id)=>sum+nodes.find(n=>n.id===id).position.y,0)/Math.max(1,incoming.get(n.id).length);return source(a)-source(b)||order.get(a.id)-order.get(b.id);});let y=y0;for(const n of column){n.position={x:grid(x),y:grid(y)};y+=size(n).h+32;}x+=Math.max(...column.map(n=>size(n).w))+96;}
  // A group's members keep their place inside it: they move with their group, so its frame stays around them.
  const follow=(id,dx,dy)=>{for(const child of d.nodes)if(child.parent===id){child.position={x:child.position.x+dx,y:child.position.y+dy};follow(child.id,dx,dy);}};

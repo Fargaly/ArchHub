@@ -56,14 +56,14 @@ def test_task_subtasks_plan_steps_and_approval_are_wired_on_creation(tmp_path, m
         assert _feed(document, sub["id"], "parent") == (root, "value")
         assert _declared(document, sub["id"], "target", "parent")
     plan = sorted((n for n in document["nodes"] if "plan_order" in n["params"]), key=lambda n: n["params"]["plan_order"])
-    assert _feed(document, plan[0]["id"], "task") == (root, "value")             # plan steps in run order
+    assert _feed(document, plan[0]["id"], "task") == ('host-' + root, 'sessions')
     assert _feed(document, plan[1]["id"], "task") == (plan[0]["id"], "next")
     # agent step -> its task; the canvas's own task keeps record_step's wire from the Session node it stands for
-    assert _feed(document, step, "task") in {(root, "value"), ("start", "value")}
+    assert _feed(document, step, "task") == (plan[-2]['id'], 'next')
     assert _feed(document, "work-approval", "step") == (step, "agent")           # approval -> the step it guards
     assert _declared(document, "work-approval", "target", "step")
     # No task node is left floating: everything the Workshop placed has an incoming wire.
-    placed = [n["id"] for n in document["nodes"] if not n.get("fixed") and n["id"] != "start"]
+    placed = [n["id"] for n in document["nodes"] if not n.get("fixed") and n["id"] not in ("start", 'project-' + root)]
     assert placed and all(any(w["to"]["node"] == identity for w in document["wires"]) for identity in placed)
     # Structure wires never execute: Run still accepts the canvas and no task value is fed from its parent.
     assert all(w.get("inferred") for w in document["wires"] if w["id"].startswith(workshop_tasks.TASK_WIRE))
@@ -79,11 +79,11 @@ def test_plan_edit_rewires_order_and_removes_steps_without_refusing(tmp_path, mo
         order = [n["id"] for n in sorted((n for n in document["nodes"] if "plan_order" in n["params"]),
                                          key=lambda n: n["params"]["plan_order"])]
         assert [_feed(document, identity, "task") for identity in order] == [
-            (parent["id"], "value"), (order[0], "next"), (order[1], "next")]
+            ('host-' + parent['id'], 'sessions'), (order[0], "next"), (order[1], "next"), (order[2], 'next')]
         workshop_tasks.update_session(history, parent["id"], {"plan": ["Send"]})   # removing wired steps still works
         document = files.read_document(path)
-        only = [n["id"] for n in document["nodes"] if "plan_order" in n["params"]]
-        assert len(only) == 1 and _feed(document, only[0], "task") == (parent["id"], "value")
+        only = [n['id'] for n in sorted((n for n in document['nodes'] if 'plan_order' in n['params']), key=lambda n: n['params']['plan_order'])]
+        assert len(only) == 2 and _feed(document, only[0], "task") == ('host-' + parent['id'], 'sessions')
 
 
 def test_one_time_migration_rewires_existing_canvases(tmp_path, monkeypatch):
@@ -99,7 +99,9 @@ def test_one_time_migration_rewires_existing_canvases(tmp_path, monkeypatch):
                 node.pop("ports", None)
             if node.get("agentWork"):
                 node["ports"] = {"source": [], "target": []}
-    docs.edit(path, "fixture", "older canvas", legacy, solve_changed=False)
+    document = files.read_document(path)
+    legacy(document)
+    files.write_document(path, document)  # baseline source 70798c553 allowed this shape through edit; emulate those bytes
     assert _feed(files.read_document(path), subs[0]["id"], "parent") is None
     state = tmp_path / "migration-marker"
     state.mkdir()
@@ -108,8 +110,9 @@ def test_one_time_migration_rewires_existing_canvases(tmp_path, monkeypatch):
     key = lambda w: (w["id"], w["from"]["node"], w["from"]["socket"], w["to"]["node"], w["to"]["socket"])
     assert sorted(map(key, after)) == sorted(map(key, wired))
     assert workshop_tasks.wire_existing_canvases(state) == 0                   # one time: the marker stops a rerun
-    docs.undo_last(path, "Reviewer")                                            # the migration is one undoable step
-    assert _feed(files.read_document(path), subs[0]["id"], "parent") is None
+    migrated = files.read_document(path)
+    assert migrated['properties']['history'][-1]['op'] == 'wire task nodes'
+    assert migrated['properties']['history'][-1]['undoable'] is False  # automatic invariant normalization is not offered as Undo
 
 
 def test_hand_drawn_input_wire_is_kept(tmp_path, monkeypatch):

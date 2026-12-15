@@ -270,6 +270,8 @@ INTEGRATIONS = [
              params={'all_chats': ('bool', True), 'chat_ids': ('texts', None)}),
         tool('whatsapp.load_history', 'read', 'write-own', 'native_agent_mcp:whatsapp_load_history',
              context='workshop', params={'chat_id': ('text', '')}),
+        tool('whatsapp.download_media', 'read', 'write-own', 'native_agent_mcp:whatsapp_download_media', untrusted=True,
+             context='workshop', params={'message_id': ('text', REQUIRED)}),
         tool('whatsapp.reply', 'write', 'send-others', 'native_agent_mcp:whatsapp_reply', admits=True,
              context='workshop',
              params={'chat_id': ('text', REQUIRED), 'text': ('text', REQUIRED), 'to_name': ('text', '')})]),

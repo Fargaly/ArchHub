@@ -210,14 +210,20 @@ def events(owner, name: str, root: Optional[Path], store: Path) -> list:
         kinds = {r[1] for r in db.execute("PRAGMA table_info(outbox)")} if "outbox" in tables else set()
         ours = {r[0] for r in db.execute("SELECT message_id FROM outbox WHERE state = 'sent'"
                                          + (" AND COALESCE(kind, 'text') = 'text'" if "kind" in kinds else ""))} if "outbox" in tables else set()
-        rows = db.execute(f"SELECT seq, id, chat, from_me, text, {quoted} FROM messages WHERE seq > ? ORDER BY seq",
+        sender = "sender" if "sender" in columns else "NULL"
+        rows = db.execute(f"SELECT seq, id, chat, from_me, text, {quoted}, {sender} FROM messages WHERE seq > ? ORDER BY seq",
                           (cursor[0],)).fetchall()
+    # his other numbers write into the channel as someone else (from_me=0): his sealed founder ids still make them his
+    try:
+        his = whatsapp_link.founder_jids(root) if is_wa and chan else set()
+    except Exception:  # noqa: BLE001 - an unreadable record is nobody (fail closed), never a crash of the pass
+        his = set()
     found = []
     base = {"owner": owner, "root": root}
-    for seq, mid, chat, mine, text, quote in rows:
+    for seq, mid, chat, mine, text, quote, who in rows:
         if mid in sent or str(text or "").startswith("🤖"):
             continue  # the agent's own replies
-        if chan and str(chat) == str(chan) and mine:
+        if chan and str(chat) == str(chan) and (mine or str(who or "") in his):
             found.append({**base, "id": "channel:%s:%s" % (name, mid), "kind": "channel", "chat": chat,
                           "message_id": mid, "trigger": mid, "context": _recent(store, chat, seq)})
         elif is_wa and not mine and quote and quote in ours:

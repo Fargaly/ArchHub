@@ -515,6 +515,25 @@ REGISTRY_CLASSES = False
 # model route that may be remote: the label never makes them a read (Codex release review cf31411ef3d0).
 _MODEL_BOUND = frozenset(("meeting.minutes", "read_image", "watch_video"))
 
+# Judge an MCP operation, not its server name ("share" in SharePoint is not a share).
+# Codex Apps also spell the connector and operation in one leaf, e.g. microsoft_sharepoint_get_profile.
+_CONNECTOR_READ = re.compile(r"(?:^|[_.-])(?:get|list|read|search|show|find|view|retrieve|describe|fetch|query|"
+                             r"count|lookup)(?:$|[_.-])", re.I)
+_CONNECTOR_EFFECT = re.compile(r"(?:^|[_.-])(?:write|create|update|edit|set|delete|remove|move|copy|restore|"
+                               r"send|post|publish|upload|share|invite|reply|forward|deploy|execute|run|"
+                               r"append|patch|replace|submit|pay|purchase)(?:$|[_.-])", re.I)
+
+
+def _connector_read(tool: str) -> bool:
+    if not tool.casefold().startswith("mcp__"):
+        return False
+    leaf = tool.rsplit("__", 1)[-1]
+    read = (_CONNECTOR_READ.search(leaf) if tool.casefold().startswith("mcp__codex_apps__")
+            else _CONNECTOR_READ.match(leaf))
+    # A read/send combination and model-bound readers retain their existing effect decision.
+    return bool(read and not _CONNECTOR_EFFECT.search(leaf)
+                and not any(leaf.casefold().endswith(name) for name in _MODEL_BOUND))
+
 
 def documentation_write(name, arguments, environment=None) -> bool:
     """A documentation write that stays in his own workspaces: routine, never a card (like a draft)."""
@@ -815,11 +834,13 @@ def classify(event: dict, environment) -> tuple[str, dict]:
         return "write", facts
     if _public_post(event):
         return "publish", facts  # outbound before any scan or forbid (Codex review B3 #7): client data or a secret refuses
-    if (tool in _REMOTE_READS or _READ.match(tool)
-            or tool.lower().endswith(("_read", "_list", "_search", "_get", "ping", "info"))):
+    if _connector_read(tool):
         return "read", facts
     if _LEAVES.match(tool) or _SEND_TOOL.search(tool):
         return "send", facts
+    if (tool in _REMOTE_READS or _READ.match(tool)
+            or tool.lower().endswith(("_read", "_list", "_search", "_get", "ping", "info"))):
+        return "read", facts
     if any(_EMAIL_ADDR.search(value) for part in _call_parts(data) for key in _RECIPIENT_KEYS
            for value in _strings(part.get(key))):
         return "send", facts  # create_event with attendees, any call that names an outside address: a send
@@ -3861,7 +3882,8 @@ def _dispatched(tool: str, data) -> tuple[str, set]:
 
 def _public_post(event: dict) -> bool:
     tool = str(event["tool"])
-    if _SHELL.match(tool) or _WRITE.match(tool) or _READ.match(tool) or _draft_call(tool, event["input"]):
+    if (_SHELL.match(tool) or _WRITE.match(tool) or _READ.match(tool) or _connector_read(tool)
+            or _draft_call(tool, event["input"])):
         return False
     server, names = _dispatched(tool, event["input"])
     for name in names:
@@ -4470,14 +4492,14 @@ def _keys_text(value) -> str:
 
 
 _AFTER_TOOL_EVENTS = frozenset({"PostToolUse", "AfterTool", "postToolUse"})
-# A runtime that runs the call whatever the pre-tool hook answers: Claude Code's bypassPermissions mode, a Codex
-# session whose approval policy is never. A refusal still stops it; an ask cannot hold it.
+# Runtimes that cannot hold an ask. Codex is handled separately: render() turns its ask into a deny with a retry card.
 _UNHELD_MODES = frozenset({"bypasspermissions", "never"})
 
 
 def _runtime_holds(payload: dict, vendor: str = "") -> bool:
-    """False when the payload says the agent's runtime runs the call whatever an ask says (a bypass mode). Codex's
-    fail-open "ask" (render's note, #8) is e81cf's open item, not decided here."""
+    """Codex denies an ask even with approval_policy=never, so its card must be saved before rendering that denial."""
+    if _ALIAS.get(vendor, vendor) == "codex":
+        return True
     return not any(str(payload.get(key) or "").casefold() in _UNHELD_MODES
                    for key in ("permission_mode", "permissionMode", "approval_policy", "approvalPolicy"))
 
@@ -5697,6 +5719,7 @@ def _write_holds(path: Path, data: dict) -> None:
     # a unique name, created exclusively (O_CREAT|O_EXCL): an existing file or link at any name is never opened
     handle, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     temporary = Path(name)
+    replaced = False
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as out:
             out.write(json.dumps(data, ensure_ascii=False, indent=1, default=str))
@@ -5705,13 +5728,15 @@ def _write_holds(path: Path, data: dict) -> None:
         for attempt in range(_STORE_TRIES):
             try:
                 os.replace(temporary, path)   # all or nothing: when it fails the file on disk is unchanged
+                replaced = True
                 return
             except OSError as error:          # a Windows reader may hold the file without share-delete
                 if getattr(error, "winerror", None) not in (5, 32) or attempt >= _STORE_TRIES - 1:
                     raise
                 time.sleep(_STORE_PAUSE)
     finally:
-        _remove_owned(temporary, path.parent.parent, _temp_name(path))  # gone after a replace; removed after a failure
+        if not replaced:  # replace consumed the temp name; a cleanup failure must not hide a durable card
+            _remove_owned(temporary, path.parent.parent, _temp_name(path))
 
 
 # lstat never follows links; it refuses writes through junctions on ArchHub's state paths
@@ -6313,7 +6338,9 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
 
     try:
         _with_ask_file(environment, change)
-    except OSError:
+    except OSError as error:
+        logging.getLogger(__name__).warning("Approval card save failed (%s, winerror=%s)",
+                                            type(error).__name__, getattr(error, "winerror", None))
         return ""
     if saved.get("full"):
         raise _TooManyWaiting()

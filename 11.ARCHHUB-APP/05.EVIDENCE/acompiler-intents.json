@@ -1,6 +1,15 @@
 {
   "schema_version": 1,
   "intents": {
+    "PRUNEGUARD": {
+      "source": "Founder request 2026-12-15: finish the staged prune guard in _WIP/prune-guard after an install deleted RevitMCPCore.dll beside a loaded RevitMCP.dll, giving CS0400. Keep versioned Revit build folders whole while in use and out of per-file installer staging. Register this exact scope in a separate first commit, commit the staged fix with Intent: PRUNEGUARD, then run test_install_prune.py through run-heavy.ps1; no release or push to main.",
+      "scope": [
+        "01.APP/nodelang/host_addin_retarget.py",
+        "02.TESTS/tests_replica/test_install_prune.py",
+        "../15.RELEASES/installer/host_file_staging.iss",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PERFTRANSCRIPTS": {
       "source": "Founder builder request 2026-12-15, session 01a27872-6269-7370-bc69-adf19584215a: fix installed Approve request starvation by caching native transcript paths until disappearance, reading appended bytes only, coalescing task refreshes and avoiding unchanged canvas copies. Preserve behavior; add a second-call no-directory-walk test. Worktree _WIP/perf-transcripts from origin/main 59709519c; targeted tests through run-heavy.ps1; commit with -F; no release or main changes.",
       "scope": [

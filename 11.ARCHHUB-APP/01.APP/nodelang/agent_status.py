@@ -12,7 +12,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import copy
+import threading
 from pathlib import Path
+
+_TRANSCRIPT_PATHS = {}  # (profile, runtime, native session) -> existing path
+_TRANSCRIPT_READS = {}  # disposable, bounded parsed tails; never written to disk
+_TRANSCRIPT_LOCK = threading.RLock()
+_TRANSCRIPT_LIMIT = 2 * 1024 * 1024
 
 
 def _home(environment=None):
@@ -39,6 +46,20 @@ def transcript_path(runtime, native_id, environment=None):
     """Resolve only this provider's named transcript under the existing profile."""
     if not isinstance(native_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', native_id):
         return None
+    key = (str(_home(environment)), runtime, native_id)
+    with _TRANSCRIPT_LOCK:
+        cached = _TRANSCRIPT_PATHS.get(key)
+        root = _home(environment) / ('.codex/sessions' if runtime == 'codex' else '.claude/projects')
+        if cached is not None and cached.is_file() and cached.resolve().is_relative_to(root.resolve()):
+            return cached
+        _TRANSCRIPT_PATHS.pop(key, None)
+        found = _find_transcript(runtime, native_id, environment)
+        if found is not None:
+            _TRANSCRIPT_PATHS[key] = found
+        return found
+
+
+def _find_transcript(runtime, native_id, environment):
     if runtime == 'codex':
         root = _home(environment) / '.codex' / 'sessions'
         found = list(root.rglob('rollout-*%s.jsonl' % native_id)) if root.is_dir() else []
@@ -52,14 +73,61 @@ def transcript_path(runtime, native_id, environment=None):
 
 
 def read_transcript(runtime, native_id):
-    """Read recent user/assistant text using the same bounded native-log reader as status."""
+    """Read new native-log bytes only; retain the existing bounded tail projection."""
     path = transcript_path(runtime, native_id)
     if path is None:
         raise ValueError('No native transcript is available for this session.')
+    with _TRANSCRIPT_LOCK:
+        stat = path.stat()
+        stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        key = (runtime, str(path))
+        cached = _TRANSCRIPT_READS.pop(key, None)
+        if cached is None or cached['stamp'] != stamp:
+            same_file = cached is not None and cached['stamp'][:2] == stamp[:2]
+            append = same_file and cached['offset'] < stat.st_size <= cached['offset'] + _TRANSCRIPT_LIMIT
+            start = cached['offset'] if append else max(0, stat.st_size - _TRANSCRIPT_LIMIT)
+            rows = cached['rows'] if append else []
+            pending = cached['pending'] if append else b''
+            discard = cached['discard'] if append else bool(start)
+            # An unterminated last row was shown provisionally. Replace it when more bytes arrive.
+            if pending and rows and rows[-1][0] == start - len(pending):
+                rows.pop()
+            with open(path, 'rb') as stream:
+                stream.seek(start)
+                data = pending + stream.read(stat.st_size - start)
+            position = start - len(pending)
+            lines = data.splitlines(keepends=True)
+            if discard and lines:
+                skipped = lines.pop(0)  # the old bounded reader drops its first partial line
+                position += len(skipped)
+                discard = not skipped.endswith((b'\n', b'\r'))
+            pending = b''
+            for line in lines:
+                if not line.endswith((b'\n', b'\r')):
+                    pending = line
+                try:
+                    rows.append((position, json.loads(line.decode('utf-8', 'replace'))))
+                except ValueError:
+                    continue
+                position += len(line)
+            floor = stat.st_size - _TRANSCRIPT_LIMIT
+            rows = [(position, row) for position, row in rows if floor <= 0 or position > floor]
+            if len(pending) > _TRANSCRIPT_LIMIT:
+                pending = b''
+                discard = True
+            cached = {'stamp': stamp, 'offset': stat.st_size, 'pending': pending, 'discard': discard, 'rows': rows,
+                      'result': _project_transcript(runtime, [row for _, row in rows], stat.st_size)}
+        _TRANSCRIPT_READS[key] = cached
+        if len(_TRANSCRIPT_READS) > 16:
+            _TRANSCRIPT_READS.pop(next(iter(_TRANSCRIPT_READS)))
+        return copy.deepcopy(cached['result'])
+
+
+def _project_transcript(runtime, rows, size):
     messages, calls, by_id = [], [], {}
     turn, model = '', ''
     from .agent_work import redact
-    for index, row in enumerate(_tail_rows(path, 2 * 1024 * 1024)):
+    for index, row in enumerate(rows):
         if not isinstance(row, dict):
             continue
         message = row.get('payload', {}) if runtime == 'codex' else row.get('message', {})
@@ -109,7 +177,7 @@ def read_transcript(runtime, native_id):
         if text:
             messages.append({'role': role, 'text': text, 'at': row.get('timestamp', '')})
     return redact({'messages': messages[-200:], 'calls': calls[-500:], 'model': model,
-                   'limited': path.stat().st_size > 2 * 1024 * 1024 or len(messages) > 200 or len(calls) > 500})
+                   'limited': size > _TRANSCRIPT_LIMIT or len(messages) > 200 or len(calls) > 500})
 
 
 def _codex(native_id):

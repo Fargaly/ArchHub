@@ -931,7 +931,10 @@ _SNAPSHOTS = {}
 
 def remember(path, document):
     held = _SNAPSHOTS.setdefault(str(path).lower(), {})
-    held[revision(document)] = copy.deepcopy(document)
+    rev = revision(document)
+    if held.get(rev) == document:
+        return
+    held[rev] = copy.deepcopy(document)
     for old in sorted(held)[:-20]:
         held.pop(old, None)
 

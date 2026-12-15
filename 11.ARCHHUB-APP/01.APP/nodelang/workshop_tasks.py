@@ -2119,9 +2119,46 @@ def fold_declarations(history, declarations):
                 _write(history, 'UPDATE workshop_tasks SET archived=1, revision=revision+1 WHERE id=? AND archived=0', (row['id'],))
 
 
+_STEP_REFRESHES = {}
+_STEP_REFRESH_LOCK = threading.Lock()
+
+
 def refresh_steps(path):
-    """The existing head/read poll reconciles native calls that arrive after declare()."""
+    """Coalesce head/read polls per canvas; concurrent requests never queue behind projection."""
+    from pathlib import Path
+    key = str(Path(path).absolute())
+    with _STEP_REFRESH_LOCK:
+        held = _STEP_REFRESHES.get(key)
+        if held is None:
+            if len(_STEP_REFRESHES) >= 128:
+                old = next((k for k, v in _STEP_REFRESHES.items() if not v['lock'].locked()), None)
+                if old is not None:
+                    _STEP_REFRESHES.pop(old)
+            held = _STEP_REFRESHES.setdefault(key, {'lock': threading.Lock(), 'checked': float('-inf'), 'signature': None})
+    if not held['lock'].acquire(blocking=False):
+        return
+    try:
+        if time.monotonic() - held['checked'] < 1:
+            return
+        _refresh_steps(path, held)
+        held['checked'] = time.monotonic()
+    finally:
+        held['lock'].release()
+
+
+def _refresh_steps(path, held):
     from .session_files import read_document, task_context
+    from .agent_status import transcript_path
+    from .workshop_mailbox import latest_agent_message
+    from pathlib import Path
+
+    def stamp(target):
+        try:
+            stat = Path(target).stat()
+            return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+        except OSError as error:
+            return ('unavailable', error.errno)
+
     document = read_document(path, shared=True)
     step_nodes = [node for node in document['nodes'] if node.get('params', {}).get('workshop_step')]
     if not step_nodes:
@@ -2130,9 +2167,14 @@ def refresh_steps(path):
     if not profile_database().is_file():
         return
     with application_history(read_only=True, existing_only=True) as history:
-        bound = {r['id'] for r in rows(history, settle=False) if r.get('session_path') == str(path)}
+        # Query only this canvas's tasks, never every task in the Workshop on a request.
+        tasks = {node.get('workshopTask', document['properties'].get('taskContext', {}).get('task')) for node in step_nodes}
+        bound = {r['id']: r['revision'] for task in tasks if task for r in rows(history, task, settle=False)
+                 if r.get('session_path') == str(path)}
         if not bound:
             return
+        declarations = history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_declarations'").fetchone()
+        inputs = []
         for node in step_nodes:
             p = node['params']
             task = node.get('workshopTask', document['properties'].get('taskContext', {}).get('task'))
@@ -2142,7 +2184,23 @@ def refresh_steps(path):
                 task_context(document, task)
             except ValueError:
                 continue  # its task card was removed; Undo may bring it back
+            declaration = history._db.execute("SELECT record FROM workshop_declarations WHERE json_extract(record,'$.session')=? LIMIT 1",
+                                               (p['session'],)).fetchone() if declarations else None
+            detail = json.loads(declaration[0]) if declaration else {}
+            native = transcript_path(detail.get('runtime'), detail.get('native_session_id'))
+            inputs.append((node['id'], bound[task], declaration,
+                           latest_agent_message(history, p['agent'] + ' [' + p['session'] + ']'),
+                           str(native), stamp(native) if native else None))
+        signature = (stamp(path), inputs)
+        if held['signature'] == signature:
+            return  # avoid canvas_documents.edit's large defensive copy when nothing changed
+        for node in step_nodes:
+            if node['id'] not in {item[0] for item in inputs}:
+                continue
+            p = node['params']
+            task = node.get('workshopTask', document['properties'].get('taskContext', {}).get('task'))
             record_step(history, task, p['session'], p['agent'], None, p['status'], p.get('result', ''), settle=False)
+        held['signature'] = (stamp(path), inputs)
 
 
 def set_status(history, task, status, revision=None):

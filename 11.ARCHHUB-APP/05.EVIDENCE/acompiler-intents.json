@@ -14858,6 +14858,19 @@
         "02.TESTS/tests_replica/test_whatsapp_responder.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "APPROVEALL": {
+      "source": "Founder builder request 2026-12-15, Workshop task c13e6087a8254a26815087fe10c06826: restore Home Approve all (n) and group Approve all using existing _bulk_approvable. Reuse prior work on fresh origin/main; red/green tests through run-heavy; rebuild Studio; commit only, no release or push.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/dock.jsx",
+        "02.TESTS/tests/test_approve_all_count.py",
+        "02.TESTS/tests_js/approve_all_count_live.cjs",
+        "02.TESTS/tests_replica/test_group_approve_card.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

@@ -1,6 +1,16 @@
 {
   "schema_version": 1,
   "intents": {
+    "PERFTRANSCRIPTS": {
+      "source": "Founder builder request 2026-12-15, session 01a27872-6269-7370-bc69-adf19584215a: fix installed Approve request starvation by caching native transcript paths until disappearance, reading appended bytes only, coalescing task refreshes and avoiding unchanged canvas copies. Preserve behavior; add a second-call no-directory-walk test. Worktree _WIP/perf-transcripts from origin/main 59709519c; targeted tests through run-heavy.ps1; commit with -F; no release or main changes.",
+      "scope": [
+        "01.APP/nodelang/agent_status.py",
+        "01.APP/nodelang/canvas_documents.py",
+        "01.APP/nodelang/workshop_tasks.py",
+        "02.TESTS/tests_replica/test_transcript_performance.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PRIVACYLIT": {
       "source": "Founder rule (no personal or contact names in the public repo, never expose personal folders; every user choice is a Settings row and a node parameter in one owner file): the user's name is read live from Settings > Account > Display name (fallback You) and Workshop routing recognises it beside the fixed founder/you keys; personal folders are no longer hard-coded in the agent hook: they come from registered workspaces in a personal area (NN.PERSONAL), judged on the path itself so an unreadable registry keeps the deny. Docs and fixtures use neutral placeholders. Git history is not rewritten.",
       "scope": [

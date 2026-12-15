@@ -1060,6 +1060,7 @@
       g.querySelectorAll('[data-hbb]').forEach(e => { const q = e.getBoundingClientRect(); e.classList.toggle('undergc', q.left < r.right && q.right > r.left && q.bottom > r.top - 8); }); });
     // --- data, from the owners ---
     const rows = homeRows(s, layout || s.homeLayout || {order: [], hidden: []});
+    const bulk = api.bulkApprovable(s.approvals);
     const all = rows.sessionRows.filter(rows.shown);
     const byId = new Map(all.map(r => [r.id, r]));
     const stateOf = r => rows.needs(r) ? 'need' : rows.working(r) ? 'run' : r.status === 'DONE' ? 'done' : 'plan';
@@ -1266,6 +1267,7 @@
         {layoutRead.state === 'empty' && <span data-home-unread="" hidden />}
         {layoutRead.state === 'loaded' && <span data-home-ready="" hidden />}
         <div className="hbtop"><div className="hbhi"><h1>Good {hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening'}, {String(s.profile?.name || 'there').split(' ')[0]}</h1><p data-home-status="">{sum}</p></div><span className="fill" />
+          {bulk.length > 0 && <Btn p sm data-home-approve-all="" onClick={ev => executeAction('ui.select', () => u.act(() => api.approveAll()), ev)}>Approve all ({bulk.length})</Btn>}
           <Btn sm plain p={cust} id="hbcust" aria-pressed={cust} onClick={ev => executeAction('ui.select', () => setCust(!cust), ev)}><Icon name="arrange" size={13} /> {cust ? 'Done' : 'Customise'}</Btn></div>
         {cust ? <div className="hbcbar" role="toolbar" aria-label="Customise Home"><b>Customising Home</b><span className="hbcl">Drag a title to move a block, its corner to resize it.</span><span className="fill" />
           <Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}><Icon name="plus" size={13} /> Add block</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => { const was = board; save(HB_DEF()); setCfg(''); u.setToast({text: 'Home is back as it was first.', label: 'Undo', action: () => save(was)}); }, ev)}>Reset Home</Btn></div> : null}

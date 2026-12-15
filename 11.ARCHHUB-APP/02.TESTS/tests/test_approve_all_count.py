@@ -1,8 +1,4 @@
-"""Approve all is removed (Codex effects review 853be2354b30 #5; the installed build 0b5c1c3 has none).
-
-On the compiled Studio from a temp profile in headless Chromium: 3 cards an old store marked recoverable + 1 send. The
-Workshop dock shows no Approve all button, only "Nothing here can be approved all at once", and every card waits.
-"""
+"""Compiled Studio bulk controls approve only eligible frozen group members."""
 import json
 import os
 import shutil
@@ -10,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import pytest
 from pathlib import Path
 
 APP = Path(__file__).resolve().parents[2]
@@ -19,11 +16,12 @@ sys.path.insert(0, str(APP / "02.TESTS" / "tests"))
 def _hold(identity, at, who, session, title, triage):
     return {"id": identity, "input_digest": identity.split(":")[-1], "status": "pending", "at": at, "title": title,
             "who": who, "summary": "held", "asker": {"session": session}, "triage": triage,
-            "replay": {"kind": "permit", "tool": "Bash", "arguments": {"command": "echo held"}},
+            "replay": {"kind": "permit", "tool": "draft_email", "arguments": {"body": "held"}},
             "payload": {"action": "write", "what": title + " " + identity.split(":")[-1], "run": "echo held", "undo": "Yes."}}
 
 
-def test_no_approve_all_button_and_every_card_waits_for_its_own_approve(tmp_path, monkeypatch):
+@pytest.mark.parametrize("control", ["home-header", "home-group", "dock-header", "dock-group"])
+def test_approve_all_count_excludes_nonrecoverable_cards(tmp_path, monkeypatch, control):
     import winreg
     from test_task_session_roundtrip import _isolate, _Studio
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -49,13 +47,15 @@ def test_no_approve_all_button_and_every_card_waits_for_its_own_approve(tmp_path
     holds = {identity: _hold(identity, time.time() - 60 + number, "Claude", "session-a", "Edit", recoverable)
              for number, identity in enumerate(bulk)}
     holds["app:ask:mail"] = _hold("app:ask:mail", time.time(), "Codex", "session-b", "Send", send)
+    holds["app:ask:mail"]["replay"]["tool"] = "send_email"
+    unsure = "app:ask:unsure"
+    holds[unsure] = _hold(unsure, time.time(), "Codex", "session-c", "Run", recoverable)
+    holds[unsure]["replay"] = {"kind": "permit", "tool": "Bash", "arguments": {"command": "echo held"}}
     store = hook_decision._ask_path(os.environ)
     store.parent.mkdir(parents=True, exist_ok=True)
     hook_decision._write_holds(store, {"revision": 1, "holds": holds})
     [group] = hook_decision.ask_groups()
-    # Approve all was removed (Codex effects review 853be2354b30 #5; the installed build 0b5c1c3 has none): even cards an
-    # old store marked recoverable are never bulk-approvable.
-    assert group["bulkApprove"] is False and sorted(m["id"] for m in group["members"]) == bulk
+    assert group["bulkApprove"] is True and sorted(m["id"] for m in group["members"]) == bulk
 
     server = NoGraphServer(state).start()
     client = _Studio(server)
@@ -65,12 +65,12 @@ def test_no_approve_all_button_and_every_card_waits_for_its_own_approve(tmp_path
         done = subprocess.run(["node", "02.TESTS/tests_js/approve_all_count_live.cjs"], cwd=APP, capture_output=True,
                               text=True, encoding="utf-8", timeout=300, creationflags=flags,
                               input=json.dumps({"url": server.public_url, "cookie": server._cookie_token, "task": task,
-                                                "browserCache": cache, "bulk": bulk, "send": "app:ask:mail",
+                                                "browserCache": cache, "control": control, "bulk": bulk, "send": "app:ask:mail", "unsure": unsure,
                                                 "shots": os.environ.get("ARCHHUB_APPROVE_COUNT_SHOT", "")}),
                               env={**os.environ, "TEMP": browser_temp, "TMP": browser_temp})
         assert done.returncode == 0 and "APPROVECOUNT OK" in done.stdout, done.stdout + done.stderr
         assert {card["id"]: card["status"] for card in hook_decision.ask_reviews()} == {
-            **{identity: "pending" for identity in bulk}, "app:ask:mail": "pending"}
+            **{identity: "approved" for identity in bulk}, "app:ask:mail": "pending", unsure: "pending"}
     finally:
         client.close()
         server.close()

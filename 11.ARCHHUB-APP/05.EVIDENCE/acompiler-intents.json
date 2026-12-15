@@ -14823,6 +14823,14 @@
         "02.TESTS/tests_replica/test_single_instance_relaunch.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "WAFOUNDERNUMBERS": {
+      "source": "Founder 2026-12-15 (\"هو الايجنت بتاع الواتساب مبيردش عليا من امبارح بالليل ليه؟\", the WhatsApp responder ignored his messages from his second number): the responder treats a message in his channel from any of his recorded founder numbers as his, strangers still ignored.",
+      "scope": [
+        "01.APP/nodelang/whatsapp_responder.py",
+        "02.TESTS/tests_replica/test_whatsapp_responder.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

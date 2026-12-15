@@ -15,6 +15,7 @@ import re
 import stat
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -309,6 +310,82 @@ def plain_license(path):
             and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+@contextmanager
+def _reserve_bridge_files(paths):
+    """Deny new readers/writers until deletion; a loaded DLL refuses this open.
+
+    Reserve every sibling before unlinking any of them. FILE_SHARE_DELETE lets
+    our unlink work while the handles prevent a host loading the build mid-prune.
+    """
+    handles = []
+    if sys.platform != 'win32':
+        raise OSError('Revit build pruning requires Windows file reservations')
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                       ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    try:
+        for path in paths:
+            # READ | WRITE | DELETE, share DELETE only, OPEN_EXISTING.
+            handle = create(str(path), 0xC0010000, 4, None, 3, 0, None)
+            if handle == wintypes.HANDLE(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            handles.append(handle)
+        yield
+    finally:
+        for handle in reversed(handles):
+            kernel.CloseHandle(handle)
+
+
+def _prune_revit_builds(root, candidates, keep, pending, cutoff, deferred):
+    """Versioned builds are indivisible; unknown contents retain the whole build."""
+    builds = {PurePosixPath(*PurePosixPath(name).parts[:4]) for name in candidates
+              if re.match(r'^bridges/revit/20[0-9]{2}/[^/]+/', name)}
+    removed = []
+    for relative in sorted(builds):
+        prefix = relative.as_posix() + '/'
+        names = {name: candidates.pop(name) for name in list(candidates) if name.startswith(prefix)}
+        folder = root / relative
+        if not _plain(folder) or not folder.is_dir():
+            continue
+        paths = list(folder.rglob('*'))
+        rows = {}
+        eligible = not any(name.startswith(prefix) for name in keep)
+        for path in paths:
+            name = path.relative_to(root).as_posix().casefold()
+            if not _plain(path) or not path.is_file() or name not in names:
+                eligible = False
+                continue
+            info = path.stat()
+            stamp = info.st_mtime_ns
+            if (stamp > cutoff or name in pending and stamp != pending[name]['mtime_ns']
+                    or names[name] is not None and hashlib.sha256(path.read_bytes()).hexdigest() != names[name]):
+                eligible = False
+                continue
+            rows[name] = pending.get(name, {'sha256': names[name], 'mtime_ns': stamp})
+            if getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_READONLY:
+                eligible = False
+        try:
+            if not eligible:
+                raise OSError('build contains current, changed, redirected or unowned files')
+            with _reserve_bridge_files(paths):
+                for path in paths:
+                    path.unlink()
+            folder.rmdir()
+        except OSError as exc:
+            deferred.update(rows)
+            reason = 'deferred: in use by a running program' if eligible else 'build kept whole'
+            print('PRUNE ' + str(relative) + ' ' + reason + ': ' + str(exc), flush=True)
+        else:
+            removed.extend(rows)
+            print('PRUNE build removed: ' + str(relative), flush=True)
+    return removed
+
+
 def prune(root, expected):
     # Never let an installer directory override broaden the deletion boundary.
     allowed = Path(os.environ["LOCALAPPDATA"]) / "ArchHub"
@@ -393,7 +470,7 @@ def prune(root, expected):
         save_receipt(root, raw, deferred, years)
         return []
     deferred = {}
-    removed = []
+    removed = _prune_revit_builds(root, candidates, keep, pending, cutoff, deferred)
     for name, digest in sorted(candidates.items()):
         path = root / name
         if not _plain(path) or not path.is_file():

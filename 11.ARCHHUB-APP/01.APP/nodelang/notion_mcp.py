@@ -357,12 +357,43 @@ def add_row(database: str, properties: Mapping[str, object], content: str = "", 
     return _answer(call_tool("notion-create-pages", {"parent": _database_parent(database), "pages": [page]}, **kw))
 
 
-def update_row(page: str, properties: Mapping[str, object], **kw) -> list:
-    """Change properties of one existing Notion database row."""
+def _page_id(page: str) -> str:
     found = _NOTION_ID.search(str(page or "").rsplit("/", 1)[-1].split("?")[0])
     if not found:
-        raise ValueError("the row's Notion page id or link is required")
+        raise ValueError("the Notion page id or link is required")
+    return found.group(1)
+
+
+def update_row(page: str, properties: Mapping[str, object], **kw) -> list:
+    """Change properties of one existing Notion database row."""
+    page_id = _page_id(page)
     if not isinstance(properties, Mapping) or not properties:
         raise ValueError("name the properties to change")
-    return _answer(call_tool("notion-update-page", {"page_id": found.group(1), "command": "update_properties",
+    return _answer(call_tool("notion-update-page", {"page_id": page_id, "command": "update_properties",
                                                      "properties": dict(properties)}, **kw))
+
+
+def fetch_page(page: str, **kw) -> list:
+    """One existing page as Notion-flavoured Markdown (its body, properties and child-page tags)."""
+    return _answer(call_tool("notion-fetch", {"id": _page_id(page)}, **kw))
+
+
+def edit_page(page: str, *, replace: str = "", updates: list | None = None, insert: str = "",
+              position: Mapping[str, object] | None = None, **kw) -> list:
+    """Change the body of one existing page: replace all of it, search-and-replace parts, or insert blocks.
+    Child pages and databases are never deleted (allow_deleting_content stays off; Notion refuses instead)."""
+    chosen = [name for name, value in (("replace", replace), ("updates", updates), ("insert", insert)) if value]
+    if len(chosen) != 1:
+        raise ValueError("give exactly one of replace (whole body), updates [{old_str, new_str}] or insert")
+    args: dict[str, object] = {"page_id": _page_id(page), "allow_async": False}
+    if replace:
+        args.update(command="replace_content", new_str=str(replace))
+    elif insert:
+        args.update(command="insert_content", content=str(insert), **({"position": dict(position)} if position else {}))
+    else:
+        if not isinstance(updates, list) or not all(isinstance(u, Mapping) and u.get("old_str") for u in updates):
+            raise ValueError("updates is a list of {old_str, new_str}")
+        args.update(command="update_content", content_updates=[
+            {"old_str": str(u["old_str"]), "new_str": str(u.get("new_str") or ""),
+             **({"replace_all_matches": True} if u.get("replace_all_matches") else {})} for u in updates])
+    return _answer(call_tool("notion-update-page", args, **kw))

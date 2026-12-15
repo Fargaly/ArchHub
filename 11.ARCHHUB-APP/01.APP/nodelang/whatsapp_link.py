@@ -238,7 +238,7 @@ def link(root: Optional[Path] = None, source: Path = _SOURCE, takeover: bool = F
     return {"state": "starting"}
 
 
-_BRIDGE_FILES = ("link.mjs", "authorize.mjs", "voice.mjs", "voice-decode.mjs", "media.mjs", "package.json")
+_BRIDGE_FILES = ("link.mjs", "authorize.mjs", "voice.mjs", "voice-decode.mjs", "media.mjs", "download.mjs", "package.json")
 
 
 def _tree(folder: Path) -> dict:
@@ -1174,6 +1174,36 @@ def load_history(chat_id: str = "", root: Optional[Path] = None) -> dict:
         db.executemany("INSERT INTO outbox (chat, text, state, created, kind) VALUES (?, '', 'approved', ?, 'history')",
                        [(chat, int(time.time())) for chat in chats if "@" in chat])
     return {"ok": True, "state": "queued", "queued": len(chats)}
+
+
+def download_media(message_id: str, root: Optional[Path] = None) -> dict:
+    """LOCK 5: fetch ONE attachment (document, image, video, voice note) or a link preview's picture the bridge kept a
+    descriptor for, on request. download.mjs opens no WhatsApp connection; the file lands under downloads/ in the link
+    folder and its path comes back. Someone else's file is untrusted data: nothing here opens or runs it."""
+    wanted = str(message_id or "").strip()
+    if not wanted or len(wanted) > 80:
+        raise ValueError("message_id is the id of a WhatsApp message")
+    for _, home_root in numbers(root):
+        store = link_directory(home_root) / "link.sqlite3"
+        if not store.exists():
+            continue
+        with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'media_items'").fetchone():
+                continue
+            if not db.execute("SELECT 1 FROM media_items WHERE id = ?", (wanted,)).fetchone():
+                continue
+        home = link_directory(home_root)
+        script = home / "bridge" / "download.mjs"
+        if not script.is_file():
+            return {"ok": False, "state": "bridge_not_ready", "reason": "the WhatsApp bridge has not been updated on this PC yet"}
+        node, _ = _runtime(home)
+        done = subprocess.run([node, str(script), str(store), wanted, str(home / "downloads")], capture_output=True, text=True,
+                              timeout=_P["download_timeout"] + _P["probe_timeout"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            return json.loads((done.stdout.strip().splitlines() or [""])[-1])
+        except ValueError:
+            return {"ok": False, "reason": "the download helper gave no answer"}
+    return {"ok": False, "reason": "no attachment kept for this message (older than this feature, or not media)"}
 
 
 def asks(root: Optional[Path] = None) -> list:

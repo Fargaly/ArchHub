@@ -1339,3 +1339,28 @@ ETA: on the B18 branch with this record (2026-12-11); in force at the train 1 re
 Budgets: one extra pytest process per gate run when a cloud test changed; per release, one offline desktop venv build from the installer's wheelhouse recipe; cloud wheelhouse 38 wheels; no network at gate time.
 
 Implemented: pending the build.ps1 judge patch (not applied) and the release gate run on the build machine with both venvs prepared.
+
+
+## D-090 — A colleague's WhatsApp attachment is kept as a descriptor and fetched on demand by an agent (LOCK 5)
+
+Request: F426 (the D-073 request this extends: "لازم اركهب يخلي الايجنتس بتاعتي تقدر تشوف وتعمل كل حاجة") and REQ-3aac64d40b, the founder (2026-12-15) relayed by the coordinator: "ابعت لابن المتناكة ده وشوفوا طريقة المشاكل دي متحصلش تاني" (send this to that one and find a way these problems never happen again). The failure: a colleague's `revit_probe.txt` arrived with its download key stripped, so an agent asked the founder and the colleague to send it again.
+
+Principle: an agent can read what his colleagues send without a chore for him. Nothing from other people is fetched until an agent asks for that one item.
+
+Prior art: Baileys downloadMediaMessage (MIT) -> the media descriptor (url, directPath, mediaKey, fileSha256) is all a later download needs, no live socket; Matrix and Signal clients -> attachments are listed first and fetched on demand; the app's own D-071 and D-073 -> the same host allowlist, no redirect, MAC check and size cap (voice.mjs).
+
+Replaces: the "[document] name" placeholder that carried no way to get the file (the link-preview title and description were dropped too).
+
+Decision:
+- bridges/whatsapp/link.mjs keeps one `media_items` row per document, image, video or voice note in a chat he kept (descriptor only, nothing fetched), and one `:preview` row with the thumbnail of a shared link. A link's title and description ride with its text as "[preview] ...".
+- bridges/whatsapp/download.mjs opens no WhatsApp connection (never a second session on the live account). It fetches one item through voice.mjs, checks the decrypted bytes against the sender's SHA-256, and writes `<link folder>/downloads/<message id>/<safe name>`; the name can never leave that folder. 64 MB cap, 120 s budget.
+- Agent tool `whatsapp_download_media(message_id)` (integrations.py, class read/write-own, marked untrusted) runs it through whatsapp_link.download_media. The file is another person's content: read as data, never run; the responder's untrusted-file rule applies to its path.
+- The media key is a decryption key for a file on WhatsApp's own CDN. It sits as base64 in the same profile-private link.sqlite3 as the messages. shortcut: not sealed; seal it if that file is ever synced or exported.
+
+Builder: session dc5bc991 (WhatsApp lane), Workshop task d36451e7.
+
+ETA: on main with this record (2026-12-15); installed with the next release.
+
+Budgets (measured on this PC, 2026-12-15, offline fixture): helper test 5 of 5 passing in 0.41 s; a document of 20 bytes decrypts, verifies and saves in 104 ms. Download of a real colleague file: pending the installed-app proof (Al-Amir's revit_probe.txt, message 3EB07DDEBEAFBAA6994130, is older than the descriptor table, so it cannot be fetched until WhatsApp sends it again or history re-delivers it).
+
+Implemented: pending the installed-app proof.

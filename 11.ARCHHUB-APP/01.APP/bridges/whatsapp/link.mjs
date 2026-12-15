@@ -108,6 +108,11 @@ for (const column of ['kind TEXT', 'ref TEXT', 'ref_from_me INTEGER', 'trigger T
   if (!present.has(column.split(' ')[0])) db.exec('ALTER TABLE outbox ADD COLUMN ' + column);
 }
 db.exec('CREATE TABLE IF NOT EXISTS names (jid TEXT PRIMARY KEY, name TEXT)');
+// LOCK 5 (D-073): what a later on-demand download needs, kept for every media message and link preview WITHOUT
+// fetching anything. media_key is a decryption key for a file on WhatsApp's own CDN: this file stays inside the
+// user's profile like the messages beside it. shortcut: stored as base64 text, not sealed; seal it if the file is ever synced.
+db.exec(`CREATE TABLE IF NOT EXISTS media_items (id TEXT PRIMARY KEY, chat TEXT, kind TEXT, mimetype TEXT,
+  file_name TEXT, file_length INTEGER, url TEXT, direct_path TEXT, media_key TEXT, file_sha256 TEXT, thumb TEXT, ts INTEGER)`);
 const nameOf = db.prepare('INSERT INTO names (jid, name) VALUES (?, ?) ON CONFLICT(jid) DO UPDATE SET name = excluded.name');
 function keepNames(list, field) {
   for (const item of list || []) {
@@ -156,9 +161,17 @@ const status = (state, extra = {}) =>
   writeFileSync(join(dir, 'status.json'), JSON.stringify({ state, pid: process.pid, at: Date.now(), ...extra,
     ...(extra.own_ids ? { sig: statusSig(MAC_KEY, dir, extra.own_ids) } : {}) }));
 
+// A shared link's preview (title and description WhatsApp already put in the message) rides with its text, so an
+// agent sees what a /p/ post or article is about without fetching it.
+function previewText(inner) {
+  const x = inner.extendedTextMessage;
+  const said = [x?.title, x?.description].map((s) => String(s || '').trim()).filter(Boolean).join(' - ');
+  return x?.text && said ? `${x.text}\n[preview] ${said.slice(0, 400)}` : '';
+}
+
 function textOf(m) {
   const inner = content(m);
-  return inner.conversation || inner.extendedTextMessage?.text || inner.imageMessage?.caption
+  return inner.conversation || previewText(inner) || inner.extendedTextMessage?.text || inner.imageMessage?.caption
     || inner.videoMessage?.caption || inner.documentMessage?.caption
     || (inner.documentMessage ? '[document] ' + (inner.documentMessage.fileName || '') : '')
     || (inner.imageMessage ? '[image]' : '') || (inner.audioMessage ? '[voice note]' : '')
@@ -199,6 +212,7 @@ function keep(list, live = false) {
     if (!text && m?.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && m.key?.remoteJid) { unreadable(m); continue; }
     if (!m?.key?.id || !text || m.key.remoteJid === 'status@broadcast') continue;
     if (!admits(only, m.key.remoteJid)) continue;
+    keepMedia(m);
     if (live && text === '[voice note]' && WHISPER.bin && WHISPER.model) { voiceLater(m); continue; }
     if (live && byFounder(m) && mediaOf(m)) { mediaLater(m, text); continue; }
     store(m, text);
@@ -247,6 +261,26 @@ function unreadable(m) {
 const guarded = (name, work) => (...args) => {
   try { work(...args); } catch (error) { warn(name + ' not stored:', error?.message || error); }
 };
+
+const MEDIA_FIELDS = { documentMessage: 'document', imageMessage: 'image', videoMessage: 'video', audioMessage: 'audio' };
+const saveMedia = db.prepare(`INSERT OR IGNORE INTO media_items
+  (id, chat, kind, mimetype, file_name, file_length, url, direct_path, media_key, file_sha256, thumb, ts)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+const b64 = (bytes) => (bytes?.length ? Buffer.from(bytes).toString('base64') : '');
+// Nothing is downloaded here: only the descriptor (download.mjs fetches one item when an agent asks).
+function keepMedia(m) {
+  const inner = content(m), id = m.key.id, chat = m.key.remoteJid || '', ts = Number(m.messageTimestamp || 0);
+  for (const [field, kind] of Object.entries(MEDIA_FIELDS)) {
+    const x = inner[field];
+    if (!x?.mediaKey?.length || !(x.url || x.directPath)) continue;
+    saveMedia.run(id, chat, kind, String(x.mimetype || ''), String(x.fileName || ''), Number(String(x.fileLength ?? 0)),
+      String(x.url || ''), String(x.directPath || ''), b64(x.mediaKey), b64(x.fileSha256), '', ts);
+  }
+  const link = inner.extendedTextMessage;
+  if (link?.jpegThumbnail?.length) {
+    saveMedia.run(id + ':preview', chat, 'preview', 'image/jpeg', '', link.jpegThumbnail.length, '', '', '', '', b64(link.jpegThumbnail), ts);
+  }
+}
 
 function store(m, text) {
   // Read again at the moment of storing: a voice note or media item finished after the chat was left out stays out.

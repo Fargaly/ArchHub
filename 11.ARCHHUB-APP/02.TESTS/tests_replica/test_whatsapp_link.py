@@ -3381,3 +3381,31 @@ def test_a_replace_held_past_its_cap_keeps_the_old_file_and_is_reported(tmp_path
     with pytest.raises(PermissionError):
         whatsapp_link._swap(temporary, target)
     assert calls == [1]
+
+
+def test_download_media_runs_the_bridge_helper_for_a_kept_item_and_refuses_the_rest(tmp_path, monkeypatch):
+    """LOCK 5: whatsapp_download_media reads the descriptor the bridge kept and runs download.mjs (no connection).
+    A link preview's picture needs no fetch, so this runs the real helper end to end."""
+    import base64
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("no Node on this machine")
+    _store(tmp_path)
+    home = tmp_path / "whatsapp"
+    (home / "bridge").mkdir()
+    bridge = Path(whatsapp_link.__file__).resolve().parents[1] / "bridges" / "whatsapp"
+    for name in ("download.mjs", "voice.mjs"):
+        shutil.copyfile(bridge / name, home / "bridge" / name)
+    with sqlite3.connect(home / "link.sqlite3") as db:
+        db.execute("CREATE TABLE media_items (id TEXT PRIMARY KEY, chat TEXT, kind TEXT, mimetype TEXT, file_name TEXT,"
+                   " file_length INTEGER, url TEXT, direct_path TEXT, media_key TEXT, file_sha256 TEXT, thumb TEXT, ts INTEGER)")
+        db.execute("INSERT INTO media_items VALUES ('m1:preview', 'c', 'preview', 'image/jpeg', '', 3, '', '', '', '', ?, 1)",
+                   (base64.b64encode(b"\x01\x02\x03").decode(),))
+    monkeypatch.setattr(whatsapp_link, "numbers", lambda root=None: [("main", tmp_path)])
+    monkeypatch.setattr(whatsapp_link, "_runtime", lambda folder: (node, []))
+    answer = whatsapp_link.download_media("m1:preview", root=tmp_path)
+    assert answer["ok"] and Path(answer["path"]).read_bytes() == b"\x01\x02\x03"
+    assert whatsapp_link.download_media("nope", root=tmp_path)["ok"] is False
+    with pytest.raises(ValueError):
+        whatsapp_link.download_media("", root=tmp_path)

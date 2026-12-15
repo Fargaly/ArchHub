@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -79,9 +80,11 @@ def test_process_presence_probe_does_not_spawn(monkeypatch):
 def _installed(tmp_path):
     root = tmp_path / "ArchHub"
     for name in (".venv/Scripts/python.exe", ".venv/Scripts/pythonw.exe", "nodelang/native_stop_hook.py",
-                 "nodelang/hook_decision.py", "runtime/hooks/codex_hook_launcher.exe", "BUILD_METADATA.json"):
+                 "nodelang/hook_decision.py", "nodelang/native_agent_mcp.py",
+                 "runtime/hooks/codex_hook_launcher.exe", "BUILD_METADATA.json"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text("{}", encoding="utf-8")
+    (root / ".venv" / "pyvenv.cfg").write_text("executable = " + sys.executable + "\n", encoding="utf-8")
     import hashlib  # the launcher is registered only when its bytes match the install's shipped manifest
     (root / "source-manifest.tsv").write_text("ARCHHUB_INSTALLED_SOURCE_MANIFEST_V1\npath\tsha256\n"
                                               "runtime/hooks/codex_hook_launcher.exe\t%s\n" % hashlib.sha256(b"{}").hexdigest(),

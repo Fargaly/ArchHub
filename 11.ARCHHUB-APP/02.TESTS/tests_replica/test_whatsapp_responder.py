@@ -72,6 +72,21 @@ def test_first_pass_replays_nothing_then_answers_his_channel_message_once(root):
     assert len(_outbox(root)) == 1
 
 
+def test_his_second_number_in_his_channel_is_answered_and_a_stranger_is_not(root, monkeypatch):
+    """2026-12-15: he wrote all night from his second number (from_me=0, a recorded founder id) and nothing answered,
+    because only the bridge account's own messages counted as his."""
+    second = "208@lid"
+    monkeypatch.setattr(whatsapp_link, "founder_jids", lambda base=None: {FOUNDER[0], second})
+    assert wr.tick({}, composer=lambda p, untrusted: ("a", "x")) == []  # first pass sets the cursor
+    with sqlite3.connect(_store(root)) as db:
+        for mid, who in (("h2", second), ("s1", OTHER)):
+            db.execute("INSERT INTO messages (id, chat, sender, name, from_me, ts, text) VALUES (?,?,?,?,0,?,?)",
+                       (mid, GROUP, who, "x", int(time.time()), "شوف ده"))
+    done = wr.tick({}, composer=lambda p, untrusted: ("a", "تمام"))
+    assert [d[0] for d in done] == ["channel:whatsapp_link:main:h2"]
+    assert _outbox(root) == [(GROUP, "🤖 تمام", "h2")]
+
+
 def test_his_message_already_used_as_a_read_anchor_never_reaches_a_model(root):
     """Codex release review 3967e0f879d1: read receipts record their anchor as 'read'; if a receipt completes before
     the responder reads his channel message, that message is skipped like a sent one (as 0b5c1c3): no model call."""

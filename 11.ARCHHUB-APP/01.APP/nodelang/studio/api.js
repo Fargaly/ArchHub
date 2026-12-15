@@ -1366,10 +1366,16 @@ api.bulkApprovable=(approvals=state.approvals)=>(approvals||[]).filter(card=>car
 api.approveAll=async()=>{
  const pending=api.bulkApprovable();
  if(!pending.length)throw Error('Nothing here can be approved all at once.');
- const failed=[];
- for(const card of pending){try{await api.approve(card.id);}catch(error){failed.push((card.payload?.what||card.title)+': '+error.message);}}
- if(failed.length)throw Error(failed.length+' of '+pending.length+' could not be approved. '+failed[0]);
- return {ok:true,approved:pending.length};
+ const groups=[...new Set(pending.map(card=>card.group))];
+ const failed=[];let approved=0;
+ // The owner rechecks every frozen member through _bulk_approvable at decision time.
+ for(const id of groups){try{
+  const result=await api.decideGroup(id,'approve');
+  approved+=result.decided||0;
+  if(result.skipped)failed.push(result.skipped+' requests could not be approved.');
+ }catch(error){failed.push(error.message);}}
+ if(failed.length)throw Error(failed.join(' '));
+ return {ok:true,approved};
 };
 api.setApprovals=(level,value)=>settingsAction('setApprovals',[level,value]);
 api.setApprovalsLock=on=>settingsAction('setApprovalsLock',[on]);

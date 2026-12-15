@@ -6431,12 +6431,18 @@ def _triage(row: dict) -> dict:
         klass = "real"
     asker = row.get("asker") if isinstance(row.get("asker"), dict) else {}
     p0 = held.get("priority") == "P0" and held.get("reason") in _P0_RULES
+    replay = row.get("replay") if isinstance(row.get("replay"), dict) else {}
+    tool = str(replay.get("tool") or "").casefold()
+    # Recheck the frozen action, never a stored recovery claim. Ordinary writes have
+    # no kept backup here; only known draft-only permits can currently be undone.
+    recoverable = (replay.get("kind") == "permit" and tool in _DRAFT_ONLY_ACTIONS
+                   and isinstance(replay.get("arguments"), dict)
+                   and _draft_call(tool, replay["arguments"]))
     triage = {"class": klass, "priority": "P0" if p0 else "P1",
               "kind": held.get("kind") if held.get("kind") in CARD_KINDS else "approval",
               "reason": str(held.get("reason") or row.get("rule") or ""),
               "pathClass": str(held.get("pathClass") or "unknown"),
-              # no card is ever undoable here: Approve all was removed (Codex effects review 853be2354b30, fail closed)
-              "recoverable": False, "founderData": held.get("founderData") is not False,
+              "recoverable": recoverable, "founderData": held.get("founderData") is not False,
               "action": str(row.get("title") or ""),
               # a card made before cards recorded their asker groups only with cards of the same asker label
               "session": str(asker.get("session") or "") if asker else "legacy:" + str(row.get("who") or "")}

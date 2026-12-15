@@ -563,3 +563,63 @@ def test_listing_writes_nothing_and_no_write_ever_follows_a_planted_link(tmp_pat
     with pytest.raises(ValueError, match="could not be saved"):   # refused: nothing written through the link
         founder_decision.ask_apply(third[0], third[1], 'deny')
     assert elsewhere.read_bytes() == kept and path.is_symlink()
+
+
+@pytest.mark.parametrize('unsafe', [{}, {'kind': 'permit', 'tool': 'Bash', 'arguments': {'command': 'echo draft'}},
+    {'kind': 'permit', 'tool': 'Write', 'arguments': {'file_path': 'x.md'}},
+    {'kind': 'permit', 'tool': 'send_email', 'arguments': {}},
+    {'kind': 'permit', 'tool': 'draft_email', 'arguments': {'send': True}},
+    {'kind': 'permit', 'tool': 'unknown_draft', 'arguments': {}}])
+def test_bulk_restore_refuses_a_mixed_or_unknown_group(unsafe):
+    hd = _hd()
+    holds = _unsure_pair()
+    for hold, _ in holds:
+        _set_triage(hold, recoverable=True)
+    def change(path):
+        held = hd._read_holds(path)
+        held['holds'][holds[1][0]]['replay'] = unsafe
+        hd._write_holds(path, held)
+    hd._with_ask_file(os.environ, change)
+    groups = hd.ask_groups()
+    if groups:
+        assert all(not g['bulkApprove'] for g in groups)
+        with pytest.raises(ValueError):
+            founder_decision.group_apply(groups[0]['id'], 'approve_all')
+    assert all(_rows()[hold]['status'] == 'pending' for hold, _ in holds)
+
+
+def test_recoverable_group_approve_all_preserves_frozen_permits_and_rejects_changed_digest():
+    hd = _hd()
+    folder = _workspace()
+    holds = [_card('draft_email', {'body': name}, folder) for name in ('a', 'b')]
+    # No stored recovery flag: eligibility comes from the known draft action.
+    [group] = hd.ask_groups()
+    assert group['bulkApprove'] is True
+    result = founder_decision.group_apply(group['id'], 'approve_all')
+    assert result['decided'] == len(holds)
+    for hold, digest in holds:
+        row = _rows()[hold]
+        assert row['status'] == 'approved'
+        assert hd._take_permit(digest, os.environ, dict(row['asker'], session='stranger'), card=hold) is False
+        assert hd._take_permit(digest, os.environ, row['asker'], card=hold) is True
+        assert hd._take_permit(digest, os.environ, row['asker'], card=hold) is False
+    rows = _rows()
+    rows[holds[0][0]]['input_digest'] = 'changed'
+    assert hd._bulk_approvable({'class': 'unsure', 'members': group['members']}, rows) is False
+
+
+def test_recovery_is_rechecked_after_group_was_shown():
+    hd = _hd()
+    folder = _workspace()
+    holds = [_card('draft_email', {'body': name}, folder) for name in ('a', 'b')]
+    [group] = hd.ask_groups()
+    assert group['bulkApprove'] is True
+    def change(path):
+        held = hd._read_holds(path)
+        held['holds'][holds[1][0]]['replay']['arguments']['send'] = True
+        held['holds'][holds[1][0]]['triage']['recoverable'] = True
+        hd._write_holds(path, held)
+    hd._with_ask_file(os.environ, change)
+    with pytest.raises(ValueError, match='cannot be undone'):
+        founder_decision.group_apply(group['id'], 'approve_all')
+    assert all(_rows()[hold]['status'] == 'pending' for hold, _ in holds)

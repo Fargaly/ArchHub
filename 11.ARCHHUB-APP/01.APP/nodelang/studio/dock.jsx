@@ -756,7 +756,7 @@
       await u.act(() => api.runNode(row.id));
     });
     return <div className="wsb" data-dock-workshop="">
-      <section className="wssec" aria-label="Waiting for you"><span className="eyebrow"><Icon name="shield" size={12} />Waiting for you · {homeNeeds.needsYou}{bulk.length > 0 && <Btn p sm data-ws-approve-all="" disabled={busy === 'all'} style={{marginLeft: 'auto'}} onClick={event => executeAction('ui.select', () => run('all', () => api.approveAll()), event)}>Approve {bulk.length}</Btn>}</span>
+      <section className="wssec" aria-label="Waiting for you"><span className="eyebrow"><Icon name="shield" size={12} />Waiting for you · {homeNeeds.needsYou}{bulk.length > 0 && <Btn p sm data-ws-approve-all="" disabled={busy === 'all'} style={{marginLeft: 'auto'}} onClick={event => executeAction('ui.select', () => run('all', () => api.approveAll()), event)}>Approve all ({bulk.length})</Btn>}</span>
         {waiting.length > 0 && !bulk.length && <p className="hint" data-ws-approve-none="">Nothing here can be approved all at once</p>}
         {waiting.map(card => { if (card.approvalKind === 'group') // a group card: its requests are picked on Home; Reject all is safe here
             return <div className="wsc warn" key={card.id} data-ws-approval={card.id} data-ws-group=""><div className="wsch"><Av id={card.who || 'Agent'} size={22} /><b>{card.title}</b><em>{card.who}</em></div>

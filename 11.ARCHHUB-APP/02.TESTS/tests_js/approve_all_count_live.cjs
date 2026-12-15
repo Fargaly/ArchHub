@@ -1,7 +1,3 @@
-// APPROVECOUNT on the compiled Studio: Approve all was removed (Codex effects review 853be2354b30 #5, the installed
-// build 0b5c1c3 has none). Cards marked recoverable by an old store + 1 send: the Workshop dock shows no Approve all
-// button, only the plain reason, and every card still waits for its own Approve. Driven by
-// 02.TESTS/tests/test_approve_all_count.py.
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
@@ -26,15 +22,31 @@ const {chromium} = require('playwright');
     const status = () => page.evaluate(() => Object.fromEntries((window.ArchHubAPI?.getSnapshot().approvals || [])
       .filter(card => card.approvalKind !== 'group').map(card => [card.id, card.status])));
     await page.waitForFunction(count => (window.ArchHubAPI?.getSnapshot().approvals || []).filter(card => card.approvalKind !== 'group' && card.status === 'pending').length === count,
-                               input.bulk.length + 1, {timeout: 30000});
-    await page.locator('[data-home-task="' + input.task + '"]').first().dblclick();
-    const none = page.locator('[data-dock-workshop] [data-ws-approve-none]');
-    await none.waitFor({timeout: 30000});
-    assert.equal(await none.innerText(), 'Nothing here can be approved all at once');
-    assert.equal(await page.locator('[data-dock-workshop] [data-ws-approve-all]').count(), 0, 'no Approve all button');
-    await shot(page, '1-none');
+                               input.bulk.length + 2, {timeout: 30000});
+    assert.equal(await page.evaluate(id => window.ArchHubAPI.getSnapshot().approvals.find(card => card.id === id)?.triage?.class, input.unsure), 'unsure');
+    const header = page.locator('[data-home-approve-all]');
+    await header.waitFor({timeout: 30000});
+    assert.equal(await header.innerText(), 'Approve all (' + input.bulk.length + ')');
+    assert.equal(await page.locator('[data-hbgroupok]').count(), 1, 'Home group keeps its own Approve all');
+    let button = input.control === 'home-group' ? page.locator('[data-hbgroupok]') : header;
+    if (input.control.startsWith('dock')) {
+      await page.locator('[data-home-task="' + input.task + '"]').first().dblclick();
+      const dockHeader = page.locator('[data-dock-workshop] [data-ws-approve-all]');
+      await dockHeader.waitFor({timeout: 30000});
+      assert.equal(await dockHeader.innerText(), 'Approve all (' + input.bulk.length + ')');
+      const group = page.locator('[data-dock-workshop] [data-ws-group]').getByRole('button', {name: 'Approve all', exact: true});
+      assert.equal(await group.count(), 1, 'dock group keeps its own Approve all');
+      button = input.control === 'dock-group' ? group : dockHeader;
+    }
+    await shot(page, '1-ready');
+    await button.click();
+    await page.waitForFunction(ids => ids.every(id => (window.ArchHubAPI.getSnapshot().approvals || []).find(c => c.id === id)?.status === 'approved'), input.bulk, {timeout: 30000});
     const after = await status();
-    for (const id of [...input.bulk, input.send]) assert.equal(after[id], 'pending', id);
+    for (const id of input.bulk) assert.equal(after[id], 'approved', id);
+    assert.equal(after[input.send], 'pending', 'non-recoverable send stays individual');
+    assert.equal(after[input.unsure], 'pending', 'non-recoverable unsure stays individual even with stored recoverable true');
+    if (input.control.startsWith('home')) assert.equal(await header.count(), 0, 'header disappears when no eligible cards remain');
+    else assert.equal(await page.locator('[data-ws-approve-all]').count(), 0);
     assert.deepEqual(errors, []);
     console.log('APPROVECOUNT OK');
   } finally {

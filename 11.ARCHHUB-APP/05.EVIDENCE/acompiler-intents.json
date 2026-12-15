@@ -14871,6 +14871,20 @@
         "02.TESTS/tests_replica/test_group_approve_card.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "WAMEDIADOWNLOAD": {
+      "source": "Workshop task d36451e769b14530b95a1f2afe6d8af7 (LOCK 5), founder 2026-12-15 via REQ-3aac64d40b: a colleague's WhatsApp attachment is kept as a descriptor and fetched on demand by an agent; a link's preview title and description are kept.",
+      "scope": [
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/bridges/whatsapp/download.mjs",
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/integrations.py",
+        "02.TESTS/tests/whatsapp_download_media.test.mjs",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "../14.DOCS/DECISIONS.md",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "LOCK4CREADS": {
+      "source": "Founder builder request 2026-12-15, Workshop task eb8cf7b49c914287bc950122fa1c8160 and message 49345: classify read-only connector verbs as reads, retain write/share/send/upload protection, repair missing approval cards, add temp-only red/green tests. Branch only; no release, main or user configuration changes.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_hook_connector_reads.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PRUNEGUARD": {
       "source": "Founder request 2026-12-15: finish the staged prune guard in _WIP/prune-guard after an install deleted RevitMCPCore.dll beside a loaded RevitMCP.dll, giving CS0400. Keep versioned Revit build folders whole while in use and out of per-file installer staging. Register this exact scope in a separate first commit, commit the staged fix with Intent: PRUNEGUARD, then run test_install_prune.py through run-heavy.ps1; no release or push to main.",
       "scope": [

@@ -46,6 +46,61 @@ def test_a_meeting_with_its_route_approved_runs(monkeypatch):
         daily.DAILY_ENGINES['daily.meeting_join']['run']({'link': 'https://meet.google.com/abc-defg-hij'}, {})
 
 
+LINK = 'https://meet.google.com/abc-defg-hij'
+
+
+def test_the_card_he_sees_shows_where_the_meeting_goes():
+    from nodelang import hook_decision
+    from nodelang.meeting_voice import BRAIN
+    gate_input = {'link': LINK, **daily.meeting_destinations({'link': LINK})}  # what DECIDE gets from the gate
+    shown = hook_decision.ask_payload({}, 'send', gate_input, git=False)
+    assert BRAIN in shown['to'] and 'Microsoft Edge text-to-speech' in shown['to'] and 'missing' not in shown
+    text, label = hook_decision._ask_text('send', gate_input)
+    assert label == 'Where the meeting goes' and 'only that route' in text
+    node = {'node': {'type': 'daily.meeting_join', 'params': {'link': ''}}, 'feeds': {'link': LINK}}  # canvas Run card
+    assert 'Microsoft Edge text-to-speech' in hook_decision._ask_text('run', node)[0]
+    assert BRAIN in hook_decision.ask_payload({}, 'run', node, git=False)['to']
+
+
+def _fake_network(opened):
+    import urllib.error
+
+    def opener(request, timeout=None):
+        opened.append(getattr(request, 'full_url', str(request)))
+        raise urllib.error.HTTPError(getattr(request, 'full_url', ''), 429, 'busy', {}, None)
+    return opener
+
+
+def test_the_real_router_tries_only_the_approved_route():
+    from nodelang.meeting_voice import brain_call
+    opened = []
+    with pytest.raises(Exception):
+        brain_call({'brain': 'openrouter/a/approved:free'}, [{'role': 'user', 'content': 'hi'}],
+                   opener=_fake_network(opened), cloud_session=None, secrets_loader=lambda name: 'key', timeout=5)
+    assert len(opened) == 1  # one approved route, no router hop to another free model
+
+
+def test_a_confidential_meeting_never_reaches_a_cloud_route():
+    from nodelang.meeting_voice import brain_call
+    from nodelang.model_execution_broker import data_class_allows
+    assert not data_class_allows('confidential-text', 'network:openrouter')
+    assert data_class_allows('confidential-text', 'local-http:ollama') and data_class_allows('internal-text', 'network:openrouter')
+    opened = []
+    with pytest.raises(PermissionError, match='data_class_denied'):
+        brain_call({'brain': 'openrouter/a/approved:free', 'data_class': 'confidential-text'},
+                   [{'role': 'user', 'content': 'hi'}], opener=_fake_network(opened), cloud_session=None)
+    assert opened == []  # refused before anything leaves the PC
+
+
+def test_a_local_route_gets_no_openrouter_only_option():
+    from nodelang.meeting_voice import brain_call
+    opened = []
+    with pytest.raises(Exception) as failed:
+        brain_call({'brain': 'ollama/qwen3:8b', 'data_class': 'confidential-text', 'free_only': False},
+                   [{'role': 'user', 'content': 'hi'}], opener=_fake_network(opened), cloud_session=None, timeout=5)
+    assert 'reasoning effort' not in str(failed.value).lower()  # the old call was refused for reasoning_effort
+
+
 def test_no_fallback_to_a_route_the_card_did_not_name(monkeypatch):
     import time
     from nodelang import model_router

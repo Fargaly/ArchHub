@@ -46,6 +46,23 @@ BRAIN = 'openrouter/nvidia/nemotron-3.5-super-vl:free'
 # The meeting.join Approve card names the one route the transcript goes to (job['brain']); no fallback to a route
 # the card did not name (fallback_routes=[] also turns off the router's own free-route hopping).
 NO_FALLBACK: list = []
+
+
+def brain_call(job, rows, **options):
+    """Every model call Darwish makes: the one approved route (job['brain']), no fallback, the broker's data-class
+    rule (confidential-text reaches only the local Ollama runtime), and OpenRouter-only options kept to OpenRouter."""
+    import keyring
+    from nodelang.model_execution_broker import data_class_allows
+    from nodelang.model_router import resolve_model_route, route_chat
+    route = job.get('brain') or BRAIN
+    family = resolve_model_route(route).family
+    location = 'local-http:ollama' if family == 'ollama' else 'network:' + family
+    if not data_class_allows(str(job.get('data_class') or 'internal-text'), location):
+        raise PermissionError('data_class_denied: this meeting is %s and may not go to %s' % (job.get('data_class'), route))
+    if family == 'openrouter':
+        options.setdefault('reasoning_effort', 'none')
+    options.setdefault('secrets_loader', lambda name: keyring.get_password('ArchHub', name) or '')
+    return route_chat(route, rows, free_only=bool(job.get('free_only', True)), fallback_routes=NO_FALLBACK, **options)
 CALLS = ('darwish', 'darweesh', 'derwish', 'dervish', 'darvish', 'durwish', 'درويش', 'دارويش', 'درويچ', 'دراويش')
 HALLUCINATED = {'thank you', 'thank you very much', 'thanks for watching', 'thank you for watching', 'bye', 'you',
                 'شكرا', 'شكرا لكم', 'شكرا جزيلا', 'اشتركوا في القناة', 'ترجمة نانسي قنقر', 'موسيقى'}
@@ -484,8 +501,6 @@ class Darwish:
 
     # ------------------------------------------------------------------ brain --
     def answer(self, text, language, turn, maybe_not_for_me, wait=0):
-        from nodelang.model_router import route_chat
-        import keyring
         if wait:
             time.sleep(wait)
             if turn != self.turn or self.in_speech:  # they went on talking: the next turn answers it all
@@ -530,10 +545,8 @@ class Darwish:
                     self.speak(clause, turn)
 
         try:
-            route_chat(self.job.get('brain') or BRAIN, rows, max_tokens=160,
-                       temperature=0.4, free_only=bool(self.job.get('free_only', True)), reasoning_effort='none',
-                       fallback_routes=NO_FALLBACK, on_delta=delta, timeout=float(self.job.get('model_timeout_s') or 20),
-                       secrets_loader=lambda name: keyring.get_password('ArchHub', name) or '')
+            brain_call(self.job, rows, max_tokens=160, temperature=0.4, on_delta=delta,
+                       timeout=float(self.job.get('model_timeout_s') or 20))
         except Exception as error:  # noqa: BLE001 - the meeting goes on; he says he lost the thread
             if quit or turn != self.turn:
                 return
@@ -689,13 +702,8 @@ class Darwish:
 
     def warm_brain(self):
         """The router's first call in a process takes ~15 s (imports, catalogue); pay it before anyone talks."""
-        from nodelang.model_router import route_chat
-        import keyring
         try:
-            route_chat(self.job.get('brain') or BRAIN,
-                       [{'role': 'user', 'content': 'Say OK.'}], max_tokens=20, reasoning_effort='none',
-                       free_only=bool(self.job.get('free_only', True)), fallback_routes=NO_FALLBACK,
-                       secrets_loader=lambda name: keyring.get_password('ArchHub', name) or '')
+            brain_call(self.job, [{'role': 'user', 'content': 'Say OK.'}], max_tokens=20)
             self.log('brain ready')
         except Exception as error:  # noqa: BLE001 - reported; the first real turn tries again
             self.log('brain warm-up failed: %s' % str(error)[:160])

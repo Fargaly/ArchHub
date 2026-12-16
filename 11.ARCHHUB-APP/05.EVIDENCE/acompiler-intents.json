@@ -14946,6 +14946,18 @@
         "02.TESTS/tests_js/canvas_projects_disclosures.test.cjs",
         "01.APP/nodelang/studio/design-tokens.json"
       ]
+    },
+    "DARWISHMEET": {
+      "source": "Founder 2026-12-16 (\"انا عاوزه يدخل كسم اي ميتنج زوم بقى ميتنجز جوجل جن ازرق كل حاجة\", \"وكل ده المفروض يبقى بيحصل من خلال اركهب\", \"أنا عاوزه منطقي بيسمع ويرد كأني بكلم انسان\", \"ده خربان خالص لا بيرد ولا بيسمع عدل\"): Darwish joins any Teams/Meet/Zoom/Jitsi web meeting as the meeting.join node and talks like a person (D-091).",
+      "scope": [
+        "01.APP/nodelang/meeting_voice.py",
+        "01.APP/nodelang/daily_work_nodes.py",
+        "01.APP/nodelang/integrations.py",
+        "02.TESTS/tests/test_meeting_voice.py",
+        "02.TESTS/tests/test_agent_parity_tools.py",
+        "05.EVIDENCE/acompiler-intents.json",
+        "../14.DOCS/DECISIONS.md"
+      ]
     }
   }
 }

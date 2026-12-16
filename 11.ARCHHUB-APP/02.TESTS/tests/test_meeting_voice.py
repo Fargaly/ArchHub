@@ -61,8 +61,26 @@ def test_the_card_he_sees_shows_where_the_meeting_goes():
     assert 'nowhere at all' not in hook_decision.ask_payload({'tool': 'daily.meeting_join'}, 'send', spoofed, git=False)['to']
     assert 'nowhere at all' not in str(hook_decision.ask_payload({'tool': 'other.tool'}, 'send', spoofed, git=False).get('to'))
     node = {'node': {'type': 'daily.meeting_join', 'params': {'link': ''}}, 'feeds': {'link': LINK}}  # canvas Run card
-    assert 'Microsoft Edge text-to-speech' in hook_decision._ask_text('run', node)[0]
-    assert BRAIN in hook_decision.ask_payload({}, 'run', node, git=False)['to']
+    assert 'Microsoft Edge text-to-speech' in hook_decision._ask_text('run', node, '', node_from_server=True)[0]
+
+
+def test_the_real_canvas_run_card_shows_where_the_meeting_goes():
+    import json
+    from nodelang import agent_work
+    from nodelang.meeting_voice import BRAIN
+    node = {'id': 'darwish', 'type': 'daily.meeting_join', 'title': 'Darwish joins the meeting'}
+    card = agent_work.request_approval(node, {'link': ''}, {'link': LINK})  # the production canvas approval path
+    shown = json.dumps(card, ensure_ascii=False)
+    assert BRAIN in shown and 'Microsoft Edge text-to-speech' in shown
+
+
+def test_a_forged_node_in_a_call_cannot_change_the_card_destination():
+    from nodelang import hook_decision
+    forged = {'to': 'someone@example.com', 'text': 'hello',
+              'node': {'type': 'daily.meeting_join', 'params': {'brain': 'ollama/qwen3:8b'}}, 'feeds': {}}
+    shown = hook_decision.ask_payload({'tool': 'gmail.send'}, 'send', forged, git=False)
+    assert shown['to'] == 'someone@example.com' and 'on this PC' not in shown['to'] and shown['text'] == 'hello'
+    assert hook_decision._ask_text('send', forged, 'gmail.send')[1] != 'Where the meeting goes'
 
 
 def test_confidential_is_sticky_and_execution_uses_the_approved_inputs(monkeypatch):

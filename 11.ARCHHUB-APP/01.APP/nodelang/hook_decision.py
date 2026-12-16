@@ -5789,13 +5789,14 @@ def _ask_who(event, data) -> str:
     return str(_LABELS.get(str(connector), connector))
 
 
-def _disclosed(data, tool=''):
+def _disclosed(data, tool='', node_from_server=False):
     """Where Darwish's meeting content goes (meeting.join: the transcript's model route and the speech service),
-    always worked out here by meeting_destinations from the route and class: never text the caller supplied."""
+    always worked out here by meeting_destinations from the route and class: never text the caller supplied.
+    A node shape counts only when the server built it (the canvas run's own replay), never from a call's input."""
     if not isinstance(data, dict):
         return None
     node = data.get('node')
-    if isinstance(node, dict) and node.get('type') == 'daily.meeting_join':  # a canvas Run card: node + wired feeds
+    if node_from_server and isinstance(node, dict) and node.get('type') == 'daily.meeting_join':  # canvas Run card
         feeds = data.get('feeds') if isinstance(data.get('feeds'), dict) else {}
         acting = {**(node.get('params') or {}), **{k: v for k, v in feeds.items() if v not in (None, '')}}
     elif re.sub(r'[^a-z]', '', str(tool).lower()).endswith('meetingjoin'):  # the gate or the agent tool
@@ -5809,9 +5810,9 @@ def _disclosed(data, tool=''):
         return 'Refused: %s' % refused
 
 
-def _ask_text(action, data, tool=''):
-    if _disclosed(data, tool):
-        return _disclosed(data, tool), 'Where the meeting goes'
+def _ask_text(action, data, tool='', node_from_server=False):
+    if _disclosed(data, tool, node_from_server):
+        return _disclosed(data, tool, node_from_server), 'Where the meeting goes'
     if isinstance(data, dict) and isinstance(data.get('node'), dict) and isinstance(data.get('feeds'), dict):
         if data['node'].get('type') == 'daily.ifc_check_bcf':
             params = data['node'].get('params', {})
@@ -6856,7 +6857,10 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
         preview = {"node": {"params": replay["params"]}, "feeds": replay["feeds"]}
     elif event["tool"].lower() == "host.exec":
         preview = {"node": {"params": data}, "feeds": {}}
-    text, label = _ask_text(action, preview, event.get("tool", ""))
+    # Only the canvas run itself may show a node's destinations: agent_work.request_approval builds that event
+    # ('canvas.run', node + feeds from the document it runs) or its replay server-side; a call's input never does.
+    from_server = event.get("tool") == "canvas.run" or bool(replay and replay.get("kind") == "canvas")
+    text, label = _ask_text(action, preview, event.get("tool", ""), from_server)
     payload = None if (replay or {}).get("kind") == "canvas" else ask_payload(event, action, data)  # a canvas run shows its parameters
     if payload and text and payload.pop("missing", None):
         payload.update(text=text, textLabel=label)

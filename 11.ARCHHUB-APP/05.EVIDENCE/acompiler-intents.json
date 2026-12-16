@@ -14916,6 +14916,14 @@
         "02.TESTS/tests_replica/test_whatsapp_responder.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "WATOOLKIND": {
+      "source": "Coordinator Workshop 1d6df4a53770489ab50eec0c84b21ae6 (LOCK 5 owner): whatsapp.download_media was searched as 'read' yet refused by both integrations.call and call_write; a direct tool is named as its own path, and the WhatsApp tools that save on his PC are write-own writes.",
+      "scope": [
+        "01.APP/nodelang/integrations.py",
+        "02.TESTS/tests/test_integrations.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

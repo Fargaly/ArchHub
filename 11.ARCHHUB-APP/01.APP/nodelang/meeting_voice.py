@@ -160,7 +160,7 @@ PAGE_JS = r"""
 PLATFORMS = {
     'teams': {'pre': ['continue on this browser', 'join from this browser', 'use the web app', 'join on the web'],
               'name': "input[data-tid='prejoin-display-name-input']",
-              'join': ['^join now$', 'ask to join', '^join$'], 'lobby': r'someone in the meeting should let you in|waiting for others to let you in',
+              'join': ['^join now$', 'ask to join', '^join$'], 'lobby': r'will let you in|should let you in|waiting for others to let you in',
               'people': ['^people', 'participants', 'show participants'],
               'count': r"() => { const m = document.body.innerText.match(/In this (?:meeting|call) \((\d+)\)/); return m ? +m[1] : null; }",
               'leave': ['^leave', 'hang up']},

@@ -14924,6 +14924,26 @@
         "02.TESTS/tests/test_integrations.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "CANVASPROJECTS": {
+      "source": "Founder builder request 2026-12-16, Codex session 01a27d35-fd9d-7b42-95c7-5b664d920c6a: six repairs for consistent node cards and wire/socket alignment, Save As and default project/workflow folder, visible archive Delete and New project, Registered project disclosure styling, This PC column flow, and exclusion of failed agent tasks from Needs you. Design source archhub-directions is read-only. Explicit new worktree 10.PRODUCT/_WIP/canvas-projects from origin/main; Chromium red/green tests and existing Studio suite through run-heavy.ps1; compiled Studio, before/after proof, commit with -F; no release or push to main.",
+      "scope": [
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/session_files.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds/index.jsx",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/ds_screens.jsx",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/studio/style.css",
+        "02.TESTS/tests/test_canvas_projects_save.py",
+        "02.TESTS/tests_js/canvas_projects_home.test.cjs",
+        "02.TESTS/tests_js/canvas_projects_rendered.test.cjs",
+        "02.TESTS/tests_js/canvas_projects_save_live.cjs",
+        "02.TESTS/tests_js/canvas_projects_settings.test.cjs",
+        "02.TESTS/tests_replica/test_default_save_folder.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

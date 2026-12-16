@@ -6,6 +6,16 @@ import pytest
 from nodelang import session_files
 
 
+def test_catalogue_retains_archived_files_and_projects_their_state(tmp_path, monkeypatch):
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path / 'state'))
+    owner = session_files.SessionFiles()
+    saved = owner.dispatch({'action': 'save', 'document': session_files.new_document('Archive me')})
+    session_files.set_session_fields(saved['path'], {'state': 'archived'})
+    row = next(row for row in owner.dispatch({'action': 'catalogue'})['sessions'] if row['path'] == saved['path'])
+    assert row['state'] == 'archived'
+    assert session_files.read_document(saved['path'])['title'] == 'Archive me'
+
+
 def test_default_save_folder_keeps_existing_files_and_uses_new_folder(tmp_path, monkeypatch):
     monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path / 'state'))
     original = session_files.SessionFiles().dispatch({

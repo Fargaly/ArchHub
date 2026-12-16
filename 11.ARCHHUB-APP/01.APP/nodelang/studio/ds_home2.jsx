@@ -226,7 +226,7 @@
     // Needs you counts decisions and approvals. Failed agent steps stay in Sessions for their agents to repair.
     // Home, the header, Workshop, tab badges, the bell and BABOOM share this definition.
     const needs = row => sectionOf(row) === 'Needs you', working = row => sectionOf(row) === 'Working now';
-    const shown = row => !hidden.includes(row.id) && !registration(row) && row.status !== 'ARCHIVED' && !row.stale;
+    const shown = row => !hidden.includes(row.id) && !registration(row) && row.status !== 'ARCHIVED' && row.state !== 'archived' && !row.stale;
     // The held run of a row, when it has one (the card's "needs your approval" line opens it).
     const heldOf = row => held.find(card => owners.get(card).has(row.id) || row.approval === card.id);
     // One held run once: two cards of one run (same input digest) are one approval.
@@ -1046,13 +1046,10 @@
     const inFlight = React.useRef(0);
     React.useEffect(() => { if (published && !inFlight.current) setLayout(JSON.parse(published)); }, [published]);
     const board = boardOf(layout);
-    const putLayout = value => { const previous = layout;
+    const save = next => { const value = {...(layout || {width: 300, collapsed: false, resume: '', order: [], hidden: []}), board: next};
       setLayout(value);
       inFlight.current += 1;
-      const write = writes.current.then(() => api.setHomeLayout(value));
-      writes.current = write.catch(e => { setLayout(current => current === value ? previous : current); u.setToast(e.message); }).finally(() => { inFlight.current -= 1; });
-      return write; };
-    const save = next => putLayout({... (layout || {width: 300, collapsed: false, resume: '', order: [], hidden: []}), board: next});
+      writes.current = writes.current.then(() => api.setHomeLayout(value)).catch(e => u.setToast(e.message)).finally(() => { inFlight.current -= 1; }); };
     const edit = fn => { const next = JSON.parse(JSON.stringify(board)); fn(next); save(next); };
     React.useLayoutEffect(() => { const g = gridRef.current; if (!g) return undefined;
       const o = new window.ResizeObserver(() => setRowH(Math.max(120, (g.clientHeight - 36) / 4))); o.observe(g); return () => o.disconnect(); }, []);
@@ -1102,9 +1099,8 @@
     const approve = id => u.act(() => api.approve(id)), reject = id => u.act(() => api.decline(id));
     const archiveRow = r => u.act(async () => {
       if (r.fileOnly) {
-        // The Home owner's existing hidden list archives this shortcut; the workflow file stays intact.
-        const value = {...(layout || s.homeLayout), hidden: [...new Set([...(layout?.hidden || s.homeLayout?.hidden || []), r.id])]};
-        await putLayout(value);
+        await api.setSessionModel(r.sessionPath, {state:'archived'});
+        await api.refreshLibraryPorts();
       } else if (String(r.id).startsWith('approval:')) {
         const held = rows.heldOf(r);
         if (r.notice) await api.seenGroupNotice(r.approval);

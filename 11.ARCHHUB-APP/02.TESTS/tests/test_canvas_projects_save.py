@@ -51,6 +51,7 @@ def test_canvas_projects_save_rendered(tmp_path, monkeypatch):
                               'browserCache': browser_cache,
                               'chosen': str(chosen), 'default': str(default), 'proof': str(proof), 'baseline': baseline,
                               'projectParent': str(project_parent),
+                              'serverStudioPath': str(Path(nograph_server.__file__).resolve().parent / 'studio'),
                               'workspaceStore': str(state / 'settings/workspaces.json')}),
             cwd=root, capture_output=True, text=True, encoding='utf-8', timeout=180,
             env={**os.environ, 'TEMP': str(tmp_path.parent), 'TMP': str(tmp_path.parent)},
@@ -70,7 +71,7 @@ def test_canvas_projects_save_rendered(tmp_path, monkeypatch):
         with application_history(read_only=True, existing_only=True) as history:
             assert get(history, receipt['taskId'])['archived'] is True
         assert Path(receipt['taskPath']).is_file()
-        assert receipt['workflowPath'] in server.files['settings'].read()['homeLayout']['hidden']
+        assert json.loads(Path(receipt['workflowPath']).read_text(encoding='utf-8'))['properties']['state'] == 'archived'
     finally:
         server.close()
 

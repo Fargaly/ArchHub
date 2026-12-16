@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
 const {chromium} = require('playwright');
 
 (async () => {
@@ -13,6 +14,17 @@ const {chromium} = require('playwright');
     await context.addCookies([{name:'archhub_studio',value:input.cookie,url:input.url}]);
     const page = await context.newPage();
     const errors = [];
+    const artifacts = [], artifactReads = [];
+    page.on('response',response=>{
+      if(!/\/compiled\/(?:manifest\.json|ds_home2\.js)(?:[?#]|$)/.test(response.url()))return;
+      artifactReads.push((async()=>{
+        const body=await response.body(),name=new URL(response.url()).pathname.split('/').at(-1);
+        const local=path.resolve(__dirname,'../../01.APP/nodelang/studio/compiled',name);
+        artifacts.push({url:response.url(),status:response.status(),bytes:body.length,
+          sha256:createHash('sha256').update(body).digest('hex'),
+          worktreePath:local,worktreeSha256:fs.existsSync(local)?createHash('sha256').update(fs.readFileSync(local)).digest('hex'):null});
+      })());
+    });
     page.on('pageerror',error=>errors.push(error.message));
     await page.route('**/api/universal/desktop-access',route=>route.fulfill({json:{ok:true,admitted:true,state:'admitted',subject:'canvas-projects-save',email:'save@example.test'}}));
     await page.goto(input.url);
@@ -87,13 +99,40 @@ const {chromium} = require('playwright');
     console.log('PASS visible ordinary session Delete -> actual Workshop archive -> row removed; saved file retained');
 
     await page.getByRole('button',{name:'Delete New default workflow',exact:true}).click();
-    await page.waitForFunction(async file=>(await window.ArchHubAPI.readHomeLayout()).homeLayout.hidden.includes(file),saved.path);
-    await page.getByRole('button',{name:'Delete New default workflow',exact:true}).waitFor({state:'detached',timeout:5000});
+    await page.waitForFunction(async file=>(await window.ArchHubAPI.readSessionModel(file)).state==='archived',saved.path);
+    assert.equal((await page.evaluate(file=>window.ArchHubAPI.readSessionModel(file),saved.path)).state,'archived','session model owner persisted the workflow archive');
+    assert.equal(JSON.parse(fs.readFileSync(saved.path,'utf8')).properties.state,'archived','workflow file persisted archive state');
+    const debugHome = async stage => {
+      await Promise.allSettled(artifactReads);
+      const details=await page.evaluate(async file=>{
+        const snapshot=window.ArchHubAPI.getSnapshot(), fresh=await window.ArchHubAPI.readHomeLayout();
+        const rows=window.UI.homeRows(snapshot,fresh.homeLayout);
+        const matching=rows.sessionRows.filter(row=>row.id===file||row.sessionPath===file||String(row.title||'').includes('New default workflow'));
+        return {file,snapshotHomeLayout:snapshot.homeLayout,freshReadHomeLayout:fresh,sessionModel:await window.ArchHubAPI.readSessionModel(file),
+          matchingRows:matching.map(row=>({...row,shown:rows.shown(row),section:rows.sectionOf(row)})),
+          remainingDom:[...document.querySelectorAll('[data-hbrow]')].filter(row=>row.dataset.homeSessionPath===file||row.textContent.includes('New default workflow')).map(row=>({
+            id:row.dataset.hbrow,task:row.dataset.homeTask,path:row.dataset.homeSessionPath,title:row.querySelector('.hbname')?.textContent,
+            visible:!!row.getBoundingClientRect().height,html:row.outerHTML.slice(0,2500)})),
+          scripts:[...document.scripts].map(script=>script.src).filter(Boolean),
+          resources:window.performance.getEntriesByType('resource').map(resource=>resource.name).filter(name=>name.includes('/compiled/'))};
+      },saved.path);
+      const evidence={stage,serverStudioPath:input.serverStudioPath,artifacts,diskState:JSON.parse(fs.readFileSync(saved.path,'utf8')).properties.state,...details};
+      fs.writeFileSync(path.join(input.proof,'home-live-'+stage+'.json'),JSON.stringify(evidence,null,2));
+      return evidence;
+    };
+    await debugHome('before-wait');
+    try { await page.getByRole('button',{name:'Delete New default workflow',exact:true}).waitFor({state:'detached',timeout:5000}); }
+    catch(error) {
+      const evidence=await debugHome('failure');
+      await page.screenshot({path:path.join(input.proof,'home-live-failure.png'),fullPage:true});
+      console.error('HOME LIVE DIAGNOSIS '+JSON.stringify({artifacts:evidence.artifacts,remainingDom:evidence.remainingDom,matchingRows:evidence.matchingRows,snapshotHomeLayout:evidence.snapshotHomeLayout,freshReadHomeLayout:evidence.freshReadHomeLayout}));
+      throw error;
+    }
     assert.equal(await page.getByRole('button',{name:'Delete New default workflow',exact:true}).count(),0);
     assert.equal(JSON.parse(fs.readFileSync(saved.path,'utf8')).title,'New default workflow');
     fs.writeFileSync(path.join(input.proof,'home-live-receipt.json'),JSON.stringify({projectId:project.id,taskId:task.taskId,taskPath:task.path,workflowPath:saved.path},null,2));
     await page.screenshot({path:path.join(input.proof,'home-live-after.png'),fullPage:true});
-    console.log('PASS visible saved workflow Delete -> actual Home owner hidden read-back -> row removed; workflow file retained');
+    console.log('PASS visible saved workflow Delete -> session model and disk archive read-back -> row removed; workflow file retained');
     assert.deepEqual(errors,[],'no browser runtime errors');
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

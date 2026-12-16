@@ -2734,6 +2734,7 @@ class SessionFiles:
                     continue
                 sessions_out.append({'id': base['id'], 'title': base['title'],
                                      'path': str(candidate), 'kind': base['kind'],
+                                     'state': _state_of(raw_props, None),
                                      'pinned': bool(raw_props.get('pinned')),
                                      'nodes': [{'id': n['id']} for n in raw_props.get('nodes', [])]})
             return {'ok':True,'items':catalogue(),'recent':self.recent(),'directory':str(self.directory),

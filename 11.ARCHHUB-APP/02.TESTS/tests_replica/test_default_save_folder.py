@@ -63,3 +63,28 @@ def test_save_as_chosen_path_preserves_original(tmp_path, monkeypatch):
 def test_default_save_folder_rejects_nonlocal_or_relative_paths(path):
     with pytest.raises(ValueError, match='absolute local'):
         session_files.set_default_sessions_directory(path)
+
+
+@pytest.mark.parametrize('root_name,child', [('profile', ''), ('profile', 'settings'),
+    ('profile', 'settings/nested'), ('profile', 'other/nested'),
+    ('install', ''), ('install', 'nested')])
+def test_default_save_folder_refuses_internal_directories(tmp_path, monkeypatch, root_name, child):
+    from nodelang import assistant_registration
+    profile, install = tmp_path / 'state', tmp_path / 'app'
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(profile))
+    monkeypatch.setattr(assistant_registration, 'install_roots', lambda: (install, profile))
+    destination = {'profile': profile, 'install': install}[root_name] / child
+    before = {str(p): p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    with pytest.raises(ValueError, match='outside the ArchHub'):
+        session_files.set_default_sessions_directory(str(destination))
+    assert {str(p): p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()} == before
+
+
+def test_default_save_folder_allows_sibling_of_internal_directory(tmp_path, monkeypatch):
+    from nodelang import assistant_registration
+    profile, install = tmp_path / 'state', tmp_path / 'app'
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(profile))
+    monkeypatch.setattr(assistant_registration, 'install_roots', lambda: (install, profile))
+    destination = tmp_path / 'app-workflows'
+    session_files.set_default_sessions_directory(str(destination))
+    assert session_files.sessions_directory().resolve() == destination.resolve()

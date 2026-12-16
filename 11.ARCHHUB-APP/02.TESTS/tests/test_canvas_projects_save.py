@@ -69,9 +69,11 @@ def test_canvas_projects_save_rendered(tmp_path, monkeypatch):
         from nodelang.workshop_mailbox import application_history
         from nodelang.workshop_tasks import get
         with application_history(read_only=True, existing_only=True) as history:
-            assert get(history, receipt['taskId'])['archived'] is True
+            archived = get(history, receipt['taskId'], settle=False)['archived']
+            assert archived == 1
         assert Path(receipt['taskPath']).is_file()
         assert json.loads(Path(receipt['workflowPath']).read_text(encoding='utf-8'))['properties']['state'] == 'archived'
+        assert receipt['workflowRestoreState'] == 'open'
     finally:
         server.close()
 

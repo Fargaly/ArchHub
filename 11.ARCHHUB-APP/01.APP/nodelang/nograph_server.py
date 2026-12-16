@@ -3329,6 +3329,8 @@ def _workspace_roots(s, req):
                 return {'ok': True, 'root': existing}
             row = {'root_id': 'workspace:' + secrets.token_hex(6), 'label': path.name, 'path': str(path),
                    'privacy': body.get('privacy', 'private'), 'state': 'registered', 'available': True}
+            if 'profile' in body:
+                row['profile'] = body['profile']
             held['roots'] = [r for r in held['roots'] if r['path'] != str(path)] + [row]
             store.write(held)
             return {'ok': True, 'root': row}

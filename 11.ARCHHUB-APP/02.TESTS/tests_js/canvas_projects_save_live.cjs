@@ -15,7 +15,7 @@ const {chromium} = require('playwright');
     const page = await context.newPage();
     const errors = [];
     const artifacts = [], artifactReads = [];
-    page.on('response',response=>{
+    const recordArtifact = response=>{
       if(!/\/compiled\/(?:manifest\.json|ds_home2\.js)(?:[?#]|$)/.test(response.url()))return;
       artifactReads.push((async()=>{
         const body=await response.body(),name=new URL(response.url()).pathname.split('/').at(-1);
@@ -24,7 +24,8 @@ const {chromium} = require('playwright');
           sha256:createHash('sha256').update(body).digest('hex'),
           worktreePath:local,worktreeSha256:fs.existsSync(local)?createHash('sha256').update(fs.readFileSync(local)).digest('hex'):null});
       })());
-    });
+    };
+    page.on('response',recordArtifact);
     page.on('pageerror',error=>errors.push(error.message));
     await page.route('**/api/universal/desktop-access',route=>route.fulfill({json:{ok:true,admitted:true,state:'admitted',subject:'canvas-projects-save',email:'save@example.test'}}));
     await page.goto(input.url);
@@ -84,13 +85,26 @@ const {chromium} = require('playwright');
     const createdPath = path.join(input.projectParent,'Browser project');
     assert.equal(fs.statSync(createdPath).isDirectory(),true,'New project creates its chosen folder');
     assert.ok(JSON.parse(fs.readFileSync(input.workspaceStore,'utf8')).roots.some(row=>row.root_id===project.id&&path.resolve(row.path)===path.resolve(createdPath)),'workspace owner persisted new project registration');
+    const registered=JSON.parse(fs.readFileSync(input.workspaceStore,'utf8'));
+    Object.assign(registered.roots.find(row=>row.root_id===project.id),{privacy:'internal',profile:'office'});
+    fs.writeFileSync(input.workspaceStore,JSON.stringify(registered));
+    await page.evaluate(()=>window.ArchHubAPI.listWorkspaces());
     fs.writeFileSync(path.join(createdPath,'keep.txt'),'Project files stay intact.');
     await dialog.getByRole('button',{name:'Close dialog',exact:true}).click();
     await page.locator('[data-hbproj="Browser project"]').getByRole('button',{name:'Delete Browser project',exact:true}).click();
     await page.waitForFunction(id=>!window.ArchHubAPI.getSnapshot().workspaces.some(row=>row.id===id),project.id);
     assert.ok(!JSON.parse(fs.readFileSync(input.workspaceStore,'utf8')).roots.some(row=>row.root_id===project.id),'Delete persisted project unregister');
     assert.equal(fs.readFileSync(path.join(createdPath,'keep.txt'),'utf8'),'Project files stay intact.');
-    console.log('PASS Home New project -> actual creation dialog -> disk and workspace register read-back -> visible Delete unregisters and keeps files');
+    await page.getByRole('button',{name:'Undo',exact:true}).click();
+    await page.waitForFunction(()=>window.ArchHubAPI.getSnapshot().workspaces.some(row=>row.name==='Browser project'));
+    const restoredProject=await page.evaluate(()=>window.ArchHubAPI.getSnapshot().workspaces.find(row=>row.name==='Browser project'));
+    assert.ok(JSON.parse(fs.readFileSync(input.workspaceStore,'utf8')).roots.some(row=>row.root_id===restoredProject.id&&path.resolve(row.path)===path.resolve(createdPath)),'Undo persisted folder re-registration');
+    assert.equal(restoredProject.privacy,'internal');
+    assert.equal(restoredProject.profile,'office');
+    assert.equal(fs.readFileSync(path.join(createdPath,'keep.txt'),'utf8'),'Project files stay intact.');
+    await page.locator('[data-hbproj="Browser project"]').getByRole('button',{name:'Delete Browser project',exact:true}).click();
+    await page.waitForFunction(id=>!window.ArchHubAPI.getSnapshot().workspaces.some(row=>row.id===id),restoredProject.id);
+    console.log('PASS Home project Delete -> Undo re-registers folder -> owner disk read-back; files retained');
 
     await page.locator('[data-home-task="'+task.taskId+'"]').getByRole('button',{name:'Delete Browser archive session',exact:true}).click();
     await page.waitForFunction(id=>!window.ArchHubAPI.getSnapshot().tasks.some(row=>row.id===id&&row.status!=='ARCHIVED'),task.taskId);
@@ -99,7 +113,7 @@ const {chromium} = require('playwright');
     console.log('PASS visible ordinary session Delete -> actual Workshop archive -> row removed; saved file retained');
 
     await page.getByRole('button',{name:'Delete New default workflow',exact:true}).click();
-    await page.waitForFunction(async file=>(await window.ArchHubAPI.readSessionModel(file)).state==='archived',saved.path);
+    await page.waitForFunction(file=>window.ArchHubAPI.getSnapshot().graphs.some(row=>row.path===file&&row.state==='archived'),saved.path);
     assert.equal((await page.evaluate(file=>window.ArchHubAPI.readSessionModel(file),saved.path)).state,'archived','session model owner persisted the workflow archive');
     assert.equal(JSON.parse(fs.readFileSync(saved.path,'utf8')).properties.state,'archived','workflow file persisted archive state');
     const debugHome = async stage => {
@@ -130,7 +144,28 @@ const {chromium} = require('playwright');
     }
     assert.equal(await page.getByRole('button',{name:'Delete New default workflow',exact:true}).count(),0);
     assert.equal(JSON.parse(fs.readFileSync(saved.path,'utf8')).title,'New default workflow');
-    fs.writeFileSync(path.join(input.proof,'home-live-receipt.json'),JSON.stringify({projectId:project.id,taskId:task.taskId,taskPath:task.path,workflowPath:saved.path},null,2));
+    await Promise.all(artifactReads);
+    for(const name of ['manifest.json','ds_home2.js']){
+      const served=artifacts.filter(row=>new URL(row.url).pathname.endsWith('/'+name));
+      assert.ok(served.length>0,'captured the served '+name);
+      assert.ok(served.every(row=>row.sha256===row.worktreeSha256),'served '+name+' matches this worktree');
+    }
+    page.off('response',recordArtifact);
+    await page.reload();
+    await page.locator('[data-home-board]').waitFor();
+    await page.getByText('Archived workflows (1)',{exact:true}).click();
+    await page.getByRole('button',{name:'Restore New default workflow',exact:true}).click();
+    await page.getByRole('button',{name:'Delete New default workflow',exact:true}).waitFor();
+    assert.equal((await page.evaluate(file=>window.ArchHubAPI.readSessionModel(file),saved.path)).state,'open');
+    const restoredState=JSON.parse(fs.readFileSync(saved.path,'utf8')).properties.state;
+    assert.equal(restoredState,'open','Restore persisted through the session owner');
+    console.log('PASS Home archived workflow survives reload -> Restore -> visible active row and disk state open');
+    await page.screenshot({path:path.join(input.proof,'home-live-restored.png'),fullPage:true});
+    // Keep the existing archive end-state court as well as the new Restore round trip.
+    await page.getByRole('button',{name:'Delete New default workflow',exact:true}).click();
+    await page.waitForFunction(file=>window.ArchHubAPI.getSnapshot().graphs.some(row=>row.path===file&&row.state==='archived'),saved.path);
+    assert.equal(JSON.parse(fs.readFileSync(saved.path,'utf8')).properties.state,'archived');
+    fs.writeFileSync(path.join(input.proof,'home-live-receipt.json'),JSON.stringify({projectId:project.id,taskId:task.taskId,taskPath:task.path,workflowPath:saved.path,workflowRestoreState:restoredState},null,2));
     await page.screenshot({path:path.join(input.proof,'home-live-after.png'),fullPage:true});
     console.log('PASS visible saved workflow Delete -> session model and disk archive read-back -> row removed; workflow file retained');
     assert.deepEqual(errors,[],'no browser runtime errors');

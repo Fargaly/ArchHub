@@ -1164,6 +1164,11 @@ def set_default_sessions_directory(target):
     path = Path(target)
     if not path.is_absolute() or target.startswith(('\\\\', '//')) or not _cleanup_plain(path):
         raise ValueError('Choose an absolute local sessions folder without links')
+    from .assistant_registration import install_roots
+    resolved = path.resolve()
+    protected = (profile_directory().resolve(), *(root.resolve() for root in install_roots()))
+    if any(resolved == root or root in resolved.parents for root in protected):
+        raise ValueError('Choose a sessions folder outside the ArchHub profile and app installation')
     path.mkdir(parents=True, exist_ok=True)
     JsonFile(profile_directory() / 'settings/settings.json', {}).update({'sessionsFolder': str(path.resolve())})
 

@@ -2044,3 +2044,22 @@ button.hbli{grid-template-columns:28px minmax(0,1fr)}
 .listbutton.pfrow{display:grid;grid-template-columns:18px auto minmax(0,1fr) 12px;align-items:center;gap:10px;padding:7px 8px;font-weight:400;font-size:13px;text-align:left}
 .pfrow>span{white-space:nowrap}.pfrow em{justify-self:end;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-style:normal;font-size:12px;color:var(--color-ink-muted)}.pfrow>svg:first-child{color:var(--color-ink-soft)}.pfrow>svg:last-child{color:var(--color-ink-muted)}
 .notes-pop .note span{display:grid}.notes-pop .note em{font-style:normal;color:var(--color-ink-soft);font-size:12px}
+
+/* Disclosures: the design source .adv/.hist frame and native left triangle.
+   Editable list/object values stay inside the frame; only toolbar menus float. */
+details.ah-disclosure{min-width:0;margin:12px 0 0;border:1px solid var(--color-line);border-radius:6px;padding:8px 10px;background:transparent;box-shadow:none}
+details.ah-disclosure>summary,.shared-properties details.ah-disclosure>summary{display:list-item;min-height:0;padding:0;list-style:disclosure-closed inside;cursor:pointer;color:var(--color-ink-soft);font:400 calc(12.5px * var(--text-scale,1))/1.45 var(--type-family-ui);border-radius:3px}
+details.ah-disclosure[open]>summary{list-style-type:disclosure-open}
+details.ah-disclosure>summary::-webkit-details-marker{display:inline}
+details.ah-disclosure>summary:hover{color:var(--color-ink)}
+details.ah-disclosure>summary:focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
+details.ah-disclosure[open]>:not(summary){margin-top:8px}
+.sheet-library-groups>details.ah-disclosure{margin:0;border:0;border-top:1px solid var(--color-line-soft);border-radius:0;padding:8px 0}
+.sheet-library-groups>details.ah-disclosure>summary{font-weight:500}
+.dx-fact.ah-disclosure>summary>b,.dx-plan-summary.ah-disclosure>summary>b{display:block;margin-left:14px;min-width:0;overflow-wrap:anywhere}
+.dx-fact.ah-disclosure>summary>.dx-edit-label{float:right}
+.v48-list-widget.ah-disclosure>div,.v48-object-widget.ah-disclosure>div{position:static;min-width:0;max-width:100%;z-index:auto;background:transparent;border:0;border-radius:0;box-shadow:none;padding:0;display:grid;gap:6px}
+details.ah-disclosure-menu{position:relative;margin:0;border:0;border-radius:6px;padding:0}
+details.ah-disclosure-menu>summary,.settings-reference details.ah-disclosure-menu>summary{display:list-item;min-width:28px;min-height:28px;width:auto;height:auto;padding:0 6px;font-size:12px;line-height:28px}
+details.ah-disclosure-menu[open]>:not(summary){margin-top:4px}
+.hbarchived>div{display:flex;align-items:center;justify-content:space-between;gap:12px}

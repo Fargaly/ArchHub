@@ -71,7 +71,7 @@
    "md": {
     "$value": "6px",
     "$type": "borderRadius",
-    "$description": "not named in the design source; its CSS uses this value 381 times"
+    "$description": "not named in the design source; its CSS uses this value 382 times"
    },
    "xl": {
     "$value": "10px",
@@ -81,7 +81,7 @@
    "xs": {
     "$value": "3px",
     "$type": "borderRadius",
-    "$description": "not named in the design source; its CSS uses this value 65 times"
+    "$description": "not named in the design source; its CSS uses this value 66 times"
    },
    "pill": {
     "$value": "999px",
@@ -91,19 +91,19 @@
    "lg": {
     "$value": "8px",
     "$type": "borderRadius",
-    "$description": "not named in the design source; its CSS uses this value 414 times"
+    "$description": "not named in the design source; its CSS uses this value 416 times"
    }
   },
   "space": {
    "xs": {
     "$value": "4px",
     "$type": "spacing",
-    "$description": "not named in the design source; its CSS uses this value 180 times"
+    "$description": "not named in the design source; its CSS uses this value 181 times"
    },
    "md": {
     "$value": "12px",
     "$type": "spacing",
-    "$description": "not named in the design source; its CSS uses this value 376 times"
+    "$description": "not named in the design source; its CSS uses this value 378 times"
    },
    "3xl": {
     "$value": "40px",
@@ -128,7 +128,7 @@
    "lg": {
     "$value": "16px",
     "$type": "spacing",
-    "$description": "not named in the design source; its CSS uses this value 95 times"
+    "$description": "not named in the design source; its CSS uses this value 97 times"
    },
    "xl": {
     "$value": "24px",
@@ -148,7 +148,7 @@
    "sm": {
     "$value": "8px",
     "$type": "spacing",
-    "$description": "not named in the design source; its CSS uses this value 414 times"
+    "$description": "not named in the design source; its CSS uses this value 416 times"
    }
   },
   "current": {
@@ -608,7 +608,7 @@
     "p16": {
      "$value": "16px",
      "$type": "borderRadius",
-     "$description": "not named in the design source; its CSS uses this value 95 times"
+     "$description": "not named in the design source; its CSS uses this value 97 times"
     },
     "p9_143": {
      "$value": "9.143px",
@@ -623,7 +623,7 @@
     "p6": {
      "$value": "6px",
      "$type": "borderRadius",
-     "$description": "not named in the design source; its CSS uses this value 381 times"
+     "$description": "not named in the design source; its CSS uses this value 382 times"
     },
     "p7": {
      "$value": "7px",
@@ -658,7 +658,7 @@
     "p12": {
      "$value": "12px",
      "$type": "borderRadius",
-     "$description": "not named in the design source; its CSS uses this value 376 times"
+     "$description": "not named in the design source; its CSS uses this value 378 times"
     },
     "p2": {
      "$value": "2px",
@@ -678,12 +678,12 @@
     "p8": {
      "$value": "8px",
      "$type": "borderRadius",
-     "$description": "not named in the design source; its CSS uses this value 414 times"
+     "$description": "not named in the design source; its CSS uses this value 416 times"
     },
     "p3": {
      "$value": "3px",
      "$type": "borderRadius",
-     "$description": "not named in the design source; its CSS uses this value 65 times"
+     "$description": "not named in the design source; its CSS uses this value 66 times"
     },
     "p999": {
      "$value": "999px",
@@ -703,7 +703,7 @@
     "p4": {
      "$value": "4px",
      "$type": "borderRadius",
-     "$description": "not named in the design source; its CSS uses this value 180 times"
+     "$description": "not named in the design source; its CSS uses this value 181 times"
     },
     "p2_5": {
      "$value": "2.5px",
@@ -775,7 +775,7 @@
     "p16": {
      "$value": "16px",
      "$type": "fontSizes",
-     "$description": "not named in the design source; its CSS uses this value 95 times"
+     "$description": "not named in the design source; its CSS uses this value 97 times"
     },
     "p23": {
      "$value": "23px",
@@ -795,7 +795,7 @@
     "p6": {
      "$value": "6px",
      "$type": "fontSizes",
-     "$description": "not named in the design source; its CSS uses this value 381 times"
+     "$description": "not named in the design source; its CSS uses this value 382 times"
     },
     "p36": {
      "$value": "36px",
@@ -875,7 +875,7 @@
     "p12": {
      "$value": "12px",
      "$type": "fontSizes",
-     "$description": "not named in the design source; its CSS uses this value 376 times"
+     "$description": "not named in the design source; its CSS uses this value 378 times"
     },
     "p30": {
      "$value": "30px",
@@ -978,7 +978,7 @@
    "nodeRowGap": {
     "$value": "4px",
     "$type": "spacing",
-    "$description": "not named in the design source; its CSS uses this value 180 times"
+    "$description": "not named in the design source; its CSS uses this value 181 times"
    },
    "inspectorWidth": {
     "$value": "320px",
@@ -997,7 +997,7 @@
    "radius": {
     "$value": "6px",
     "$type": "borderRadius",
-    "$description": "not named in the design source; its CSS uses this value 381 times"
+    "$description": "not named in the design source; its CSS uses this value 382 times"
    }
   },
   "type": {
@@ -1010,7 +1010,7 @@
     "label": {
      "$value": "12px",
      "$type": "fontSizes",
-     "$description": "not named in the design source; its CSS uses this value 376 times"
+     "$description": "not named in the design source; its CSS uses this value 378 times"
     },
     "section": {
      "$value": "14px",
@@ -1327,7 +1327,7 @@
   },
   "archhub.design": {
    "file": "30.KNOWLEDGE/35.DESIGN-SYSTEM/35.02-APP-DESIGN/01.WIP/archhub-directions/index.html",
-   "rootSha256": "c9469466e8587815e080d3073fcf33b95111efae314acafeeb788c3c3b5abc39",
+   "rootSha256": "bbb89c2be9c46698e255759b042a4e8658ae88adaf8de124f727571ea79b01ea",
    "notConsumed": [
     "scale",
     "t-instant",

@@ -1570,6 +1570,7 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
             if not Path(app_dir).is_absolute():
                 raise ValueError("absolute application directory required")
             _plain(Path(app_dir))
+            _cleanup_retired_runtime_binaries(app_dir)
             if before_apply is not None:
                 before_apply()
             refusal = ordering()
@@ -1693,9 +1694,34 @@ def begin_update_boot(state_dir: Path, app_dir: Path, *, attempts: int = 10, wai
     return result
 
 
+def _cleanup_retired_runtime_binaries(app_dir: Path) -> None:
+    """Collect Setup's renamed images on boot/update; still-running agents keep theirs."""
+    runtime = Path(app_dir) / "runtime"
+    try:
+        _plain(runtime)
+        if (Path(app_dir) / ".archhub-installing").exists():
+            return  # A manual Setup may still need these names for rollback.
+        for directory, folders, names in os.walk(runtime, followlinks=False):
+            folders[:] = [name for name in folders
+                          if not (Path(directory) / name).is_symlink()
+                          and not (Path(directory) / name).is_junction()]
+            for name in names:
+                if not re.fullmatch(r".+\.(?:exe|dll)\.old-[0-9]+-[0-9]+", name, re.IGNORECASE):
+                    continue
+                path = Path(directory) / name
+                try:
+                    _plain(path)
+                    path.unlink()
+                except (OSError, ValueError) as exc:
+                    logging.getLogger(__name__).debug("Retired runtime binary retained for the next start: %s: %s", path, exc)
+    except (OSError, ValueError) as exc:
+        logging.getLogger(__name__).debug("Runtime cleanup deferred until the next start: %s", exc)
+
+
 def _begin_update_boot(state_dir: Path, app_dir: Path) -> dict:
     try:
         with _locked(state_dir) as updates:
+            _cleanup_retired_runtime_binaries(app_dir)
             _discard_rollback_copy(updates)
             data = _status(updates, app_dir, reconcile=True)
             # Setup wrote BUILD_ID after copying; the owner may have exited

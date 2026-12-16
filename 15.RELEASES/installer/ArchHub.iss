@@ -117,10 +117,10 @@ Source: "{#InstalledManifestPath}"; DestDir: "{app}"; DestName: "source-manifest
 Source: "..\nodelang\host_addin_retarget.py"; Flags: dontcopy
 ; Setup preflights assistant connections before replacing application code.
 #include PreflightFilesPath
-Source: "{#NodeRuntimePath}"; DestDir: "{app}\runtime"; DestName: "node.exe"; Flags: ignoreversion; Check: NodeRuntimeNeedsInstall
+Source: "{#NodeRuntimePath}"; DestDir: "{app}\runtime"; DestName: "node.exe"; Flags: ignoreversion; Check: NodeRuntimeNeedsInstall; BeforeInstall: StageLockedRuntimeBinary
 Source: "{#NodeLicensePath}"; DestDir: "{app}\runtime"; DestName: "Node-LICENSE.txt"; Flags: ignoreversion
-Source: "{#GoosePayloadPath}\*"; DestDir: "{app}\runtime\goose"; Flags: recursesubdirs ignoreversion
-Source: "{#BetterleaksPayloadPath}\betterleaks.exe"; DestDir: "{app}\runtime\betterleaks"; DestName: "betterleaks.exe"; Flags: ignoreversion
+Source: "{#GoosePayloadPath}\*"; DestDir: "{app}\runtime\goose"; Flags: recursesubdirs ignoreversion; BeforeInstall: StageLockedRuntimeBinary
+Source: "{#BetterleaksPayloadPath}\betterleaks.exe"; DestDir: "{app}\runtime\betterleaks"; DestName: "betterleaks.exe"; Flags: ignoreversion; BeforeInstall: StageLockedRuntimeBinary
 Source: "{#BetterleaksPayloadPath}\manifest.json"; DestDir: "{app}\runtime\betterleaks"; Flags: ignoreversion
 Source: "..\packaging\windows\licenses\Betterleaks-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\LICENSE.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -131,13 +131,13 @@ Source: "..\packaging\windows\licenses\Hermes-MIT.txt"; DestDir: "{app}\licenses
 Source: "..\nodelang\*"; DestDir: "{app}\nodelang"; Excludes: "{#PayloadExcludes}"; Flags: recursesubdirs ignoreversion
 ; The connector runtime packed by packaging\pack_runtime.py: one file read per start, not hundreds.
 Source: "..\packed\*"; DestDir: "{app}\packed"; Flags: ignoreversion
-Source: "{#CompilerPayloadPath}\archhub-compiler.exe"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion
+Source: "{#CompilerPayloadPath}\archhub-compiler.exe"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion; BeforeInstall: StageLockedRuntimeBinary
 Source: "{#CompilerPayloadPath}\provenance.json"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion
 Source: "{#CompilerPayloadPath}\rules.json"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion
 Source: "{#CompilerPayloadPath}\NOTICE"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion
 Source: "{#CompilerPayloadPath}\LICENSES.txt"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion
 ; Codex's fail-closed pre-tool hook entry (workshop_config.codex_launcher registers it).
-Source: "{#HookLauncherPath}\codex_hook_launcher.exe"; DestDir: "{app}\runtime\hooks"; Flags: ignoreversion
+Source: "{#HookLauncherPath}\codex_hook_launcher.exe"; DestDir: "{app}\runtime\hooks"; Flags: ignoreversion; BeforeInstall: StageLockedRuntimeBinary
 ; Its sha256 (executable_sha256), which repair and drift verify before registering it.
 Source: "{#HookLauncherPath}\provenance.json"; DestDir: "{app}\runtime\hooks"; Flags: ignoreversion
 Source: "..\tools\__init__.py"; DestDir: "{app}\tools"; Flags: ignoreversion
@@ -200,6 +200,47 @@ Filename: "{app}\{#AppExe}"; Description: "Open ArchHub now (the first open inst
 #include "host_registrations.iss"
 
 #include "host_file_staging.iss"
+
+var
+  RuntimeRetiredFrom, RuntimeRetiredTo: TStringList;
+
+procedure StageLockedRuntimeBinary();
+var
+  Source, Target, Extension: String;
+begin
+  { BeforeInstall runs once per selected payload file, including wildcard DLLs.
+    A mapped image cannot be deleted, but can be renamed on the same volume.
+    Its process keeps running; only the next invocation uses the new bytes. }
+  Source := ExpandConstant(CurrentFileName);
+  Extension := Lowercase(ExtractFileExt(Source));
+  if ((Extension <> '.exe') and (Extension <> '.dll')) or
+     not FileExists(Source) or not HostFileLocked(Source) then Exit;
+  if RuntimeRetiredFrom = nil then
+  begin
+    RuntimeRetiredFrom := TStringList.Create;
+    RuntimeRetiredTo := TStringList.Create;
+  end;
+  repeat
+    Target := Source + '.old-' + IntToStr(Random(2147483647)) + '-' + IntToStr(Random(2147483647));
+  until not FileExists(Target);
+  if not RenameFile(Source, Target) then
+    RaiseException('An active runtime binary could not be set aside: ' + Source + '. Your running agents were left untouched.');
+  RuntimeRetiredFrom.Add(Source);
+  RuntimeRetiredTo.Add(Target);
+  Log('Runtime binary in use set aside: ' + Source + ' -> ' + Target);
+end;
+
+procedure RestoreRetiredRuntimeBinaries();
+var
+  I: Integer;
+begin
+  if RuntimeRetiredFrom = nil then Exit;
+  { Inno rolls back copied files first. Restore only paths it left empty. }
+  for I := RuntimeRetiredFrom.Count - 1 downto 0 do
+    if not FileExists(RuntimeRetiredFrom[I]) and FileExists(RuntimeRetiredTo[I]) then
+      if RenameFile(RuntimeRetiredTo[I], RuntimeRetiredFrom[I]) then
+        Log('Runtime binary restored after an unfinished setup: ' + RuntimeRetiredFrom[I]);
+end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
@@ -598,6 +639,7 @@ end;
 
 procedure DeinitializeSetup();
 begin
+  RestoreRetiredRuntimeBinaries();
   { An unfinished setup puts back every host file it set aside. }
   RestoreRetiredHostFiles();
   { Connectors come back whether setup finished or not. }

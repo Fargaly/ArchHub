@@ -257,6 +257,8 @@ def test_every_tool_is_on_the_mcp_connector_with_typed_arguments(tmp_path, monke
         'read_image': (True, True, {'source': ('string', required), 'question': ('string', ''), 'model': ('string', '')}),
         'watch_video': (True, True, {'source': ('string', required), 'question': ('string', ''), 'frames': ('integer', 0), 'model': ('string', ''), 'language': ('string', 'auto')}),
         'meeting.minutes': (True, True, {'source': ('string', required), 'title': ('string', ''), 'language': ('string', 'auto'), 'route': ('string', ''), 'style': ('string', '')}),
+        'meeting.join': (False, False, {'link': ('string', required), 'name': ('string', ''), 'greeting': ('string', '')}),
+        'meeting.leave': (False, True, {}),
         'browse_read': (True, True, {'url': ('string', required), 'selector': ('string', ''), 'timeout_s': ('integer', None), 'max_chars': ('integer', None), 'mode': ('string', 'text'), 'budget': ('integer', 0), 'go': ('string', '')}),
         'browse_act': (False, False, {'url': ('string', required), 'action': ('string', required), 'selector': ('string', required), 'text': ('string', ''), 'timeout_s': ('integer', None)}),
         'desktop_read': (True, False, {'window': ('string', ''), 'max_items': ('integer', None)}),

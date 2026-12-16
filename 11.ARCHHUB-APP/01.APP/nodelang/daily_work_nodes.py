@@ -100,6 +100,47 @@ RUNTIMES = {
          'sha256': '622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c', 'bytes': 23627865,
          'copy': 'bin'}]},
 }
+# Darwish in a meeting (meeting_voice.py): faster-whisper on the GPU, Silero VAD, Edge neural voice. Versions proven
+# together in the ArchHub venv, isolated (2026-12-16); av 19.0.1 is yanked (memory corruption), so 19.0.2.
+RUNTIMES['meeting'] = {'files': [], 'lock': """\
+aiohappyeyeballs==2.7.1 --hash=sha256:9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472
+aiohttp==3.14.5 --hash=sha256:6f967dde489ca6a8c02d093ab245d2cbf50ccb5c36adf0188b17b0ca39d24b67
+aiosignal==1.4.0 --hash=sha256:053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e
+av==19.0.2 --hash=sha256:3ce5a1d7b916d13c16ac58f1756f0fee4af2d53f02bc1403e18550b50d375a22
+ctranslate2==4.8.3 --hash=sha256:03b0ad8c6325f142341a7a7431b5ab693b51f43918be1c116b80ebb6e3c1f85e
+edge-tts==7.4.2 --hash=sha256:af0a696013273e8637d44fa3fc7b261d6a3f00f1a28de6994e053a34037b2953
+faster-whisper==1.2.1 --hash=sha256:79a66ad50688c0b794dd501dc340a736992a6342f7f95e5811be60b5224a26a7
+frozenlist==1.8.0 --hash=sha256:3e0761f4d1a44f1d1a47996511752cf3dcec5bbdd9cc2b4fe595caf97754b7a0
+fsspec==2026.2.0 --hash=sha256:98de475b5cb3bd66bedd5c4679e87b4fdfe1a3bf4d707b151b3c07e58c9a2437
+huggingface-hub==1.13.0 --hash=sha256:e942cb50d6a08dd5306688b1ac05bda157fd2fcc88b63dae405f7bd0d3234005
+miniaudio==1.73 --hash=sha256:0ffd4812e3d80a53ff0b0f336ce455bfe0144dfa72161ce535e867b827cc2bcc
+multidict==7.3.0 --hash=sha256:b7efd22b98b11bad82850d72ca6db8926d679fc58f0ecc9c45630419ee95cd4e
+onnxruntime==1.31.0 --hash=sha256:83e3dbcf6abc6189c4bdf7d329c07ba1133c88172134c266d84b4409aa3b9dbf
+propcache==0.5.4 --hash=sha256:0a095db8e15a6020db149ecbed6461939fe74f6acaa3ae8b702a1fe8c38cd983
+tabulate==0.10.0 --hash=sha256:f0b0622e567335c8fabaaa659f1b33bcb6ddfe2e496071b743aa113f8774f2d3
+tokenizers==0.22.2 --hash=sha256:c9ea31edff2968b44a88f97d784c2f16dc0729b8b143ed004699ebca91f05c48
+typing-extensions==4.15.0 --hash=sha256:f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548
+yarl==1.25.1 --hash=sha256:acfa7e22aa6c6e7a5996a41d275bfa01efa7ea56ab890590280e9063e2cf5c1b
+"""}
+# CUDA 12 cuBLAS and cuDNN for ctranslate2; fetched only on a PC with an NVIDIA driver.
+RUNTIMES['meeting-gpu'] = {'files': [], 'lock': """\
+nvidia-cublas-cu12==12.9.2.10 --hash=sha256:623f43027d40d44ceadf0043f002bd25cf353e8f13ce90b9a87057019f560661
+nvidia-cudnn-cu12==9.29.0.40 --hash=sha256:69e3b98a4307d9981cdb9503e252a9c7d1d760ded838b5728db98b714ba97088
+"""}
+# Darwish's ears: large-v3-turbo on a GPU (0.4 s a turn); small on a CPU-only PC. Pinned by revision and SHA-256.
+MEETING_MODELS = {
+    'large-v3-turbo': ('mobiuslabsgmbh/faster-whisper-large-v3-turbo', '0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf', [
+        ('config.json', 2263, 'b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e'),
+        ('model.bin', 1617884929, 'e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da'),
+        ('preprocessor_config.json', 340, '7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711'),
+        ('tokenizer.json', 2710337, '297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd'),
+        ('vocabulary.json', 1068114, 'c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1')]),
+    'small': ('Systran/faster-whisper-small', '536b0662742c02347bc0e980a01041f333bce120', [
+        ('config.json', 2370, 'b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828'),
+        ('model.bin', 483546902, '3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671'),
+        ('tokenizer.json', 2203239, 'fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab'),
+        ('vocabulary.txt', 459861, '34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913')]),
+}
 # Multilingual whisper.cpp models (Arabic and English); one is fetched when first picked.
 WHISPER_MODELS = {
     'base-q5_1': {'url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin',
@@ -197,6 +238,15 @@ def ensure_whisper_model(name: str) -> Path:
         raise ValueError('model must be one of %s' % ', '.join(WHISPER_MODELS))
     row = WHISPER_MODELS[name]
     return fetch(row['url'], row['sha256'], row['bytes'], runtimes_root() / 'whisper-models' / Path(row['url']).name)
+
+
+def ensure_meeting_model(name: str) -> Path:
+    """The pinned faster-whisper model folder, fetched and verified on first use."""
+    repo, revision, files = MEETING_MODELS[name]
+    home = runtimes_root() / 'meeting-models' / name
+    for file, size, sha256 in files:
+        fetch('https://huggingface.co/%s/resolve/%s/%s' % (repo, revision, file), sha256, size, home / file)
+    return home
 
 
 def run_worker(job: str, args: dict, *, site: Path | None, budget_s: float) -> dict:
@@ -1083,6 +1133,117 @@ def minutes_from(source, title='', language='auto', route='', style='', session=
 
 # ------------------------------------------------------------ the contract --
 # engine -> sockets (typed), purity, budget, executor. Same shape as THING_ENGINES.
+# ------------------------------------------------------------- Darwish --
+# ArchHub's AI colleague joins a Teams, Google Meet, Zoom or Jitsi web meeting, hears it and answers by voice. He runs
+# in his own interpreter (meeting_voice.py) until Leave; one Darwish at a time, so no ghost stays in a meeting.
+MEETING_VOICE = Path(__file__).with_name('meeting_voice.py')
+
+
+def _darwish_home() -> Path:
+    home = state_directory() / 'darwish'
+    home.mkdir(parents=True, exist_ok=True)
+    return home
+
+
+def _darwish_process():
+    """The running Darwish process, or None."""
+    import psutil
+    pid = _darwish_home() / 'darwish.pid'
+    held = pid.read_text(encoding='utf-8').strip() if pid.is_file() else ''
+    if not held.isdigit() or not psutil.pid_exists(int(held)):
+        return None
+    process = psutil.Process(int(held))
+    return process if any('meeting_voice' in part for part in process.cmdline()) else None
+
+
+def _has_nvidia(budget_s: float) -> bool:
+    smi = shutil.which('nvidia-smi')
+    return bool(smi) and subprocess.run([smi, '-L'], capture_output=True, timeout=budget_s,
+                                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).returncode == 0
+
+
+def meeting_join(params, feeds):
+    """Darwish joins the meeting at this link and talks in it until meeting.leave (or the meeting ends)."""
+    from .meeting_voice import platform_of
+    from .settings_owner import display_name
+    link = str(feeds.get('link') or params.get('link') or '').strip()
+    if not re.match(r'https://[\w.-]+/\S+$', link):
+        raise ValueError('Paste the meeting link (https://...) from Teams, Google Meet, Zoom or Jitsi.')
+    if _darwish_process():
+        raise ValueError('Darwish is already in a meeting. Run Leave meeting first.')
+    platform = platform_of(link)[0]
+    budget, started = float(params.get('budget_s') or 3600), time.time()
+    gpu = _has_nvidia(budget)
+    site = ensure_runtime('meeting', budget_s=budget) / 'site'
+    paths = [str(site)]
+    if gpu:
+        paths.insert(0, str(ensure_runtime('meeting-gpu', budget_s=budget) / 'site'))
+    model = ensure_meeting_model('large-v3-turbo' if gpu else 'small')
+    home = _darwish_home()
+    record = home / ('meeting-%s.log' % time.strftime('%Y-%m-%d-%H%M%S'))
+    job = {'link': link, 'log': str(record), 'stop': str(home / 'darwish.stop'), 'pid': str(home / 'darwish.pid'),
+           'paths': paths + [str(Path(__file__).resolve().parents[1])], 'site': paths[0], 'model': str(model),
+           'cpu_model': '' if gpu else str(model), 'name': str(params.get('name') or 'Darwish'),
+           'brain': str(params.get('brain') or ''), 'voice': str(params.get('voice') or 'ar-EG-ShakirNeural'),
+           'greeting': str(params.get('greeting') or ''), 'end_of_turn_ms': int(params.get('end_of_turn_ms') or 500),
+           'model_timeout_s': float(params.get('model_timeout_s') or 20), 'owner': display_name(),
+           'sprite': str(Path(__file__).with_name('data') / 'baboom' / 'spritesheet.png')}
+    order = home / 'job.json'
+    order.write_text(json.dumps(job), encoding='utf-8')
+    with (home / 'darwish.out').open('w', encoding='utf-8') as out:
+        subprocess.Popen([sys.executable, '-I', str(MEETING_VOICE), str(order)], stdin=subprocess.DEVNULL, stdout=out,
+                         stderr=subprocess.STDOUT, cwd=str(home), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                         | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
+    status, named, poll = 'joining', 0.0, float(params.get('poll_s') or 1)
+    while time.time() - started < budget:  # back once he is in, or waiting in the lobby for someone to admit him
+        time.sleep(poll)
+        said = record.read_text(encoding='utf-8') if record.is_file() else ''
+        if 'in the meeting' in said:
+            status = 'in the meeting'
+            break
+        if 'could not' in said or 'stopped:' in said:
+            raise RuntimeError('Darwish could not join: %s' % said.strip().splitlines()[-1][9:])
+        named = named or ('name typed' in said and time.time())
+        if named and time.time() - named > 45:
+            status = 'waiting in the lobby'
+            break
+        if not _darwish_process() and time.time() - started > 20:
+            raise RuntimeError('Darwish stopped before joining: %s' % (home / 'darwish.out').read_text(encoding='utf-8')[-400:])
+    summary = 'Darwish is %s (%s, %s ears)' % (status, platform, 'GPU' if gpu else 'CPU')
+    return {'status': status, 'record': str(record), 'summary': summary}, summary
+
+
+def meeting_leave(params, feeds):
+    """Darwish says nothing more, clicks Leave and closes his window; the meeting record stays."""
+    process, home = _darwish_process(), _darwish_home()
+    if not process:
+        return {'status': 'not in a meeting', 'record': '', 'transcript': '', 'summary': 'Darwish is not in a meeting'}, \
+            'Darwish is not in a meeting'
+    (home / 'darwish.stop').write_text('leave', encoding='utf-8')
+    try:
+        process.wait(timeout=float(params.get('budget_s') or 30))
+    except Exception:  # noqa: BLE001 - he did not leave by himself in time: close him and his window
+        for child in process.children(recursive=True):
+            child.kill()
+        process.kill()
+    logs = sorted(home.glob('meeting-*.log'))
+    record = logs[-1] if logs else None
+    text = record.read_text(encoding='utf-8') if record else ''
+    lines = [l[9:] for l in text.splitlines() if re.match(r'\d\d:\d\d:\d\d (\[|<<)', l)]
+    summary = 'Darwish left the meeting; %d lines in the record' % len(lines)
+    return {'status': 'left', 'record': str(record or ''), 'transcript': '\n'.join(lines), 'summary': summary}, summary
+
+
+def join_meeting(link, name='', greeting='', session=''):
+    """Agent tool (any vendor): Darwish joins this meeting link and talks in it."""
+    return meeting_join({'link': link, 'name': name, 'greeting': greeting}, {})[0]
+
+
+def leave_meeting(session=''):
+    """Agent tool: Darwish leaves; the meeting record (what he heard and said) comes back."""
+    return meeting_leave({}, {})[0]
+
+
 DAILY_ENGINES = {
     'daily.titleblock_qa': {
         'engine': 'daily.titleblock_qa', 'pure': True, 'run': titleblock_qa,
@@ -1154,6 +1315,25 @@ DAILY_ENGINES = {
         'params': {'audio': '', 'transcript': '', 'title': '', 'style': HOUSE_STYLE, 'route': '', 'model': 'base-q5_1',
                    'language': 'auto', 'threads': 0, 'max_chars': 60000, 'max_tokens': 12000, 'model_timeout_s': 300,
                    'budget_s': 3600}},
+    'daily.meeting_join': {
+        'engine': 'daily.meeting_join', 'pure': False, 'run': meeting_join,
+        'in': [_port('link', 'string')], 'out': [_port('status', 'string'), _port('record', 'path'), _port('summary', 'string')],
+        'title': 'Darwish joins a meeting', 'sub': 'Teams, Meet, Zoom or Jitsi link: he hears it and answers by voice',
+        'paramDefs': [{'id': 'link', 'name': 'Meeting link', 'type': 'text'},
+                      {'id': 'name', 'name': 'Name in the meeting', 'type': 'text'},
+                      {'id': 'brain', 'name': 'Model route (blank = free, fastest measured)', 'type': 'text'},
+                      {'id': 'voice', 'name': 'Voice', 'type': 'text'},
+                      {'id': 'greeting', 'name': 'Greeting (blank = his own)', 'type': 'text'},
+                      {'id': 'end_of_turn_ms', 'name': 'Pause that ends a turn (ms)', 'type': 'number'},
+                      {'id': 'model_timeout_s', 'name': 'Answer timeout (s)', 'type': 'number'}],
+        'params': {'link': '', 'name': 'Darwish', 'brain': '', 'voice': 'ar-EG-ShakirNeural', 'greeting': '',
+                   'end_of_turn_ms': 500, 'model_timeout_s': 20, 'poll_s': 1, 'budget_s': 3600}},
+    'daily.meeting_leave': {
+        'engine': 'daily.meeting_leave', 'pure': False, 'run': meeting_leave,
+        'in': [], 'out': [_port('status', 'string'), _port('record', 'path'), _port('transcript', 'string'),
+                          _port('summary', 'string')],
+        'title': 'Darwish leaves the meeting', 'sub': 'He leaves properly; the meeting record (heard and said) comes out',
+        'params': {'budget_s': 30}},
 }
 
 # The budget is the node's own parameters, so the founder can raise it on the card.

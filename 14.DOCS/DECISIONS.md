@@ -1364,3 +1364,28 @@ ETA: on main with this record (2026-12-15); installed with the next release.
 Budgets (measured on this PC, 2026-12-15, offline fixture): helper test 5 of 5 passing in 0.41 s; a document of 20 bytes decrypts, verifies and saves in 104 ms. Download of a real colleague file: pending the installed-app proof (Al-Amir's revit_probe.txt, message 3EB07DDEBEAFBAA6994130, is older than the descriptor table, so it cannot be fetched until WhatsApp sends it again or history re-delivers it).
 
 Implemented: pending the installed-app proof.
+
+## D-091 — Darwish: a free, local-ears voice colleague in any web meeting, as the meeting.join node (2026-12-16, Claude)
+
+Request (verbatim): "انا عاوزه يدخل كسم اي ميتنج زوم بقى ميتنجز جوجل جن ازرق كل حاجة" (any meeting: Zoom, Google Meet, Teams, anything); "وكل ده المفروض يبقى بيحصل من خلال اركهب" (all through ArchHub); "أكيد مش كل ما نسطب اركهب على جهاز هننزل معاه لينكس" (no Linux/Docker); "يرد عليا كأنه إنسان بصوت واحد ثابت وشخصية مرحة" (one fixed voice, fun personality); "أنا عاوزه منطقي بيسمع ويرد كأني بكلم انسان" (hears and answers like a person); last verdict on the prototype: "ده خربان خالص لا بيرد ولا بيسمع عدل".
+
+Prior art: Recall.ai and Vexa (a headless browser bot per meeting, audio tapped from the page; Vexa is open source but needs Docker/Linux); joinly (MIT; browser bot + MCP; failed to join here, "Failed to perform 'join'"); Pipecat and LiveKit Agents (the turn-taking recipe adopted here: VAD turn end, streaming LLM, sentence-by-sentence TTS, interruption); Notion AI Meeting Notes (listens only, never speaks). Real-time speech-to-speech APIs were probed and are not free on this account: OpenAI Realtime (insufficient_quota), Gemini Live (the keyring Google project: "Your prepayment credits are depleted").
+
+Replaces: the prototype in another session's scratchpad (darwish_bot.py: fixed 3 s chunks, whisper small silently on the CPU, a 10-20 s CLI answer per turn, one voice socket per sentence), which produced the founder's verdict above. Its join method (hidden Edge via Playwright, getUserMedia and RTCPeerConnection hooks, the Teams /_#/meet/ rewrite, the animated sprite) is kept and extended.
+
+Decision: meeting_voice.py, run by the nodes daily.meeting_join (link, name, brain, voice, greeting, end_of_turn_ms) and daily.meeting_leave, and the agent tools meeting.join / meeting.leave for every vendor.
+- Ears: remote audio 48 kHz -> FIR low-pass -> 16 kHz; Silero VAD kept stateful (faster-whisper's call resets it and flickered: 27% vs 45% of a spoken clip); turn ends after 500 ms; language picked between Arabic and English only, leaning to the talk's language on short clips; faster-whisper large-v3-turbo on the GPU (small on a CPU-only PC); whisper's known inventions dropped.
+- Brain: ArchHub's one router (model_router.route_chat), streamed, default openrouter nvidia/nemotron-3.5-super-vl:free with free fallbacks; persona: a witty Egyptian colleague who says plainly he is an AI when asked; 1:1 answers every turn, a group only when named (fuzzy) or answered back within 10 s.
+- Voice: one fixed voice (Edge neural ar-EG-Shakir) in its own process over kept-open sockets, two clauses in flight, clauses played in order; a cached thinking sound at once; he stops when talked over (5 of 12 VAD chunks); a fragment split by a breath merges into one turn.
+- Runtime: pinned and hash-locked ('meeting', 'meeting-gpu' only with an NVIDIA driver, models by revision + SHA-256), fetched on first Run; no install step for the user, no Linux, no key to paste.
+- One Darwish at a time; Leave clicks Leave in the meeting; the meeting record (what he heard and said, with delays) is the node's output.
+
+Budgets, measured on this PC in a live two-bot Jitsi meeting (rig rounds 12-14, 2026-12-16): turn end -> thinking sound 1.07-1.85 s; -> first words 2.3-3.3 s typical (6.2 s once, a slow free model); speech-to-text 0.4-0.9 s per turn on the GPU (CPU: 6 s small, 21 s turbo: unusable, so GPU-first); first LLM token 0.7-1.0 s after the text; a first clause synthesized in 0.32-0.64 s (a fresh socket per sentence was 2.2-2.9 s; one socket back to back ~2 s, the service paces it). GPU memory: turbo float16 about 1.6 GB.
+
+Residual risk: meeting speech goes to a free OpenRouter model (redaction per router.json); free routes can stall or rate-limit (fallbacks, and he says he lost the thread); Edge read-aloud is an unofficial endpoint (edge-tts) that Microsoft can change; Meet and Zoom joins follow their current web pages (proved: Jitsi here; Teams by the prototype); Meet/Zoom hosts may block anonymous guests.
+
+Builder: Claude Code (Darwish lane), branch darwish-meeting.
+
+ETA: on the darwish-meeting branch with this record (2026-12-16); in force with the next release; done when Darwish holds a conversation in the founder's own meeting on the installed app (meeting record attached).
+
+Implemented: partial; nodes, tools, runtime pins and tests on this branch; the release and the proof in the founder's own meeting on the installed app are pending.

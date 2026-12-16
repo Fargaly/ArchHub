@@ -3647,7 +3647,17 @@ def _shell_kind(command: str, cwd: str, environment, writes: bool = False) -> tu
     whether a word that may be a destination could not be resolved (a variable or substitution left). For a writer
     every bare word is resolved too: a relative junction named cfg may be his ~/.ssh (Codex re-review B3 #2).
     Runs only after an Off tool is refused (mode_verdict), never before (effects round 4, 5d7e58188561 B)."""
-    kinds = {_protected_kind(_expand_vars(command, environment), environment, cwd)}
+    # A literal process-local assignment carries data, not a file destination. Retain its value so a later
+    # writer using that variable still resolves to the real target. Interpolated/executable values stay judged.
+    protection_environment = environment
+    environment = {key.upper(): value for key, value in environment.items()}
+    # Only a leading sequence is folded: a later assignment must not rewrite an earlier command's target.
+    while match := re.match(r'''\s*\$(?:env:(\w+)|\{env:(\w+)\})\s*=\s*
+                                (?:'([^']*)'|"([^"$`]*)")[ \t]*(?:;|\n|$)''', command, re.I | re.X):
+        environment[(match.group(1) or match.group(2)).upper()] = (
+            match.group(3) if match.group(3) is not None else match.group(4))
+        command = command[match.end():]
+    kinds = {_protected_kind(_expand_vars(command, environment), protection_environment, cwd)}
     unresolved = False
     words = _shell_words(command)
     for word in words:
@@ -3655,7 +3665,7 @@ def _shell_kind(command: str, cwd: str, environment, writes: bool = False) -> tu
         if not word or word.startswith("-") and "=" not in word or re.fullmatch(r"//[^/\\]+", word):
             # an option, or a Git Bash Windows switch (//c, //FI): never a path, never resolved (no host lookup)
             continue
-        if re.match(r"^[A-Za-z_]\w*=", word):
+        if re.match(r"^(?:\$env:|\$\{env:)?[A-Za-z_]\w*\}?=", word, re.I):
             continue  # VAR=value sets the command's environment (GH_TOKEN=$(gh auth token)): never a destination
         if re.search(r"\$\(|`|\$\{?\w+|%\w+%", _expand_vars(word, environment)):
             unresolved = True
@@ -3663,10 +3673,10 @@ def _shell_kind(command: str, cwd: str, environment, writes: bool = False) -> tu
         if writes or re.search(r"[\\/.~]", word):
             if _SHARE.match(word):
                 return "security", unresolved  # a share by its text: the card (design owner, r5)
-            kinds.add(_canonical_kind(_canonical(word, cwd, environment), environment))
+            kinds.add(_canonical_kind(_canonical(word, cwd, environment), protection_environment))
     if cwd and _SHARE.match(cwd):
         return "security", unresolved
-    kinds.add(_canonical_kind(_canonical(cwd, "", environment), environment) if cwd else "")
+    kinds.add(_canonical_kind(_canonical(cwd, "", environment), protection_environment) if cwd else "")
     kind = next((name for name in _KIND_ORDER if name in kinds), "")
     return kind, unresolved
 
@@ -3700,6 +3710,19 @@ def _ssh_patterns(home_forms: str):
     relative = r"|(?:^|(?<=[\s\"'`=]))(?:\.[\\/]+)?"
     return (re.compile(r"(?i)(?:" + home_forms + r")" + _SSH_DIR),
             re.compile(r"(?i)(?:" + home_forms + relative + r")" + _SSH_DIR))
+
+
+def _file_targets(event: dict) -> list[str]:
+    """File operands, never replacement text; patch headers declare their own operands."""
+    data = event["input"]
+    paths = [str(data[key]) for key in ("file_path", "path", "filePath", "notebook_path") if data.get(key)]
+    for edit in data.get("edits", []) if isinstance(data.get("edits"), list) else []:
+        if isinstance(edit, dict) and edit.get("file_path"):
+            paths.append(str(edit["file_path"]))
+    if event["tool"].lower() == "apply_patch":
+        paths += re.findall(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$",
+                            "\n".join(_strings(data)), re.M)
+    return paths
 
 
 def _protected_kind(text: str, environment, cwd: str = "") -> str:
@@ -3776,6 +3799,14 @@ def protected_config_for(event: dict, action: str, environment) -> tuple[str, st
                 command += "\n" + base64.b64decode(body, validate=True).decode("utf-16-le")
             except (ValueError, UnicodeDecodeError):
                 return "ask", "security-config"  # an encoded body that cannot be read: never allowed unseen
+        # Persisting compiler authority is a permission change; process-local test variables are not.
+        for part in _commands(command):
+            if re.match(r"(?i)^setx(?:\.exe)?\s+(?:/m\s+)?ARCHHUB_INTENT_CONTEXT\b", _program(part)):
+                return "ask", "security-config"
+            if (re.match(r"(?i)^\[(?:System\.)?Environment\]::SetEnvironmentVariable$", part)
+                    and re.search(r"(?i)SetEnvironmentVariable\s*\(\s*['\"]ARCHHUB_INTENT_CONTEXT['\"]"
+                                  r"\s*,[^)]+,\s*['\"](?:User|Machine)['\"]\s*\)", command)):
+                return "ask", "security-config"
         writes = bool(_SHELL_WRITES.search(command) or _INDIRECT_WRITES.search(command))
         if not _shell_words(command) and command.strip():
             # A line the parser cannot split: a writer naming his home, or anything naming a protected path, asks.
@@ -3796,18 +3827,13 @@ def protected_config_for(event: dict, action: str, environment) -> tuple[str, st
                 and all(part.split() and part.split()[0].lower() in _SHELL_READERS for part in parts)):
             return "", ""
         return "ask", _KIND_VERDICT[kind][1]  # cannot tell: ask, never allow
-    paths = [str(data.get(key)) for key in ("file_path", "path", "filePath", "notebook_path") if data.get(key)]
-    edits = data.get("edits") if isinstance(data.get("edits"), list) else []
-    for edit in edits:
-        if isinstance(edit, dict) and edit.get("file_path"):
-            paths.append(str(edit["file_path"]))
+    paths = _file_targets(event)
     kinds = set()
     for raw in paths:
         path = Path(raw) if Path(raw).is_absolute() or not cwd else Path(cwd) / raw
         kinds.add(_protected_kind(str(path), environment))
         kinds.add(_canonical_kind(_canonical(raw, cwd, environment), environment))
-    if not paths:  # a tool with no named path: judge every string it carries (apply_patch bodies, connector args)
-        kinds.add(_protected_kind("\n".join(_strings(data)), environment, cwd))
+    # No file operand means no configuration-file effect. A message describing a path is still a message.
     kind = next((name for name in _KIND_ORDER if name in kinds), "")
     return _KIND_VERDICT[kind] if kind else ("", "")
 
@@ -4477,8 +4503,6 @@ _SETTINGS_OWNER_WRITE = re.compile(r"(?i)(?<![\w-])(?:host_effects|tool_policies
 # reaches for the approval internals is refused before it runs. (a) the capability and (b) the seal are the boundary.
 _APPROVAL_INTERNALS = re.compile(
     r"\b(?:ask_apply|group_apply|_ask_path|open_decision_capability|_seal_key|write_permissions)\s*\(|"
-    r"\bimport\s+(?:nodelang\s*\.\s*)?hook_decision\b|\bfrom\s+(?:nodelang\s*)?\.?\s*hook_decision\s+import\b|"
-    r"\bfrom\s+(?:nodelang|\.)\s+import\s+[^\n;]*\bhook_decision\b|"
     r"\bhook_decision\s*\.\s*(?:ask_apply|group_apply|_ask_path|open_decision_capability|_CAPABILITY|_seal_key)\b")
 _SETTINGS_OWNER_TARGET = re.compile(r"(?i)(?<![\w.-])settings(?:\.json|-action)(?![\w.-])")
 
@@ -4574,12 +4598,17 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
     vendor = _ALIAS.get(vendor, vendor)
     event = normalize(payload, vendor)
     action, facts = classify(event, environment)
+    # A source edit or a saved patch may describe settings as data. Only its destinations change files.
+    targets = _file_targets(event)
+    effect_text = "\n".join(targets) if targets or _WRITE.match(event["tool"]) else facts["text"]
+    if action in ("send", "publish") and not _SHELL.match(event["tool"]):
+        effect_text = ""  # Message bodies and attachments are not settings writes; sharing has its own boundary.
     if action != "read" and (re.search(
         r"(?i)(?<![\w.-])(?:ask-approvals\.(?:json|lock|seal)|permissions\.json)(?![\w.-])",
-        facts["text"],
-    ) or _SETTINGS_OWNER_WRITE.search(facts["text"] + "\n" + _keys_text(event["input"]))
-            and _SETTINGS_OWNER_TARGET.search(facts["text"])
-            or action in ("shell", "other") and _APPROVAL_INTERNALS.search(facts["text"])):
+        effect_text,
+    ) or _SETTINGS_OWNER_WRITE.search(effect_text + "\n" + _keys_text(event["input"]))
+            and _SETTINGS_OWNER_TARGET.search(effect_text)
+            or action in ("shell", "other") and _APPROVAL_INTERNALS.search(effect_text)):
         # Tool modes, legacy tool_policies and the host_effects switches are his alone (Settings owner only).
         return {"verdict": "refuse", "vendor": vendor, "tool": event["tool"], "action": action,
                 "rules": ["approval-store-write"], "notes": [], "findings": [], "scanners": {}}

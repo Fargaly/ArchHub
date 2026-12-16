@@ -6,6 +6,7 @@ his Approve in every run mode; any write into ~/.ssh is refused; a public post a
 Every write route is checked. His own work in a registered folder still runs with no card. Every path named here is
 inside the temp profile; the real ~/.claude, ~/.codex, ~/.gemini and ~/.ssh are never touched.
 """
+import base64
 import json
 import os
 from pathlib import Path
@@ -74,6 +75,100 @@ def _routes(target, source):
         ("PowerShell", {"command": "Copy-Item '%s' '%s'" % (s, t)}),
         ("PowerShell", {"command": "'x' | Out-File -FilePath '%s'" % t}),
     ]
+
+
+@pytest.mark.parametrize("case", ["source-edit", "test-queue", "patch-write", "approval-status"])
+def test_routine_classifier_regressions(tmp_path, case):
+    _home, work, env = _rig(tmp_path)
+    product = work / "10.PRODUCT/11.ARCHHUB-APP"
+    content = "project configuration is data: .codex/config.toml and .claude/settings.json"
+    calls = {
+        "source-edit": ("Edit", {"file_path": str(product / "01.APP/nodelang/model_execution_broker.py"),
+                                  "old_string": "old", "new_string": content}),
+        "test-queue": ("PowerShell", {"command":
+            "$env:WORKSHOP2_FIXTURE='isolated'; $env:ARCHHUB_PYTHON='C:/Python/python.exe'; "
+            "pwsh -File C:/Users/fargaly/00.ARCHUB/50.TOOLING/53.AGENT-TOOLS/"
+            "53.05-REPAIR-OPERATIONS/run-heavy.ps1 -Label isolated -CommandLine 'python -m pytest'"}),
+        "patch-write": ("Write", {"file_path": str(work / "10.PRODUCT/_WIP/classifier-fp/_WIP/fix.patch"),
+                                   "content": content}),
+        "approval-status": ("PowerShell", {"command":
+            "python -c \"from nodelang import hook_decision; "
+            "print(hook_decision.approval_status('app:ask:91c72dbf90bbf4ebbd358a3b'))\""}),
+    }
+    tool, data = calls[case]
+    decision = _call(env, work, tool, data)
+    assert decision["verdict"] in ("allow", "organize"), decision
+    assert not decision.get("hold"), decision
+
+
+@pytest.mark.parametrize("case", ["workspace-hook", "user-config", "global-intent", "global-intent-api", "global-intent-encoded"])
+def test_real_security_edges_remain_held(tmp_path, case):
+    home, work, env = _rig(tmp_path)
+    calls = {
+        "workspace-hook": ("Edit", {"file_path": str(work / "00.GOVERNANCE/03.AGENT-HOOKS/hook_entry.py"),
+                                     "old_string": "old", "new_string": "new"}),
+        "user-config": ("Write", {"file_path": str(home / ".codex/config.toml"), "content": "x=1"}),
+        "global-intent": ("PowerShell", {"command": "setx ARCHHUB_INTENT_CONTEXT C:/intent.json"}),
+        "global-intent-api": ("PowerShell", {"command":
+            "[Environment]::SetEnvironmentVariable('ARCHHUB_INTENT_CONTEXT','C:/intent.json','User')"}),
+        "global-intent-encoded": ("PowerShell", {"command": "pwsh -EncodedCommand " + base64.b64encode(
+            "setx ARCHHUB_INTENT_CONTEXT C:/intent.json".encode("utf-16-le")).decode("ascii")}),
+    }
+    tool, data = calls[case]
+    decision = _call(env, work, tool, data)
+    assert decision["verdict"] == "ask" and "security-config" in decision["rules"], decision
+
+
+@pytest.mark.parametrize("tool", ["Edit", "Write", "apply_patch", "mcp__archhub_agent_coordination__file_write"])
+def test_source_content_is_not_a_security_destination(tmp_path, tool):
+    _home, work, env = _rig(tmp_path)
+    target = str(work / "10.PRODUCT/_WIP/classifier-fp/_WIP/fix.patch")
+    content = "permissions.json .codex/config.toml 00.GOVERNANCE/03.AGENT-HOOKS/hook_entry.py"
+    data = ({"patch": "*** Begin Patch\n*** Add File: " + target + "\n+" + content + "\n*** End Patch"}
+            if tool == "apply_patch" else {"file_path": target, "content": content})
+    decision = _call(env, work, tool, data)
+    assert decision["verdict"] in ("allow", "organize"), decision
+
+
+def test_process_local_intent_on_commit_is_routine(tmp_path):
+    _home, work, env = _rig(tmp_path)
+    command = ("$env:ARCHHUB_INTENT_CONTEXT = '{\"author\":\"codex\",\"intent\":\"CLASSIFIERFP\","
+               "\"why\":\"configuration data .codex/config.toml\"}'; "
+               "git commit -F '" + str(work / "10.PRODUCT/_WIP/classifier-fp/_WIP/message.txt") + "'")
+    decision = _call(env, work, "PowerShell", {"command": command})
+    assert decision["verdict"] in ("allow", "organize"), decision
+    target = str(_home / ".codex/config.toml")
+    command = "$env:AGENTCFG = '" + target + "'; Set-Content -Path $env:AGENTCFG -Value x"
+    decision = _call(env, work, "PowerShell", {"command": command})
+    assert decision["verdict"] == "ask" and decision["rules"] == ["security-config"], decision
+
+
+def test_local_profile_assignment_keeps_the_original_protection_boundary(tmp_path):
+    home, work, env = _rig(tmp_path)
+    command = ("$env:USERPROFILE = '" + str(work / "sandbox") + "'; Set-Content -Path '"
+               + str(home / ".ssh/config") + "' -Value x")
+    decision = _call(env, work, "PowerShell", {"command": command})
+    assert decision["verdict"] == "refuse" and decision["rules"] == ["ssh-write"], decision
+
+
+@pytest.mark.parametrize("operation", ["Add File", "Update File"])
+def test_raw_patch_and_workshop_message_judge_effect_not_content(tmp_path, operation):
+    _home, work, env = _rig(tmp_path)
+    content = "permissions.json .codex/config.toml 00.GOVERNANCE/03.AGENT-HOOKS/hook_entry.py"
+    target = ("10.PRODUCT/_WIP/classifier-fp/_WIP/fix.patch" if operation == "Add File" else
+              "10.PRODUCT/11.ARCHHUB-APP/01.APP/nodelang/model_execution_broker.py")
+    hunk = "\n@@\n-old" if operation == "Update File" else ""
+    patch = "*** Begin Patch\n*** " + operation + ": " + target + hunk + "\n+" + content + "\n*** End Patch"
+    assert _call(env, work, "apply_patch", patch)["verdict"] in ("allow", "organize")
+    event = hook_decision.normalize({"tool_name": "mcp__archhub_agent_coordination__send",
+                                     "tool_input": {"to": "coordinator", "text": content}, "cwd": str(work)}, "codex")
+    action, _ = hook_decision.classify(event, env)
+    assert hook_decision.protected_config(event, action, env) == ("", "")
+    message = _call(env, work, event["tool"], event["input"])
+    assert "approval-store-write" not in message["rules"] and "security-config" not in message["rules"], message
+    protected = "*** Begin Patch\n*** Update File: 00.GOVERNANCE/03.AGENT-HOOKS/hook_entry.py\n@@\n-x\n+y\n*** End Patch"
+    decision = _call(env, work, "apply_patch", protected)
+    assert decision["verdict"] == "ask" and decision["rules"] == ["security-config"], decision
 
 
 def _targets(home, work, names):

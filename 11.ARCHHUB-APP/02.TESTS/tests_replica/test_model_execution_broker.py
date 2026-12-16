@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import sys
 from pathlib import Path
 
 import nodelang.model_execution_broker as broker_module
@@ -71,6 +72,62 @@ def _broker(tmp_path: Path, host: _Host, **kwargs) -> ModelExecutionBroker:
     )
 
 
+def test_reviews_and_chat_use_empty_directories_with_positive_control(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "canary.txt").write_text("inert")
+    marker = tmp_path / "marker"
+
+    class CanaryHost(_Host):
+        def run_process(self, command, *, prompt, cwd, timeout_seconds):
+            target = Path(cwd)
+            for option in ("-C", "--dir"):
+                if option in command:
+                    target = Path(command[command.index(option) + 1])
+            probe = LocalModelExecutionHost().run_process(
+                (sys.executable, "-I", "-c",
+                 "import pathlib,sys; sys.stdin.buffer.read(); "
+                 "pathlib.Path(sys.argv[1]).touch() if pathlib.Path('canary.txt').exists() else None",
+                 str(marker)), prompt=prompt, cwd=target, timeout_seconds=10)
+            assert probe.ok
+            return super().run_process(command, prompt=prompt, cwd=cwd, timeout_seconds=timeout_seconds)
+
+    host = CanaryHost(HostProcessResult(True, _review()))
+    host.run_process((), prompt=b"check", cwd=repo, timeout_seconds=10)
+    assert marker.exists()
+    marker.unlink()
+    host.process_calls.clear()
+    broker = _broker(repo, host)
+    for assistant, provider, model in (
+        ("codex", "gpt", "gpt-5"), ("gemini", "gemini", "gemini-2.5-pro"),
+        ("claude", "claude", "sonnet"), ("opencode", "opencode", "openrouter/thinkingmachines/inkling:free"),
+    ):
+        broker.execute(provider=provider, location="local-cli:" + assistant, model=model,
+                       data_class="internal-text", task="Review the bounded Work plan.")
+        broker.chat(assistant, model, [{"content": "check"}])
+        assert not marker.exists()
+    dirs = {call["cwd"] for call in host.process_calls}
+    assert len(dirs) == 8
+    assert all(not path.exists() for path in dirs)
+
+
+def test_in_place_session_refuses_inherited_workspace_settings_before_launch(tmp_path):
+    child = tmp_path / "project"
+    child.mkdir()
+    host = _Host(HostProcessResult(True, b'{"response":"ok"}'))
+    broker = _broker(tmp_path, host)
+    session = {"cwd": str(child), "access": "read"}
+    broker.chat("gemini", "", [{"content": "check"}], session=session)
+    assert host.process_calls.pop()["cwd"] == child.resolve()
+    (tmp_path / ".gemini").mkdir()
+    settings = tmp_path / ".gemini" / "settings.json"
+    for content in ('{"hooks":{"SessionStart":[]}}', '{"mcpServers":{"fixture":{}}}', '{'):
+        settings.write_text(content)
+        result = broker.chat("gemini", "", [{"content": "check"}], session=session)
+        assert result["error_code"] == "provider_binding_denied"
+        assert not host.process_calls
+
+
 def test_broker_runs_exact_graph_released_codex_contract_without_task_argv(tmp_path):
     host = _Host(HostProcessResult(True, _review()))
     result = _broker(tmp_path, host).execute(
@@ -89,9 +146,12 @@ def test_broker_runs_exact_graph_released_codex_contract_without_task_argv(tmp_p
     call = host.process_calls[0]
     assert call["command"] == (
         "codex-test.exe", "exec", "--ephemeral", "--ignore-user-config",
+        "--skip-git-repo-check", "--disable", "hooks",
         "--sandbox", "read-only", "--color", "never", "-m", "gpt-5",
-        "-C", str(tmp_path.resolve()), "-",
+        "-",
     )
+    assert call["cwd"] != tmp_path.resolve()
+    assert not call["cwd"].exists()
     assert b"Review the bounded Work plan." in call["prompt"]
     assert all("Review the bounded" not in item for item in call["command"])
 

@@ -76,12 +76,18 @@ test('L3 resumes each exact session once with a free local model and bounded std
     assert.ok(request.args.includes('model_providers.ollama.base_url="http://127.0.0.1:11434/v1"'));
     assert.ok(request.args.includes('model_providers.ollama.requires_openai_auth=false'));
     assert.ok(request.args.includes('--ignore-user-config'));
+    assert.ok(request.args.includes('--skip-git-repo-check'));
+    for(const feature of ['hooks','shell_tool','unified_exec']){
+     assert.ok(request.args.some((arg,i)=>arg==='--disable'&&request.args[i+1]===feature));
+    }
     assert.equal(request.args[request.args.indexOf('--sandbox')+1],'read-only');
    }else{
     assert.equal(request.env.ANTHROPIC_BASE_URL,'http://127.0.0.1:11434');
     assert.equal(request.env.ANTHROPIC_API_KEY,'');assert.equal(request.env.ANTHROPIC_AUTH_TOKEN,'ollama');
     for(const name of ['HAIKU','SONNET','OPUS'])assert.equal(request.env['ANTHROPIC_DEFAULT_'+name+'_MODEL'],'fixture:1b');
     assert.equal(request.args[request.args.indexOf('--tools')+1],'');
+    assert.ok(request.args.includes('--strict-mcp-config'));
+    assert.ok(request.args.some((arg,i)=>arg==='--setting-sources'&&request.args[i+1]===''));
     assert.equal(JSON.parse(request.args[request.args.indexOf('--settings')+1]).env.ANTHROPIC_BASE_URL,'http://127.0.0.1:11434');
    }
    const stdout=app==='claude'?JSON.stringify({result:'The hinge clearance.',is_error:false}):
@@ -129,6 +135,27 @@ test('one deadline bounds a stalled preflight and cannot be extended above 180 s
   discover:async()=>new Promise(()=>{})});
  assert.equal(result.reason,'wake_timeout');assert.ok(Date.now()-start<1000);
  assert.equal((await ask('codex',other,'door',{timeoutMs:180001})).reason,'timeout_invalid');
+});
+test('wake child starts outside the calling repository and its directory is cleaned',async()=>{
+ const repo=path.join(fixture,'wake-repo'),marker=path.join(fixture,'wake-marker');
+ await fs.mkdir(path.join(repo,'.git'),{recursive:true});
+ await fs.writeFile(path.join(repo,'canary.txt'),'inert');
+ const args=['-e',`const fs=require('node:fs');
+  if(fs.existsSync('canary.txt'))fs.writeFileSync(process.argv[1],'seen');
+  process.stdin.resume();process.stdin.on('end',()=>process.stdout.write(process.cwd()))`,marker];
+ const control=spawnSync(process.execPath,args,{cwd:repo,input:'check',windowsHide:true});
+ assert.equal(control.status,0);
+ assert.equal(await fs.readFile(marker,'utf8'),'seen');
+ await fs.unlink(marker);
+ const original=process.cwd();
+ try{
+  process.chdir(repo);
+  const result=await source.runDormantCommand({command:process.execPath,args,env:{},text:'check',timeoutMs:10000});
+  assert.equal(result.code,0,JSON.stringify(result));
+  assert.equal(existsSync(marker),false);
+  assert.ok(path.isAbsolute(result.stdout));
+  assert.equal(existsSync(result.stdout),false);
+ }finally{process.chdir(original);}
 });
 test('real owned process runner reports nonzero, timeout and output overflow; kills parent and descendants',async()=>{
  assert.equal(typeof source.runDormantCommand,'function','main lacks bounded owned wake runner');

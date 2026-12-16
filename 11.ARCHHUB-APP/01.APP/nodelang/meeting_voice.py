@@ -43,8 +43,9 @@ class _Cut(Exception):
 # Measured 2026-12-16 on OpenRouter free routes with this persona: super-vl gave the best short Egyptian Arabic at
 # 0.62-0.73 s to the first word; lightning (0.54 s) drifts into other languages; ultra is slower (0.9-1.2 s).
 BRAIN = 'openrouter/nvidia/nemotron-3.5-super-vl:free'
-FALLBACKS = ['openrouter/nvidia/nemotron-3.5-lightning:free', 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free',
-             'openrouter/free']
+# The meeting.join Approve card names the one route the transcript goes to (job['brain']); no fallback to a route
+# the card did not name (fallback_routes=[] also turns off the router's own free-route hopping).
+NO_FALLBACK: list = []
 CALLS = ('darwish', 'darweesh', 'derwish', 'dervish', 'darvish', 'durwish', 'درويش', 'دارويش', 'درويچ', 'دراويش')
 HALLUCINATED = {'thank you', 'thank you very much', 'thanks for watching', 'thank you for watching', 'bye', 'you',
                 'شكرا', 'شكرا لكم', 'شكرا جزيلا', 'اشتركوا في القناة', 'ترجمة نانسي قنقر', 'موسيقى'}
@@ -532,15 +533,16 @@ class Darwish:
         try:
             route_chat(self.job.get('brain') or BRAIN, rows, max_tokens=160,
                        temperature=0.4, free_only=bool(self.job.get('free_only', True)), reasoning_effort='none',
-                       fallback_routes=self.job.get('fallbacks') or FALLBACKS, on_delta=delta, timeout=float(self.job.get('model_timeout_s') or 20),
+                       fallback_routes=NO_FALLBACK, on_delta=delta, timeout=float(self.job.get('model_timeout_s') or 20),
                        secrets_loader=lambda name: keyring.get_password('ArchHub', name) or '')
         except Exception as error:  # noqa: BLE001 - the meeting goes on; he says he lost the thread
             if quit or turn != self.turn:
                 return
             if not said and not buffer[0].strip():  # the router's after-the-stream checks can fail on an answer he already has
                 self.log('brain failed: %s' % str(error)[:200])
-            if not maybe_not_for_me and not said and not buffer[0].strip():
-                self.speak('معلش، سرحت ثانية. ممكن تعيد؟' if language == 'ar' else 'Sorry, I lost that for a second. Say it again?', turn)
+            if not maybe_not_for_me and not said and not buffer[0].strip():  # says so; never a silent vendor switch
+                self.speak('معلش، الموديل اللي اتوافق عليه مش بيرد دلوقتي.' if language == 'ar'
+                           else "Sorry, the model I'm approved to use isn't answering right now.", turn)
         rest = spoken(buffer[0])
         if rest and turn == self.turn and not rest.upper().startswith('SKIP'):
             said.append(rest)
@@ -693,7 +695,7 @@ class Darwish:
         try:
             route_chat(self.job.get('brain') or BRAIN,
                        [{'role': 'user', 'content': 'Say OK.'}], max_tokens=20, reasoning_effort='none',
-                       free_only=bool(self.job.get('free_only', True)), fallback_routes=self.job.get('fallbacks') or FALLBACKS,
+                       free_only=bool(self.job.get('free_only', True)), fallback_routes=NO_FALLBACK,
                        secrets_loader=lambda name: keyring.get_password('ArchHub', name) or '')
             self.log('brain ready')
         except Exception as error:  # noqa: BLE001 - reported; the first real turn tries again

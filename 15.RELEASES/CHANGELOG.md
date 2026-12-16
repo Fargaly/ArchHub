@@ -21,6 +21,14 @@
 - Only your own Approve decides (D-085): an agent can no longer approve a card for you. An approval you gave that an agent had not used yet when ArchHub closed or updated needs a fresh yes: Home shows one notice listing them, and each agent asks again once. While ArchHub is closed, an action that needs your approval says "Open ArchHub to approve". An agent can't approve by accident or through ArchHub's tools; only a deliberately forged broker running as your Windows user could.
 - The gate's cross-vendor reviewer runs on a fixed model with up to 20 minutes per review, so a default-model change can't block or pass it.
 
+## 20261216-2327-1525f5c
+
+- Published build 20261216-2327-1525f5c (source 1525f5c).
+- Installer SHA-256: `9555584a9cfb90772158a42737b22463871b0e18276a9b2cd2d22eadf7cdcac5`.
+- Built at 2026-12-16T19:27:16Z.
+
+Source: 1525f5cc.
+
 ## 20261216-1455-3ec0beb
 
 - Published build 20261216-1455-3ec0beb (source 3ec0beb).

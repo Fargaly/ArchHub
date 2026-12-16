@@ -14943,7 +14943,8 @@
         "02.TESTS/tests_js/canvas_projects_settings.test.cjs",
         "02.TESTS/tests_replica/test_default_save_folder.py",
         "05.EVIDENCE/acompiler-intents.json",
-        "02.TESTS/tests_js/canvas_projects_disclosures.test.cjs"
+        "02.TESTS/tests_js/canvas_projects_disclosures.test.cjs",
+        "01.APP/nodelang/studio/design-tokens.json"
       ]
     }
   }

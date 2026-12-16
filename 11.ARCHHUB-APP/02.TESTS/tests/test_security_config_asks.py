@@ -92,8 +92,8 @@ def test_routine_classifier_regressions(tmp_path, case):
         "patch-write": ("Write", {"file_path": str(work / "10.PRODUCT/_WIP/classifier-fp/_WIP/fix.patch"),
                                    "content": content}),
         "approval-status": ("PowerShell", {"command":
-            "python -c \"from nodelang import hook_decision; "
-            "print(hook_decision.approval_status('app:ask:91c72dbf90bbf4ebbd358a3b'))\""}),
+            "python -c \"import os; from nodelang import hook_decision; "
+            "print(hook_decision.approval_status(os.environ, 'app:ask:91c72dbf90bbf4ebbd358a3b'))\""}),
     }
     tool, data = calls[case]
     decision = _call(env, work, tool, data)
@@ -149,6 +149,44 @@ def test_local_profile_assignment_keeps_the_original_protection_boundary(tmp_pat
                + str(home / ".ssh/config") + "' -Value x")
     decision = _call(env, work, "PowerShell", {"command": command})
     assert decision["verdict"] == "refuse" and decision["rules"] == ["ssh-write"], decision
+
+
+@pytest.mark.parametrize("name", ["ask_apply", "_seal_key"])
+def test_review_private_approval_imports_remain_refused(tmp_path, name):
+    _home, work, env = _rig(tmp_path)
+    decision = _call(env, work, "PowerShell", {"command":
+        'python -c "from nodelang.hook_decision import ' + name + '"'})
+    assert decision["verdict"] == "refuse" and decision["rules"] == ["approval-store-write"], decision
+
+
+@pytest.mark.parametrize("key", ["target", "dest", "destination", "output", "to"])
+@pytest.mark.parametrize("target", [".codex/config.toml", "00.GOVERNANCE/03.AGENT-HOOKS/hook_entry.py"])
+def test_review_alternate_writer_paths_remain_held(tmp_path, key, target):
+    home, work, env = _rig(tmp_path)
+    root = work if target.startswith("00.GOVERNANCE") else home
+    decision = _call(env, work, "Write", {key: str(root / target), "content": "x=1"})
+    assert decision["verdict"] == "ask" and decision["rules"] == ["security-config"], decision
+
+
+def test_review_named_status_read_import_is_routine(tmp_path):
+    _home, work, env = _rig(tmp_path)
+    decision = _call(env, work, "PowerShell", {"command":
+        "python -c \"from nodelang.hook_decision import approval_status as status; print(status({}, 'card'))\""})
+    assert decision["verdict"] in ("allow", "organize"), decision
+
+
+@pytest.mark.parametrize("access", [
+    "; getattr(hook_decision, '_seal_key')",
+    ", getattr(hook_decision, '_seal_key')",
+])
+def test_review_status_read_cannot_admit_private_access(tmp_path, access):
+    _home, work, env = _rig(tmp_path)
+    lookup = "hook_decision.approval_status({}, 'card')"
+    expression = ("print(" + lookup + ")" + access if access.startswith(";") else
+                  "print(" + lookup + access + ")")
+    decision = _call(env, work, "PowerShell", {"command":
+        'python -c "from nodelang import hook_decision; ' + expression + '"'})
+    assert decision["verdict"] == "refuse" and decision["rules"] == ["approval-store-write"], decision
 
 
 @pytest.mark.parametrize("operation", ["Add File", "Update File"])

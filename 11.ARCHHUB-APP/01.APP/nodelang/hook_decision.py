@@ -3712,10 +3712,13 @@ def _ssh_patterns(home_forms: str):
             re.compile(r"(?i)(?:" + home_forms + relative + r")" + _SSH_DIR))
 
 
-def _file_targets(event: dict) -> list[str]:
+def _file_targets(event: dict, action: str = "") -> list[str]:
     """File operands, never replacement text; patch headers declare their own operands."""
     data = event["input"]
     paths = [str(data[key]) for key in ("file_path", "path", "filePath", "notebook_path") if data.get(key)]
+    if action == "write":
+        paths += [data[key] for key in ("target", "dest", "destination", "output", "to")
+                  if isinstance(data.get(key), str) and data[key]]
     for edit in data.get("edits", []) if isinstance(data.get("edits"), list) else []:
         if isinstance(edit, dict) and edit.get("file_path"):
             paths.append(str(edit["file_path"]))
@@ -3827,7 +3830,7 @@ def protected_config_for(event: dict, action: str, environment) -> tuple[str, st
                 and all(part.split() and part.split()[0].lower() in _SHELL_READERS for part in parts)):
             return "", ""
         return "ask", _KIND_VERDICT[kind][1]  # cannot tell: ask, never allow
-    paths = _file_targets(event)
+    paths = _file_targets(event, action)
     kinds = set()
     for raw in paths:
         path = Path(raw) if Path(raw).is_absolute() or not cwd else Path(cwd) / raw
@@ -4503,8 +4506,72 @@ _SETTINGS_OWNER_WRITE = re.compile(r"(?i)(?<![\w-])(?:host_effects|tool_policies
 # reaches for the approval internals is refused before it runs. (a) the capability and (b) the seal are the boundary.
 _APPROVAL_INTERNALS = re.compile(
     r"\b(?:ask_apply|group_apply|_ask_path|open_decision_capability|_seal_key|write_permissions)\s*\(|"
+    r"\bimport\s+(?:nodelang\s*\.\s*)?hook_decision\b|\bfrom\s+(?:nodelang\s*)?\.?\s*hook_decision\s+import\b|"
+    r"\bfrom\s+(?:nodelang|\.)\s+import\s+[^\n;]*\bhook_decision\b|"
     r"\bhook_decision\s*\.\s*(?:ask_apply|group_apply|_ask_path|open_decision_capability|_CAPABILITY|_seal_key)\b")
 _SETTINGS_OWNER_TARGET = re.compile(r"(?i)(?<![\w.-])settings(?:\.json|-action)(?![\w.-])")
+
+def _approval_status_lookup(command: str) -> bool:
+    """Only an explicit Python status read; never exempt a script with other work."""
+    import ast
+
+    try:
+        argv = shlex.split(command)
+        if (len(argv) != 3 or _program_name(argv[0]) not in ("python", "python3") or argv[1] != "-c"
+                or "$" in command or "`" in command):
+            return False
+        tree = ast.parse(argv[2])
+    except (ValueError, SyntaxError):
+        return False
+    names = {}
+    for statement in tree.body[:-1]:
+        if isinstance(statement, ast.Import):
+            for item in statement.names:
+                if item.name not in ("os", "nodelang.hook_decision", "hook_decision"):
+                    return False
+                names[item.asname or item.name.split(".")[0]] = item.name if item.asname else item.name.split(".")[0]
+        elif isinstance(statement, ast.ImportFrom) and not statement.level:
+            for item in statement.names:
+                if (statement.module, item.name) not in (("nodelang", "hook_decision"),
+                                                         ("nodelang.hook_decision", "approval_status"),
+                                                         ("hook_decision", "approval_status")):
+                    return False
+                names[item.asname or item.name] = statement.module + "." + item.name
+        else:
+            return False
+
+    def named(node):
+        if isinstance(node, ast.Name):
+            return names.get(node.id, "")
+        if isinstance(node, ast.Attribute):
+            return named(node.value) + "." + node.attr
+        return ""
+
+    def argument(node):
+        if named(node) == "os.environ":
+            return True
+        if isinstance(node, ast.Subscript) and named(node.value) == "os.environ":
+            return isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)
+        if isinstance(node, ast.Call) and named(node.func) in ("os.getenv", "os.environ.get"):
+            return (not node.keywords and 1 <= len(node.args) <= 2
+                    and all(isinstance(arg, ast.Constant) for arg in node.args))
+        try:
+            ast.literal_eval(node)
+        except (ValueError, TypeError):
+            return False
+        return True
+
+    if not tree.body or not isinstance(tree.body[-1], ast.Expr):
+        return False
+    call = tree.body[-1].value
+    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "print":
+        if "print" in names or len(call.args) != 1 or call.keywords:
+            return False
+        call = call.args[0]
+    return (isinstance(call, ast.Call)
+            and named(call.func) in ("hook_decision.approval_status", "nodelang.hook_decision.approval_status")
+            and len(call.args) == 2 and not call.keywords and all(argument(arg) for arg in call.args))
+
 
 def _keys_text(value) -> str:
     """Every dictionary key in a tool input (nested): a protected setting named as a key is still named."""
@@ -4599,7 +4666,7 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
     event = normalize(payload, vendor)
     action, facts = classify(event, environment)
     # A source edit or a saved patch may describe settings as data. Only its destinations change files.
-    targets = _file_targets(event)
+    targets = _file_targets(event, action)
     effect_text = "\n".join(targets) if targets or _WRITE.match(event["tool"]) else facts["text"]
     if action in ("send", "publish") and not _SHELL.match(event["tool"]):
         effect_text = ""  # Message bodies and attachments are not settings writes; sharing has its own boundary.
@@ -4608,7 +4675,8 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
         effect_text,
     ) or _SETTINGS_OWNER_WRITE.search(effect_text + "\n" + _keys_text(event["input"]))
             and _SETTINGS_OWNER_TARGET.search(effect_text)
-            or action in ("shell", "other") and _APPROVAL_INTERNALS.search(effect_text)):
+            or action in ("shell", "other") and _APPROVAL_INTERNALS.search(effect_text)
+            and not _approval_status_lookup(facts["command"])):
         # Tool modes, legacy tool_policies and the host_effects switches are his alone (Settings owner only).
         return {"verdict": "refuse", "vendor": vendor, "tool": event["tool"], "action": action,
                 "rules": ["approval-store-write"], "notes": [], "findings": [], "scanners": {}}

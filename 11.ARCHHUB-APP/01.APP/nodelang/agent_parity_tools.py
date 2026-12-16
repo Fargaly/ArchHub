@@ -889,9 +889,12 @@ VIDEO_DEMUXERS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi'
 def _ffmpeg(ffmpeg, video, before, after, timeout, folder, level='error'):
     """ffmpeg confined to the one video: read through stdin as fd:, whitelisted demuxers only, and run in the
     call's own private temporary folder (never the video's folder, which for a local file is the user's)."""
+    with open(video, 'rb') as peek:  # its own handle: ffmpeg must get stdin at byte 0
+        # -enable_drefs belongs to the mov/mp4 demuxer only: a Matroska/WebM file (EBML magic) refuses it as unknown
+        mov = [] if peek.read(4) == b'\x1a\x45\xdf\xa3' else ['-enable_drefs', '0']
     with open(video, 'rb') as stream:
         return _quiet([ffmpeg, '-hide_banner', '-loglevel', level, '-protocol_whitelist', 'fd',
-                       '-format_whitelist', VIDEO_DEMUXERS, '-enable_drefs', '0', '-fd', '0', *before, '-i', 'fd:',
+                       '-format_whitelist', VIDEO_DEMUXERS, *mov, '-fd', '0', *before, '-i', 'fd:',
                        *after], timeout, stdin=stream, cwd=str(folder))  # mirrors D-073 media.mjs
 
 
@@ -965,15 +968,10 @@ def _fetch_video(source, folder, session):
         return held
     # No config, no plugins, no generic scraper, no merge step (single-file formats only, so yt-dlp never runs
     # ffmpeg itself), and every connection through the pinned proxy.
-    proxy = _PinnedProxy()
-    try:
-        run = _quiet([_tool('ytdlp', 'yt-dlp.exe'), '--ignore-config', '--no-plugin-dirs', '--no-playlist',
-                      '--no-progress', '--use-extractors', 'default,-generic', '-f', 'b[height<=720]/(bv*[height<=720],ba)/b',
-                      '--max-filesize', '%dM' % (LIMITS['media_bytes'] // 2 ** 20), '--proxy', proxy.url,
-                      '-o', str(folder / 'video.%(format_id)s.%(ext)s'), '--', address], LIMITS['media_timeout_s'],
-                     env={**os.environ, 'YTDLP_NO_PLUGINS': '1'}, cwd=str(folder))
-    finally:
-        proxy.close()
+    for attempt in (1, 2):  # YouTube refuses about every other fresh fetch with 403; the next one goes through
+        run = _ytdlp(address, folder)
+        if not (run.returncode and b'403' in (run.stderr or b'') and attempt == 1):
+            break
     # One file with picture and sound, or (when a site offers none) the picture and the sound as two files,
     # never merged by yt-dlp: the largest is the picture; the confined ffmpeg reads the sound from the whole folder.
     found = sorted((p for p in folder.glob('video.*') if p.suffix not in ('.part', '.ytdl')),
@@ -981,7 +979,21 @@ def _fetch_video(source, folder, session):
     if run.returncode or not found:
         why = (run.stderr or run.stdout or b'').decode('utf-8', 'replace').strip().splitlines()
         raise ValueError('The video could not be fetched: %s' % (why[-1][:300] if why else 'no file'))
-    return found[0]
+    # the sound-only file can be the larger one (YouTube shorts): the picture is the largest file with a video stream
+    ffmpeg = _tool('ffmpeg', 'ffmpeg.exe')
+    return next((p for p in found if b'Video:' in _ffmpeg(ffmpeg, p, [], [], 60, folder, level='info').stderr), found[0])
+
+
+def _ytdlp(address, folder):
+    proxy = _PinnedProxy()
+    try:
+        return _quiet([_tool('ytdlp', 'yt-dlp.exe'), '--ignore-config', '--no-plugin-dirs', '--no-playlist',
+                      '--no-progress', '--use-extractors', 'default,-generic', '-f', 'b[height<=720]/(bv*[height<=720],ba)/b',
+                      '--max-filesize', '%dM' % (LIMITS['media_bytes'] // 2 ** 20), '--proxy', proxy.url,
+                      '-o', str(folder / 'video.%(format_id)s.%(ext)s'), '--', address], LIMITS['media_timeout_s'],
+                     env={**os.environ, 'YTDLP_NO_PLUGINS': '1'}, cwd=str(folder))
+    finally:
+        proxy.close()
 
 
 def watch_video(source, question='', frames=0, model='', language='auto', session=''):

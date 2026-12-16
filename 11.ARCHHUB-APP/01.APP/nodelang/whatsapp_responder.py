@@ -147,6 +147,44 @@ def _recent(store: Path, chat: str, upto: int) -> str:
     return "\n".join("%s: %s" % ("him" if mine else (name or "them"), str(text)[:600]) for mine, name, text in reversed(rows))
 
 
+_LINK = re.compile(r"https?://[^\s<>\"']+")
+_VIDEO_HOSTS = ("youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com", "fb.watch", "x.com",
+                "twitter.com", "vimeo.com")
+
+
+def _said(result: dict) -> str:
+    """read_image answers in 'text'; watch_video in 'summary' plus the words it heard in 'transcript'."""
+    heard = result.get("transcript", "")
+    return (result.get("text") or result.get("summary") or "") + (("\nWords heard: " + heard) if heard else "")
+
+
+def perceive(message_id: str, text: str, root: Optional[Path]) -> str:
+    """What a person takes in from his message beyond its words, through ArchHub's own eyes and ears: the picture,
+    video or voice note he sent, and the video or page his link points to. Empty when there is nothing more."""
+    from . import agent_parity_tools as senses
+    seen = []
+    try:
+        got = whatsapp_link.download_media(message_id, root)
+        if got.get("ok") and got.get("path"):
+            look = senses.read_image if got.get("kind") in ("image", "sticker", "preview") else senses.watch_video
+            if got.get("kind") in ("image", "sticker", "preview", "video", "audio", "ptt", "voice"):
+                seen.append("[what he sent, %s] %s" % (got["kind"], _said(look(got["path"]))))
+            else:
+                seen.append("[he sent a file: %s]" % Path(got["path"]).name)
+    except Exception as failed:  # noqa: BLE001 - he still gets an answer to his words
+        seen.append("[his attachment could not be opened: %s]" % str(failed)[:160])
+    for url in _LINK.findall(str(text or ""))[:2]:
+        try:
+            host = url.split("/")[2].lower()
+            if any(host == h or host.endswith("." + h) for h in _VIDEO_HOSTS):
+                seen.append("[the video at %s] %s" % (url, _said(senses.watch_video(url))))
+            else:
+                seen.append("[the page at %s] %s" % (url, str(senses.web_fetch(url, max_chars=4000).get("text", ""))[:4000]))
+        except Exception as failed:  # noqa: BLE001 - one unreachable link never blocks the answer
+            seen.append("[%s could not be opened: %s]" % (url, str(failed)[:160]))
+    return "\n".join(s for s in seen if s.strip())
+
+
 def handle(event: dict, store: Path, *, composer: Callable = compose) -> dict:
     """Claim, compose, send once. Returns what was done."""
     if not claim(store, event["id"], event["kind"]):
@@ -163,6 +201,9 @@ def handle(event: dict, store: Path, *, composer: Callable = compose) -> dict:
                   + event["context"])
     else:
         prompt = "Recent messages in his channel chat (the last one is his, answer it):\n" + event["context"]
+        seen = perceive(event["message_id"], event.get("text", ""), root)
+        if seen:  # answer what he sent, not only its caption
+            prompt += "\n\nWhat his last message contains (seen and heard for you by ArchHub):\n" + seen
     agent, text = composer(prompt, untrusted=untrusted)
     reply, note = _styled(text)
     if not reply:
@@ -225,7 +266,7 @@ def events(owner, name: str, root: Optional[Path], store: Path) -> list:
             continue  # the agent's own replies
         if chan and str(chat) == str(chan) and (mine or str(who or "") in his):
             found.append({**base, "id": "channel:%s:%s" % (name, mid), "kind": "channel", "chat": chat,
-                          "message_id": mid, "trigger": mid, "context": _recent(store, chat, seq)})
+                          "message_id": mid, "trigger": mid, "text": text or "", "context": _recent(store, chat, seq)})
         elif is_wa and not mine and quote and quote in ours:
             found.append({**base, "id": "followup:%s:%s" % (name, mid), "kind": "followup", "chat": chat,
                           "message_id": mid, "trigger": mid})

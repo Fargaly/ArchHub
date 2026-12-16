@@ -72,6 +72,35 @@ def test_first_pass_replays_nothing_then_answers_his_channel_message_once(root):
     assert len(_outbox(root)) == 1
 
 
+def test_the_agent_answers_what_his_picture_and_his_video_link_show_not_only_their_words(root, monkeypatch):
+    from nodelang import agent_parity_tools as senses
+    monkeypatch.setattr(whatsapp_link, "download_media", lambda mid, root=None: {
+        "ok": True, "kind": "image", "path": str(root / "door.jpg")} if mid == "pic" else {"ok": False})
+    monkeypatch.setattr(senses, "read_image", lambda path, *a, **k: {"text": "a red fire door, no rating label"})
+    monkeypatch.setattr(senses, "watch_video", lambda src, *a, **k: {
+        "summary": "a talk on 1-bit LLM compression", "transcript": "138 gigabytes"} if "youtu" in src else {})
+    wr.tick({}, composer=lambda p, untrusted: ("a", "x"))  # first pass only sets the cursor
+    prompts = []
+    _say(root, "pic", "")
+    _say(root, "link", "شوف ده https://youtu.be/abc")
+    wr.tick({}, composer=lambda p, untrusted: (prompts.append(p), ("a", "تمام"))[1])
+    assert "a red fire door, no rating label" in prompts[0]
+    assert "a talk on 1-bit LLM compression" in prompts[1] and "138 gigabytes" in prompts[1]
+
+
+def test_a_webm_video_is_read_without_the_mp4_only_option(tmp_path, monkeypatch):
+    from nodelang import agent_parity_tools as senses
+    calls = []
+    monkeypatch.setattr(senses, "_quiet", lambda args, timeout, stdin=None, cwd=None: calls.append((args, stdin.read(4))))
+    webm, mp4 = tmp_path / "a.webm", tmp_path / "a.mp4"
+    webm.write_bytes(b"\x1a\x45\xdf\xa3rest")
+    mp4.write_bytes(b"\x00\x00\x00\x1cftyp")
+    senses._ffmpeg("ffmpeg", webm, [], [], 5, tmp_path)
+    senses._ffmpeg("ffmpeg", mp4, [], [], 5, tmp_path)
+    assert "-enable_drefs" not in calls[0][0] and "-enable_drefs" in calls[1][0]
+    assert calls[0][1] == b"\x1a\x45\xdf\xa3"  # ffmpeg gets the file from its first byte
+
+
 def test_his_second_number_in_his_channel_is_answered_and_a_stranger_is_not(root, monkeypatch):
     """2026-12-15: he wrote all night from his second number (from_me=0, a recorded founder id) and nothing answered,
     because only the bridge account's own messages counted as his."""

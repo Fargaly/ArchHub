@@ -1351,7 +1351,9 @@ DECIDE = None
 def _gated(engine, run):
     def gated(params, feeds, **context):
         if DECIDE is not None:
-            verdict = DECIDE({'tool_name': engine, 'tool_input': dict(params)}, 'archhub-canvas') or {}
+            # The policy judges what will actually run: a wired input (a meeting link, a file) overrides its typed param.
+            acting = {**dict(params), **{k: v for k, v in dict(feeds or {}).items() if v not in (None, '')}}
+            verdict = DECIDE({'tool_name': engine, 'tool_input': acting}, 'archhub-canvas') or {}
             if verdict.get('decision', 'allow') != 'allow':
                 raise PermissionError('%s is waiting for approval: %s' % (engine, verdict.get('reason') or verdict['decision']))
         return run(params, feeds, **context)

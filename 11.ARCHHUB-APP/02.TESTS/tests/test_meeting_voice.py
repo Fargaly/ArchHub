@@ -14,6 +14,15 @@ def test_web_links_join_from_a_browser_without_an_app():
     assert platform_of('https://meet.ffmuc.net/SomeRoom')[0] == 'jitsi'
 
 
+def test_the_decision_judges_a_wired_meeting_link_not_the_blank_typed_one(monkeypatch):
+    seen = []
+    monkeypatch.setattr(daily, 'DECIDE', lambda payload, vendor: seen.append(payload['tool_input']) or
+                        {'decision': 'ask', 'reason': 'court'})
+    with pytest.raises(PermissionError, match='waiting for approval'):
+        daily.DAILY_ENGINES['daily.meeting_join']['run']({'link': '', 'name': 'Darwish'}, {'link': 'https://meet.example/abc'})
+    assert seen[0]['link'] == 'https://meet.example/abc' and seen[0]['name'] == 'Darwish'
+
+
 def test_his_name_as_speech_to_text_writes_it():
     for heard in ('يا درويش عامل ايه', 'Hey dar wish, what do you think', 'Derwisch?', 'Darweesh, quick one'):
         assert called(heard), heard

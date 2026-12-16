@@ -228,6 +228,18 @@ def test_over_the_tool_budget_the_tail_goes_behind_search_and_call(layer, monkey
     with pytest.raises(ToolError, match='call_write'):
         _call(server, 'integrations.call', {'name': 'court.many_write', 'arguments': {}})
     assert _call(server, 'integrations.call_write', {'name': 'court.many_write', 'arguments': {}}) == {'ok': True}
+    # a direct tool is never "a read" or "not a read" here: both name the one supported path, its own tool
+    direct_one = _direct[0]
+    for meta in ('integrations.call', 'integrations.call_write'):
+        with pytest.raises(ToolError, match='listed as its own tool; call %s directly' % direct_one):
+            _call(server, meta, {'name': direct_one, 'arguments': {}})
+
+
+def test_whatsapp_tools_that_save_on_his_pc_are_write_own_writes_with_no_card(layer):
+    integrations, _declare = layer
+    for name in ('whatsapp.download_media', 'whatsapp.load_history'):
+        spec = integrations.find(name)[1]
+        assert (spec['op'], spec['class']) == ('write', 'write-own') and not integrations.needs_approval(name)
 
 
 # (e) /api/universal/integrations answers within 3 s with every probe stubbed slow ----------------------------

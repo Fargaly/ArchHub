@@ -268,9 +268,10 @@ INTEGRATIONS = [
         # The chat choice: the same value as Settings > WhatsApp, in the one file whatsapp_link owns (allow.json).
         tool('whatsapp.keep_chats', 'write', 'write-own', 'native_agent_mcp:whatsapp_keep_chats', context='workshop',
              params={'all_chats': ('bool', True), 'chat_ids': ('texts', None)}),
-        tool('whatsapp.load_history', 'read', 'write-own', 'native_agent_mcp:whatsapp_load_history',
+        # Both save to his own PC (history rows, a downloaded file): a write-own write, callable by call_write with no card.
+        tool('whatsapp.load_history', 'write', 'write-own', 'native_agent_mcp:whatsapp_load_history',
              context='workshop', params={'chat_id': ('text', '')}),
-        tool('whatsapp.download_media', 'read', 'write-own', 'native_agent_mcp:whatsapp_download_media', untrusted=True,
+        tool('whatsapp.download_media', 'write', 'write-own', 'native_agent_mcp:whatsapp_download_media', untrusted=True,
              context='workshop', params={'message_id': ('text', REQUIRED)}),
         tool('whatsapp.reply', 'write', 'send-others', 'native_agent_mcp:whatsapp_reply', admits=True,
              context='workshop',
@@ -782,14 +783,18 @@ def _register_meta(server, tail, read_only):
 
     def integrations_call(name: str, ctx: Context, arguments: dict | None = None) -> dict:
         """Run one read-only ArchHub integration tool found with integrations.search."""
-        if name not in tail or not is_read(name):
-            raise ValueError('%s is not a read reached here; use integrations.call_write.' % name)
+        if name not in tail:  # a direct tool is called by its own name, never through here
+            raise ValueError('%s is listed as its own tool; call %s directly.' % (name, name))
+        if not is_read(name):
+            raise ValueError('%s is not a read; use integrations.call_write.' % name)
         return _call_as(ctx, name, arguments, server)
 
     def integrations_call_write(name: str, ctx: Context, arguments: dict | None = None) -> dict:
         """Run one ArchHub integration tool that writes, sends or acts. Its class decides; effects wait for the
         user's Approve card exactly as the direct tool does."""
-        if name not in tail or is_read(name):
+        if name not in tail:
+            raise ValueError('%s is listed as its own tool; call %s directly.' % (name, name))
+        if is_read(name):
             raise ValueError('%s is a read; use integrations.call.' % name)
         return _call_as(ctx, name, arguments, server)
 

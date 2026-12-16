@@ -53,13 +53,40 @@ def test_the_card_he_sees_shows_where_the_meeting_goes():
     from nodelang import hook_decision
     from nodelang.meeting_voice import BRAIN
     gate_input = {'link': LINK, **daily.meeting_destinations({'link': LINK})}  # what DECIDE gets from the gate
-    shown = hook_decision.ask_payload({}, 'send', gate_input, git=False)
+    shown = hook_decision.ask_payload({'tool': 'daily.meeting_join'}, 'send', gate_input, git=False)
     assert BRAIN in shown['to'] and 'Microsoft Edge text-to-speech' in shown['to'] and 'missing' not in shown
-    text, label = hook_decision._ask_text('send', gate_input)
+    text, label = hook_decision._ask_text('send', gate_input, 'daily.meeting_join')
     assert label == 'Where the meeting goes' and 'only that route' in text
+    spoofed = {**gate_input, 'sends': 'nowhere at all'}  # a caller cannot write the card's destination
+    assert 'nowhere at all' not in hook_decision.ask_payload({'tool': 'daily.meeting_join'}, 'send', spoofed, git=False)['to']
+    assert 'nowhere at all' not in str(hook_decision.ask_payload({'tool': 'other.tool'}, 'send', spoofed, git=False).get('to'))
     node = {'node': {'type': 'daily.meeting_join', 'params': {'link': ''}}, 'feeds': {'link': LINK}}  # canvas Run card
     assert 'Microsoft Edge text-to-speech' in hook_decision._ask_text('run', node)[0]
     assert BRAIN in hook_decision.ask_payload({}, 'run', node, git=False)['to']
+
+
+def test_confidential_is_sticky_and_execution_uses_the_approved_inputs(monkeypatch):
+    with pytest.raises(PermissionError, match='data_class_denied'):  # never downgraded to internal-text
+        daily.meeting_destinations({'brain': 'openrouter/a/approved:free', 'data_class': 'confidential-text'})
+    assert daily.meeting_destinations({'brain': 'ollama/qwen3:8b', 'data_class': 'confidential-text'})['data_class'] == \
+        'confidential-text'
+    monkeypatch.setattr(daily, '_darwish_process', lambda: None)
+    with pytest.raises(PermissionError, match='data_class_denied'):  # the wired class/route reach the node, as approved
+        daily.meeting_join({'link': LINK}, {'brain': 'openrouter/a/approved:free', 'data_class': 'confidential-text'})
+
+
+def test_the_real_decision_holds_meeting_join_on_a_card_that_names_both_destinations(monkeypatch):
+    import json
+    from nodelang import hook_decision
+    from nodelang.meeting_voice import BRAIN
+    monkeypatch.setattr(daily, 'DECIDE', hook_decision.decide)  # the real HOOKGUARD decision, no stand-in
+    monkeypatch.setattr(daily, '_darwish_process', lambda: object())
+    with pytest.raises(PermissionError, match='waiting for approval'):  # a send: held, never run past the gate
+        daily.DAILY_ENGINES['daily.meeting_join']['run']({'link': LINK}, {})
+    holds = hook_decision._read_holds(hook_decision._ask_path(None))['holds'].values()
+    card = json.dumps([row for row in holds if 'meeting_join' in json.dumps(row)], ensure_ascii=False)
+    assert BRAIN in card and 'Microsoft Edge text-to-speech' in card
+    assert hook_decision.classify({'tool': 'mcp__archhub__meeting_join', 'input': {'link': LINK}}, {})[0] == 'send'
 
 
 def _fake_network(opened):

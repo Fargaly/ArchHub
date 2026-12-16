@@ -849,6 +849,8 @@ def classify(event: dict, environment) -> tuple[str, dict]:
     if any(_EMAIL_ADDR.search(value) for part in _call_parts(data) for key in _RECIPIENT_KEYS
            for value in _strings(part.get(key))):
         return "send", facts  # create_event with attendees, any call that names an outside address: a send
+    if re.sub(r"[^a-z]", "", tool.lower()).endswith("meetingjoin"):
+        return "send", facts  # Darwish: the meeting transcript goes to a model route, his words to Edge TTS (D-091)
     from .integrations import decision_action
     if tool.casefold() in _MODEL_BOUND and decision_action(tool):
         return "send", facts  # its content goes to a model route: never a plain read
@@ -5787,25 +5789,29 @@ def _ask_who(event, data) -> str:
     return str(_LABELS.get(str(connector), connector))
 
 
-def _disclosed(data):
-    """Where a node's content goes, in its own plain words, when the node names it (Darwish's meeting.join: the
-    transcript's model route and the speech service). Read from the gate's input or worked out from the canvas node."""
+def _disclosed(data, tool=''):
+    """Where Darwish's meeting content goes (meeting.join: the transcript's model route and the speech service),
+    always worked out here by meeting_destinations from the route and class: never text the caller supplied."""
     if not isinstance(data, dict):
         return None
-    if isinstance(data.get('sends'), str):
-        return data['sends']
     node = data.get('node')
-    if isinstance(node, dict) and node.get('type') == 'daily.meeting_join':
-        from .daily_work_nodes import meeting_destinations
+    if isinstance(node, dict) and node.get('type') == 'daily.meeting_join':  # a canvas Run card: node + wired feeds
         feeds = data.get('feeds') if isinstance(data.get('feeds'), dict) else {}
-        return meeting_destinations({**(node.get('params') or {}), **{k: v for k, v in feeds.items()
-                                                                       if v not in (None, '')}})['sends']
-    return None
+        acting = {**(node.get('params') or {}), **{k: v for k, v in feeds.items() if v not in (None, '')}}
+    elif re.sub(r'[^a-z]', '', str(tool).lower()).endswith('meetingjoin'):  # the gate or the agent tool
+        acting = data
+    else:
+        return None
+    from .daily_work_nodes import meeting_destinations
+    try:
+        return meeting_destinations({k: v for k, v in acting.items() if k != 'sends'})['sends']
+    except PermissionError as refused:
+        return 'Refused: %s' % refused
 
 
-def _ask_text(action, data):
-    if _disclosed(data):
-        return _disclosed(data), 'Where the meeting goes'
+def _ask_text(action, data, tool=''):
+    if _disclosed(data, tool):
+        return _disclosed(data, tool), 'Where the meeting goes'
     if isinstance(data, dict) and isinstance(data.get('node'), dict) and isinstance(data.get('feeds'), dict):
         if data['node'].get('type') == 'daily.ifc_check_bcf':
             params = data['node'].get('params', {})
@@ -6022,7 +6028,7 @@ def ask_payload(event, action, data, *, git=True) -> dict:
     parts = [", ".join(map(str, part)) if isinstance(part, list) else str(part) for part in parts if part is not None]
     if parts:
         payload["to"] = " · ".join(dict.fromkeys(parts))
-    disclosed = _disclosed(data)
+    disclosed = _disclosed(data, (event or {}).get("tool", "") if isinstance(event, dict) else "")
     if disclosed:  # the node names where its content goes: that is the destination the card shows, in full
         payload["to"] = disclosed
         payload["text"] = disclosed
@@ -6850,7 +6856,7 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
         preview = {"node": {"params": replay["params"]}, "feeds": replay["feeds"]}
     elif event["tool"].lower() == "host.exec":
         preview = {"node": {"params": data}, "feeds": {}}
-    text, label = _ask_text(action, preview)
+    text, label = _ask_text(action, preview, event.get("tool", ""))
     payload = None if (replay or {}).get("kind") == "canvas" else ask_payload(event, action, data)  # a canvas run shows its parameters
     if payload and text and payload.pop("missing", None):
         payload.update(text=text, textLabel=label)

@@ -14885,6 +14885,15 @@
         "../14.DOCS/DECISIONS.md",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "WAPERCEIVE": {
+      "source": "Founder 2026-12-16, REQ-1b43dbe97c, Workshop task 18aa1f3f058d4f01a9d509d38e535f14: every ArchHub agent perceives what a person would; the WhatsApp responder sees his picture, watches his video or link, hears his voice note before it answers (existing read_image / watch_video / web_fetch owners).",
+      "scope": [
+        "01.APP/nodelang/whatsapp_responder.py",
+        "01.APP/nodelang/agent_parity_tools.py",
+        "02.TESTS/tests_replica/test_whatsapp_responder.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

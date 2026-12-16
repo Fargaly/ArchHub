@@ -33,6 +33,12 @@ _ALLOWED_DATA_CLASSES = frozenset({
     "public-text", "internal-text", "confidential-text",
 })
 _LOCAL_ONLY_DATA_CLASS = "confidential-text"
+
+
+def data_class_allows(data_class: str, location: str) -> bool:
+    """The one data-class rule, for the broker and every direct router caller (Darwish): a known class only, and
+    confidential text only ever reaches the local Ollama runtime."""
+    return data_class in _ALLOWED_DATA_CLASSES and (data_class != _LOCAL_ONLY_DATA_CLASS or location == "local-http:ollama")
 _REVIEW_FIELDS = frozenset({"summary", "next_actions", "risks", "uncertainty"})
 OPENCODE_FREE_MODEL_IDS = (
     "qwen/qwen3.8-27b:free",
@@ -799,9 +805,7 @@ class ModelExecutionBroker:
             task = _bounded_text(task, "model task", _MAX_TASK_BYTES)
         except ValueError:
             return _failed(b"", "invalid_invocation")
-        if data_class not in _ALLOWED_DATA_CLASSES:
-            return _failed(b"", "data_class_denied")
-        if data_class == _LOCAL_ONLY_DATA_CLASS and location != "local-http:ollama":
+        if not data_class_allows(data_class, location):
             return _failed(b"", "data_class_denied")
         if reasoning_effort is not None and (provider, location) != ("openrouter", "network:openrouter"):
             return _failed(b"", "provider_binding_denied")

@@ -1203,6 +1203,7 @@ def meeting_join(params, feeds):
            'paths': paths + [str(Path(__file__).resolve().parents[1])], 'site': paths[0], 'model': str(model),
            'cpu_model': '' if gpu else str(model), 'name': str(params.get('name') or 'Darwish'),
            'brain': meeting_destinations(params)['brain'],
+           'data_class': meeting_destinations(params)['data_class'],
            'free_only': meeting_destinations(params)['data_class'] != 'confidential-text', 'voice': str(params.get('voice') or 'ar-EG-ShakirNeural'),
            'greeting': str(params.get('greeting') or ''), 'end_of_turn_ms': int(params.get('end_of_turn_ms') or 500),
            'model_timeout_s': float(params.get('model_timeout_s') or 20), 'owner': display_name(),

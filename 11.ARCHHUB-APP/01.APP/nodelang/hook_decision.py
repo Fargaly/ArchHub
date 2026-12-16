@@ -5449,7 +5449,25 @@ def _ask_who(event, data) -> str:
     return str(_LABELS.get(str(connector), connector))
 
 
+def _disclosed(data):
+    """Where a node's content goes, in its own plain words, when the node names it (Darwish's meeting.join: the
+    transcript's model route and the speech service). Read from the gate's input or worked out from the canvas node."""
+    if not isinstance(data, dict):
+        return None
+    if isinstance(data.get('sends'), str):
+        return data['sends']
+    node = data.get('node')
+    if isinstance(node, dict) and node.get('type') == 'daily.meeting_join':
+        from .daily_work_nodes import meeting_destinations
+        feeds = data.get('feeds') if isinstance(data.get('feeds'), dict) else {}
+        return meeting_destinations({**(node.get('params') or {}), **{k: v for k, v in feeds.items()
+                                                                       if v not in (None, '')}})['sends']
+    return None
+
+
 def _ask_text(action, data):
+    if _disclosed(data):
+        return _disclosed(data), 'Where the meeting goes'
     if isinstance(data, dict) and isinstance(data.get('node'), dict) and isinstance(data.get('feeds'), dict):
         if data['node'].get('type') == 'daily.ifc_check_bcf':
             params = data['node'].get('params', {})
@@ -5644,6 +5662,10 @@ def ask_payload(event, action, data, *, git=True) -> dict:
     parts = [", ".join(map(str, part)) if isinstance(part, list) else str(part) for part in parts if part is not None]
     if parts:
         payload["to"] = " · ".join(dict.fromkeys(parts))
+    disclosed = _disclosed(data)
+    if disclosed:  # the node names where its content goes: that is the destination the card shows, in full
+        payload["to"] = disclosed
+        payload["text"] = disclosed
     if isinstance(event, dict) and event.get("tool") and _public_post({"tool": event["tool"], "input": data or {}}):
         # The card names where it would appear: the destination the call gives, else the posting service itself.
         pieces = str(event["tool"]).split("__")

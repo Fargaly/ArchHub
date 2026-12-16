@@ -1162,6 +1162,24 @@ def _has_nvidia(budget_s: float) -> bool:
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).returncode == 0
 
 
+def meeting_destinations(params) -> dict:
+    """What the meeting.join Approve card shows and binds: the one model route that gets the meeting transcript and
+    the speech service that gets Darwish's spoken text. Codex release review 1525f5cc: both are exports."""
+    from .meeting_voice import BRAIN
+    from .model_execution_broker import _LOCAL_ONLY_DATA_CLASS
+    from .model_router import resolve_model_route
+    route = str(params.get('brain') or BRAIN)
+    # The broker's existing data classes: a local Ollama route keeps the meeting confidential-text (on this PC only);
+    # any other route is internal-text and leaves the PC to that one named provider.
+    local = resolve_model_route(route).family == 'ollama'
+    brain = ('the local model %s on this PC, and nowhere else' % route if local else
+             'the model route %s, and only that route (no other route is tried if it fails)' % route)
+    return {'brain': route, 'data_class': _LOCAL_ONLY_DATA_CLASS if local else 'internal-text', 'sends': (
+        "What is said in the meeting (its transcript) goes to %s, to write Darwish's answers. The text Darwish speaks "
+        'goes to Microsoft Edge text-to-speech (speech.platform.bing.com) to make his voice. The transcript and his '
+        'replies are kept only in the meeting record file on this PC.' % brain)}
+
+
 def meeting_join(params, feeds):
     """Darwish joins the meeting at this link and talks in it until meeting.leave (or the meeting ends)."""
     from .meeting_voice import platform_of
@@ -1184,7 +1202,8 @@ def meeting_join(params, feeds):
     job = {'link': link, 'log': str(record), 'stop': str(home / 'darwish.stop'), 'pid': str(home / 'darwish.pid'),
            'paths': paths + [str(Path(__file__).resolve().parents[1])], 'site': paths[0], 'model': str(model),
            'cpu_model': '' if gpu else str(model), 'name': str(params.get('name') or 'Darwish'),
-           'brain': str(params.get('brain') or ''), 'voice': str(params.get('voice') or 'ar-EG-ShakirNeural'),
+           'brain': meeting_destinations(params)['brain'],
+           'free_only': meeting_destinations(params)['data_class'] != 'confidential-text', 'voice': str(params.get('voice') or 'ar-EG-ShakirNeural'),
            'greeting': str(params.get('greeting') or ''), 'end_of_turn_ms': int(params.get('end_of_turn_ms') or 500),
            'model_timeout_s': float(params.get('model_timeout_s') or 20), 'owner': display_name(),
            'click_ms': float(params.get('click_ms') or 4000),
@@ -1330,7 +1349,8 @@ DAILY_ENGINES = {
                       {'id': 'click_ms', 'name': 'Page click timeout (ms)', 'type': 'number'}],
         'params': {'link': '', 'name': 'Darwish', 'brain': '', 'voice': 'ar-EG-ShakirNeural', 'greeting': '',
                    'end_of_turn_ms': 500, 'model_timeout_s': 20, 'click_ms': 4000, 'poll_s': 1,
-                   'budget_s': 3600}},
+                   'budget_s': 3600},
+        'discloses': meeting_destinations},
     'daily.meeting_leave': {
         'engine': 'daily.meeting_leave', 'pure': False, 'run': meeting_leave,
         'in': [], 'out': [_port('status', 'string'), _port('record', 'path'), _port('transcript', 'string'),
@@ -1348,11 +1368,13 @@ for _spec in DAILY_ENGINES.values():
 DECIDE = None
 
 
-def _gated(engine, run):
+def _gated(engine, run, discloses=None):
     def gated(params, feeds, **context):
         if DECIDE is not None:
             # The policy judges what will actually run: a wired input (a meeting link, a file) overrides its typed param.
             acting = {**dict(params), **{k: v for k, v in dict(feeds or {}).items() if v not in (None, '')}}
+            if discloses:  # where the content goes is part of what is approved; a changed destination is a new card
+                acting.update(discloses(acting))
             verdict = DECIDE({'tool_name': engine, 'tool_input': acting}, 'archhub-canvas') or {}
             if verdict.get('decision', 'allow') != 'allow':
                 raise PermissionError('%s is waiting for approval: %s' % (engine, verdict.get('reason') or verdict['decision']))
@@ -1362,7 +1384,7 @@ def _gated(engine, run):
 
 for _engine, _spec in DAILY_ENGINES.items():
     if not _spec['pure']:
-        _spec['run'] = _gated(_engine, _spec['run'])
+        _spec['run'] = _gated(_engine, _spec['run'], _spec.get('discloses'))
 
 
 def daily_items():

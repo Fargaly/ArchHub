@@ -23,6 +23,48 @@ def test_the_decision_judges_a_wired_meeting_link_not_the_blank_typed_one(monkey
     assert seen[0]['link'] == 'https://meet.example/abc' and seen[0]['name'] == 'Darwish'
 
 
+def test_the_approve_card_names_where_the_meeting_goes_and_binds_the_route(monkeypatch):
+    from nodelang.meeting_voice import BRAIN
+    cards = []
+    monkeypatch.setattr(daily, 'DECIDE', lambda payload, vendor: cards.append(payload['tool_input']) or
+                        {'decision': 'ask', 'reason': 'court'})
+    run = daily.DAILY_ENGINES['daily.meeting_join']['run']
+    with pytest.raises(PermissionError):
+        run({'link': 'https://meet.google.com/abc-defg-hij'}, {})
+    card = cards[0]
+    assert card['brain'] == BRAIN and BRAIN in card['sends'] and 'only that route' in card['sends']
+    assert 'Microsoft Edge text-to-speech' in card['sends'] and card['data_class'] == 'internal-text'
+    with pytest.raises(PermissionError):  # a local brain keeps the meeting on this PC (the broker's confidential class)
+        run({'link': 'https://meet.google.com/abc-defg-hij', 'brain': 'ollama/qwen3:8b'}, {})
+    assert cards[1]['data_class'] == 'confidential-text' and 'on this PC, and nowhere else' in cards[1]['sends']
+
+
+def test_a_meeting_with_its_route_approved_runs(monkeypatch):
+    monkeypatch.setattr(daily, 'DECIDE', lambda payload, vendor: {'decision': 'allow'})
+    monkeypatch.setattr(daily, '_darwish_process', lambda: object())
+    with pytest.raises(ValueError, match='already in a meeting'):  # past the gate, inside the node itself
+        daily.DAILY_ENGINES['daily.meeting_join']['run']({'link': 'https://meet.google.com/abc-defg-hij'}, {})
+
+
+def test_no_fallback_to_a_route_the_card_did_not_name(monkeypatch):
+    import time
+    from nodelang import model_router
+    from nodelang.meeting_voice import Darwish
+    calls, spoke = [], []
+
+    def refused(route, rows, **kwargs):
+        calls.append((route, kwargs['fallback_routes']))
+        raise RuntimeError('the approved route did not answer')
+    monkeypatch.setattr(model_router, 'route_chat', refused)
+    darwish = Darwish.__new__(Darwish)
+    darwish.job, darwish.turn, darwish.filled, darwish.cached = {'brain': 'openrouter/a/approved:free'}, 1, time.time(), {}
+    darwish.lines, darwish.pending, darwish.ended, darwish.out = [], [], time.time(), None
+    darwish.speak, darwish.log = (lambda clause, turn: spoke.append(clause)), (lambda text: None)
+    darwish.answer('What do you think?', 'en', 1, False)
+    assert calls == [('openrouter/a/approved:free', [])]  # one named route, no fallbacks of any kind
+    assert spoke and 'approved' in spoke[0]
+
+
 def test_his_name_as_speech_to_text_writes_it():
     for heard in ('يا درويش عامل ايه', 'Hey dar wish, what do you think', 'Derwisch?', 'Darweesh, quick one'):
         assert called(heard), heard

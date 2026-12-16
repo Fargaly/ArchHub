@@ -2811,13 +2811,13 @@ const arrangeDocument=d=>{
  const incoming=new Map(nodes.map(n=>[n.id,[]])),rank=new Map(),order=new Map(nodes.map((n,i)=>[n.id,i])),was=new Map(nodes.map(n=>[n.id,n.position]));
  for(const w of d.wires)if(ids.has(w.from.node)&&ids.has(w.to.node))incoming.get(w.to.node).push(w.from.node);
  const pending=new Set(nodes.map(n=>n.id));
- while(pending.size){let changed=false;for(const id of pending){const sources=incoming.get(id);if(sources.every(key=>rank.has(key))){rank.set(id,Math.max(0,...sources.map(key=>rank.get(key)+1)));pending.delete(id);changed=true;}}if(!changed)throw Error('Cannot arrange a workflow with a dependency cycle.');}
+ while(pending.size){let changed=false;for(const id of pending){const sources=incoming.get(id);if(sources.every(key=>rank.has(key))){rank.set(id,Math.max(0,...sources.map(key=>rank.get(key)+1)));pending.delete(id);changed=true;}}if(!changed){const last=Math.max(-1,...rank.values())+1;for(const id of pending)rank.set(id,last);break;}}
  const columns=[];
  for(const n of nodes){const r=rank.get(n.id);(columns[r]||=[]).push(n);}
  const rendered=new Map([...(document.querySelectorAll?.('[data-graph-node]') || [])].map(el=>[el.dataset.graphNode,{w:el.offsetWidth||300,h:el.offsetHeight||160}]));
  const size=n=>rendered.get(n.id)||{w:300,h:160};
  const grid=v=>Math.round(v/8)*8,y0=grid(session?.position.y||0);let x=grid(session?.position.x||0);
- for(const column of columns){if(!column)continue;column.sort((a,b)=>{const source=n=>incoming.get(n.id).reduce((sum,id)=>sum+nodes.find(n=>n.id===id).position.y,0)/Math.max(1,incoming.get(n.id).length);return source(a)-source(b)||order.get(a.id)-order.get(b.id);});let y=y0;for(const n of column){n.position={x:grid(x),y:grid(y)};y+=size(n).h+32;}x+=Math.max(...column.map(n=>size(n).w))+96;}
+ for(const column of columns){if(!column)continue;column.sort((a,b)=>{if(pending.has(a.id))return order.get(a.id)-order.get(b.id);const source=n=>incoming.get(n.id).reduce((sum,id)=>sum+nodes.find(n=>n.id===id).position.y,0)/Math.max(1,incoming.get(n.id).length);return source(a)-source(b)||order.get(a.id)-order.get(b.id);});let y=y0;for(const n of column){n.position={x:grid(x),y:grid(y)};y+=size(n).h+32;}x+=Math.max(...column.map(n=>size(n).w))+96;}
  // A group's members keep their place inside it: they move with their group, so its frame stays around them.
  const follow=(id,dx,dy)=>{for(const child of d.nodes)if(child.parent===id){child.position={x:child.position.x+dx,y:child.position.y+dy};follow(child.id,dx,dy);}};
  for(const n of nodes){const p=was.get(n.id);if(!n.fixed&&n.children?.length&&(n.position.x!==p.x||n.position.y!==p.y))follow(n.id,n.position.x-p.x,n.position.y-p.y);}

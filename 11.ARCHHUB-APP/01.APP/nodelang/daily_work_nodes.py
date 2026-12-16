@@ -1172,9 +1172,13 @@ def meeting_destinations(params) -> dict:
     # The broker's existing data classes: a local Ollama route keeps the meeting confidential-text (on this PC only);
     # any other route is internal-text and leaves the PC to that one named provider.
     local = resolve_model_route(route).family == 'ollama'
-    brain = ('the local model %s on this PC, and nowhere else' % route if local else
+    confidential = local or params.get('data_class') == _LOCAL_ONLY_DATA_CLASS  # once confidential, always confidential
+    if confidential and not local:
+        raise PermissionError('data_class_denied: a confidential meeting stays on this PC; choose a local ollama/ '
+                              'model route for Darwish instead of %s.' % route)
+    brain =('the local model %s on this PC, and nowhere else' % route if local else
              'the model route %s, and only that route (no other route is tried if it fails)' % route)
-    return {'brain': route, 'data_class': _LOCAL_ONLY_DATA_CLASS if local else 'internal-text', 'sends': (
+    return {'brain': route, 'data_class': _LOCAL_ONLY_DATA_CLASS if confidential else 'internal-text', 'sends': (
         "What is said in the meeting (its transcript) goes to %s, to write Darwish's answers. The text Darwish speaks "
         'goes to Microsoft Edge text-to-speech (speech.platform.bing.com) to make his voice. The transcript and his '
         'replies are kept only in the meeting record file on this PC.' % brain)}
@@ -1184,7 +1188,10 @@ def meeting_join(params, feeds):
     """Darwish joins the meeting at this link and talks in it until meeting.leave (or the meeting ends)."""
     from .meeting_voice import platform_of
     from .settings_owner import display_name
-    link = str(feeds.get('link') or params.get('link') or '').strip()
+    # The same inputs the gate approved: wired values over typed params (the route, the class, the link).
+    acting = {**dict(params), **{k: v for k, v in dict(feeds or {}).items() if v not in (None, '')}}
+    destinations = meeting_destinations(acting)
+    link = str(acting.get('link') or '').strip()
     if not re.match(r'https://[\w.-]+/\S+$', link):
         raise ValueError('Paste the meeting link (https://...) from Teams, Google Meet, Zoom or Jitsi.')
     if _darwish_process():
@@ -1202,9 +1209,8 @@ def meeting_join(params, feeds):
     job = {'link': link, 'log': str(record), 'stop': str(home / 'darwish.stop'), 'pid': str(home / 'darwish.pid'),
            'paths': paths + [str(Path(__file__).resolve().parents[1])], 'site': paths[0], 'model': str(model),
            'cpu_model': '' if gpu else str(model), 'name': str(params.get('name') or 'Darwish'),
-           'brain': meeting_destinations(params)['brain'],
-           'data_class': meeting_destinations(params)['data_class'],
-           'free_only': meeting_destinations(params)['data_class'] != 'confidential-text', 'voice': str(params.get('voice') or 'ar-EG-ShakirNeural'),
+           'brain': destinations['brain'], 'data_class': destinations['data_class'],
+           'free_only': destinations['data_class'] != 'confidential-text', 'voice': str(params.get('voice') or 'ar-EG-ShakirNeural'),
            'greeting': str(params.get('greeting') or ''), 'end_of_turn_ms': int(params.get('end_of_turn_ms') or 500),
            'model_timeout_s': float(params.get('model_timeout_s') or 20), 'owner': display_name(),
            'click_ms': float(params.get('click_ms') or 4000),
@@ -1377,8 +1383,9 @@ def _gated(engine, run, discloses=None):
             if discloses:  # where the content goes is part of what is approved; a changed destination is a new card
                 acting.update(discloses(acting))
             verdict = DECIDE({'tool_name': engine, 'tool_input': acting}, 'archhub-canvas') or {}
-            if verdict.get('decision', 'allow') != 'allow':
-                raise PermissionError('%s is waiting for approval: %s' % (engine, verdict.get('reason') or verdict['decision']))
+            decided = verdict.get('decision') or verdict.get('verdict') or 'allow'  # hook_decision.decide says 'verdict'
+            if decided != 'allow':
+                raise PermissionError('%s is waiting for approval: %s' % (engine, verdict.get('reason') or decided))
         return run(params, feeds, **context)
     return gated
 

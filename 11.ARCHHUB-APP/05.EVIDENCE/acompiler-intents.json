@@ -15101,6 +15101,17 @@
         "02.TESTS/tests_replica/test_update_release_path.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "DARWISHCARD": {
+      "source": "Codex release re-review of 5d08280d6 (coordinator Workshop c4acdcc8bdb040edab6c49ddfa5f5a7f) on D-091 Darwish: the Approve card he sees names where the meeting goes, the broker's data-class rule binds Darwish's direct router calls, OpenRouter-only options stay on OpenRouter, tests on the real card, router and broker paths.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/model_execution_broker.py",
+        "01.APP/nodelang/meeting_voice.py",
+        "01.APP/nodelang/daily_work_nodes.py",
+        "02.TESTS/tests/test_meeting_voice.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

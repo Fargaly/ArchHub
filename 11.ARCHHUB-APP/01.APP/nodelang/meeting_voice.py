@@ -558,7 +558,7 @@ class Darwish:
             for target in (page.get_by_role('button', name=pattern), page.get_by_role('link', name=pattern)):
                 try:
                     if target.count() and target.first.is_visible():
-                        target.first.click()
+                        target.first.click(timeout=float(self.job.get('click_ms') or 4000))
                         self.log('clicked ' + name)
                         return True
                 except Exception:  # noqa: BLE001 - the page re-renders between the check and the click

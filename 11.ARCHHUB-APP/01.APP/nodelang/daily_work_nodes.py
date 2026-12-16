@@ -1187,6 +1187,7 @@ def meeting_join(params, feeds):
            'brain': str(params.get('brain') or ''), 'voice': str(params.get('voice') or 'ar-EG-ShakirNeural'),
            'greeting': str(params.get('greeting') or ''), 'end_of_turn_ms': int(params.get('end_of_turn_ms') or 500),
            'model_timeout_s': float(params.get('model_timeout_s') or 20), 'owner': display_name(),
+           'click_ms': float(params.get('click_ms') or 4000),
            'sprite': str(Path(__file__).with_name('data') / 'baboom' / 'spritesheet.png')}
     order = home / 'job.json'
     order.write_text(json.dumps(job), encoding='utf-8')
@@ -1325,9 +1326,11 @@ DAILY_ENGINES = {
                       {'id': 'voice', 'name': 'Voice', 'type': 'text'},
                       {'id': 'greeting', 'name': 'Greeting (blank = his own)', 'type': 'text'},
                       {'id': 'end_of_turn_ms', 'name': 'Pause that ends a turn (ms)', 'type': 'number'},
-                      {'id': 'model_timeout_s', 'name': 'Answer timeout (s)', 'type': 'number'}],
+                      {'id': 'model_timeout_s', 'name': 'Answer timeout (s)', 'type': 'number'},
+                      {'id': 'click_ms', 'name': 'Page click timeout (ms)', 'type': 'number'}],
         'params': {'link': '', 'name': 'Darwish', 'brain': '', 'voice': 'ar-EG-ShakirNeural', 'greeting': '',
-                   'end_of_turn_ms': 500, 'model_timeout_s': 20, 'poll_s': 1, 'budget_s': 3600}},
+                   'end_of_turn_ms': 500, 'model_timeout_s': 20, 'click_ms': 4000, 'poll_s': 1,
+                   'budget_s': 3600}},
     'daily.meeting_leave': {
         'engine': 'daily.meeting_leave', 'pure': False, 'run': meeting_leave,
         'in': [], 'out': [_port('status', 'string'), _port('record', 'path'), _port('transcript', 'string'),

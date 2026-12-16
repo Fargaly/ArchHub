@@ -111,6 +111,17 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "CLIISOLATION": {
+      "source": "Workshop task ce68635c374d467287f739bb02db7700 (P0 security, closes 2b4d4719; Antigravity res-117 section 2: a poisoned repo's SessionStart hook ran, marker rc=42, on installed 20261214-1347-759107d via gemini). Agent CLIs that ArchHub launches for reviews, chat and dormant wakes start in an empty folder with hooks and project settings off; a session stand-in refuses a folder whose project carries CLI configuration. Handed over from Codex session-0fc3da91eaaa (attempt 2 of 2). Branch fix/cli-isolation, run-heavy tests, commit only.",
+      "scope": [
+        "01.APP/nodelang/model_execution_broker.py",
+        "01.APP/nodelang/workshop/dormant.mjs",
+        "01.APP/nodelang/workshop_transport.py",
+        "02.TESTS/tests/workshop_dormant.test.mjs",
+        "02.TESTS/tests_replica/test_model_execution_broker.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "LOCKEDLAUNCHER": {
       "source": "Founder urgent builder request 2026-12-16: self-update to 3ec0beb rolled back at 16:15 because runtime/hooks/codex_hook_launcher.exe could not be replaced (DeleteFile code 5 Access is denied) while live Codex sessions held it. Updates arrive through the self-updater, never break the running app and never close agents or Revit. Rename locked runtime EXE/DLL replacements to same-directory .old-random names before copying, restore names after rollback and collect unlocked old images on start/update. Prove real compiled installer RED exit 5 and GREEN exit 0 in temp folders, preserve old processes and verify quiet_update's launcher hash. Worktree _WIP/installer-locked-launcher from origin/main 181c1be61 or newer, run-heavy tests, git commit -F with process-local JSON intent context; no push or release. Coordinator confirmed separate registration commit via Workshop e2c33120a9c746128719bbb7dd1e8968.",
       "scope": [

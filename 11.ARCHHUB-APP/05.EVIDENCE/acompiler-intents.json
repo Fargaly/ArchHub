@@ -1,6 +1,21 @@
 {
   "schema_version": 1,
   "intents": {
+    "HOMEURGENT": {
+      "source": "Founder urgent builder request 2026-12-16: in land-option-c compare option C focused and Home/approval Studio suites with origin/main 1525f5cca and fix new failures; adopt dup-notify fcb08b092 and cf88ddef7 plus its staged fix without rewriting; Retry must run the failed step or redispatch to the existing task agent and show running; Needs you contains founder approvals/questions, never agent/session failures. Compiled Studio real Chromium red/green, queued BelowNormal through run-heavy.ps1, apply_patch edits only, commits with -F and process-local JSON intent; no push/release.",
+      "scope": [
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/workshop_tasks.py",
+        "02.TESTS/tests_js/home_retry_failed.test.cjs",
+        "02.TESTS/tests_replica/test_home_retry.py",
+        "02.TESTS/tests_js/home_rows.test.cjs",
+        "02.TESTS/tests_js/studio_approveall_visible.test.cjs",
+        "02.TESTS/tests_js/approve_all_count_live.cjs",
+        "02.TESTS/tests/test_approve_all_count.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "LOCKEDLAUNCHER": {
       "source": "Founder urgent builder request 2026-12-16: self-update to 3ec0beb rolled back at 16:15 because runtime/hooks/codex_hook_launcher.exe could not be replaced (DeleteFile code 5 Access is denied) while live Codex sessions held it. Updates arrive through the self-updater, never break the running app and never close agents or Revit. Rename locked runtime EXE/DLL replacements to same-directory .old-random names before copying, restore names after rollback and collect unlocked old images on start/update. Prove real compiled installer RED exit 5 and GREEN exit 0 in temp folders, preserve old processes and verify quiet_update's launcher hash. Worktree _WIP/installer-locked-launcher from origin/main 181c1be61 or newer, run-heavy tests, git commit -F with process-local JSON intent context; no push or release. Coordinator confirmed separate registration commit via Workshop e2c33120a9c746128719bbb7dd1e8968.",
       "scope": [

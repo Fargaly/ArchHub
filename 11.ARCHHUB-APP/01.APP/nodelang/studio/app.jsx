@@ -1504,9 +1504,9 @@
     else if (k === 'Rename task') body = <><label className="grid">Task name<input aria-label="Task name" value={text} onChange={e => setText(e.target.value)} /></label><div className="flex"><Btn onClick={event=>executeAction('projects.controls.activate',{handler:close},event)}>Cancel</Btn><Btn p disabled={!text.trim()} onClick={event=>executeAction('projects.controls.activate',{handler:() => u.act(async () => {const result=await api.renameTask(m.id,text.trim());if(result)close();return result;})},event)}>Rename</Btn></div></>;
     else if (k === 'Confirm') {
       const detail = m.detail !== undefined ? m.detail : 'Undo brings it back.';
-      body = <><p>{m.title}</p>{detail ? <p className="muted">{detail}</p> : null}<div className="flex"><Btn onClick={event => executeAction("appShell.Cancel.31", {
+      body = <>{m.detailOnly ? null : <p>{m.title}</p>}{detail ? <div className="muted">{detail}</div> : null}<div className="flex"><Btn onClick={event => executeAction("appShell.Cancel.31", {
           close
-        }, event)}>Cancel</Btn><Btn danger onClick={event => executeAction("appShell.Confirm.32", {
+        }, event)}>Cancel</Btn><Btn p={m.confirmPrimary} danger={!m.confirmPrimary} onClick={event => executeAction("appShell.Confirm.32", {
           m,
           saved
         }, event)}>{m.confirmLabel || 'Confirm'}</Btn></div></>;
@@ -1802,7 +1802,7 @@
     if (['Node menu', 'Group menu', 'Wire menu', 'Selection menu', 'Canvas menu', 'App menu', 'Tray', 'Port menu', 'Task tab menu', 'Open tasks', 'Task message menu', 'Canvas attachments', 'Surface menu'].includes(k)) return <window.UI.ContextMenu kind={k} nodeId={m.id} wireId={m.wireId} canvas={m.canvas} message={m.message} taskId={m.taskId} port={m.port} paramKey={m.paramKey} open={m.open} selected={m.selected} group={m.group} remove={m.remove} anchor={m.anchor} surface={m.surface} close={close} />;
     return <div className="overlay" onMouseDown={e => {
       if (e.target === e.currentTarget) close();
-    }}><section ref={ref} className={'dialog'+(k==='Search'?' v22g-palette':'')} role="dialog" aria-modal="true" aria-label={title} style={{
+    }}><section ref={ref} className={'dialog'+(k==='Search'?' v22g-palette':'')+(m.confirmPrimary?' approval-confirm':'')} role="dialog" aria-modal="true" aria-label={title} style={{
         width: k === 'Approve' ? 'min(850px,95vw)' : undefined
       }}><header className="spread"><h2>{title}</h2><Btn sm ghost aria-label="Close dialog" onClick={event => executeAction("appShell.CloseDialog.98", {
             close

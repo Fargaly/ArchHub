@@ -75,11 +75,11 @@ def _field(value) -> str:
 def card_text(card: dict) -> str:
     """The note in his channel: what happens, the exact target, who asks and why, in plain words (no ids)."""
     payload = card.get("payload") if isinstance(card.get("payload"), dict) else {}
-    what = payload.get("what") or card.get("title") or "Approval needed"
+    what = payload.get("what") or card.get("what") or card.get("summary") or card.get("title") or "Approval needed"
     target = payload.get("target") or payload.get("to") or card.get("where") or ""
     who = " · ".join(dict.fromkeys(str(x) for x in (card.get("who") or "ArchHub", card.get("session")) if x))
     effect = card.get("summary") or card.get("description") or ""
-    detail = card.get("text") if card.get("text") and card.get("text") != effect else ""
+    detail = card.get("text") if not (payload.get("code") or payload.get("run")) and card.get("text") != effect else ""
     return "\n".join(["🤖 موافقة مطلوبة: " + _field(what)] + (["فين: " + _field(target)] if target else []) + [
         "مين بيطلب: " + _field(who)] + (["ليه: " + _field(effect)] if effect else []) + (
         ["النص: " + _field(detail)] if detail else []) + [
@@ -122,10 +122,13 @@ def group_text(group: dict) -> str:
     the verb, the path class and the count; each request by number. A numbered ✅ asks for that request's own note."""
     who = re.split(r"\s*/\s*", str(group.get("who") or "an agent"))[0] or "an agent"
     verb, place = _VERBS.get(group.get("action"), group.get("action") or ""), _PLACES.get(group.get("pathClass"), "")
-    lines = ["🤖 %d طلبات من %s: %s %s" % (len(group["members"]), _field(who), verb, place)]
+    lines = ["🤖 %d طلبات من %s: %s %s" % (sum(m.get("status") == "pending" for m in group["members"]), _field(who), verb, place)]
     for number, member in enumerate(group["members"], 1):
+        if member.get("status") != "pending":
+            continue
         made = member.get("at")
-        lines.append("%d. %s%s" % (number, verb, time.strftime(" (%H:%M)", time.localtime(made)) if made else ""))
+        summary = (member.get("payload") or {}).get("what") or member.get("what") or member.get("summary") or member.get("title") or verb
+        lines.append("%d. %s%s" % (number, _field(summary), time.strftime(" (%H:%M)", time.localtime(made)) if made else ""))
     return "\n".join(lines + ["❌ ترفض الكل. رقم + ✅ يبعتلك الطلب ده لوحده تراجعه وتوافق عليه، ورقم + ❌ يرفضه."])
 
 

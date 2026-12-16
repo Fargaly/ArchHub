@@ -462,7 +462,7 @@
         {pl.text ? <div><em>{pl.textLabel || (pl.action === 'send' ? 'Text to send' : pl.action === 'publish' ? 'Text to post' : 'Text')}</em><p dir="auto" data-design="approval.text">{pl.text}</p></div> : null}
         {pl.files?.length ? <div><em>Attached</em><div className="approval-files" data-design="approval.attachments">{pl.files.map(f => <span key={f} title={f}>{/^(https?:\/\/\S+\.(png|jpe?g|gif|webp)(\?\S*)?$|data:image\/)/i.test(f) ? <img alt="" src={f} /> : <window.AHIcon name="docs" size={14} />}<i>{fileName(f)}</i></span>)}</div></div> : null}
         {pl.change ? <div><em>Change</em><pre data-design="approval.change">{pl.change}</pre></div> : null}
-        {pl.run ? <div><em>Command</em><pre data-design="approval.command">{pl.run}</pre></div> : null}
+        {pl.code || pl.run ? <details className="approval-details"><summary>Show code</summary><pre data-design="approval.command">{pl.code || pl.run}</pre></details> : null}
       </div> : null;
       const changeList = pl ? <ul className="chg" data-design="approval.undo">{pl.target ? <li><b>Target</b><span title={pl.target}>{fileName(pl.target)}</span></li> : null}<li><b>Undo</b><span className={/^Yes/.test(pl.undo || '') ? 'f-ok' : 'f-warn'}>{pl.undo || 'Not from here.'}</span></li></ul> : null;
       const word = c.status === 'approved' ? 'Approved. Running now.' : c.status === 'declined' ? 'Refused' : c.status === 'failed' ? (c.error || 'The held action failed') : c.status;
@@ -483,7 +483,7 @@
         <div className="flex" style={{alignItems: 'flex-start', gap: 12}}>
           <div className="fill">
             <div data-design="approval.eyebrow" style={{fontSize: 11, fontWeight: 600, letterSpacing: '0.03em', color: c.status === 'pending' ? warnCol : okCol, marginBottom: 2}}>{c.status === 'pending' ? 'Needs your approval' + (pl && whoLabel ? ' · requested by ' + whoLabel : '') : 'Approval status'}</div>
-            <h2 style={{fontSize: 15, margin: 0}}>{pl?.what || c.title}</h2>
+            <h2 style={{fontSize: 15, margin: 0}}>{api.approvalSummary(c)}</h2>
             {pl ? <p className="muted" data-design="approval.context" style={{fontSize: 12, margin: '4px 0 0'}}>{[whoLabel && 'Asked by ' + whoLabel + (c.session || taskLabel ? ' in session ' + (c.session || taskLabel) : ''), (c.where || c.project) && 'Project: ' + (c.where || c.project)].filter(Boolean).join(' · ') || 'Not part of a task'}</p> :<p className="muted" style={{fontSize: 12, margin: '4px 0 0'}}>{[taskLabel, whoLabel ? whoLabel + ' asked' : ''].filter(Boolean).join(' · ') || 'Held action'}</p>}
           </div>
           <Chip c={c.status === 'pending' ? warnCol : c.status === 'failed' ? errCol : okCol}>{c.status === 'pending' ? 'Needs your OK' : c.status === 'approved' ? 'Released' : word}</Chip>
@@ -501,7 +501,7 @@
               Always allow in this {level.toLowerCase()}{level === 'Project' && c.rememberNames?.Project ? ' (' + c.rememberNames.Project + ')' : ''}
             </label>)}
         </div>}
-        {pl?.text && pl.text === c.text ? null : c.text && compact && approvalRows(c.text) ? <><dl className="approval-rows">{approvalRows(c.text).map(([name,value])=><React.Fragment key={name}><dt>{name}</dt><dd>{value}</dd></React.Fragment>)}</dl><details className="approval-details"><summary>Details</summary><pre>{c.text}</pre></details></> : c.text ? <div><div style={{fontSize: 11, color: inkSoftCol, marginBottom: 4}}>{c.textLabel || 'Text'}</div><pre style={{margin: 0, whiteSpace: 'pre-wrap', font: '13px/1.45 Inter, sans-serif', background: bgSoftCol, border: '1px solid ' + lineCol, borderRadius: radMd, padding: '10px 12px'}}>{c.text}</pre></div> : null}
+        {pl?.code || pl?.run || (pl?.text && pl.text === c.text) ? null : c.text && compact && approvalRows(c.text) ? <><dl className="approval-rows">{approvalRows(c.text).map(([name,value])=><React.Fragment key={name}><dt>{name}</dt><dd>{value}</dd></React.Fragment>)}</dl><details className="approval-details"><summary>Details</summary><pre>{c.text}</pre></details></> : c.text ? <div><div style={{fontSize: 11, color: inkSoftCol, marginBottom: 4}}>{c.textLabel || 'Text'}</div><pre style={{margin: 0, whiteSpace: 'pre-wrap', font: '13px/1.45 Inter, sans-serif', background: bgSoftCol, border: '1px solid ' + lineCol, borderRadius: radMd, padding: '10px 12px'}}>{c.text}</pre></div> : null}
         {decisionError && <p role="alert">{decisionError}</p>}
         {(justApproved || c.status === 'approved') && <p role="status" data-design="approval.confirmed" style={{margin: 0, color: okCol, fontWeight: 600}}>Approved. Running now.</p>}
         {c.status === 'pending' ? <div className="flex" style={{gap: 8, flexWrap: 'wrap'}}>{c.nodeId && c.path ? <Btn sm={compact} data-design="approval.review-node" onClick={event => executeAction('ui.select', reviewNode, event)}>Review on the node</Btn> : null}<Btn p sm={compact} disabled={busy || emptyHold} title={emptyHold ? pl.missing : undefined} onClick={event => executeAction("sharedUI.ApproveOnce.13", {decide}, event)}>Approve <kbd style={{marginLeft: 4, fontSize: 10}}>Enter</kbd></Btn><Btn sm={compact} disabled={busy} onClick={event => executeAction("sharedUI.ApprovalAskWhy", {c, u}, event)}>Ask why</Btn><Btn sm={compact} disabled={busy} onClick={event => executeAction("sharedUI.Decline.15", {decide}, event)}>Reject</Btn></div> : c.status !== 'approved' ? <p style={{margin: 0, color: c.status === 'failed' ? errCol : inkSoftCol}}>{word}</p> : null}
@@ -1302,4 +1302,38 @@
       return u.show?.('Ask why');
     }
   });
+  function executeAction(...args) { return window.executeAction(...args); }
+  window.UI.useApprovalSelection = () => {
+    const {useApp,useData,Btn}=window.UI, api=window.ArchHubAPI;
+    const u = useApp(), s = useData(), [picked, setPicked] = React.useState([]);
+    const key = card => card.id + ':' + card.input_digest;
+    const pending = api.pendingApprovals(s.approvals), selected = pending.filter(c => picked.includes(key(c)));
+    const toggle = card => setPicked(ids => ids.includes(key(card)) ? ids.filter(id => id !== key(card)) : [...ids, key(card)]);
+    const confirm = cards => {
+      const frozen = window.structuredClone(cards);
+      if (!frozen.length) return;
+      const irreversible = frozen.filter(c => !api.approvalUndoable(c));
+      u.confirm('Approve ' + frozen.length + ' requests?', async () => {
+        const result = await api.approveAll(frozen);
+        setPicked(ids => ids.filter(id => !frozen.some(c => key(c) === id)));
+        return result;
+      }, {detail: <div className="approval-confirm-detail"><p>{irreversible.length} of them can't be undone:</p>
+        <ul>{irreversible.map(c => <li key={c.id} data-approval-irreversible="">{api.approvalSummary(c)}</li>)}</ul></div>, confirmLabel: 'Approve ' + frozen.length, confirmPrimary: true, detailOnly: true});
+    };
+    const tick = card => card.status === 'pending' ? <input type="checkbox" className="approval-tick" data-approval-select={card.id}
+      aria-label={'Select ' + api.approvalSummary(card)} disabled={Boolean((card.payload?.missing || card.missing) && !card.text)} checked={selected.some(c => c.id === card.id)}
+      onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onChange={() => toggle(card)} /> : null;
+    const buttons = (cards = pending, allProps = {}) => {
+      const chosen = cards.filter(c => selected.some(row => row.id === c.id));
+      return <>{chosen.length > 0 && <Btn sm data-approve-selected="" onClick={e => executeAction('ui.select', () => confirm(chosen), e)}>Approve selected ({chosen.length})</Btn>}
+        {cards.length > 0 && <Btn p sm data-approve-all="" {...allProps} onClick={e => executeAction('ui.select', () => confirm(cards), e)}>Approve all ({cards.length})</Btn>}</>;
+    };
+    return {pending, selected, tick, buttons, confirm};
+  };
+  window.UI.ApprovalDescription = ({card}) => <div className="approval-description">
+    <div data-approval-summary="" dir="auto">{window.ArchHubAPI.approvalSummary(card)}</div>
+    <div className="soft approval-meta">{window.ArchHubAPI.approvalMeta(card)}</div>
+    {window.ArchHubAPI.approvalCode(card) ? <details className="approval-details"><summary>Show code</summary><pre>{String(window.ArchHubAPI.approvalCode(card))}</pre></details> : null}
+  </div>;
+
 })();

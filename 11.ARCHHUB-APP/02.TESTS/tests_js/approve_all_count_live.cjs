@@ -1,3 +1,4 @@
+// Founder option C (2026-12-16) supersedes the undoable-only bulk limit.
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
@@ -26,27 +27,31 @@ const {chromium} = require('playwright');
     assert.equal(await page.evaluate(id => window.ArchHubAPI.getSnapshot().approvals.find(card => card.id === id)?.triage?.class, input.unsure), 'unsure');
     const header = page.locator('[data-home-approve-all]');
     await header.waitFor({timeout: 30000});
-    assert.equal(await header.innerText(), 'Approve all (' + input.bulk.length + ')');
+    assert.equal(await header.innerText(), 'Approve all (' + (input.bulk.length + 2) + ')');
     assert.equal(await page.locator('[data-hbgroupok]').count(), 1, 'Home group keeps its own Approve all');
-    let button = input.control === 'home-group' ? page.locator('[data-hbgroupok]') : header;
+    let button = input.control === 'home-group' ? page.locator('[data-hbgroupok]').getByRole('button', {name: 'Approve all (' + input.bulk.length + ')', exact: true}) : header;
     if (input.control.startsWith('dock')) {
       await page.locator('[data-home-task="' + input.task + '"]').first().dblclick();
       const dockHeader = page.locator('[data-dock-workshop] [data-ws-approve-all]');
       await dockHeader.waitFor({timeout: 30000});
-      assert.equal(await dockHeader.innerText(), 'Approve all (' + input.bulk.length + ')');
-      const group = page.locator('[data-dock-workshop] [data-ws-group]').getByRole('button', {name: 'Approve all', exact: true});
+      assert.equal(await dockHeader.innerText(), 'Approve all (' + (input.bulk.length + 2) + ')');
+      const group = page.locator('[data-dock-workshop] [data-ws-group]').getByRole('button', {name: 'Approve all (' + input.bulk.length + ')', exact: true});
       assert.equal(await group.count(), 1, 'dock group keeps its own Approve all');
       button = input.control === 'dock-group' ? group : dockHeader;
     }
     await shot(page, '1-ready');
     await button.click();
-    await page.waitForFunction(ids => ids.every(id => (window.ArchHubAPI.getSnapshot().approvals || []).find(c => c.id === id)?.status === 'approved'), input.bulk, {timeout: 30000});
+    const chosen = input.control.endsWith('group') ? input.bulk : [...input.bulk, input.send, input.unsure];
+    const confirm = page.getByRole('dialog', {name: 'Approve ' + chosen.length + ' requests?', exact: true});
+    await confirm.waitFor();
+    assert.equal(await confirm.locator('[data-approval-irreversible]').count(), input.control.endsWith('group') ? 0 : 2);
+    await confirm.getByRole('button', {name: 'Approve ' + chosen.length, exact: true}).click();
+    await page.waitForFunction(ids => ids.every(id => (window.ArchHubAPI.getSnapshot().approvals || []).find(c => c.id === id)?.status === 'approved'), chosen, {timeout: 30000});
     const after = await status();
-    for (const id of input.bulk) assert.equal(after[id], 'approved', id);
-    assert.equal(after[input.send], 'pending', 'non-recoverable send stays individual');
-    assert.equal(after[input.unsure], 'pending', 'non-recoverable unsure stays individual even with stored recoverable true');
-    if (input.control.startsWith('home')) assert.equal(await header.count(), 0, 'header disappears when no eligible cards remain');
-    else assert.equal(await page.locator('[data-ws-approve-all]').count(), 0);
+    for (const id of chosen) assert.equal(after[id], 'approved', id);
+    if (input.control.endsWith('group')) {
+      assert.equal(after[input.send], 'pending');assert.equal(after[input.unsure], 'pending');
+    } else { assert.equal(after[input.send], 'approved');assert.equal(after[input.unsure], 'approved'); }
     assert.deepEqual(errors, []);
     console.log('APPROVECOUNT OK');
   } finally {

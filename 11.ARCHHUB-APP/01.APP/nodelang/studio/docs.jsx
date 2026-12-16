@@ -92,6 +92,8 @@
       ['Approvals', 'Steps that change files outside the workflow wait for your Approve.', [
         'The waiting step shows an Approve card in the Inspector, on Home and in the thread, with what it will change and whether it can be undone.',
         'Approve runs it. Ask why sends the question to the agent. Reject resets the step and nothing is sent.',
+        'Tick requests on Home or in the Workshop, then Approve selected (N), or use Approve all (N). Both open one confirmation listing the requests that cannot be undone. Cancel approves nothing; Approve N runs each request through its owner and reports failures.',
+        'Each card shows what it does and who asked. Commands stay behind Show code.',
         'Pressing R on such a step asks for approval; it never runs it straight away.'
       ]]
     ],

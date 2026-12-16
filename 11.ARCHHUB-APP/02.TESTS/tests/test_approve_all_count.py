@@ -1,4 +1,4 @@
-"""Compiled Studio bulk controls approve only eligible frozen group members."""
+"""Founder option C: compiled Studio confirms and approves frozen selections, including nonrecoverable requests."""
 import json
 import os
 import shutil
@@ -21,7 +21,7 @@ def _hold(identity, at, who, session, title, triage):
 
 
 @pytest.mark.parametrize("control", ["home-header", "home-group", "dock-header", "dock-group"])
-def test_approve_all_count_excludes_nonrecoverable_cards(tmp_path, monkeypatch, control):
+def test_option_c_approve_all_includes_nonrecoverable_cards(tmp_path, monkeypatch, control):
     import winreg
     from test_task_session_roundtrip import _isolate, _Studio
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -70,7 +70,7 @@ def test_approve_all_count_excludes_nonrecoverable_cards(tmp_path, monkeypatch, 
                               env={**os.environ, "TEMP": browser_temp, "TMP": browser_temp})
         assert done.returncode == 0 and "APPROVECOUNT OK" in done.stdout, done.stdout + done.stderr
         assert {card["id"]: card["status"] for card in hook_decision.ask_reviews()} == {
-            **{identity: "approved" for identity in bulk}, "app:ask:mail": "pending", unsure: "pending"}
+            **{identity: "approved" for identity in bulk}, "app:ask:mail": "pending" if control.endswith("group") else "approved", unsure: "pending" if control.endswith("group") else "approved"}
     finally:
         client.close()
         server.close()

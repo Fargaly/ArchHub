@@ -2063,3 +2063,15 @@ details.ah-disclosure-menu{position:relative;margin:0;border:0;border-radius:6px
 details.ah-disclosure-menu>summary,.settings-reference details.ah-disclosure-menu>summary{display:list-item;min-width:28px;min-height:28px;width:auto;height:auto;padding:0 6px;font-size:12px;line-height:28px}
 details.ah-disclosure-menu[open]>:not(summary){margin-top:4px}
 .hbarchived>div{display:flex;align-items:center;justify-content:space-between;gap:12px}
+
+/* Option C: the design source uses the same quiet selection and disclosure. */
+.approval-tick{width:16px;height:16px;accent-color:var(--color-accent);flex:none;cursor:pointer;margin:4px 8px 0 0}
+.approval-description{min-width:0;flex:1}.approval-meta{font-size:12px;margin-top:3px;overflow-wrap:anywhere}
+.approval-details{margin-top:6px;font-size:12px}.approval-details summary{cursor:pointer;color:var(--color-ink-soft)}
+.approval-details pre{max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.approval-confirm-detail ul{list-style:none;padding:0;display:grid;gap:8px}.approval-confirm-detail li{overflow-wrap:anywhere}
+.dialog.approval-confirm{width:min(520px,calc(100vw - 32px));padding:20px;border-radius:10px;background:var(--color-bg-raised)}
+.approval-confirm>.flex{justify-content:flex-end;gap:8px}.approval-confirm header h2{font-size:16px}
+/* archhub-directions .btn / .btn-primary: preserve its flat, quiet controls on every approval surface. */
+[data-approve-all],[data-approve-selected],.hbrow.s-need .hbacts button,.wsc.warn .wsca button,.approval-confirm>.flex button{height:28px!important;padding:0 10px!important;border-radius:6px!important;border:0!important;box-shadow:none!important;background:var(--color-bg-panel)!important;color:var(--color-ink)!important;font-size:12px!important;font-weight:500!important}
+[data-approve-all],[data-hbok],.wsc.warn .wsca button:first-child,.approval-confirm>.flex button:last-child{background:var(--color-accent-soft)!important;color:var(--color-accent)!important;font-weight:600!important}

@@ -1059,7 +1059,7 @@
       g.querySelectorAll('[data-hbb]').forEach(e => { const q = e.getBoundingClientRect(); e.classList.toggle('undergc', q.left < r.right && q.right > r.left && q.bottom > r.top - 8); }); });
     // --- data, from the owners ---
     const rows = homeRows(s, layout || s.homeLayout || {order: [], hidden: []});
-    const bulk = api.bulkApprovable(s.approvals);
+    const selection = window.UI.useApprovalSelection();
     const all = rows.sessionRows.filter(rows.shown);
     const byId = new Map(all.map(r => [r.id, r]));
     const stateOf = r => rows.needs(r) ? 'need' : rows.working(r) ? 'run' : r.status === 'DONE' ? 'done' : 'plan';
@@ -1137,30 +1137,28 @@
       const grp = held?.approvalKind === 'group' ? held : null;
       if (grp) return GroupRow({r, b, grp, kid});
       if (r.notice) return GroupRow({r, b, grp: null, kid});
-      const why = held ? held.summary || held.why || '' : fl ? reasonOf(r) : '';
+      const why = held ? '' : fl ? reasonOf(r) : '';
       const acts = held ? <span className="hbacts"><Btn p sm plain data-hbok={held.id} onClick={ev => executeAction('ui.select', () => approve(held.id), ev)}><Icon name="check" size={13} /> Approve</Btn><Btn sm plain data-hbno={held.id} onClick={ev => executeAction('ui.select', () => reject(held.id), ev)}>Reject</Btn></span>
         : fl ? <span className="hbacts"><Btn p sm plain onClick={ev => executeAction('ui.select', () => retry(r), ev)}><Icon name="refresh" size={13} /> Retry</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => open(r), ev)}>Open canvas</Btn></span> : null;
       const tag = show.includes('Project') && !kid && pv(b, 'project') === 'All' && pv(b, 'group') !== 'Project' ? <span className="hbtag">{projOf(r)}</span> : null;
       const bar = show.includes('Progress') && st !== 'need' && steps.some(k => k !== 'unreported' && k !== 'next') ? <span className="hbbar" aria-label={steps.filter(k => k === 'done').length + ' of ' + steps.length + ' steps done'}>{steps.map((k, i) => <i key={i} className={'k-' + (k === 'working' ? 'running' : k === 'error' ? 'failed' : k === 'awaiting' ? 'approval' : k)} />)}</span> : null;
       const more = !kid && nk && pv(b, 'subs') === 'Hidden' ? <span className="hbtag">{nk} subsession{nk === 1 ? '' : 's'}</span> : null, low = acts || bar;
       return <div key={r.id} className={'hbrow s-' + st + (kid ? ' kid' : '') + (on ? ' on' : '') + (show.includes('Agent') ? '' : ' noav')} data-hbrow={r.id} data-home-task={String(r.id).startsWith('approval:') ? undefined : r.id} data-home-session-path={r.sessionPath || undefined} data-home-state={HB_ST.find(x => x[0] === st)[1]} role="treeitem" aria-level={kid ? 2 : 1} aria-expanded={on} tabIndex={0}
-        onClick={ev => { if (!ev.target.closest('button,.hbpeek')) executeAction('ui.select', () => (PHONE() && !String(r.id).startsWith('approval:') && !r.fileOnly ? u.openTaskFile(r.id, 'workshop') : pick(r.id)), ev); }}
-        onDoubleClick={ev => { if (!ev.target.closest('button,.hbpeek')) executeAction('ui.select', () => open(r), ev); }}
+        onClick={ev => { if (!ev.target.closest('button,input,details,.hbpeek')) executeAction('ui.select', () => (PHONE() && !String(r.id).startsWith('approval:') && !r.fileOnly ? u.openTaskFile(r.id, 'workshop') : pick(r.id)), ev); }}
+        onDoubleClick={ev => { if (!ev.target.closest('button,input,details,.hbpeek')) executeAction('ui.select', () => open(r), ev); }}
         onKeyDown={ev => { if (ev.target !== ev.currentTarget) return; if (ev.key === 'Enter') open(r); else if (ev.key === ' ') { ev.preventDefault(); pick(r.id); } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); const all2 = [...ev.currentTarget.closest('[data-hbb]').querySelectorAll('[data-hbrow]')], j = all2.indexOf(ev.currentTarget); all2[j + (ev.key === 'ArrowDown' ? 1 : -1)]?.focus(); } }}
         onContextMenu={ev => ctx(ev, [[on ? 'Close it here' : 'Open it here', () => pick(r.id)], ['Open canvas', () => open(r)], ...(held ? [['-'], ['Approve: ' + (held.payload?.what || held.title || 'this step'), () => approve(held.id)], ['Reject', () => reject(held.id)]] : []), ...(fl ? [['-'], ['Retry', () => retry(r)]] : []), ['-'],
           ...(sessBlock ? [['Show only ' + projOf(r), () => setP(sessBlock, 'project', projOf(r))], ...(agentOf(r) ? [['Show only ' + agentOf(r), () => setP(sessBlock, 'agent', agentOf(r))]] : [])] : []), ['Message its agents', () => { setSel(r.id); window.requestAnimationFrame(() => document.querySelector('.hb-composer textarea')?.focus()); }]])}>
-        {show.includes('Agent') ? <window.UI.Av id={who} size={kid ? 22 : 26} /> : null}
-        <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{titleOf(r)}</b>{low ? null : <>{tag}{more}</>}{show.includes('Time') ? <span className="hbtime">{ago(r)}</span> : null}{deleteButton(r)}</div>
-          <div className="hbr2">{sub}</div>{why ? <div className="hbr3">{describe(why)}</div> : null}{low ? <div className="hbr4">{acts}{bar}<span className="fill" />{tag}{more}</div> : null}{on ? Peek({r}) : null}</div></div>; };
-    // A group card: requests of one kind from one asker, frozen when shown. A real group is pick-only: each request is
-    // approved on its own line; Reject all is always there (a deny runs nothing); Approve all only when every one can be undone.
+        {held ? selection.tick(held) : null}{!held && show.includes('Agent') ? <window.UI.Av id={who} size={kid ? 22 : 26} /> : null}
+        <div className="hbrx"><div className="hbr1">{held ? null : <b className="hbname" dir="auto">{titleOf(r)}</b>}{low ? null : <>{tag}{more}</>}{show.includes('Time') ? <span className="hbtime">{ago(r)}</span> : null}{deleteButton(r)}</div>
+          <div className="hbr2">{held ? <window.UI.ApprovalDescription card={held} /> : sub}</div>{why ? <div className="hbr3">{describe(why)}</div> : null}{low ? <div className="hbr4">{acts}{bar}<span className="fill" />{tag}{more}</div> : null}{on ? Peek({r}) : null}</div></div>; };
+    // The founder may approve a whole group after the same confirmation as the top action.
     const GroupRow = ({r, b, grp, kid}) => { const show = pv(b, 'show'), who = grp ? grp.who : r.who || 'An agent';
       const verb = String(grp ? grp.action : 'requests').toLowerCase(), place = grp && grp.pathClass === 'his files' ? ' in your files' : '';
       const fix = grp ? '' : fixing[r.approval] || '';
       const sub = grp ? <><b>{who}</b> asks to <b>{verb}</b> {grp.waiting} of {grp.members.length} items{place}</> : fix === 'done' ? <span role="status">Repaired. {who} can run again.</span> : <>{r.notice.text}</>;
       // Card rule (what, who, where): every request is shown in full before any Approve here can be pressed.
-      const ready = !!grp && grp.members.every(m => m.status !== 'pending' || m.text || m.missing);
-      const acts = grp ? <span className="hbacts">{grp.bulkApprove ? <Btn p sm plain disabled={!ready} data-hbgroupok={grp.id} onClick={ev => executeAction('ui.select', () => u.act(() => api.decideGroup(grp.id, 'approve')), ev)}><Icon name="check" size={13} /> Approve all</Btn> : null}
+      const acts = grp ? <span className="hbacts" data-hbgroupok={grp.id}>{selection.buttons(api.pendingApprovals([grp, ...s.approvals.filter(card => card.group === grp.id)]))}
           <Btn sm plain data-hbgroupno={grp.id} onClick={ev => executeAction('ui.select', () => u.act(() => api.decideGroup(grp.id, 'deny')), ev)}>Reject all</Btn></span>
         // WhatsApp approvals paused: a state, not an event, so no OK; his one click records exactly the numbers shown.
         : r.notice.action === 'confirm-numbers' ? <span className="hbacts"><Btn p sm plain data-hbconfirmnumbers={r.approval} onClick={ev => executeAction('ui.select', () => u.act(() => api.confirmWhatsAppNumbers()), ev)}><Icon name="check" size={13} /> These numbers are mine</Btn></span>
@@ -1170,12 +1168,14 @@
           {fix === 'done' ? null : <Btn sm plain disabled={!!fix} data-hbnoticeseen={r.approval} onClick={ev => executeAction('ui.select', () => u.act(() => api.seenGroupNotice(r.approval)), ev)}>OK</Btn>}</span>;
       const numbers = !grp && r.notice.numbers?.length ? <div role="list" aria-label="Linked numbers">{r.notice.numbers.map((n, i) => <div key={i} className="hbr3" role="listitem" dir="ltr" data-hbnumber="">{n}</div>)}</div> : null;
       const detail = !grp && r.notice.detail && fix !== 'done' ? <details className="ah-disclosure hbr3" data-hbnoticedetail={r.approval}><summary>Advanced</summary><span dir="auto" style={{overflowWrap: 'anywhere'}}>{r.notice.detail}</span></details> : null;
-      const items = grp ? grp.members.map((m, i) => <div key={m.id} className="hbr4" role="listitem" data-hbgroupitem={m.id}><span className="grid" style={{gap: 2, minWidth: 0}}><span dir="auto">{i + 1}. {m.what || m.title}{m.where ? ' in ' + m.where : ''}</span>{m.to ? <span dir="auto" data-hbgroupto={m.id}>To {m.to}</span> : null}{m.text ? <span dir="auto" data-hbgrouptext={m.id} style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{m.text}</span> : null}{m.missing ? <span data-hbgroupmissing={m.id}>{m.missing}</span> : null}</span><span className="fill" />
-        {m.status === 'pending' ? <span className="hbacts"><Btn p sm plain disabled={!ready || !!m.missing} data-hbok={m.id} onClick={ev => executeAction('ui.select', () => approve(m.id), ev)}><Icon name="check" size={13} /> Approve</Btn><Btn sm plain data-hbno={m.id} onClick={ev => executeAction('ui.select', () => reject(m.id), ev)}>Reject</Btn></span> : <span className="hbtime">{m.status}</span>}</div>) : null;
+      const items = grp ? grp.members.filter(m => m.status === 'pending').map(m => {
+        const card = {...m,who:grp.who,...s.approvals.find(c => c.id === m.id)};
+        return <div key={m.id} className="hbr4" role="listitem" data-hbgroupitem={m.id}>{selection.tick(card)}<window.UI.ApprovalDescription card={card} /><span className="fill" />
+          <span className="hbacts"><Btn p sm plain disabled={!!m.missing} data-hbok={m.id} onClick={ev => executeAction('ui.select', () => approve(m.id), ev)}>Approve</Btn><Btn sm plain data-hbno={m.id} onClick={ev => executeAction('ui.select', () => reject(m.id), ev)}>Reject</Btn></span></div>; }) : null;
       return <div key={r.id} className={'hbrow s-' + (rows.needs(r) ? 'need' : 'plan') + (kid ? ' kid' : '') + (show.includes('Agent') ? '' : ' noav')} data-hbrow={r.id} data-hbgroup={grp ? grp.id : undefined} data-home-state={rows.sectionOf(r)} role="treeitem" aria-level={kid ? 2 : 1} tabIndex={0}>
         {show.includes('Agent') ? <window.UI.Av id={who} size={kid ? 22 : 26} /> : null}
         <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{fix === 'done' ? who + ' safety check repaired' : titleOf(r)}</b>{deleteButton(r)}</div>
-          <div className="hbr2">{sub}</div>{numbers}{detail}{grp && grp.class === 'real' ? <div className="hbr3">Each one changes something that cannot be undone, so approve them one by one.</div> : null}
+          <div className="hbr2">{sub}</div>{numbers}{detail}
           <div role="list" aria-label="Requests in this group">{items}</div><div className="hbr4">{acts}</div></div></div>; };
     const Peek = ({r}) => { const ms = taskMessages(r), m = [...ms].reverse().find(x => x.who !== 'You') || ms[ms.length - 1];
       return <div className="hbpeek">{preview && preview.nodes?.length ? Mini({g: preview, r}) : null}
@@ -1288,7 +1288,7 @@
         {layoutRead.state === 'empty' && <span data-home-unread="" hidden />}
         {layoutRead.state === 'loaded' && <span data-home-ready="" hidden />}
         <div className="hbtop"><div className="hbhi"><h1>Good {hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening'}, {String(s.profile?.name || 'there').split(' ')[0]}</h1><p data-home-status="">{sum}</p></div><span className="fill" />
-          {bulk.length > 0 && <Btn p sm data-home-approve-all="" onClick={ev => executeAction('ui.select', () => u.act(() => api.approveAll()), ev)}>Approve all ({bulk.length})</Btn>}
+          <span className="hbacts">{selection.buttons(undefined, {"data-home-approve-all": ""})}</span>
           <Btn sm plain onClick={ev => executeAction('ui.select', () => u.show('Workspaces', {newProject:true}), ev)}><Icon name="plus" size={13} /> New project</Btn><Btn sm plain p={cust} id="hbcust" aria-pressed={cust} onClick={ev => executeAction('ui.select', () => setCust(!cust), ev)}><Icon name="arrange" size={13} /> {cust ? 'Done' : 'Customise'}</Btn></div>
         {cust ? <div className="hbcbar" role="toolbar" aria-label="Customise Home"><b>Customising Home</b><span className="hbcl">Drag a title to move a block, its corner to resize it.</span><span className="fill" />
           <Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}><Icon name="plus" size={13} /> Add block</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => { const was = board; save(HB_DEF()); setCfg(''); u.setToast({text: 'Home is back as it was first.', label: 'Undo', action: () => save(was)}); }, ev)}>Reset Home</Btn></div> : null}

@@ -1360,21 +1360,33 @@ api.decideGroup=async(id,decision)=>{
 // His "These numbers are mine" on Home's WhatsApp-approvals-paused card; the server records them with the app's capability.
 api.confirmWhatsAppNumbers=async()=>{const result=await workshop('confirmWhatsAppNumbers',[]);if(result?.ok===false)throw Error(result.error);await refreshApprovals();return result;};
 api.seenGroupNotice=async id=>{const result=await workshop('seenGroupNotice',[id]);if(result?.ok===false)throw Error(result.error);await refreshApprovals();return result;};
-// The cards Approve all may decide: only those marked bulkApprove, i.e. members of a group the owner allows to be approved
-// at once (unsure, every member recoverable and not his data). A send, a real action or a lone card is approved on its own.
-api.bulkApprovable=(approvals=state.approvals)=>(approvals||[]).filter(card=>card.status==='pending'&&card.approvalKind!=='group'&&card.groupBulk===true).filter((card,index,all)=>all.findIndex(row=>(row.input_digest||row.id)===(card.input_digest||card.id))===index);
-api.approveAll=async()=>{
- const pending=api.bulkApprovable();
- if(!pending.length)throw Error('Nothing here can be approved all at once.');
- const groups=[...new Set(pending.map(card=>card.group))];
+// Freeze exactly the requests shown when the founder opens the confirmation; a group is a view of its members.
+api.pendingApprovals=(approvals=state.approvals)=>(approvals||[]).flatMap(card=>card.approvalKind==='group'?(card.members||[]).map(member=>({...member,who:card.who,groupBulk:card.bulkApprove,...(approvals.find(row=>row.id===member.id)||{})})):[card]).filter(card=>card.status==='pending'&&card.approvalKind!=='notice'&&!((card.payload?.missing||card.missing)&&!card.text)).filter((card,index,all)=>all.findIndex(row=>row.id===card.id)===index);
+api.bulkApprovable=(approvals=state.approvals)=>api.pendingApprovals(approvals);
+// The same plain-language projection on Home, the dock and review cards. Code is disclosure-only.
+api.approvalSummary=card=>{
+ const payload=card.payload||{};
+ const candidates=[payload.what,card.what,payload.summary,card.summary,card.title];
+ const readable=candidates.find(value=>typeof value==='string'&&value.trim()&&!/[{};]|\b(?:using Autodesk|public class|System\.|powershell|cmd \/c)\b/.test(value));
+ return String(readable||'Run the requested action').replace(/\s+/g,' ').trim();
+};
+api.approvalCode=card=>{const p=card.payload||{};return p.code||p.run||p.command||card.code||card.command||(!p.what&&card.text)||'';};
+api.approvalUndoable=card=>card.recoverable===true||card.undoable===true||card.canUndo===true||card.payload?.recoverable===true||card.groupBulk===true;
+api.approvalMeta=card=>{
+ const p=card.payload||{},when=card.at?Number(card.at)*1000:Date.parse(card.created_at||''),minutes=Math.max(0,Math.floor((Date.now()-when)/60000));
+ return [p.host||card.host,p.model_name||p.model||p.document_name||p.document||card.where,p.view_name||p.view||p.sheet||card.view,card.who||'An agent',Number.isFinite(minutes)?(minutes<1?'now':minutes<60?minutes+' min':Math.floor(minutes/60)+' h'):null].filter(Boolean).join(' · ');
+};
+api.approveAll=async(pending=api.pendingApprovals())=>{
+ if(!pending.length)throw Error('No requests are pending.');
  const failed=[];let approved=0;
- // The owner rechecks every frozen member through _bulk_approvable at decision time.
- for(const id of groups){try{
-  const result=await api.decideGroup(id,'approve');
-  approved+=result.decided||0;
-  if(result.skipped)failed.push(result.skipped+' requests could not be approved.');
- }catch(error){failed.push(error.message);}}
- if(failed.length)throw Error(failed.join(' '));
+ for(const card of pending){try{
+  const current=state.approvals.find(row=>row.id===card.id);
+  if(!current||current.status!=='pending'||current.input_digest!==card.input_digest||((current.payload?.missing||current.missing)&&!current.text))throw Error('This request changed or is no longer pending.');
+  const result=await api.approve(card.id);
+  if(result?.ok===false||result?.status==='closed')throw Error(result?.error||result?.message||'This request was not approved.');
+  approved++;
+ }catch(error){failed.push((card.title||'Request')+': '+error.message);}}
+ if(failed.length)throw Error(approved+' approved; '+failed.length+' failed. '+failed.join(' '));
  return {ok:true,approved};
 };
 api.setApprovals=(level,value)=>settingsAction('setApprovals',[level,value]);
@@ -2171,7 +2183,7 @@ api.readTaskPreview=async id=>{
  return {...document.properties,id:document.id,scopeKey:document.id+':preview',name:document.title,...projectGroups(nodes,document.wires.map(wire=>projectSessionWire(wire,nodes))),viewport:document.viewport};
 };
 // Parametric (Grasshopper): an edit re-solves the pure nodes downstream of it, then stops.
-let sessionRevision=0, localDirty=false, contentEdited=false, solveIds=new Set(), solveParams=[], solveTimer=null, solveNote='', solveCount=0;
+let sessionRevision=0, localDirty=false, contentEdited=false, arrangedOnOpen=false, solveIds=new Set(), solveParams=[], solveTimer=null, solveNote='', solveCount=0;
 // A drop's redraw, waiting for the frame after the drop is painted (the edit itself is already in the document).
 let projectAfterPaint=0;
 function fileEdit(edit,solveFor=null,param=null,recordHistory=true,preserveSolve=false,afterPaint=false){
@@ -2496,7 +2508,16 @@ async function adoptFile(document,path='',navigation=++fileNavigation,recoveredD
   if(recoveredDraft!==JSON.stringify(sessionDocument))throw Error('Your draft changed during recovery. Choose again to keep the latest edits.');
   saveConflict=null;savedConflictDraft=null;publish({canvasSaveConflict:''});notice('');
  }
- sessionDocument=copy(checked.document);sessionPath=path;sessionRevision=checked.document.properties?.revision||0;localDirty=false;contentEdited=false;solveNote='';fileHistory=[];fileFuture=[];runEpoch++;scopeEpoch++;projectFile();if(recoveredDraft===null)queueAutosave();
+ sessionDocument=copy(checked.document);sessionPath=path;sessionRevision=checked.document.properties?.revision||0;localDirty=false;contentEdited=false;solveNote='';fileHistory=[];fileFuture=[];runEpoch++;scopeEpoch++;
+ arrangedOnOpen=false;
+ if(sessionDocument.properties?.taskContext?.task){
+  const nodes=new Map(sessionDocument.nodes.filter(n=>!n.parent).map(n=>[n.id,n]));
+  if(sessionDocument.wires.some(w=>nodes.has(w.from.node)&&nodes.has(w.to.node)&&nodes.get(w.from.node).position.x>=nodes.get(w.to.node).position.x)){
+   arrangeDocument(sessionDocument);arrangedOnOpen=true;
+   sessionDocument.properties={...sessionDocument.properties,viewportSaved:false};
+  }
+ }
+ projectFile();if(recoveredDraft===null&&!sessionDocument.properties?.taskContext?.task)queueAutosave();
  refreshLiveUpdatePolicy();  // an older workflow shows the updater's real settings, not its stored copy
  return state.graph;
 }
@@ -2597,6 +2618,8 @@ api.setSessionViewport=viewport=>{
  if(!sessionDocument||sessionDocument.properties?.viewportSaved&&['x','y','zoom'].every(key=>sessionDocument.viewport?.[key]===viewport[key]))return;
  sessionDocument.viewport=copy(viewport);
  sessionDocument.properties={...sessionDocument.properties,viewportSaved:true};
+ // Fitting a task's opening arrangement is view state until Save or a deliberate document edit.
+ if(arrangedOnOpen&&!contentEdited){publish({graph:{...state.graph,viewport:sessionDocument.viewport,viewportSaved:true}});return;}
  localDirty=true;
  publish({graph:{...state.graph,viewport:sessionDocument.viewport,viewportSaved:true},sessionDirty:true});
  queueAutosave();
@@ -2823,7 +2846,7 @@ const arrangeDocument=d=>{
  for(const n of nodes){const p=was.get(n.id);if(!n.fixed&&n.children?.length&&(n.position.x!==p.x||n.position.y!==p.y))follow(n.id,n.position.x-p.x,n.position.y-p.y);}
  d.properties={...d.properties,canvasLayout:'v48'};
 };
-// Only his Tidy up arranges: an open shows the saved places, and no edit writes an arrangement he did not ask for.
+// Tidy up is an edit; the task-open repair above is presentation only until Save.
 api.arrangeGraph=async()=>fileEdit(arrangeDocument,null,null,true,true);
 api.groupNodes=async ids=>{
  if(!Array.isArray(ids))throw Error('Choose nodes to group.');

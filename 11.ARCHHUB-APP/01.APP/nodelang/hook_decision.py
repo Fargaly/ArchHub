@@ -5629,6 +5629,25 @@ def _delete_payload(command: str, cwd: str) -> dict:
     return {"target": "\n".join(map(str, paths)), "what": "Delete %s%s (%s)" % (paths[0].name or paths[0], more, counted)}
 
 
+def _command_summary(command: str) -> str:
+    """A short action and target; the command itself stays in the disclosure."""
+    words = re.findall(r'"[^"\n]*"|\'[^\'\n]*\'|[^\s;&|]+', str(command))
+    words = [word.strip('"\'') for word in words]
+    if not words:
+        return "Run the requested command"
+    label = lambda value: re.sub(r"[_-]+", " ", re.split(r"[\\/]", value)[-1].removesuffix('.py').removesuffix('.cjs').removesuffix('.ps1')).removeprefix('test ')
+    for index, word in enumerate(words):
+        if word == '--test' or re.fullmatch(r'pytest(?:\.exe)?', word):
+            target = next((part for part in words[index + 1:] if not part.startswith('-')), '')
+            return "Run tests" + (" for " + label(target) if target else "")
+    if words[0].lower() in ('npm', 'npm.cmd', 'pnpm', 'yarn'):
+        action = words[2] if len(words) > 2 and words[1] == 'run' else words[1] if len(words) > 1 else ''
+        return 'Build ' + label(action.removeprefix('build').lstrip(':') or 'project') if action.startswith('build') else 'Run ' + label(action.replace(':', ' '))
+    program = re.split(r'[\\/]', words[0])[-1].removesuffix('.exe')
+    script = next((word for word in words[1:] if re.search(r'\.(py|cjs|mjs|js|ps1)$', word)), '')
+    return 'Run ' + (label(script) if script else program) + (' and the remaining requested steps' if re.search(r'&&|;|\|', command) else '')
+
+
 def ask_payload(event, action, data, *, git=True) -> dict:
     """The held effect's own content, secrets removed: to (where it goes), text, files, target, run (a command).
     `missing` names what is absent when the request carried nothing to review. git=False never starts git: a card
@@ -5678,12 +5697,24 @@ def ask_payload(event, action, data, *, git=True) -> dict:
             payload.update(_git_push_payload(run, str(event.get("cwd") or ""), git))
         if action == "delete" and git:  # measured once, when the card is made
             payload.update(_delete_payload(run, str(event.get("cwd") or "")))
+    code = '\n\n'.join(src['code'] for src in sources if isinstance(src.get('code'), str))
+    if code:
+        change = pick(('transaction_name', 'summary', 'description'))
+        change = str(change).splitlines()[0][:180] if change else 'Apply the requested model changes'
+        revit = 'revit' in str(event.get('tool') or '').lower()
+        model = pick(('model_name', 'model', 'document_name', 'document')) or (
+            'current Revit model (name not supplied)' if revit else 'current model (name not supplied)')
+        view = pick(('view_name', 'view')) or ('current view (name not supplied)' if revit else None)
+        payload.update(code=code, host='Revit' if revit else pick(('host', 'application')) or '',
+                       model_name=str(model), view_name=str(view or ''),
+                       what=change + ' in ' + str(model) + (' / ' + str(view) if view else ''))
+        payload.pop('run', None)
     if not payload.get("what"):  # the one plain line of what it does
         verb = {"send": "Send", "publish": "Post", "write": "Edit", "delete": "Delete"}.get(action, "Run")
         where = payload.get("to") or (Path(payload["target"]).name if payload.get("target") else "")
         payload["what"] = (verb + (" to " if action in ("send", "publish") else " ") + where) if where else (
-            "Run " + payload["run"].splitlines()[0][:80] if payload.get("run") else verb)
-    if not any(payload.get(key) for key in ("text", "files", "run", "change", "target")):
+            str(pick(('summary', 'description', 'transaction_name')) or _command_summary(payload["run"])) if payload.get("run") else verb)
+    if not any(payload.get(key) for key in ("text", "files", "run", "change", "target", "code")):
         payload["missing"] = NOTHING_TO_REVIEW
     payload["undo"] = payload.get("undo") or ("No. A sent message stays sent." if action == "send" else
                        "Others see it at once; Undo removes the copies where the service allows it." if action == "publish" else
@@ -5977,7 +6008,7 @@ def _ask_card(row: dict) -> dict:
             "session": row.get("taskTitle") or (row.get("scope") or {}).get("sessionName") or "",
             "where": _plain_where(row)}
     triage = _triage(row)
-    card.update(triage={key: triage[key] for key in ("class", "priority", "kind", "key")}, cardKind=triage["kind"])
+    card.update(triage={key: triage[key] for key in ("class", "priority", "kind", "key")}, cardKind=triage["kind"], recoverable=triage["recoverable"])
     replay = row.get('replay') or {}
     payload = row.get('payload')
     if not isinstance(payload, dict) and replay.get('kind') != 'canvas':  # a card held before payloads were kept
@@ -6581,10 +6612,11 @@ def _group_card(group, rows) -> dict:
         shown = (_ask_card(row).get("payload") or {}) if row else {}
         members.append({"id": member["id"], "input_digest": member["input_digest"],
                         "to": str(shown.get("to") or shown.get("target") or ""),
-                        "text": str(shown.get("text") or shown.get("run") or shown.get("change") or ""),
+                        "text": '' if shown.get('code') else str(shown.get("text") or shown.get("run") or shown.get("change") or ""),
+                        "code": shown.get('code') or '',
                         "missing": str(shown.get("missing") or ""),
                         "status": (row.get("status") or "closed") if same else "closed",
-                        "title": row.get("title") or "Run", "what": payload.get("what") or row.get("summary") or "",
+                        "title": row.get("title") or "Run", "what": shown.get("what") or payload.get("what") or row.get("summary") or "",
                         "where": _plain_where(row) if row else "", "class": _triage(row)["class"] if row else "real",
                         "at": row.get("at")})
     pending = [m for m in members if m["status"] == "pending"]

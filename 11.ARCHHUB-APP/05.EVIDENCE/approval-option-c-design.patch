@@ -1,0 +1,73 @@
+--- a/app.js
++++ b/app.js
+@@ -2516,15 +2516,28 @@
+   const hbWhen = t => { const m = (t.msgs || [])[t.msgs.length - 1]; return (m && m.t) || t.updated || ''; };
+   const hbAv = (nm, st) => `<span class="av${st ? ' p-' + st : ''}" data-who="${esc(nm)}" title="${esc(nm)}">${esc(mark(nm))}</span>`;
+   const hbBar = t => { const st = work(t.id); return st.length ? `<span class="hbbar" aria-label="${st.filter(x => x.status === 'done').length} of ${st.length} steps done">${st.map(x => `<i class="k-${x.status}"></i>`).join('')}</span>` : ''; };
++  // Option C: selection is view state; only the final in-app confirmation runs the chosen requests.
++  const hbApprovalSummary = n => String(n.payload?.what || n.what || n.summary || n.title || 'Run the requested action').replace(/\s+/g, ' ');
++  const hbApprovalPending = () => N.filter(n => n.status === 'approval');
++  const hbApprovalChosen = () => { S.approvalPicked = S.approvalPicked || []; return S.approvalPicked; };
++  function hbApprovalButtons(cards = hbApprovalPending()) {
++    const picked = cards.filter(n => hbApprovalChosen().includes(n.id)), ids = cards.map(n => n.id).join(',');
++    return `<span class="hbacts">${picked.length ? `<button class="btn sm" data-approval-batch="${esc(picked.map(n => n.id).join(','))}">Approve selected (${picked.length})</button>` : ''}${cards.length ? `<button class="btn btn-primary sm" data-approval-batch="${esc(ids)}">Approve all (${cards.length})</button>` : ''}</span>`;
++  }
++  function hbConfirmApprovals(ids) {
++    const cards = hbApprovalPending().filter(n => ids.includes(n.id)), irreversible = cards.filter(n => n.undoable !== true && n.recoverable !== true);
++    if (!cards.length) return;
++    dialog(`Approve ${cards.length} requests?`, `<div class="approval-confirm-detail"><p>${irreversible.length} of them can't be undone:</p><ul>${irreversible.map(n => `<li data-approval-irreversible>${esc(hbApprovalSummary(n))}</li>`).join('')}</ul></div>`, [['Cancel', null], [`Approve ${cards.length}`, () => { cards.forEach(n => { if (n.status === 'approval') approve(n); }); S.approvalPicked = hbApprovalChosen().filter(id => !ids.includes(id)); }]]);
++  }
+   function hbRow(t, b, kid) { const s = hbState(t), ss = session(t.id) || {}, st = work(t.id), ap = st.find(x => x.status === 'approval'), fl = st.find(x => x.status === 'failed'), who = ss.title || 'No agent', on = S.hbSel === t.id, show = hbP(b, 'show'), nk = hbKids(t).length;
+     const sub = ap ? `<b>${esc(ap.requestedBy || who)}</b> asks to <b>${esc(ap.title.toLowerCase())}</b>` : fl ? `<b>${esc(fl.title)}</b> failed${st.filter(x => x.status === 'failed').length > 1 ? `, and ${st.filter(x => x.status === 'failed').length - 1} more step` : ''}` : s === 'run' ? `${esc(who)}: ${esc(stepLine(t).replace(/^Step (\d+) of (\d+): /, 'step $1 of $2, '))}` : s === 'done' ? `${esc(who)}: all ${st.length} steps done` : `${esc(who)}: ${st.length} step${st.length === 1 ? '' : 's'} planned, not started`;
+-    const why = ap ? ap.why : fl ? fl.error : '';
++    const why = ap ? '' : fl ? fl.error : '';
+     const acts = ap ? `<span class="hbacts"><button class="btn btn-primary sm" data-hbok="${ap.id}">${I('check', 13)} Approve</button><button class="btn sm" data-hbno="${ap.id}">Reject</button></span>` : fl ? `<span class="hbacts"><button class="btn btn-primary sm" data-hbretry="${fl.id}">${I('refresh', 13)} Retry</button><button class="btn sm" data-hbcanvas="${t.id}">Open canvas</button></span>` : '';
+     const tag = show.includes('Project') && !kid && hbP(b, 'project') === 'All' && hbP(b, 'group') !== 'Project' ?`<span class="hbtag">${esc(hbProj(t))}</span>` : '', bar = show.includes('Progress') && s !== 'need' && st.some(x => x.status !== 'pending' && x.status !== 'planned') ? hbBar(t) : '';
+     const more = !kid && nk && hbP(b, 'subs') === 'Hidden' ? `<span class="hbtag">${nk} subsession${nk === 1 ? '' : 's'}</span>` : '', low = acts || bar; // no actions and no progress: the tags ride on the title line
+     return `<div class="hbrow s-${s}${kid ? ' kid' : ''}${on ? ' on' : ''}${show.includes('Agent') ? '' : ' noav'}" data-hbrow="${t.id}" data-hbin="${b.id}" role="treeitem" aria-level="${kid ? 2 : 1}" aria-expanded="${on}" tabindex="-1">
+-      ${show.includes('Agent') ? hbAv(who, ss.status) : ''}<div class="hbrx"><div class="hbr1"><b class="hbname">${esc(t.name)}</b>${low ? '' : tag + more}${show.includes('Time') ? `<span class="hbtime">${esc(hbWhen(t))}</span>` : ''}</div>
+-      <div class="hbr2">${sub}</div>${why ? `<div class="hbr3">${esc(why)}</div>` : ''}${low ? `<div class="hbr4">${acts}${bar}<span class="fill"></span>${tag}${more}</div>` : ''}${on ? hbPeek(t, b) : ''}</div></div>`; }
++      ${ap ? `<input type="checkbox" class="approval-tick" data-approval-select="${ap.id}" aria-label="Select ${esc(hbApprovalSummary(ap))}" ${hbApprovalChosen().includes(ap.id) ? 'checked' : ''}>` : show.includes('Agent') ? hbAv(who, ss.status) : ''}<div class="hbrx"><div class="hbr1"><b class="hbname">${esc(ap ? '' : t.name)}</b>${low ? '' : tag + more}${show.includes('Time') ? `<span class="hbtime">${esc(hbWhen(t))}</span>` : ''}</div>
++      <div class="hbr2">${ap ? `<div data-approval-summary>${esc(hbApprovalSummary(ap))}</div><div class="approval-meta">${esc([ap.host,ap.model || t.file,ap.view,ap.requestedBy || who,hbWhen(t)].filter(Boolean).join(' · '))}</div>${ap.code || ap.command ? `<details class="approval-details"><summary>Show code</summary><pre>${esc(ap.code || ap.command)}</pre></details>` : ''}` : sub}</div>${why ? `<div class="hbr3">${esc(why)}</div>` : ''}${low ? `<div class="hbr4">${acts}${bar}<span class="fill"></span>${tag}${more}</div>` : ''}${on ? hbPeek(t, b) : ''}</div></div>`; }
+   const HB_SK = { 'Needs you': 'need', Running: 'run', Planned: 'plan', Done: 'done' }, HB_O = { need: 0, run: 1, plan: 2, done: 3 }, HB_K = ['need', 'run', 'plan', 'done'];
+   const hbAge = t => { const w = String(hbWhen(t)); return w === 'now' ? 0 : /^\d\d?:\d\d$/.test(w) ? 1440 - (+w.split(':')[0] * 60 + +w.split(':')[1]) : w === 'Yesterday' ? 2000 : 3000; };
+   // a session with its subsessions nested under it; a parent sits in the group of its most urgent part
+@@ -2537,7 +2550,7 @@
+     if (!rows.length) return `<div class="hbempty sm">${I('search', 18)}<b>Nothing matches</b><p>No session fits this block's filters.</p><button class="btn sm" data-hbclear="${b.id}">Clear filters</button></div>`;
+     const item = t => hbRow(t, b, false) + (kidsOf(t).length ? `<div class="hbkids" role="group">${kidsOf(t).sort(cmp).map(k => hbRow(k, b, true)).join('')}</div>` : '');
+     const groups = grp === 'None' ? [[null, '', null, null, rows]] : grp === 'Project' ? hbProjects().map(p => [p, p, null, 'folder', rows.filter(t => hbProj(t) === p)]) : grp === 'Agent' ? hbAgentNames().map(a => [a, a, null, 'user', rows.filter(t => (session(t.id) || {}).title === a)]) : HB_ST.map(([k, l, c, ic]) => [k, l, c, ic, rows.filter(t => HB_K[roll(t)] === k)]);
+-    return groups.map(([k, l, c, ic, rs]) => k === null ? rs.map(item).join('') : rs.length || (k === 'need' && !stF) ? `<section class="hbgrp" data-hbgrp="${esc(k)}"><h3 class="hbgh"${c ? ` style="--k:var(--${c})"` : ''}>${I(ic, 13)}<span>${esc(l)}</span><em>${rs.length}</em></h3>${rs.length ? rs.map(item).join('') : `<p class="hbnone">${I('check', 13)} Nothing waits for you.</p>`}</section>` : '').join(''); }
++    return groups.map(([k, l, c, ic, rs]) => k === null ? rs.map(item).join('') : rs.length || (k === 'need' && !stF) ? `<section class="hbgrp" data-hbgrp="${esc(k)}"><h3 class="hbgh"${c ? ` style="--k:var(--${c})"` : ''}>${I(ic, 13)}<span>${esc(l)}</span><em>${rs.length}</em>${hbApprovalButtons(hbApprovalPending().filter(n => rs.some(t => t.id === n.task)))}</h3>${rs.length ? rs.map(item).join('') : `<p class="hbnone">${I('check', 13)} Nothing waits for you.</p>`}</section>` : '').join(''); }
+   // a session opened in place: its small canvas and its latest words; the whole thread lives with its canvas
+   function hbPeek(t, b) { const m = [...t.msgs].reverse().find(x => x.who !== 'You') || t.msgs[t.msgs.length - 1], ss = session(t.id) || {};
+     return `<div class="hbpeek">${hbMini(t, (S.hbBW || {})[b.id] || 600)}${m ? `<div class="hbm">${hbAv(m.who, m.who === ss.title ? ss.status : '')}<div><div class="hbm1"><b>${esc(m.who)}</b><em>${esc(m.t)}</em><span class="fill"></span><em>${t.msgs.length} message${t.msgs.length === 1 ? '' : 's'} in its thread</em></div><p>${esc(m.text)}</p></div></div>` : ''}${t.typing ? `<div class="hbm typing">${hbAv(t.typing, 'working')}<div><div class="hbm1"><b>${esc(t.typing)}</b><em>typing</em></div><p><i></i><i></i><i></i></p></div></div>` : ''}<div class="hbacts"><button class="btn btn-primary sm" data-hbcanvas="${t.id}">${I('canvas', 13)} Open canvas</button><button class="btn sm" data-hbmsg="${t.id}">${I('workshop', 13)} Message its agents</button></div></div>`; }
+@@ -2583,7 +2596,7 @@
+   function hbHTML() { const v = hbv(), all = hbAll(), run = all.filter(t => hbState(t) === 'run').length, hr = new Date().getHours();
+     const nAp = N.filter(n => n.status === 'approval').length, nFl = N.filter(n => n.kind === 'step' && n.status === 'failed').length, nBr = tasks.filter(t => t.brainEdit).length, pl = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
+     const sum = !all.length ? 'Nothing is open yet. Start your first session below.' : `${needCount() ? `${needCount()} need you (${[nAp && pl(nAp, 'approval'), nFl && pl(nFl, 'failed step'), nBr && pl(nBr, 'Brain rule')].filter(Boolean).join(', ')})` : 'Nothing needs you'}, ${run} running, ${pl(hbProjects().length, 'project')}.`;
+-    return `<div class="hb${S.hbCust ? ' cust' : ''}"><div class="hbtop"><div class="hbhi"><h1>Good ${hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening'}, ${esc(String(sv.name || 'there').split(' ')[0])}</h1><p>${sum}</p></div><span class="fill"></span><button class="btn sm${S.hbCust ? ' btn-primary' : ''}" id="hbcust" aria-pressed="${!!S.hbCust}">${I('arrange', 13)} ${S.hbCust ? 'Done' : 'Customise'}</button></div>
++    return `<div class="hb${S.hbCust ? ' cust' : ''}"><div class="hbtop"><div class="hbhi"><h1>Good ${hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening'}, ${esc(String(sv.name || 'there').split(' ')[0])}</h1><p>${sum}</p></div><span class="fill"></span>${hbApprovalButtons()}<button class="btn sm${S.hbCust ? ' btn-primary' : ''}" id="hbcust" aria-pressed="${!!S.hbCust}">${I('arrange', 13)} ${S.hbCust ? 'Done' : 'Customise'}</button></div>
+       ${S.hbCust ? `<div class="hbcbar" role="toolbar" aria-label="Customise Home"><b>Customising Home</b><span class="hbcl">Drag a title to move a block, its corner to resize it.</span><span class="fill"></span><button class="btn sm" id="hbadd">${I('plus', 13)} Add block</button><button class="btn sm" id="hbreset">Reset Home</button></div>` : ''}
+       <div class="hbgrid">${v.blocks.map(hbBlockHTML).join('') || `<div class="hbempty">${I('arrange', 22)}<b>Home has no blocks</b><p>Add the blocks you want to see here.</p><button class="btn sm" id="hbadd2">${I('plus', 13)} Add block</button></div>`}</div></div>`; }
+   function hbRender() { const sc = {}; S.hbBW = S.hbBW || {}; $$('.hb [data-hbsc]').forEach(e => sc[e.dataset.hbsc] = e.scrollTop); $$('.hb [data-hbb]').forEach(e => S.hbBW[e.dataset.hbb] = e.clientWidth);
+@@ -2606,7 +2619,9 @@
+       ['Remove block', () => { v.blocks.splice(i, 1); saveSv(); render(); toast(`${t} removed from Home.`, '', ['Undo', () => { v.blocks.splice(i, 0, b); saveSv(); render(); }]); }], ['-'], ...hbAddMenu()];
+     if (e) ctxAt(e, items); else menu(anchor, items); }
+   function hbMoveBlock(id, d, before) { const bs = hbv().blocks, i = bs.findIndex(b => b.id === id), [b] = bs.splice(i, 1); if (before) bs.splice(bs.findIndex(x => x.id === before), 0, b); else bs.splice(Math.max(0, Math.min(bs.length, i + d)), 0, b); saveSv(); render(); }
+-  function bindHB() { const h = $('.hb'); if (!h) return; const g = $('.hbgrid', h); g.style.gridAutoRows = Math.max(120, (g.clientHeight - 36) / 4) + 'px'; // four rows fill the window; more rows scroll
++  function bindHB() { const h = $('.hb'); if (!h) return;
++    $$('[data-approval-select]',h).forEach(b => { b.onclick = e => e.stopPropagation(); b.onchange = () => { S.approvalPicked = b.checked ? [...hbApprovalChosen(),b.dataset.approvalSelect] : hbApprovalChosen().filter(id => id !== b.dataset.approvalSelect); hbRender(); }; });
++    $$('[data-approval-batch]',h).forEach(b => b.onclick = e => { e.stopPropagation(); hbConfirmApprovals(b.dataset.approvalBatch.split(',')); }); const g = $('.hbgrid', h); g.style.gridAutoRows = Math.max(120, (g.clientHeight - 36) / 4) + 'px'; // four rows fill the window; more rows scroll
+     hbPlaceGc(); requestAnimationFrame(petPlace);
+     $('#hbcust').onclick = () => { S.hbCust = !S.hbCust; render(); };
+     [$('#hbadd'), $('#hbadd2')].forEach(a => { if (a) a.onclick = () => menu(a, hbAddMenu()); });
+--- a/index.html
++++ b/index.html
+@@ -1,4 +1,7 @@
+ <!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1"><style>:root{color-scheme:light}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}.aclist{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:6px}.acrow{display:grid;grid-template-columns:28px 1fr auto auto;align-items:center;gap:10px;padding:6px 8px;border:1px solid var(--line);border-radius:8px}.acrow .stl{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-weight:600;background:var(--bgHover)}.acrow em{font-style:normal;color:var(--soft,var(--ink));opacity:.7;font-size:12px}.qrbox{display:grid;grid-template-columns:148px 1fr;gap:14px;align-items:center;margin:0 0 12px}.qrc{width:148px;height:148px;border-radius:8px;display:block}
++
++/* Option C: shared with Studio approval selection. */
++.approval-tick{width:16px;height:16px;accent-color:var(--accent);flex:none;cursor:pointer;margin:4px 8px 0 0}.approval-meta{font-size:12px;color:var(--ink2);margin-top:3px}.approval-details{margin-top:6px;font-size:12px}.approval-details summary{cursor:pointer;color:var(--ink2)}.approval-details pre{max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}.approval-confirm-detail ul{list-style:none;padding:0;display:grid;gap:8px}.approval-confirm-detail li{overflow-wrap:anywhere}
+ </style></head><body>
+ <!doctype html>
+ <html lang="en">

@@ -2576,7 +2576,7 @@ api.saveSession=async(path=sessionPath,saveAs=false)=>{
  if(saved.cancelled){if(saveAs&&localDirty&&navigation===fileNavigation)queueAutosave();return saved;}if(navigation===fileNavigation&&sessionDocument.id===document.id){sessionPath=saved.path;acknowledgeSave(document,saved);queueAutosave();if(saved.issueRevision)notice('Saved '+saved.issueRevision);}return saved;
  });const saved=await fileWrites;await refreshGraphs();return saved;
 };
-api.saveSessionAs=()=>api.saveSession('',true);
+api.saveSessionAs=(path='')=>api.saveSession(path,true);
 api.getSessionDocument=()=>desktopAdmitted()?copy(portableDocument()):null;
 api.pickNodeParameter=async(id,key,type)=>{
  const navigation=fileNavigation,fromDocument=sessionDocument?.nodes.some(node=>node.id===id);
@@ -2958,6 +2958,7 @@ api.adoptAgentSkill=async(source,name)=>{const adopted=await sessionRequest('ado
 api.saveSkill=async name=>{if(name)fileEdit(d=>{d.title=String(name).trim()||d.title;});const saved=await api.saveSession();await api.refreshLibraryPorts();return saved;};
 api.openTemplateGraph=async id=>{const row=state.templates.find(t=>t.id===id);if(row?.path)return api.openSession(row.path);return api.openStarter(id);};
 api.readSessionsFolder=()=>settingsAction('readSessionsFolder').then(result=>{publish({sessionsFolder:result.sessionsFolder});return result;});
+api.chooseDefaultSessionsFolder=async(path)=>{const result=await settingsAction('setDefaultSessionsFolder',path?[path]:[]);publish({sessionsFolder:result.sessionsFolder});await api.refreshLibraryPorts();return result;};
 api.chooseSessionsFolder=async()=>{await flushAutosave();const result=await settingsAction('setSessionsFolder',[]);sessionPath=result.moved?.find(([old])=>old===sessionPath)?.[1]||sessionPath;publish({sessionsFolder:result.sessionsFolder,sessionFile:sessionPath});await api.refreshLibraryPorts();return result;};
 window.addEventListener('pagehide',()=>{if(desktopAdmitted()&&sessionDocument&&localDirty&&!saveConflict){const body=JSON.stringify({action:'autosave',document:portableDocument(),path:sessionPath,base_revision:sessionRevision});fetch('/api/session-files',{method:'POST',headers:{'Content-Type':'application/json','X-ArchHub-Session':session?.token||'','X-ArchHub-CSRF':session?.csrf||'','X-ArchHub-Desktop-Subject':desktopSubject||'',...(window.ARCHHUB_AUTHORITY?.canvas_key?{'X-ArchHub-Canvas-Key':window.ARCHHUB_AUTHORITY.canvas_key}:{})},body,keepalive:true}).catch(()=>{});}});
 

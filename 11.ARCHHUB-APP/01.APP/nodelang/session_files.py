@@ -918,7 +918,7 @@ def _dir_stamp(status):
     return status.st_size, status.st_mtime_ns
 
 
-def _scandir_archhub(folder):
+def _scandir_archhub(folder, paths=()):
     """Yield (path, resolved_key, dir_stamp_or_None) for *.archhub in folder using one directory scan."""
     folder = Path(folder)
     if str(folder).startswith(('\\\\', '//')) or str(folder).upper().startswith(('FILE:', 'SMB:', '\\\\?')) or not folder.is_absolute():
@@ -942,9 +942,15 @@ def _scandir_archhub(folder):
                 except OSError:
                     continue
     except FileNotFoundError:
-        return []
-    items.sort(key=lambda item: item[0])
-    return items
+        logging.getLogger(__name__).debug('Sessions folder is absent; checking indexed saved files.')
+    scanned = {item[0]: item for item in items}
+    for name in paths:
+        try:
+            path = local_path(str(name))
+        except (OSError, ValueError):
+            continue
+        scanned.setdefault(path, (path, None, None))
+    return sorted(scanned.values(), key=lambda item: item[0])
 
 
 def _session_summary_entry(path, *, resolved_key=None, fast_dir_stamp=None):
@@ -1147,6 +1153,19 @@ def _restore_folder_move(owner, *, _wait_for_locks=True):
     from .workshop_tasks import relocate_sessions
     relocate_sessions(profile_directory(), [(row['new'], row['old']) for row in pending['moves']])
     owner.path.unlink()
+
+
+def set_default_sessions_directory(target):
+    """Select the folder for future saves without moving any existing document."""
+    from .nograph_server import JsonFile
+    from .quiet_update import _cleanup_plain
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError('Choose an absolute local sessions folder without links')
+    path = Path(target)
+    if not path.is_absolute() or target.startswith(('\\\\', '//')) or not _cleanup_plain(path):
+        raise ValueError('Choose an absolute local sessions folder without links')
+    path.mkdir(parents=True, exist_ok=True)
+    JsonFile(profile_directory() / 'settings/settings.json', {}).update({'sessionsFolder': str(path.resolve())})
 
 
 def set_sessions_directory(target):
@@ -2706,7 +2725,7 @@ class SessionFiles:
         if action == 'catalogue':
             known = self.known_paths()
             sessions_out = []
-            for candidate, rkey, dstamp in _scandir_archhub(self.directory):
+            for candidate, rkey, dstamp in _scandir_archhub(self.directory, (row['path'] for row in self._owned())):
                 if known is not None and str(candidate) not in known:
                     continue
                 try:
@@ -3458,7 +3477,7 @@ def set_session_fields(path, values, by='You', *, expected_revision=None):
     return session_fields(document, path, roots=roots)
 
 
-def list_sessions(directory=None, *, active_paths=()):
+def list_sessions(directory=None, *, active_paths=(), saved_paths=()):
     """Home and the Sessions panel: every session file with its fields, grouped by project.
 
     One directory scan, one workspace read and one task-table read; no polling (the caller refreshes on
@@ -3479,14 +3498,19 @@ def list_sessions(directory=None, *, active_paths=()):
     groups = {}
     resumable = {}
     folder = Path(directory) if directory else sessions_directory(_wait_for_locks=False)
-    scanned = {path: (rkey, dstamp) for path, rkey, dstamp in _scandir_archhub(folder)}
-    for extra in active_paths:
+    active = {Path(path) for path in active_paths}
+    scanned = {path: (rkey, dstamp) for path, rkey, dstamp in _scandir_archhub(folder, saved_paths)}
+    for extra in active:
         scanned.setdefault(Path(extra), (None, None))
     for path in sorted(scanned):
         rkey, dstamp = scanned[path]
         try:
             base, raw_props, updated_at = _session_summary_entry(path, resolved_key=rkey, fast_dir_stamp=dstamp)
         except (OSError, ValueError):
+            continue
+        # External trigger files appear only while the scheduler admits them.
+        # Ordinary saves remain discoverable after choosing another default folder.
+        if path.parent != folder and path not in active and base['automation']:
             continue
         row = tasks.get(path)
         state = _state_of(raw_props, row)

@@ -2889,15 +2889,18 @@ def r_settings_action(s, req):
         if len(args) != 1:
             raise Refused('Choose a Settings page.')
         return {'ok': True, 'result': SettingsOwner.exposeSettingsPage(args[0])}
-    if function in ('readSessionsFolder', 'setSessionsFolder'):
-        from .session_files import sessions_directory, set_sessions_directory
+    if function in ('readSessionsFolder', 'setSessionsFolder', 'setDefaultSessionsFolder'):
+        from .session_files import sessions_directory, set_sessions_directory, set_default_sessions_directory
         moved = []
-        if function == 'setSessionsFolder':
+        if function in ('setSessionsFolder', 'setDefaultSessionsFolder'):
             path = args[0] if args else None
             if not path and s.native_folder_picker:
-                path = s.native_folder_picker('Sessions folder')
+                path = s.native_folder_picker('Default project and workflow folder' if function == 'setDefaultSessionsFolder' else 'Sessions folder')
             if path:
-                moved = set_sessions_directory(path)
+                if function == 'setDefaultSessionsFolder':
+                    set_default_sessions_directory(path)
+                else:
+                    moved = set_sessions_directory(path)
         return {'ok': True, 'result': {'sessionsFolder': str(sessions_directory()), 'moved': moved}}
     if function == 'readUpdatePolicySettings':
         # What the updater really uses for each update setting: the saved value, else its catalogue default.
@@ -3696,7 +3699,8 @@ def r_session_model(s, req):
     from . import session_files as files
     action, body = _action(req)
     if action == 'list':
-        listed = files.list_sessions(active_paths=_workflow_activity(getattr(s, 'triggers', None)))
+        known = (row['path'] for row in _request_session_files(s, req)._owned())
+        listed = files.list_sessions(active_paths=_workflow_activity(getattr(s, 'triggers', None)), saved_paths=known)
         live = _live_triggers(s)
         for group in listed['groups']:
             for row in group['sessions']:

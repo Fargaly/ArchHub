@@ -179,7 +179,7 @@
     const tasks = (s.tasks || []).filter(t => t.status !== 'ARCHIVED' && !registration(t)).sort((a,b)=>Number(waiting.has(b.id)||b.status==='IN REVIEW')-Number(waiting.has(a.id)||a.status==='IN REVIEW')||Number(!!b.homePinned)-Number(!!a.homePinned)||rank(a.id)-rank(b.id));
     const sessionRows = [
       ...(s.tasks||[]).filter(t=>!hidden.includes(t.id)).sort((a,b)=>tasks.indexOf(a)-tasks.indexOf(b)).map(t=>({...t,kind:(s.graphs||[]).find(row=>row.path===t.sessionPath)?.kind||'agent-session'})),
-      ...(s.graphs||[]).filter(row=>row.kind==='workflow'&&!(s.tasks||[]).some(t=>t.sessionPath===row.path)).map(row=>({...row,id:row.path,title:row.title||row.name,sessionPath:row.path,fileOnly:true}))
+      ...(s.graphs||[]).filter(row=>row.kind==='workflow'&&!hidden.includes(row.path)&&!(s.tasks||[]).some(t=>t.sessionPath===row.path)).map(row=>({...row,id:row.path,title:row.title||row.name,sessionPath:row.path,fileOnly:true}))
     ];
     // One row per piece of work: a further live agent on it is an avatar on that row, never a second row.
     for(const agent of (s.agentGraph?.sessions||[]).filter(agent=>agent.status==='working')){
@@ -211,8 +211,8 @@
     const sectionOf=row=>{
       if(held.some(card=>row.approval===card.id)||waiting.has(row.id))return 'Needs you';  // a held run needs him, whoever is working
       if(row.notice)return 'Today';
-      if(row.status==='IN REVIEW')return 'Needs you';
       if([row.outcome,row.status].some(value=>/^(failed|error)$/i.test(value||''))||(row.activity||[]).some(step=>/^(failed|error)$/i.test(step.status||''))||Object.values(progressBag(row.progress)||{}).some(value=>/fail|error/i.test(typeof value==='object'?value?.status||value?.state||'':String(value))))return 'Failed';
+      if(row.status==='IN REVIEW')return 'Needs you';
       if(paused(row))return 'Paused';
       if(row.workingNow&&!['DONE','ARCHIVED','STOPPED','FAILED','ERROR'].includes(row.status))return 'Working now';
       if(!row.stale&&row.status!=='stale'&&(interruptedWork(row)||!row.fileOnly&&!row.notice&&!['DONE','ARCHIVED'].includes(row.status)))return 'Queued';
@@ -223,11 +223,10 @@
     const list = tasks.filter(t => !hidden.includes(t.id));
     // The session Home shows selected: the one asked for, else the pinned one, else the first listed (the Canvas rail opens the same one).
     const resumed = focus => list.find(t => t.id === focus) || list.find(t=>t.homePinned) || list[0];
-    // ONE definition of "needs you" (design archhub-directions app.js needCount/hbState: a held run or a failed step needs
-    // him). Home's sentence, its Sessions block, the header, the Workshop dock, the tab badges, the bell and BABOOM all
-    // count with these, over the rows Home shows (no registration, archived or stale row).
-    const needs = row => ['Needs you', 'Failed'].includes(sectionOf(row)), working = row => sectionOf(row) === 'Working now';
-    const shown = row => !registration(row) && row.status !== 'ARCHIVED' && !row.stale;
+    // Needs you counts decisions and approvals. Failed agent steps stay in Sessions for their agents to repair.
+    // Home, the header, Workshop, tab badges, the bell and BABOOM share this definition.
+    const needs = row => sectionOf(row) === 'Needs you', working = row => sectionOf(row) === 'Working now';
+    const shown = row => !hidden.includes(row.id) && !registration(row) && row.status !== 'ARCHIVED' && !row.stale;
     // The held run of a row, when it has one (the card's "needs your approval" line opens it).
     const heldOf = row => held.find(card => owners.get(card).has(row.id) || row.approval === card.id);
     // One held run once: two cards of one run (same input digest) are one approval.
@@ -1047,10 +1046,13 @@
     const inFlight = React.useRef(0);
     React.useEffect(() => { if (published && !inFlight.current) setLayout(JSON.parse(published)); }, [published]);
     const board = boardOf(layout);
-    const save = next => { const value = {...(layout || {width: 300, collapsed: false, resume: '', order: [], hidden: []}), board: next};
+    const putLayout = value => { const previous = layout;
       setLayout(value);
       inFlight.current += 1;
-      writes.current = writes.current.then(() => api.setHomeLayout(value)).catch(e => u.setToast(e.message)).finally(() => { inFlight.current -= 1; }); };
+      const write = writes.current.then(() => api.setHomeLayout(value));
+      writes.current = write.catch(e => { setLayout(current => current === value ? previous : current); u.setToast(e.message); }).finally(() => { inFlight.current -= 1; });
+      return write; };
+    const save = next => putLayout({... (layout || {width: 300, collapsed: false, resume: '', order: [], hidden: []}), board: next});
     const edit = fn => { const next = JSON.parse(JSON.stringify(board)); fn(next); save(next); };
     React.useLayoutEffect(() => { const g = gridRef.current; if (!g) return undefined;
       const o = new window.ResizeObserver(() => setRowH(Math.max(120, (g.clientHeight - 36) / 4))); o.observe(g); return () => o.disconnect(); }, []);
@@ -1076,9 +1078,9 @@
     const stepsOf = r => { const f = files.get(r.id), plan = Array.isArray(r.plan) && !r.planInferred ? r.plan : f?.context?.plan || [];
       return plan.map(step => stepOf(step, r.progress).kind); };
     const kidsOf = r => all.filter(x => x.parent === r.id);
-    const projects = [...new Set(all.map(projOf))];
-    // A project is a registered one: "No project" and an unregistered folder are not counted as projects.
-    const registeredProjects = projects.filter(p => p !== 'No project' && p !== 'Unregistered folder');
+    const projectWorkspaces = (s.workspaces || []).filter(w => !w.builtIn);
+    const registeredProjects = projectWorkspaces.map(w => rows.projectLabel(w.id));
+    const projects = [...new Set([...registeredProjects, ...all.map(projOf)])];
     const agents = [...new Set(all.map(agentOf).filter(Boolean))];
     React.useEffect(() => { if (!s.approvedProjects && api.readApprovals) api.readApprovals().catch(() => {}); }, []);  // which projects are approved up front
     const proposals = (s.suggestions || []).filter(x => x && (x.text || x.title));
@@ -1098,6 +1100,20 @@
     const ago = r => { const t = Date.parse(whenOf(r)); if (!t) return ''; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? m + ' min' : m < 1440 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' d'; };
     const open = r => r.approval && !String(r.id).startsWith('approval:') ? u.openTaskFile(r.id) : String(r.id).startsWith('approval:') ? u.show('Approve', {id: r.approval}) : r.fileOnly ? u.openSavedSession(r.sessionPath) : u.openTaskFile(r.id);
     const approve = id => u.act(() => api.approve(id)), reject = id => u.act(() => api.decline(id));
+    const archiveRow = r => u.act(async () => {
+      if (r.fileOnly) {
+        // The Home owner's existing hidden list archives this shortcut; the workflow file stays intact.
+        const value = {...(layout || s.homeLayout), hidden: [...new Set([...(layout?.hidden || s.homeLayout?.hidden || []), r.id])]};
+        await putLayout(value);
+      } else if (String(r.id).startsWith('approval:')) {
+        const held = rows.heldOf(r);
+        if (r.notice) await api.seenGroupNotice(r.approval);
+        else if (held?.approvalKind === 'group') await api.decideGroup(r.approval, 'deny');
+        else await api.decline(r.approval);
+      } else await api.archiveTask(r.id);
+      if (sel === r.id) setSel('');
+    });
+    const deleteButton = r => <Btn sm plain aria-label={'Delete ' + titleOf(r)} title={String(r.id).startsWith('approval:') ? 'Dismiss request; nothing runs' : 'Archive; keep the session file'} onClick={ev => executeAction('ui.select', () => archiveRow(r), ev)}>Delete</Btn>;
     // A notice's one-step Repair: the agent's own channel repair (preview, then apply that exact plan), the repaired
     // state for a moment, then his OK on its behalf so the card leaves Home; a failed repair keeps the card as it was.
     const repairNotice = r => { const id = r.approval, put = v => setFixing(m => { const n = {...m}; if (v) n[id] = v; else delete n[id]; return n; });
@@ -1133,7 +1149,7 @@
         onContextMenu={ev => ctx(ev, [[on ? 'Close it here' : 'Open it here', () => pick(r.id)], ['Open canvas', () => open(r)], ...(held ? [['-'], ['Approve: ' + (held.payload?.what || held.title || 'this step'), () => approve(held.id)], ['Reject', () => reject(held.id)]] : []), ...(fl ? [['-'], ['Retry', () => retry(r)]] : []), ['-'],
           ...(sessBlock ? [['Show only ' + projOf(r), () => setP(sessBlock, 'project', projOf(r))], ...(agentOf(r) ? [['Show only ' + agentOf(r), () => setP(sessBlock, 'agent', agentOf(r))]] : [])] : []), ['Message its agents', () => { setSel(r.id); window.requestAnimationFrame(() => document.querySelector('.hb-composer textarea')?.focus()); }]])}>
         {show.includes('Agent') ? <window.UI.Av id={who} size={kid ? 22 : 26} /> : null}
-        <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{titleOf(r)}</b>{low ? null : <>{tag}{more}</>}{show.includes('Time') ? <span className="hbtime">{ago(r)}</span> : null}</div>
+        <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{titleOf(r)}</b>{low ? null : <>{tag}{more}</>}{show.includes('Time') ? <span className="hbtime">{ago(r)}</span> : null}{deleteButton(r)}</div>
           <div className="hbr2">{sub}</div>{why ? <div className="hbr3">{describe(why)}</div> : null}{low ? <div className="hbr4">{acts}{bar}<span className="fill" />{tag}{more}</div> : null}{on ? Peek({r}) : null}</div></div>; };
     // A group card: requests of one kind from one asker, frozen when shown. A real group is pick-only: each request is
     // approved on its own line; Reject all is always there (a deny runs nothing); Approve all only when every one can be undone.
@@ -1157,7 +1173,7 @@
         {m.status === 'pending' ? <span className="hbacts"><Btn p sm plain disabled={!ready || !!m.missing} data-hbok={m.id} onClick={ev => executeAction('ui.select', () => approve(m.id), ev)}><Icon name="check" size={13} /> Approve</Btn><Btn sm plain data-hbno={m.id} onClick={ev => executeAction('ui.select', () => reject(m.id), ev)}>Reject</Btn></span> : <span className="hbtime">{m.status}</span>}</div>) : null;
       return <div key={r.id} className={'hbrow s-' + (rows.needs(r) ? 'need' : 'plan') + (kid ? ' kid' : '') + (show.includes('Agent') ? '' : ' noav')} data-hbrow={r.id} data-hbgroup={grp ? grp.id : undefined} data-home-state={rows.sectionOf(r)} role="treeitem" aria-level={kid ? 2 : 1} tabIndex={0}>
         {show.includes('Agent') ? <window.UI.Av id={who} size={kid ? 22 : 26} /> : null}
-        <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{fix === 'done' ? who + ' safety check repaired' : titleOf(r)}</b></div>
+        <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{fix === 'done' ? who + ' safety check repaired' : titleOf(r)}</b>{deleteButton(r)}</div>
           <div className="hbr2">{sub}</div>{numbers}{detail}{grp && grp.class === 'real' ? <div className="hbr3">Each one changes something that cannot be undone, so approve them one by one.</div> : null}
           <div role="list" aria-label="Requests in this group">{items}</div><div className="hbr4">{acts}</div></div></div>; };
     const Peek = ({r}) => { const ms = taskMessages(r), m = [...ms].reverse().find(x => x.who !== 'You') || ms[ms.length - 1];
@@ -1186,16 +1202,16 @@
       return <div role="tree" aria-label={pv(b, 'title')}>{groups.map(([k, l, c, ic, rs]) => k === null ? rs.map(item) : rs.length || (k === 'need' && !stF) ? <section className="hbgrp" key={k} data-hbgrp={k}><h3 className="hbgh" style={c ? {'--k': 'var(--color-' + c + ')'} : undefined}><Icon name={ic} size={13} /><span>{l}</span><em>{k === 'need' ? rows.needsYou : rs.length}</em></h3>{rs.length ? rs.map(item) : <p className="hbnone"><Icon name="check" size={13} /> Nothing waits for you.</p>}</section> : null)}</div>; };
     const Zero = () => <div className="hbzero"><span className="hbzi"><Icon name="canvas" size={26} /></span><h2>What do you need?</h2><p>Say it in the box below. ArchHub starts a session with its own canvas and thread, and lists it here.</p></div>;
     // --- the side blocks ---
-    const Projects = ({b}) => { if (!projects.length) return <div className="hbempty sm"><Icon name="folder" size={20} /><b>No projects yet</b><p>A project appears when its first session starts.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => u.go('settings/Projects'), ev)}>Add a project folder</Btn></div>;
+    const Projects = ({b}) => { if (!registeredProjects.length) return <div className="hbempty sm"><Icon name="folder" size={20} /><b>No projects yet</b><p>Create a project or register an existing folder.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => u.show('Workspaces', {newProject:true}), ev)}>New project</Btn></div>;
       const show = pv(b, 'show'), need = p => all.filter(r => projOf(r) === p && stateOf(r) === 'need').length;
-      return projects.slice().sort((a, c) => pv(b, 'sort') === 'Name' ? a.localeCompare(c) : need(c) - need(a)).map(p => { const ts = all.filter(r => projOf(r) === p), cnt = k => ts.filter(r => stateOf(r) === k).length, team = [...new Set(ts.map(agentOf).filter(Boolean))], on = !!sessBlock && pv(sessBlock, 'project') === p;
+      return registeredProjects.slice().sort((a, c) => pv(b, 'sort') === 'Name' ? a.localeCompare(c) : need(c) - need(a)).map(p => { const ts = all.filter(r => projOf(r) === p), cnt = k => ts.filter(r => stateOf(r) === k).length, team = [...new Set(ts.map(agentOf).filter(Boolean))], on = !!sessBlock && pv(sessBlock, 'project') === p;
         const scope = () => sessBlock ? setP(sessBlock, 'project', on ? undefined : p) : u.setToast('Add a Sessions block to filter by project.');
-        const ws = (s.workspaces || []).find(w => [w.id, w.root_id, w.label, w.name].includes(p)), wid = ws && (ws.root_id || ws.id);
+        const ws = projectWorkspaces.find(w => rows.projectLabel(w.id) === p), wid = ws && (ws.root_id || ws.id);
         const upFront = (s.approvedProjects || []).find(x => x.id === wid)?.approved;
         const approveUpFront = () => u.act(() => api.setProjectApproved(wid, !upFront));
         return <article className={'hbpj' + (on ? ' on' : '')} key={p} data-hbproj={p} onContextMenu={ev => ctx(ev, [[on ? 'Show every project in Sessions' : 'Show only ' + p + ' in Sessions', scope], ['Open its canvases', () => ts[0] && open(ts[0])], ...(wid ? [[upFront ? 'Stop approving ' + p + ' up front' : 'Approve everything in ' + p + ' up front', approveUpFront]] : []), ['Project settings', () => u.go('settings/Projects')]])}>
           <div className="hbpjh"><span className="hbpji"><Icon name="folder" size={14} /></span><span className="hbpjt"><button type="button" className="hbpjn" aria-pressed={on} onClick={ev => executeAction('ui.select', scope, ev)}>{p}</button>{show.includes('Canvases') ? <span className="hbpjf"><span className="hbfile">{ts.length} canvas{ts.length === 1 ? '' : 'es'}</span></span> : null}</span>
-            {show.includes('Team') ? <span className="hbavs"><window.UI.Av id={s.profile?.name || 'You'} size={22} />{team.map(x => <window.UI.Av key={x} id={x} size={22} />)}</span> : null}</div>
+            {show.includes('Team') ? <span className="hbavs"><window.UI.Av id={s.profile?.name || 'You'} size={22} />{team.map(x => <window.UI.Av key={x} id={x} size={22} />)}</span> : null}<Btn sm plain disabled={ws?.removable === false} aria-label={'Delete ' + p} title={ws?.removable === false ? 'This registered workspace is protected' : 'Remove project from ArchHub; keep its files'} onClick={ev => executeAction('ui.select', () => u.act(() => api.removeWorkspace(wid)), ev)}>Delete</Btn></div>
           {show.includes('Counts') ? <div className="hbpjb">{[['plan', 'Planned', 'ink-soft'], ['run', 'Running', 'accent'], ['need', 'Needs you', 'warn'], ['done', 'Done', 'ok']].map(([k, l, c]) => <button type="button" key={k} className={'hbpc' + (cnt(k) ? '' : ' z')} style={{'--k': 'var(--color-' + c + ')'}} title={'Show ' + l.toLowerCase() + ' in ' + p}
             onClick={ev => executeAction('ui.select', () => sessBlock && edit(n => { const x = n.blocks.find(y => y.id === sessBlock.id); x.p.project = p; x.p.state = l; }), ev)}><b>{cnt(k)}</b><span>{l}</span></button>)}</div> : null}</article>; }); };
     const Brain = ({b}) => { const n = +pv(b, 'rows'), mem = window.UI.officeRules ? window.UI.officeRules(s) : [];
@@ -1268,7 +1284,7 @@
         {layoutRead.state === 'loaded' && <span data-home-ready="" hidden />}
         <div className="hbtop"><div className="hbhi"><h1>Good {hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening'}, {String(s.profile?.name || 'there').split(' ')[0]}</h1><p data-home-status="">{sum}</p></div><span className="fill" />
           {bulk.length > 0 && <Btn p sm data-home-approve-all="" onClick={ev => executeAction('ui.select', () => u.act(() => api.approveAll()), ev)}>Approve all ({bulk.length})</Btn>}
-          <Btn sm plain p={cust} id="hbcust" aria-pressed={cust} onClick={ev => executeAction('ui.select', () => setCust(!cust), ev)}><Icon name="arrange" size={13} /> {cust ? 'Done' : 'Customise'}</Btn></div>
+          <Btn sm plain onClick={ev => executeAction('ui.select', () => u.show('Workspaces', {newProject:true}), ev)}><Icon name="plus" size={13} /> New project</Btn><Btn sm plain p={cust} id="hbcust" aria-pressed={cust} onClick={ev => executeAction('ui.select', () => setCust(!cust), ev)}><Icon name="arrange" size={13} /> {cust ? 'Done' : 'Customise'}</Btn></div>
         {cust ? <div className="hbcbar" role="toolbar" aria-label="Customise Home"><b>Customising Home</b><span className="hbcl">Drag a title to move a block, its corner to resize it.</span><span className="fill" />
           <Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}><Icon name="plus" size={13} /> Add block</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => { const was = board; save(HB_DEF()); setCfg(''); u.setToast({text: 'Home is back as it was first.', label: 'Undo', action: () => save(was)}); }, ev)}>Reset Home</Btn></div> : null}
         <div className="hbgrid" ref={gridRef} style={{gridAutoRows: rowH + 'px'}}>{board.blocks.length ? board.blocks.map(b => Block({b})) : <div className="hbempty"><Icon name="arrange" size={22} /><b>Home has no blocks</b><p>Add the blocks you want to see here.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => { const r = ev.currentTarget.getBoundingClientRect(); setMenu({x: r.left, y: r.bottom + 4, items: addMenu()}); }, ev)}>Add block</Btn></div>}</div>

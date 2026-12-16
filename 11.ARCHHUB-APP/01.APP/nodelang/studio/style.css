@@ -415,6 +415,10 @@ html[data-reduced-motion="true"] *::after{transition:none!important;animation:no
 .sheet-category>span{padding:4px 12px 0;color:var(--color-ink-soft);font-size:calc(var(--type-size-meta) * var(--text-scale,1));text-transform:uppercase}
 .sheet-columns{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;align-content:start}
 .sheet-columns[hidden]{display:none}
+/* This PC cards flow independently; a short card never waits for the adjacent one. */
+.settings-reference .sheet-columns.sheet-pc-columns{display:block;column-count:1;column-gap:16px}
+.settings-reference .sheet-columns.sheet-pc-columns>section{display:inline-block;width:100%;break-inside:avoid;margin:0 0 16px;vertical-align:top}
+@media(min-width:1100px){.settings-reference .sheet-columns.sheet-pc-columns{column-count:2}}
 .sheet-fields{display:grid;gap:6px;margin-top:12px}
 .sheet-field{display:flex;flex-direction:column;justify-content:center;gap:2px;border:1px solid var(--color-line);border-radius:5px;background:var(--color-bg-panel);padding:8px 12px;min-height:46px;box-sizing:border-box;min-width:0;color:inherit;text-align:left}
 .sheet-field>span{font-size:calc(13px * var(--text-scale,1));line-height:16px;color:var(--color-ink-soft)}

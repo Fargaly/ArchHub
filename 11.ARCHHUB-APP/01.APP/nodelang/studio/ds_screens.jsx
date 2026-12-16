@@ -248,7 +248,7 @@
     </D.Node>;
   }
   // e6e4a367 studio-lm.jsx NodeRenderer: category header, role edge and parameter body.
-  function AgentWorkflowCard({n, renderPort, headerProps, selected, headerEnd, width = 304}) {
+  function AgentWorkflowCard({n, renderPort, headerProps, selected, headerEnd, width = 300}) {
     const u = useApp();
     const status = n.role==='step'&&n.status==='blocked' ? 'Blocked' : ({working:'Working',blocked:'Waiting for you',done:'Done',idle:'Idle',resting:'Idle',stopped:'Stopped',failed:'Failed',unconfirmed:'Unconfirmed',ended:'Ended',rejected:'Rejected',open:'Planned',claimed:'In progress'})[String(n.status || '').toLowerCase()] || n.status;
     const color = /Working|Done|progress/.test(status) ? A.ok : /Waiting|Blocked|Unconfirmed|Ended/.test(status) ? A.warn : /Failed|Rejected/.test(status) ? A.err : A.inkMuted;
@@ -265,7 +265,7 @@
     return <D.Node w={width} className="agent-workflow-card" selected={selected} gc={color} glyph={<window.AHIcon name={n.role==='task'?'docs':'workshop'} size={12} />}
       title={<><span style={{display:'block',fontSize:11,fontWeight:500,color:A.inkSoft,textTransform:'uppercase'}}>{n.kicker}</span><span title={n.title}>{n.title}</span></>}
       sub="" ins={n.inputs} outs={n.outputs} renderPort={renderPort} headerProps={headerProps} headerEnd={headerEnd}
-      style={{borderTop:'2px solid '+color}} foot={null}>
+      foot={status} footc={color}>
       {n.role!=='start' && <div style={{padding:'0 12px 10px',display:'grid',gap:8}}>
         <span style={{color,fontSize:11,fontWeight:500,background:A.bgSoft,borderRadius:10,padding:'2px 6px',justifySelf:'start',display:'flex',alignItems:'center',gap:4}}><span aria-hidden="true" style={{width:6,height:6,borderRadius:'50%',background:status==='Stopped'?'transparent':color,border:'1px solid '+color}} />{status}</span>
         {n.role==='task' ? <span style={{fontSize:12,color:A.inkSoft}}>{n.path ? n.steps+' steps' : 'No workflow file'}</span> : <>
@@ -305,19 +305,14 @@
   }
   function FieldNode({n, field: {dataset, def, values}, selected, headerProps, renderSocket}) {
     const {settings} = useData();
-    // Spec FieldNode 180x92: name, typed line, record count, one value strip; sockets at the card edges (y 44).
+    // Fields use the same card shell and socket band as operations.
     const edge = side => ({position: 'absolute', [side === 'in' ? 'left' : 'right']: -11, top: 44, transform: 'translateY(-50%)', lineHeight: 0, zIndex: 2});
-    return <div data-ds-node="" data-spec="field" className={'lm-node ' + (headerProps?.className || '')} {...headerProps} title={dataset.title + ' · ' + def.name}
-      style={{position: 'relative', width: 180, height: 92, boxSizing: 'border-box', background: SPEC.field, border: '1px solid ' + SPEC.fieldLine, borderRadius: 6,
-        outline: selected ? `2px solid ${A.accent}` : 'none', outlineOffset: 2}}>
-      {renderSocket && n.inputs.map(p => <span key={p.id} style={edge('in')}>{renderSocket(p, 'in')}</span>)}
-      {renderSocket && n.outputs.map(p => <span key={p.id} style={edge('out')}>{renderSocket(p, 'out')}</span>)}
-      <div data-node-card-title="" style={{position: 'absolute', left: 12, top: 9, right: 40, fontSize: 'calc(14px * var(--text-scale,1))', lineHeight: 1.2, color: SPEC.text, whiteSpace: 'pre', overflow: 'hidden', textOverflow: 'ellipsis'}}>{typeGlyph(def.type) && typeGlyph(def.type) + '  '}{def.name}</div>
-      <span data-record-count="" style={{position: 'absolute', right: 12, top: 11, fontSize: 'calc(var(--type-size-label) * var(--text-scale,1))', color: SPEC.label}} title="All records">{values.length}</span>
-      <div style={{position: 'absolute', left: 12, top: 34, fontSize: 'calc(var(--type-size-label) * var(--text-scale,1))', lineHeight: 1.2, color: SPEC.typed}}>{n.column.label}{def.unit ? ' · ' + def.unit : ''}</div>
-      <output data-column-of={n.column.dataset + '.' + n.column.field} data-todo="output-summary-expanded" style={{position: 'absolute', left: 8, right: 8, top: 56, height: 24, boxSizing: 'border-box', padding: '5px 6px', borderRadius: 5,
+    return <D.Node w={LAYOUT.nodeWidth} data-spec="field" className="v22g-node" title={def.name} sub={n.column.label + (def.unit ? ' · ' + def.unit : '')} glyph={typeGlyph(def.type) || '≡'} gc={A.cyan} selected={selected} headerProps={headerProps}
+      ins={n.inputs} outs={n.outputs} renderPort={(p,i,side)=><div className="canvas-port-row" style={{position:'relative',height:22,padding:'0 12px',display:'flex',alignItems:'center',justifyContent:side==='out'?'flex-end':undefined}}><span style={{...edge(side),top:'50%'}}>{renderSocket(p,side)}</span>{p.name}</div>}
+      foot={<span data-record-count="">{values.length} records</span>}>
+      <output data-column-of={n.column.dataset + '.' + n.column.field} data-todo="output-summary-expanded" style={{display:'block',margin:8,boxSizing:'border-box',padding:'5px 6px',borderRadius:5,
         background: SPEC.slot, fontSize: 'calc(var(--type-size-label) * var(--text-scale,1))', lineHeight: 1.2, color: SPEC.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>{values.slice(0, 3).map(value => columnValue(value, def, settings || [])).join(', ')}{values.length > 3 ? '…' : ''}  ›</output>
-    </div>;
+    </D.Node>;
   }
   // Spec FieldTypeMenu: a listbox of the server's parameter types (node_params.py), labelled as the design names them.
   const TYPE_LABEL = {bool: 'Boolean', integer: 'Integer', number: 'Number · units', text: 'Text', choice: 'Choice', date: 'Date', file: 'File', folder: 'Folder', object: 'Object', list: 'List'};
@@ -407,7 +402,7 @@
   // Use lens: a skill's id and its linked file path are Advanced only (spec §6); Use shows its name and Open.
   const ADVANCED_ONLY = (n, key) => n.type === 'skill' && ['skill', 'session_file'].includes(String(key).replace(/^param:/, ''));
   const HIDDEN_PARAM = /(^_|(?:^|_)(?:id|hash|instance|ref)(?:_|$)|^template_|^(?:engine|responsibility|last_result|last_attempt)$)/i;
-  const LAYOUT = {nodeWidth: parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue('--layout-node-width')) || 256, datasetWidth: 340, inspectorWidth: 320};
+  const LAYOUT = {nodeWidth: 300, inspectorWidth: 320};
   const FIELD_WIDTH = {text: 70, number: 92, integer: 108, point: 112, object: 112, bool: 70, choice: 108, date: 108, file: 112, folder: 112, list: 112};
   const NAMED_WIDTH = {id: 70, width: 92, position: 112, height: 108};
   const fieldWidth = field => {
@@ -416,7 +411,6 @@
     const name = String(field && (field.name || field.id) || '').toLowerCase();
     return NAMED_WIDTH[name] || FIELD_WIDTH[field && field.type] || 92;
   };
-  const CARD = {background: SPEC.field, border: '1px solid ' + SPEC.fieldLine, borderRadius: 6, boxSizing: 'border-box', position: 'relative', color: SPEC.text, fontSize: 'calc(var(--type-size-label) * var(--text-scale,1))', lineHeight: 1.2};
   const edgeSocket = (side, top, inset = 0) => ({position: 'absolute', [side === 'in' ? 'left' : 'right']: -11 - inset, top, transform: 'translateY(-50%)', lineHeight: 0, zIndex: 2});
   // A saved file keeps a portable workspace://<root>/<relative> reference; people see the real folder path.
   function realPath(value) {
@@ -467,20 +461,18 @@
     // A value the owner does not hold (router.json without it) shows "unset", never a default.
     const p = n.parameterSchema?.find(x => x.key === 'value') || {key: 'value', type: 'number', editable: true}, unset = typeof n.params.value !== 'number',
       value = unset ? NaN : n.params.value, max = p.max ?? (unset || Math.abs(value) <= 2 ? 2 : Math.abs(value) * 2), min = p.min ?? Math.min(0, unset ? 0 : value), step = p.step ?? (max <= 2 ? .05 : 1),
-      out = n.outputs[0], save = v => Number.isFinite(v) ? u.act(() => api.setNodeParam(n.id, 'value', Math.min(p.max ?? Infinity, Math.max(p.min ?? -Infinity, v)))) : undefined;
-    return <div data-ds-node="" data-spec="parameter" className="node-header" style={{...CARD, width: 180, height: 88, minHeight: 88, outline: selected ? '1.5px solid ' + A.accent : 'none', outlineOffset: 2}}>
-      <div data-node-card-title="" style={{position: 'absolute', left: 12, top: 9, right: 40, color: SPEC.typed}}>#  {n.title}</div>
-      {!n.pure && <span data-node-pure="false" title="Side effect: waits for Run" style={{position: 'absolute', right: 10, top: 9, color: A.inkSoft}}><window.AHIcon name="clock" size={12} /><span>Effect</span></span>}
-      <div style={{position: 'absolute', left: 12, top: 32, right: 12, display: 'flex', alignItems: 'center', gap: 6, color: SPEC.typed}}>
+      save = v => Number.isFinite(v) ? u.act(() => api.setNodeParam(n.id, 'value', Math.min(p.max ?? Infinity, Math.max(p.min ?? -Infinity, v)))) : undefined;
+    return <D.Node w={LAYOUT.nodeWidth} data-spec="parameter" className="v22g-node" title={n.title} sub={n.pure ? 'Parameter' : 'Parameter · waits for Run'} glyph="#" gc={A.warn} selected={selected} headerProps={{className:'node-header'}}
+      ins={n.inputs} outs={n.outputs} renderPort={(port,i,side)=><div className="canvas-port-row" style={{position:'relative',height:22,padding:'0 12px',display:'flex',alignItems:'center',justifyContent:side==='out'?'flex-end':undefined}}><span style={edgeSocket(side,'50%')}>{socket(port,side)}</span>{port.name}</div>} foot={unset ? 'Unset' : 'Value'}>
+      <div style={{padding:'8px 12px',display:'flex',alignItems:'center',gap:6,color:SPEC.typed}}>
         {unset ? <span data-unset="" style={{flex: 1, color: SPEC.label}} title="Not set in router.json">unset</span> : <ValueWidget n={n} p={{...p, type: 'number', step}} value={value} u={u} />}
         <span>{p.unit || ''}</span>
         <button type="button" className="button-reset nodrag" aria-label={'Decrease ' + n.title} onClick={event => executeAction('projects.controls.activate', {handler: () => save((unset ? min : value) - step)}, event)}>◀</button>
         <button type="button" className="button-reset nodrag" aria-label={'Increase ' + n.title} onClick={event => executeAction('projects.controls.activate', {handler: () => save((unset ? min : value) + step)}, event)}>▶</button>
       </div>
       <input className="nodrag" type="range" aria-label={n.title + ' slider'} min={min} max={max} step={step} value={unset ? min : value}
-        onChange={e => save(e.target.valueAsNumber)} style={{position: 'absolute', left: 12, right: 12, top: 58, width: 156, height: 20, margin: 0, padding: 0, accentColor: SPEC.typed}} />
-      {out && <span style={edgeSocket('out', 34)}>{socket(out, 'out')}</span>}
-    </div>;
+        onChange={e => save(e.target.valueAsNumber)} style={{display:'block',width:'calc(100% - 24px)',height:20,margin:'0 12px 8px',padding:0,accentColor:SPEC.typed}} />
+    </D.Node>;
   }
   // Successful output speaks for itself; the footer carries only actionable states.
   function RefusedChip({refusal, onConvert, onDismiss}) {
@@ -614,10 +606,10 @@
     const panelPorts = new Set(Object.values(panelOuts).flat());
     const toolsOff = n.params.tools_off || [];
     const setToolOff = (name, off) => u.act(() => api.setNodeParam(n.id, 'tools_off', off ? [...new Set([...toolsOff, name])] : toolsOff.filter(row => row !== name)));
-    return <div className={'v48-session' + (selected ? ' selected' : '')} data-design="session.node">
-      <header className="node-header"><window.UI.Av id={name} size={24}/><div><b>{headerName}</b>{projectNumber && <small>Project {projectNumber}</small>}<small>{name === 'Session' ? 'No agent on it yet' : agentName + ' session'}</small></div><span className="v48-state-dot"/>
-        {/* Folded by default as the design draws it; he can show the profile, thread and agent as their own cards and fold them again. A view, never a file write. */}
-        <button type="button" className="button-reset nodrag v48-session-pins" data-design="session.pins" aria-expanded={expanded} aria-label={'On every canvas · ' + (expanded ? 'Collapse' : 'Expand')} title={expanded ? 'Fold the profile, thread and agent into this card' : 'Show the profile, thread and agent as their own cards'} onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>u.saveCanvasTabs({...u.canvasTabs, expanded: !expanded}))},event)}><window.AHIcon name={expanded ? 'minus' : 'plus'} size={12}/></button></header>
+    return <D.Node w={LAYOUT.nodeWidth} className="v48-session v22g-node" data-design="session.node" selected={selected} title={headerName}
+      sub={[projectNumber && 'Project '+projectNumber, name === 'Session' ? 'No agent on it yet' : agentName+' session'].filter(Boolean).join(' · ')}
+      glyph={<window.UI.Av id={name} size={20}/>} gc={A.purple} headerProps={{className:'node-header'}}
+      headerEnd={<button type="button" className="button-reset nodrag v48-session-pins" data-design="session.pins" aria-expanded={expanded} aria-label={'On every canvas · ' + (expanded ? 'Collapse' : 'Expand')} title={expanded ? 'Fold the profile, thread and agent into this card' : 'Show the profile, thread and agent as their own cards'} onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>u.saveCanvasTabs({...u.canvasTabs, expanded: !expanded}))},event)}><window.AHIcon name={expanded ? 'minus' : 'plus'} size={12}/></button>} foot={(s.approvals || []).some(card=>card.status==='pending' && (card.path===api.getSessionPath() || card.canvasNodes?.some(ref=>ref.path===api.getSessionPath()))) ? 'Waiting for you' : s.graph.nodes.some(row => /running|working/i.test(row.params?.status || row.status)) ? 'Working' : s.graph.nodes.some(row=>/fail|error/i.test(row.status)) ? 'Failed' : 'Idle'}>
       <div className="v48-session-body"><div><span>Task</span><b>{task?.title || s.graph.name}</b></div><div><span>Runs</span><b>{n.params.model || sessionAgents.find(row=>row.params.model)?.params.model || agent?.params.model || live?.model || 'No active agent'}</b></div>{messages.length > 0 && <p>{messages.at(-1).text}</p>}<button type="button" className="button-reset nodrag" onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.setTaskFace('split')},event)}>Open thread</button></div>
       {/* Design app.js:1374: the task socket is always there to wire from; every other socket shows only where something outside reads or feeds it. */}
       {(() => { const usedOut = new Set(usedPorts(n, 'out').map(p => p.id)), outs = (n.outputs || []).filter(p => !panelPorts.has(p.id) && (p.id === 'value' || p.name === 'task' || usedOut.has(p.id)));
@@ -641,8 +633,8 @@
           {label === 'Tools' && <>{(s.hosts || []).map(h => <label key={h.id} className="v48-session-param"><span>{h.name}<em>{h.state}</em></span><input type="checkbox" className="nodrag" aria-label={h.name + ' · the agent may use it'} checked={!toolsOff.includes(h.id)} onChange={event => setToolOff(h.id, !event.target.checked)}/></label>)}<button type="button" className="dx-link" onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.setLibraryOpen(true)},event)}>As nodes on this Canvas</button><button type="button" className="dx-link" onClick={() => u.go('settings/Connections')}>Connections</button></>}
         </div>}
       </section>)}</div>
-      <footer>{(s.approvals || []).some(card=>card.status==='pending' && (card.path===api.getSessionPath() || card.canvasNodes?.some(ref=>ref.path===api.getSessionPath()))) ? 'Waiting for you' : s.graph.nodes.some(row => /running|working/i.test(row.params?.status || row.status)) ? 'Working' : s.graph.nodes.some(row=>/fail|error/i.test(row.status)) ? 'Failed' : 'Idle'}</footer>
-    </div>;
+
+    </D.Node>;
   }
   function EmbedUpdateBanner({n, s, u}) {
     const [attempt, setAttempt] = React.useState(0);
@@ -750,8 +742,8 @@
       actions:n.agentWork?<div style={{display:'grid',gap:6}}><span>Goal: {n.params.goal}</span><span>Model: {n.params.model}</span><span>{n.params.detail}</span><button className="button-reset nodrag" onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.forkNode(n.id))},event)}>Fork from here</button></div>:null,
       openResult:()=>u.openTaskFile(n.agentTask,'workshop'),
       inputs:n.workflowStart?[]:n.inputs.filter(p=>p.id==='task').map(p=>({...p,name:'Step'})),outputs:n.outputs.filter(p=>p.id===(n.workflowStart?'value':'result')).map(p=>({...p,name:'Step'}))}}
-      renderPort={(p,i,side)=><div className="canvas-port-row" style={{position:'relative',height:22,display:'flex',alignItems:'center',justifyContent:side==='out'?'flex-end':undefined,padding:'0 12px',fontSize:12}}>{socket(p,side)}Step</div>}
-      headerProps={{className:'node-header'}} selected={selected} headerEnd={menu} width={268} />;
+      renderPort={(p,i,side)=><div className="canvas-port-row" style={{position:'relative',height:22,display:'flex',alignItems:'center',justifyContent:side==='out'?'flex-end':undefined,padding:'0 12px',fontSize:12}}><span style={edgeSocket(side,'50%')}>{socket(p,side)}</span>Step</div>}
+      headerProps={{className:'node-header'}} selected={selected} headerEnd={menu} width={300} />;
     const field = n.column && fieldColumn(n, s.graph);
     if (field) return <FieldNode n={n} field={field} selected={selected} headerProps={{className: 'node-header'}} renderSocket={socket} />;
     const scalarParameter = ['thing.setting', 'param.value'].includes(n.type) && n.outputs.length === 1 && (typeof n.params.value === 'number' || n.params.value === null);
@@ -784,7 +776,7 @@
       if (result?.approvalId) u.show('Approve', {id: result.approvalId});
     };
     return <D.Node className="v22g-node" data-pinned-card={pinned || undefined} data-embed-node={isEmbed || undefined} data-design={!n.fixed ? 'node.' + (n.status==='Running'?'running':n.status==='Done'?'done':/approval/i.test(n.status)?'waiting':/error|fail/i.test(n.status)?'failed':'pending') : undefined} data-spec={n.dataset ? 'dataset' : 'operation'} data-node-state={state.split(' · ')[0]}
-      w={n.fixed ? 300 : n.children?.length ? 224 : n.dataset ? LAYOUT.datasetWidth : 300} stacked={isEmbed} dashed={Boolean(n.frozen)} title={n.title} sub={pinned ? n.type==='thing.you' ? 'Profile · every agent reads it' : n.type==='thing.workshop' ? "This task’s thread" : 'Agent · '+(n.params.agent || 'pick one') : n.children?.length ? 'Group, ' + n.children.length + ' nodes inside' : (n.category && n.category!=='Node' ? n.category : n.kind) + ' · ' + (n.pure ? 'Runs by itself' : 'Waits for you')}
+      w={300} stacked={isEmbed} dashed={Boolean(n.frozen)} title={n.title} sub={pinned ? n.type==='thing.you' ? 'Profile · every agent reads it' : n.type==='thing.workshop' ? "This task’s thread" : 'Agent · '+(n.params.agent || 'pick one') : n.children?.length ? 'Group, ' + n.children.length + ' nodes inside' : (n.category && n.category!=='Node' ? n.category : n.kind) + ' · ' + (n.pure ? 'Runs by itself' : 'Waits for you')}
       glyph={n.fixed && ['thing.agent','thing.session'].includes(n.type) ? <window.UI.Av id={n.params.agent || task?.agents?.[0] || ''} size={20}/> : <window.AHIcon name={n.icon || (n.type==='thing.you' ? 'user' : n.type==='thing.workshop' ? 'workshop' : familyIcon)} size={12}/>} gc={n.fixed ? A.purple : familyColor}
       selected={selected} headerProps={{className:'node-header','data-custom-header':headerColor?true:undefined,style:{background:headerColor,color:headerColor ? luminance>.179?'#000000':'#ffffff':SPEC.text}}} headerEnd={pinned ? <span className="v22g-pinned-badge">Pinned</span> : menu}
       style={{fontSize:'calc(13px * var(--text-scale,1))',borderRadius:'var(--node-radius,6px)',minHeight:pending?160:undefined}}
@@ -941,9 +933,22 @@
     return <div ref={box} data-graph-node={id} data-design={frame ? n.frameMembers ? 'frame.box' : 'group.frame' : !n.fixed&&n.children?.length ? 'group.node' : design} data-fixed={n.fixed || undefined} style={{fontSize:'calc('+(frame?13:12)+'px * var(--text-scale,1))', contain:'layout'}}><div inert={c.preview || undefined}>{frame ? c.renderFrame(n,selected) : c.renderNode(n, selected)}</div>
       {flow && [['target',RF.Position.Left,'flow:in'],['source',RF.Position.Right,'flow:out']].map(([type,position,key])=><RF.Handle key={key} type={type} position={position} id={key} isConnectable={false} className="flow-socket" data-flow-socket={key} />)}</div>;
   }
-  function FlowWire({id, sourceX, sourceY, targetX, targetY, data}) {
-    // xyflow anchors at the Handle's outer edge; the spec wire meets the socket centre (Handle is 22 px wide, see SOCKET_STYLE).
-    const a = {x: sourceX - 11, y: sourceY}, b = {x: targetX + 11, y: targetY};
+  function FlowWire({id, source, target, sourceHandleId, targetHandleId, sourceX, sourceY, targetX, targetY, data}) {
+    // React Flow supplies the handle's edge, not its centre. Use its measured bounds:
+    // flow-view handles and normal socket hit targets have different dimensions.
+    const sourceBounds = RF.useStore(state => {
+      const h = state.nodeLookup.get(source)?.internals.handleBounds?.source?.find(row=>row.id===sourceHandleId);
+      return h ? [h.width,h.height,h.position].join('|') : '';
+    });
+    const targetBounds = RF.useStore(state => {
+      const h = state.nodeLookup.get(target)?.internals.handleBounds?.target?.find(row=>row.id===targetHandleId);
+      return h ? [h.width,h.height,h.position].join('|') : '';
+    });
+    const centre = (x,y,bounds) => {
+      const [w,h,side] = bounds.split('|');
+      return {x:x+(side==='left'?Number(w)/2:side==='right'?-Number(w)/2:0),y:y+(side==='top'?Number(h)/2:side==='bottom'?-Number(h)/2:0)};
+    };
+    const a = centre(sourceX,sourceY,sourceBounds), b = centre(targetX,targetY,targetBounds);
     const d = wirePath(a, b, data.route);
     const labelX = (a.x + b.x) / 2, labelY = (a.y + b.y) / 2;
     return <>{data.selected && <path d={d} stroke={A.ink} strokeWidth="8" opacity=".22" fill="none" />}
@@ -1315,10 +1320,10 @@
         const overlays = [...area.current.closest('[data-screen="canvas"]').querySelectorAll('[data-canvas-overlay]')].map(el=>{
           const r=el.getBoundingClientRect();return {x:(r.left-rect.left-p.x)/z,y:(r.top-rect.top-p.y)/z,w:r.width/z,h:r.height/z};
         });
-        const made = boxes.find(b=>b.id===event.detail.nodeId), w = made?.w || 224,
+        const made = boxes.find(b=>b.id===event.detail.nodeId), w = made?.w || LAYOUT.nodeWidth,
           h = made?.h || Math.max(160,...boxes.map(b=>b.h)),
           unrendered = api.getSnapshot().graph.nodes.filter(atLevel).filter(n=>!boxes.some(b=>b.id===n.id))
-            .map(n=>({x:n.x,y:n.y,w:224,h})),
+            .map(n=>({x:n.x,y:n.y,w:LAYOUT.nodeWidth,h})),
           occupied = [...boxes.filter(b=>b.id!==event.detail.nodeId),...unrendered,...overlays,...event.detail.reserved],
           picked = boxes.find(b=>b.id===selected.at(-1)), center = {x:(left+right-w)/2,y:(top+bottom-h)/2};
         const clear = c=>!occupied.some(b=>c.x<b.x+b.w+16 && c.x+w+16>b.x && c.y<b.y+b.h+16 && c.y+h+16>b.y);
@@ -1354,7 +1359,7 @@
       const boxes = sourceNodes.map(n => {
         const previous = prior[n.id], unchanged = previous?.sourceX === n.x && previous?.sourceY === n.y, size = measured.get(n.id);
         return {id:n.id,x:unchanged ? previous.x : n.x,y:unchanged ? previous.y : n.y,sourceX:n.x,sourceY:n.y,
-          w:(size?.width || (n.fixed ? 300 : n.children?.length ? 224 : n.dataset ? LAYOUT.datasetWidth : 300)) + (isGroup(n) ? 10 : 0),
+          w:(size?.width || 300) + (isGroup(n) ? 10 : 0),
           h:(size?.height || 160) + (isGroup(n) ? 10 : 0),
           stacked:points.get(JSON.stringify([n.x,n.y])) > 1};
       }), occupied = boxes.filter(box => !box.stacked);
@@ -1784,7 +1789,7 @@
       if (!visible.length || !area.current) return;
       const boxes = [...area.current.querySelectorAll('[data-graph-node]')].map(el => {
         const n = visible.find(n => n.id === el.dataset.graphNode);
-        return n && {x: n.x, y: n.y, w: el.offsetWidth || n.w || 224, h: el.offsetHeight || n.h || 160};
+        return n && {x: n.x, y: n.y, w: el.offsetWidth || n.w || LAYOUT.nodeWidth, h: el.offsetHeight || n.h || 160};
       }).filter(Boolean);
       if (!boxes.length) return;
       const fitted = fitFree(boxes);
@@ -2089,6 +2094,7 @@
           </nav></>}
         {stale > 0 && <span data-solve-status="" style={{color: A.warn}}>{stale} out of date · Run</span>}</div>
       <div className="flex" style={{position:'relative',flexShrink:0}}> <Btn variant="controls" sm ghost data-design="canvas.library" aria-pressed={u.libraryOpen} aria-label={u.libraryOpen ? 'Hide Library' : 'Show Library'} onClick={event => executeAction('projects.controls.activate', {handler: toggleLibrary}, event)}>Library</Btn>
+         <Btn variant="controls" sm ghost aria-label="Save As" onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.saveSessionAs())},event)}>Save As…</Btn>
          <Btn variant="controls" sm ghost aria-label="More canvas actions" aria-expanded={more} onClick={event => executeAction('projects.controls.activate', {handler: () => setMore(!more)}, event)}>⋯</Btn>
         <Btn variant="controls" p sm onClick={event => executeAction("projects.ds_screens.Run.15", {api,u}, event)}>▶ Run</Btn>
 </div></div>}

@@ -286,7 +286,9 @@
       width: 20,
       height: 20
     } : {
-      display: 'inline-block'
+      display: 'inline-grid',
+      placeItems: 'center',
+      lineHeight: 0
     }}>{shape}</span>;
   }
   const Node = React.forwardRef(function NodeView({
@@ -324,7 +326,7 @@
       position: 'relative',
       display: 'grid',
       gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-      height: renderPort ? Math.max(ins.length, outs.length) * 22 + 8 : undefined,
+      height: renderPort ? Math.max(ins.length, outs.length) * 22 + 9 : undefined,
       boxSizing: 'border-box',
       borderTop: `1px solid ${A.line}`,
       padding: '4px 0'
@@ -349,9 +351,10 @@
               }
             }} onPointerDown={p.onDragStart} /></span>{p.l}</div>)}</div>)}
     </div>;
-    return <div ref={nodeRef || forwardedRef} data-ds-node="" {...props} style={{
+    return <div ref={nodeRef || forwardedRef} data-ds-node="" data-card-component="Node" {...props} style={{
       position: 'relative',
       width: w,
+      fontSize: 'calc(13px * var(--text-scale,1))',
       background: A.bgPanel,
       border: `1px ${dashed ? 'dashed' : 'solid'} ${A.line}`,
       borderRadius: 6,

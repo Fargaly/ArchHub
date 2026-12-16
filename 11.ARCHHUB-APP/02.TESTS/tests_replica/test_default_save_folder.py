@@ -1,0 +1,55 @@
+"""A default changes future saves, never the location of existing work."""
+from pathlib import Path
+
+import pytest
+
+from nodelang import session_files
+
+
+def test_default_save_folder_keeps_existing_files_and_uses_new_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path / 'state'))
+    original = session_files.SessionFiles().dispatch({
+        'action': 'save', 'document': session_files.new_document('Existing')})
+    original_path = Path(original['path'])
+    original_bytes = original_path.read_bytes()
+    selected = tmp_path / 'Projects and workflows'
+
+    session_files.set_default_sessions_directory(str(selected))
+
+    assert session_files.sessions_directory().resolve() == selected.resolve()
+    assert original_path.read_bytes() == original_bytes
+    owner = session_files.SessionFiles()
+    saved = owner.dispatch({'action': 'save', 'document': session_files.new_document('New workflow')})
+    assert Path(saved['path']).parent == selected.resolve()
+    assert session_files.read_document(saved['path'])['title'] == 'New workflow'
+    assert any(Path(row['path']) == original_path for row in owner.recent())
+    assert any(Path(row['path']) == original_path for row in owner.dispatch({'action': 'catalogue'})['sessions'])
+    from types import SimpleNamespace
+    from nodelang.nograph_server import r_session_model
+    listed = r_session_model(SimpleNamespace(desktop_access=None, triggers=None),
+                             SimpleNamespace(body={'action': 'list'}))
+    assert any(Path(row['path']) == original_path for group in listed['groups'] for row in group['sessions'])
+
+
+def test_save_as_chosen_path_preserves_original(tmp_path, monkeypatch):
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path / 'state'))
+    owner = session_files.SessionFiles()
+    original = owner.dispatch({'action': 'save', 'document': session_files.new_document('Original')})
+    before = Path(original['path']).read_bytes()
+    folder = tmp_path / 'Chosen folder'
+    folder.mkdir()
+    selected = folder / 'Chosen name.archhub'
+
+    saved = owner.dispatch({'action': 'save', 'save_as': True, 'path': str(selected),
+                            'copy_source': original['path'], 'document': original['document']})
+
+    assert Path(saved['path']) == selected.resolve()
+    assert session_files.read_document(selected)['title'] == 'Chosen name'
+    assert Path(original['path']).read_bytes() == before
+    assert owner.current_path() == str(selected.resolve())
+
+
+@pytest.mark.parametrize('path', ['', 'relative/folder', '//server/share'])
+def test_default_save_folder_rejects_nonlocal_or_relative_paths(path):
+    with pytest.raises(ValueError, match='absolute local'):
+        session_files.set_default_sessions_directory(path)

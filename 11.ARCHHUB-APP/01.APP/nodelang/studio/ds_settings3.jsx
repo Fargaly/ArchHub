@@ -763,7 +763,7 @@
     ] },
     { id:"files", title:"Workspaces and files", icon:"folder", family:"model", rows:[
       ["ws", "Workspace folder", "Workflow files travel with you; local paths stay editable", "folder", ""],
-      ["sessions", "Tasks folder", "Where .archhub files are saved", "folder", ""],
+      ["sessions", "Default project folder", "Where new projects and workflows are saved as .archhub files", "folder", ""],
       ["wsPrivacy", "Workspace privacy", "Confidential and Secret never leave this PC; Secret also keeps learning private", "seg", ["Internal", "Confidential", "Secret"]],
       ["wsReadOnly", "Read-only for agents", "Agents read this workspace but never write to it", "bool", ""],
       ["wsRules", "Workspace rules", "Every agent in this workspace reads them; new Workshop nodes start from them", "text", ""],
@@ -964,7 +964,7 @@
       if(owner)return <SettingControl row={owner} raw={advanced} presentation={presentation==='seg'&&id!=='theme'?'seg':undefined}/>;
       switch(id) {
         case 'shortcuts': return actButton('Show all',()=>u.show('Keyboard shortcuts'));
-        case 'sessions': return actButton(shortPath(s.sessionsFolder||'Choose a folder'),()=>u.act(api.chooseSessionsFolder),s.sessionsFolder);
+        case 'sessions': return actButton(shortPath(s.sessionsFolder||'Choose a folder'),()=>u.act(api.chooseDefaultSessionsFolder),s.sessionsFolder);
         case 'ws': return actButton(shortPath(workspace?.path||workspace?.folder||'Choose a folder'),()=>u.act(api.addWorkspace),workspace?.path||workspace?.folder);
         case 'wsPrivacy': case 'wsRules': case 'wsShareLearn': {
           const key={wsPrivacy:'privacy',wsRules:'rules',wsShareLearn:'shareLearning'}[id];
@@ -1272,9 +1272,9 @@ ConnectionsAction1: (c, event) => (() => c.host ? u.go(c.connected?'watcher':'se
       <window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/>
       {fields.map(spec=><div key={spec[0]} className="sheet-property-row">{(({label,help})=><span className="sheet-property-copy">{label}<small>{help}</small></span>)(specText(s.settings,'Projects',spec))}
         <div className="sheet-property-control">{controls[spec[0]]||<UpcomingControl spec={spec}/>}</div></div>)}
-      <details><summary>Registered project</summary>
-      <label>Registered project<select aria-label="Registered project" value={workspace?.id || ''} onChange={event=>u.act(()=>api.selectWorkspace(event.target.value))}>
-        <option value="" disabled>Choose a project</option>{s.workspaces.filter(row=>!row.builtIn && row.available !== false).map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
+      <div className="sheet-registered-project">
+      <label className="sheet-property-row"><span className="sheet-property-copy">Registered project<small>Choose the project whose register you want to edit.</small></span><span className="sheet-property-control"><select aria-label="Registered project" value={workspace?.id || ''} onChange={event=>u.act(()=>api.selectWorkspace(event.target.value))}>
+        <option value="" disabled>Choose a project</option>{s.workspaces.filter(row=>!row.builtIn && row.available !== false).map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></span></label>
       {register&&<>        {registerField('namingRegister', 'Naming register', naming, setNaming)}
         {registerField('issuedRegister', 'Issued register', issued, setIssued)}
         {registerField('issuedDestination', 'Issued destination folder', destination, setDestination)}
@@ -1283,7 +1283,7 @@ ConnectionsAction1: (c, event) => (() => c.host ? u.go(c.connected?'watcher':'se
           {pick.state === 'error' && <div role="alert"><p>{pick.error}</p><window.UI.RegisteredActionStatus state={{status:'error',message:pick.error}} retry={()=>pick.retry()}/></div>}
           {pick.state === 'empty' && <span className="visually-hidden">No file chosen.</span>}
           {pick.state === 'loaded' && <span className="visually-hidden">{pick.result?.path ? 'Register chosen; save to keep it.' : 'Nothing chosen; the register is unchanged.'}</span>}</div>
-</>}</details>
+</>}</div>
       {register&&<button type="submit" className="sheet-action" disabled={saving||!changed}>Save register</button>}
     </form>;
   }
@@ -1691,7 +1691,7 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
         <div className="sheet-results" role="listbox" aria-label="Settings results">{matched.map(row=><button type="button" role="option" className="sheet-result" key={row.id} onClick={event=>executeAction('projects.controls.activate',{handler:()=>revealSetting(row)},event)}><b>{row.label}</b><span>{settingValue(row.value)}</span><small>{row.area || sheetAreas.find(item=>item.pages.includes(row.page))?.label || row.page} › {row.group||row.page}{row.advanced?' · Advanced':''}</small></button>)}</div></>}
       {!needle&&<div className="sheet-page-heading"><span className="sheet-area-icon"><window.AHIcon name={area.icon} size={20}/></span><div><h2>{changedOnly?'Changed settings':currentCategory==='Projects' && s.settingsScope==='Workspace' && registerWorkspace && registerWorkspace.id===s.settingsDestination?.workspace ? 'Projects · '+registerWorkspace.name : window.UI.productLabel(currentCategory===area.target?area.label:currentCategory,s.settings)}</h2><p>{currentCategory==='Projects' ? (s.settingsScope==='Workspace' && registerWorkspace ? 'What differs for '+registerWorkspace.name+'. A value you change here is kept for this project only; the rest follow the office defaults.' : 'The office defaults every new project starts from. Pick a project at the top to change what differs for it.') : area.description}</p></div><div className="flex">{area.label==='Account'&&!changedOnly&&<a className="sheet-action secondary" href="https://archhub.io/account/" target="_blank" rel="noopener noreferrer">Open on archhub.io</a>}{putPage&&api.supportsAction?.('exposeSettingsPage')!==false?<button type="button" className="sheet-action secondary" onClick={event=>executeAction('projects.controls.activate',{handler:()=>act(()=>api.exposeSettingsPage(putPage)).then(node=>{if(node&&node.ok!==false)u.setToast?.('Settings › '+window.UI.productLabel(currentCategory===area.target?area.label:currentCategory,s.settings)+' is on the canvas. Drag from its sockets to wire it.');})},event)}>Put on Canvas</button>:<window.UI.Soon label="Put on Canvas"><span className="sheet-action secondary" aria-disabled="true">Put on Canvas</span></window.UI.Soon>}</div></div>}
 
-      <div className="sheet-design-body"><div className="sheet-design-cards"><div className="sheet-columns" hidden={!!needle || changedOnly}>
+      <div className="sheet-design-body"><div className="sheet-design-cards"><div className={"sheet-columns"+(isPcDesign?" sheet-pc-columns":"")} hidden={!!needle || changedOnly}>
       {currentCategory==='Account'&&<AccountDesignCards focused={focused} checking={s.profile.checking&&!checkExpired}/>}
       {currentCategory==='Connections'&&<ConnectionDesignCards focused={focused} programNotice={sourceNotice('programs','Reading programs…')}/>}
       {currentCategory==='Agents'&&<AreaDesignCards area="Agents" focused={focused} bodies={{approvals:<ApprovalsCard/>,agents:<><div className="sheet-agents" role="list"><p>One row per agent app. State and model are live; Connect opens Dependencies when an app is not running.</p>{agentNames.map(name=>{

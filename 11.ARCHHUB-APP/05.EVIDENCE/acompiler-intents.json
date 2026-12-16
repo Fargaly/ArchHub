@@ -7,6 +7,16 @@
         "01.APP/nodelang/studio/api.js",
         "01.APP/nodelang/studio/ds_home2.jsx",
         "01.APP/nodelang/workshop_tasks.py",
+        "01.APP/nodelang/studio/ui.jsx",
+        "01.APP/nodelang/acp_client.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/whatsapp_approvals.py",
+        "02.TESTS/tests/test_approval_bypasses.py",
+        "02.TESTS/tests_replica/test_approval_store.py",
+        "02.TESTS/tests_replica/test_whatsapp_approvals.py",
+        "02.TESTS/tests_replica/test_option_c_projection.py",
+        "02.TESTS/tests_js/home_decided_approval.cjs",
+        "02.TESTS/tests_js/canvas_projects_home.test.cjs",
         "02.TESTS/tests_js/home_retry_failed.test.cjs",
         "02.TESTS/tests_replica/test_home_retry.py",
         "02.TESTS/tests_js/home_rows.test.cjs",
@@ -45,6 +55,23 @@
         "02.TESTS/tests_replica/test_workshop_tasks.py",
         "02.TESTS/tests_js/graph_record.test.cjs",
         "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
+    "DUPNOTIFY": {
+      "source": "Founder builder request 2026-12-16: find and stop repeated notifications for already-decided Revit requests across WhatsApp, Home and desktop, including restart, retries and identical requeues. Reuse the existing decision owner, real-owner red/green tests through run-heavy, no real WhatsApp sends. Worktree 10.PRODUCT/_WIP/dup-notify from origin/main; commit only, no release or push. Live decision reads were refused by the runtime guard; isolated reproduction and read-only WhatsApp send log inspected. Follow-up 2026-12-16: seven-day decided retention, terminal hook/ACP replies, expired/decided Home and WhatsApp filtering, concurrent-close removal, summary and Show code, compiled Chromium; no live decision reads, no release/push.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests_replica/test_whatsapp_approvals.py",
+        "02.TESTS/tests_replica/test_approval_store.py",
+        "02.TESTS/tests/test_approval_bypasses.py",
+        "05.EVIDENCE/acompiler-intents.json",
+        "01.APP/nodelang/acp_client.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ui.jsx",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/dock.jsx",
+        "02.TESTS/tests_js/home_decided_approval.cjs",
+        "01.APP/nodelang/whatsapp_approvals.py"
       ]
     },
     "LOCK4CREADS": {

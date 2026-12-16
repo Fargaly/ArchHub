@@ -14967,6 +14967,28 @@
         "05.EVIDENCE/acompiler-intents.json",
         "../14.DOCS/DECISIONS.md"
       ]
+    },
+    "APPROVEOPTIONC": {
+      "source": "Founder option C 2026-12-16: select several cards and approve them at once; an in-app prompt lists which items cannot be undone. Every pending Home/Workshop approval gets selection; Approve selected (N) and always-visible Approve all (N) confirm a frozen selection and use the existing individual owner path. Plain-English summary and host/document/view/requester/age metadata; code collapsed. Propagate to archhub-directions design, WhatsApp summaries and approval docs. Repair scattered task canvas layout on screen without writing until Save. Worktree approveall-visible from origin/main, real Chromium red/green and Studio checks through run-heavy, compile Studio, commit -F with process-local intent; no push/release. Supersedes 83c79b8f6 undoable-only bulk restriction.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/design-tokens.json",
+        "01.APP/nodelang/studio/dock.jsx",
+        "01.APP/nodelang/studio/docs.jsx",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/style.css",
+        "01.APP/nodelang/studio/ui.jsx",
+        "01.APP/nodelang/whatsapp_approvals.py",
+        "02.TESTS/tests/test_approve_all_count.py",
+        "02.TESTS/tests_js/approval_design_proof.cjs",
+        "02.TESTS/tests_js/approve_all_count_live.cjs",
+        "02.TESTS/tests_js/studio_approveall_visible.test.cjs",
+        "02.TESTS/tests_replica/test_option_c_projection.py",
+        "05.EVIDENCE/acompiler-intents.json",
+        "05.EVIDENCE/approval-option-c-design.patch"
+      ]
     }
   }
 }

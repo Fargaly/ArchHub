@@ -1,5 +1,7 @@
 """TESTISO: the test-state override owns every application write destination."""
 import json
+import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import subprocess
@@ -13,6 +15,82 @@ from contextlib import closing
 from uuid import uuid4
 
 import pytest
+
+
+@pytest.fixture
+def locked_audit_file(tmp_path):
+    """A real Windows writer handle that denies sharing with the audit reader."""
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                  wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    path = tmp_path / 'active.archhub'
+    path.write_text('live app telemetry', encoding='utf-8')
+    handle = None
+    def lock():
+        nonlocal handle
+        handle = kernel.CreateFileW(str(path), 0x40000000, 0, None, 3, 0, None)
+        assert handle != wintypes.HANDLE(-1).value, ctypes.WinError(ctypes.get_last_error())
+    def unlock():
+        nonlocal handle
+        if handle is not None:
+            assert kernel.CloseHandle(handle)
+            handle = None
+    try:
+        lock()
+        yield path, unlock, lock
+    finally:
+        unlock()
+
+
+@pytest.mark.parametrize('leak', [False, True])
+def test_audit_reads_after_real_writer_handle_releases(locked_audit_file, monkeypatch, leak):
+    path, unlock, _ = locked_audit_file
+    marker = 'locked-audit-marker'
+    sleep = time.sleep
+    waits = []
+    def release(delay):
+        waits.append(delay)
+        sleep(delay)
+        unlock()
+        path.write_text(marker if leak else 'live app telemetry', encoding='utf-8')
+    monkeypatch.setattr(time, 'sleep', release)
+    assert _marked_files(path.parent, marker) == ({str(path)} if leak else set())
+    assert len(waits) == 1
+
+
+def test_audit_persistent_real_writer_handle_is_not_proven_clean(locked_audit_file):
+    path, _, _ = locked_audit_file
+    started = time.monotonic()
+    with pytest.raises(PermissionError, match='unreadable, not proven clean') as caught:
+        _marked_files(path.parent, 'locked-audit-marker')
+    assert str(path) in str(caught.value)
+    assert .9 <= time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize('release', [True, False])
+def test_writer_record_audit_retries_real_handle_without_hiding_leak(locked_audit_file, monkeypatch, release):
+    path, unlock, lock = locked_audit_file
+    unlock()
+    run = _fixture_run()
+    path.write_text(json.dumps({'writer_session': 'test-session', 'created_at': time.time()}))
+    scan = _marked_files
+    def scan_then_lock(*args, **kwargs):
+        result = scan(*args, **kwargs)
+        lock()  # The owner writer opens after the marker scan, before the record read.
+        return result
+    monkeypatch.setattr(sys.modules[__name__], '_marked_files', scan_then_lock)
+    sleep = time.sleep
+    def wait(delay):
+        sleep(delay)
+        if release:
+            unlock()
+    monkeypatch.setattr(time, 'sleep', wait)
+    leaks = _profile_leaks({str(path.parent): []}, run, time.time())
+    assert len(leaks) == 1
+    assert ('test writer record' if release else 'unreadable, not proven clean') in leaks[0]
 
 
 def test_state_override_isolates_owners(tmp_path):
@@ -142,10 +220,36 @@ def _owned_record(value, run, end, fallback):
     return any(_owned_record(row, run, end, fallback) for row in value.values())
 
 
+def _audit_read(path, read):
+    """Restart the entire read after a transient Windows sharing failure only."""
+    for attempt in range(5):
+        try:
+            with path.open('rb') as stream:
+                return read(stream)
+        except OSError as error:
+            winerror = getattr(error, 'winerror', None)
+            retryable = (isinstance(error, PermissionError) and winerror in (None, 5, 32, 33)
+                         or winerror in (32, 33))
+            if not retryable:
+                raise
+            if attempt == 4:
+                raise PermissionError(f'{path}: unreadable, not proven clean after 5 attempts') from error
+            time.sleep(.25)
+    raise AssertionError('Profile audit retry budget exhausted')
+
+
 def _marked_files(root, marker, *, since=None):
     patterns = [marker.encode(encoding) for encoding in ('utf-8', 'utf-16-le', 'utf-16-be')]
     # Retain enough bytes for the longest encoded marker crossing a read boundary.
     overlap = max(map(len, patterns)) - 1
+    def contains_marker(stream):
+        tail = b''
+        while chunk := stream.read(1024 * 1024):
+            chunk = tail + chunk
+            if any(pattern in chunk for pattern in patterns):
+                return True
+            tail = chunk[-overlap:] if overlap else b''
+        return False
     marked = set()
     for path in _profile_files(root):
         relative = path.relative_to(root).as_posix()
@@ -154,31 +258,18 @@ def _marked_files(root, marker, *, since=None):
         if marker in relative:
             marked.add(str(path))
             continue
-        for attempt in range(8):
-            try:
-                if since is not None and path.stat().st_mtime < since:
-                    break  # A fresh run marker cannot predate this run; writes are also audit-guarded.
-                with path.open('rb') as stream:
-                    tail = b''
-                    while chunk := stream.read(1024 * 1024):
-                        chunk = tail + chunk
-                        if any(pattern in chunk for pattern in patterns):
-                            marked.add(str(path))
-                            break
-                        tail = chunk[-overlap:] if overlap else b''
-                break
-            except FileNotFoundError:
-                # Live owners may atomically replace files between enumeration and read.
-                break
-            except PermissionError as error:
-                if getattr(error, 'winerror', None) not in (5, 32, 33) or attempt == 7:
-                    error.add_note('Profile audit file: ' + str(path))
-                    raise
-                time.sleep(.025 * (attempt + 1))
+        try:
+            if since is not None and path.stat().st_mtime < since:
+                continue  # A fresh run marker cannot predate this run; writes are also audit-guarded.
+            if _audit_read(path, contains_marker):
+                marked.add(str(path))
+        except FileNotFoundError:
+            # Live owners may atomically replace files between enumeration and read.
+            continue
     return marked
 
 
-@pytest.mark.parametrize('winerror,failures,attempts', [(32, 1, 2), (32, 99, 8), (2, 1, 1)])
+@pytest.mark.parametrize('winerror,failures,attempts', [(32, 1, 2), (32, 99, 5), (2, 1, 1)])
 def test_marker_scan_restarts_locked_reads_and_never_skips_unreadable_files(tmp_path, monkeypatch, winerror, failures, attempts):
     path = tmp_path / 'owner.json'
     marker = 'profile-audit-read-fixture'
@@ -206,7 +297,9 @@ def test_marker_scan_restarts_locked_reads_and_never_skips_unreadable_files(tmp_
     else:
         with pytest.raises(PermissionError) as caught:
             _marked_files(tmp_path, marker)
-        assert any(str(path) in note for note in caught.value.__notes__)
+        if winerror == 32:
+            assert str(path) in str(caught.value)
+            assert 'unreadable, not proven clean' in str(caught.value)
     assert len(calls) == attempts
 
 
@@ -285,13 +378,15 @@ def _profile_leaks(before, run, end):
                 elif path.suffix.casefold() in ('.json', '.jsonl', '.archhub'):
                     # Existing documents may be updated, so still inspect their writer records.
                     if relative in new_sessions or stat.st_mtime >= since or born >= since:
-                        raw = path.read_text(encoding='utf-8-sig')
+                        raw = _audit_read(path, lambda stream: stream.read().decode('utf-8-sig'))
                         rows = [json.loads(line) for line in raw.splitlines() if line] if path.suffix == '.jsonl' else json.loads(raw)
                         if _owned_record(rows, run, end, born):
                             leaks.append(str(path) + ': test writer record')
             except FileNotFoundError:
                 # A live owner may atomically replace/remove a file between enumeration and read.
                 continue
+            except PermissionError as error:
+                leaks.append(str(path) + ': unreadable, not proven clean (' + str(error) + ')')
             except (OSError, ValueError, sqlite3.Error) as error:
                 leaks.append(str(path) + ': scan incomplete (' + type(error).__name__ + ')')
     return leaks

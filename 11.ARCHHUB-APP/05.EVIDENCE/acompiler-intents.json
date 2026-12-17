@@ -15174,6 +15174,14 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "REGISTEREDONLY": {
+      "source": "Founder urgent builder request 2026-12-17: fix broker review refusal of origin/main 0bf85a011 by requiring state registered in _standing_context. Missing/null/pending root states must ask for native host writes; preserve existing native-binding behavior with explicitly registered fixtures and name the legitimate expectation change in the commit. Worktree 10.PRODUCT/_WIP/registered-only from origin/main; apply_patch file edits, RED/GREEN test_standing_approvals.py through run-heavy BelowNormal, commit -F with process-local intent context. No push or release.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "DARWISHCARD": {
       "source": "Codex release re-review of 5d08280d6 (coordinator Workshop c4acdcc8bdb040edab6c49ddfa5f5a7f) on D-091 Darwish: the Approve card he sees names where the meeting goes, the broker's data-class rule binds Darwish's direct router calls, OpenRouter-only options stay on OpenRouter, tests on the real card, router and broker paths.",
       "scope": [

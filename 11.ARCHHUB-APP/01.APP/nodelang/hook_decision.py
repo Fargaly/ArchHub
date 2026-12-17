@@ -2643,8 +2643,9 @@ _HOST_QUERY_CALLS = frozenset((
     "GetParameters get_Parameter LookupParameter GetOrderedParameters AsString AsValueString AsDouble AsInteger AsElementId "
     "get_BoundingBox get_Geometry GetBoundingBox GetTransform GetTotalTransform GetInstanceGeometry GetSymbolGeometry "
     "GetEndPoint GetLength GetEdgesAsCurveLoops GetCurve GetFace GetSurface GetType GetHashCode ToString "
-    "GetCloudModelPath GetModelGUID GetLinkDocument StartsWith EndsWith OfPoint OfVector Exception "
-    "Where Select SelectMany OrderBy OrderByDescending ThenBy GroupBy Any All First FirstOrDefault SingleOrDefault "
+    "GetCloudModelPath GetModelGUID GetProjectGUID GetLinkDocument GetAllPlacedViews Guid IsMatch Substring "
+    "StartsWith EndsWith OfPoint OfVector Exception "
+    "Where Select SelectMany OrderBy OrderByDescending ThenBy GroupBy Any All First FirstOrDefault Single SingleOrDefault "
     "Count Sum Min Max Average Distinct Contains Cast OfType Concat Union Intersect Except Skip Take "
     "XYZ UV BoundingBoxXYZ Outline ElementId ElementIntersectsElementFilter BoundingBoxIntersectsFilter "
     "ElementCategoryFilter LogicalOrFilter LogicalAndFilter Options List Dictionary HashSet Add AddRange "
@@ -2726,6 +2727,8 @@ def _host_call_kind(event, action):
     leaf = tool.split("__")[-1]
     # Only our own declared host route can grant a read classification. An arbitrary MCP hint cannot.
     trusted = server in ("", "archhub", "archhub-agent", "archhub_agent_coordination")
+    if trusted and leaf in ("revit_search", "autocad_search") and not next(_code_items(data), None):
+        return "host-model read"  # catalogue discovery does not invoke the host
     if leaf in ("revit_run", "autocad_run"):
         leaf = str(outer.get("tool") or "")
     spec = next((row for row in HOST_TOOLS if trusted and row["id"] == leaf), None)

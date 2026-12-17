@@ -44,6 +44,35 @@ def test_read_only_revit_clearance_never_cards_and_is_audited(project, vendor):
     assert log[0]['class'] == 'host-model read' and log[0]['vendor'] == vendor
 
 
+def test_native_revit_identity_and_sheet_inventory_is_read_only_without_project(project, tmp_path):
+    project = (tmp_path / 'native-chat', project[1])
+    code = ('var identity = new Guid("00000000-0000-0000-0000-000000000000"); '
+            'var model = App.Documents.Cast<Document>().Single(d => d.GetCloudModelPath().GetProjectGUID() == identity); '
+            'var sheet = model.GetElement(new ElementId(1)) as ViewSheet; '
+            'var views = sheet.GetAllPlacedViews(); '
+            'result = Regex.IsMatch(sheet.Name.Substring(0, 1), "A");')
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': code, 'transaction': False})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.recent_decisions()[0]['class'] == 'host-model read'
+
+
+@pytest.mark.parametrize('tool', ['revit_search', 'autocad_search'])
+def test_native_host_tool_discovery_never_needs_model_approval(project, tmp_path, tool):
+    answer = call((tmp_path / 'native-chat', project[1]),
+                  'mcp__archhub_agent_coordination__' + tool, {'query': 'views'})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+
+
+@pytest.mark.parametrize('code', ['Doc.Regenerate();', 'Doc.SynchronizeWithCentral(options);',
+                                 'Doc.ExportImage(options);', 'File.WriteAllText("out.txt", "text");'])
+def test_inventory_read_extensions_do_not_admit_effects_without_project(project, tmp_path, code):
+    answer = call((tmp_path / 'native-chat', project[1]),
+                  'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': code, 'transaction': False})
+    assert answer['verdict'] in ('ask', 'refuse'), answer
+
+
 def test_host_write_asks_until_project_explicitly_allows_it(project):
     tool, args = 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();', 'transaction': True}
     result = call(project, tool, args)

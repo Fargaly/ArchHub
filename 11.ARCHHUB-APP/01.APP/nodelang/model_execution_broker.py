@@ -538,11 +538,15 @@ _PROJECT_CONFIG = {
 # The empty run folder's parents must carry no agent configuration or instructions at all.
 _ANY_PROJECT_CONFIG = tuple(name for names in _PROJECT_CONFIG.values() for name in names) + (
     ".claude", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".gemini")
+# Gemini CLI's findEnvFile walks every parent to the drive root (past .git and home) for these and loads the
+# first one into its environment, hooks included (0.68.0, measured: an .env above the repo reached a hook).
+_TO_DRIVE_ROOT = (".gemini/.env", ".env")
 
 
 def _check_session_directory(assistant: str, cwd: str, names: tuple = ()) -> Path:
     """The resolved session folder, or ValueError when it or a parent up to its project root
-    (.git) holds project configuration the assistant would load. The person's own home config stays theirs."""
+    (.git) holds project configuration the assistant would load; env files up to the drive root.
+    The person's own home folder config stays theirs."""
     if not cwd:
         raise ValueError("missing session directory")
     names = names or _PROJECT_CONFIG.get(assistant, ())
@@ -550,17 +554,21 @@ def _check_session_directory(assistant: str, cwd: str, names: tuple = ()) -> Pat
         root = Path(cwd).resolve(strict=True)
         if not root.is_dir():
             raise ValueError("invalid session directory")
+        home = Path.home().resolve()
+        in_project = True
         for folder in (root, *root.parents):
-            if folder == Path.home() and folder != root:
-                break
-            for name in names:
+            # A user profile folder (home, or any Windows profile root) holds that person's own config.
+            if folder != root and (folder == home or (folder / "NTUSER.DAT").exists()):
+                in_project = False
+                continue
+            for name in names if in_project else [n for n in names if n in _TO_DRIVE_ROOT]:
                 try:
                     (folder / name).lstat()
                 except FileNotFoundError:
                     continue
                 raise ValueError("workspace configuration is not isolated")
-            if (folder / ".git").exists():  # the CLIs look for project config up to the project root only
-                break
+            if (folder / ".git").exists():  # other project config is read up to the project root only
+                in_project = False
     except (OSError, RuntimeError) as exc:
         raise ValueError("cannot verify session directory") from exc
     return root

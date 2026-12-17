@@ -15055,6 +15055,14 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "WACARDCONTEXT": {
+      "source": "Founder urgent builder request 2026-12-17: WhatsApp approvals must show useful short Egyptian-Arabic Q&A from the same recorded project, requester/task, summary, effect/undo, why and steps as Home/Workshop. Never print code, ciphertext or raw JSON; held content may remain hidden with size/type. Missing fields say مش متاح. Prove held encrypted send, Revit C# read and missing-field red/green with fake transport. Existing wa-card-context worktree/branch, apply_patch writes only, separate intent registration commit, run-heavy BelowNormal, zero new failures against origin/main, commit -F with process-local ARCHHUB_INTENT_CONTEXT; no real WhatsApp, push or release. Leave app:ask:81351105 alone. Report SHA/tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/nodelang/whatsapp_approvals.py",
+        "02.TESTS/tests_replica/test_whatsapp_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "APPROVEOPTIONC": {
       "source": "Founder option C 2026-12-16: select several cards and approve them at once; an in-app prompt lists which items cannot be undone. Every pending Home/Workshop approval gets selection; Approve selected (N) and always-visible Approve all (N) confirm a frozen selection and use the existing individual owner path. Plain-English summary and host/document/view/requester/age metadata; code collapsed. Propagate to archhub-directions design, WhatsApp summaries and approval docs. Repair scattered task canvas layout on screen without writing until Save. Worktree approveall-visible from origin/main, real Chromium red/green and Studio checks through run-heavy, compile Studio, commit -F with process-local intent; no push/release. Supersedes 83c79b8f6 undoable-only bulk restriction.",
       "scope": [

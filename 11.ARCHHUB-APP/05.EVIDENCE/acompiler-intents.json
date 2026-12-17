@@ -22,6 +22,19 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "P0HELDPARTIAL": {
+      "source": "Founder P0 builder request 2026-12-17, Workshop task 84f31aa2000b426393484ce0f9436501: prevent any held Revit action from executing before approval, including creating/opening documents and IFC link/import; previews never execute in the live host. Reuse existing p0-held-partial branch rebased on origin/main with standing approvals. Fake bridge red/green and zero new focused failures through run-heavy BelowNormal, apply_patch only, process-local intent and git commit -F. Never touch open Revit documents or replay cards; no push/release. Report cause, SHA and tests to Claude session-3333a03fcbb6 within 50 minutes.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/host_brokers.py",
+        "01.APP/nodelang/native_host_tools.py",
+        "01.APP/bridges/sources/revit_mcp_core/RevitMCPCore.cs",
+        "02.TESTS/tests_replica/test_held_revit_preflight.py",
+        "05.EVIDENCE/acompiler-intents.json",
+        "../14.DOCS/FAILURE_LOG.md"
+      ]
+    },
     "RESPONDERLANGGRAPH": {
       "source": "Founder urgent builder request 2026-12-17: reply in the answered message language, English when unclear, Egyptian Arabic robot style only in founder channel; respect Account Agents reply in. Audit Messenger/Instagram/email and minimally repair Darwish language start with dc5bc991 coordination. Graph self-installs pinned Microsoft.Graph.Authentication 2.39.0 from PSGallery, hash/version checked and windowless, then rechecks; no sign-in or credentials. Fake message and PowerShell red/green tests through run-heavy BelowNormal, zero new failures against origin/main. Diagnose CLI provider_failed read-only. Isolated responder-lang-graph worktree, apply_patch only, commit -F with process-local intent; no real messages, push or release. Report to Claude session 3333a03fcbb6 within 45 minutes.",
       "scope": [

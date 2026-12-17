@@ -829,8 +829,13 @@ def home_layout(function='readHomeLayout', args=(), settings=None):
     default = {'width': 300, 'collapsed': False, 'resume': '', 'order': [], 'hidden': []}
     if function == 'setHomeLayout':
         value = args[0] if len(args) == 1 else None
-        if type(value) is not dict or set(value) - {'sections', 'board'} != set(default):
-            raise ValueError('Choose the session list and resumed session.')
+        allowed = set(default) | {'sections', 'board'}
+        if type(value) is not dict or set(value) - allowed:
+            raise ValueError('Your Home layout could not be saved.')
+        # Settings can publish an empty or older record before Home finishes reading.
+        # A board edit preserves session preferences and fills missing defaults.
+        held = settings.read().get('homeLayout', {})
+        value = {**default, **{key: item for key, item in held.items() if key in allowed}, **value}
         if type(value['width']) is not int or not 240 <= value['width'] <= 440 or type(value['collapsed']) is not bool:
             raise ValueError('Choose a session list width from 240 to 440 pixels.')
         def valid_id(item):

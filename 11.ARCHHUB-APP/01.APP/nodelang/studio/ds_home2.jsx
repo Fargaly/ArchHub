@@ -1060,7 +1060,7 @@
     const save = next => { const value = {...(layout || {width: 300, collapsed: false, resume: '', order: [], hidden: []}), board: next};
       setLayout(value);
       inFlight.current += 1;
-      writes.current = writes.current.then(() => api.setHomeLayout(value)).catch(e => u.setToast(e.message)).finally(() => { inFlight.current -= 1; }); };
+      writes.current = writes.current.then(() => api.setHomeLayout(value)).catch(() => u.setToast('Your Home layout could not be saved.')).finally(() => { inFlight.current -= 1; }); };
     const edit = fn => { const next = JSON.parse(JSON.stringify(board)); fn(next); save(next); };
     React.useLayoutEffect(() => { const g = gridRef.current; if (!g) return undefined;
       const o = new window.ResizeObserver(() => setRowH(Math.max(120, (g.clientHeight - 36) / 4))); o.observe(g); return () => o.disconnect(); }, []);

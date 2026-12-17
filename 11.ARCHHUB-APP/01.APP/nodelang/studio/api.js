@@ -1606,7 +1606,14 @@ api.setCanvasTabs=value=>settingsAction('setCanvasTabs',[value]);
 api.readSessionListFilters=()=>settingsAction('readSessionListFilters');
 api.setSessionListFilter=(list,value)=>settingsAction('setSessionListFilter',[list,value]);
 api.readHomeLayout=()=>settingsAction('readHomeLayout');
-api.setHomeLayout=value=>settingsAction('setHomeLayout',[value]);
+api.setHomeLayout=async value=>{
+ const defaults={width:300,collapsed:false,resume:'',order:[],hidden:[]};
+ const held={...defaults,...state.homeLayout,...value};
+ // Older Settings records can contain retired view fields (for example inner).
+ const layout=Object.fromEntries([...Object.keys(defaults),'sections','board'].filter(key=>held[key]!==undefined).map(key=>[key,held[key]]));
+ try{return await settingsAction('setHomeLayout',[layout]);}
+ catch{throw Error('Your Home layout could not be saved.');}
+};
 api.setDockLayout=(layout,saved)=>settingsAction('setDockLayout',saved===undefined?[layout]:[layout,saved]);  // the user's one dock layout, the same on Home and in every session
 // The Workshop settings the update policy reads (one owner: settings/settings.json); the node parameter edits the same value.
 const UPDATE_POLICY_KEYS=['update_check_interval_minutes','update_idle_minutes','update_auto_apply_on_quit','update_preview_channel','update_install_when_idle'];

@@ -15025,6 +15025,14 @@
         "../14.DOCS/DECISIONS.md"
       ]
     },
+    "PACKRUNTIMEFILES": {
+      "source": "Founder urgent builder request 2026-12-17: keep pypdfium2 and packages requiring filesystem data as plain files like Playwright; include top-level implicit namespace packages using the nested namespace code from c9c5001db. Prove red/green unit tests and actual desktop wheelhouse PDF text extraction plus jaraco.functools and opentelemetry imports with isolated packed paths. Run through run-heavy BelowNormal, preserve Revit and retry low-memory refusal. Confirm installer plain-file delivery. Worktree 10.PRODUCT/_WIP/pack-runtime-files from origin/main; apply_patch writes only; separate intent registration first commit; git commit -F with process-local ARCHHUB_INTENT_CONTEXT. Leave held cards alone. No push or release. Report SHA/proof to Claude session-3333a03fcbb6 within 45 minutes.",
+      "scope": [
+        "03.TOOLS/packaging/pack_runtime.py",
+        "02.TESTS/tests_replica/test_pack_runtime.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PACKNAMESPACE": {
       "source": "Founder builder request 2026-12-17: fix pack_site so every Python module below a packed package, including implicit namespace subpackages, is importable from site.zip. Prove temp namespace package red/green and actual installed desktop wheelhouse anthropic._decoders.jsonl import with zip-only paths; audit all other omitted packages. Use run-heavy BelowNormal. New worktree pack-runtime-namespace from origin/main; apply_patch only, separate intent registration commit, commit -F with process-local ARCHHUB_INTENT_CONTEXT; no push or release; report SHA and evidence to Claude session-3333a03fcbb6 within 40 minutes.",
       "scope": [

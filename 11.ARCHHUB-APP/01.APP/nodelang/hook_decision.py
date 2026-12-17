@@ -5881,11 +5881,16 @@ def _disclosed(data, tool='', node_from_server=False):
         acting = data
     else:
         return None
+    from urllib.parse import urlsplit
     from .daily_work_nodes import meeting_destinations
+    link = urlsplit(str(acting.get('link') or '').strip())
+    # Host and meeting id tell two meetings apart; the query (passcode) stays off the card.
+    fragment = link.fragment.split('?')[0]  # Teams puts the meeting id after #, its passcode after ?
+    meeting = 'Meeting: %s%s%s' % (link.netloc, link.path.rstrip('/'), '#' + fragment if fragment else '')
     try:
-        return meeting_destinations({k: v for k, v in acting.items() if k != 'sends'})['sends']
+        return meeting + '\n' + meeting_destinations({k: v for k, v in acting.items() if k != 'sends'})['sends']
     except PermissionError as refused:
-        return 'Refused: %s' % refused
+        return meeting + '\nRefused: %s' % refused
 
 
 def _ask_text(action, data, tool='', node_from_server=False):

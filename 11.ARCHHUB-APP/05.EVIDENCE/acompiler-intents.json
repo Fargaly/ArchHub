@@ -15088,16 +15088,17 @@
     "REVITPATCHADMIT": {
       "source": "Founder urgent builder request 2026-12-17: preserve existing Revit registrations and DLLs on admission refusal; admit supported-year patches using an independently reviewed API assembly version contract, retain bridge closure hashes, refuse unknown majors. Temp-only RED/GREEN through run-heavy BelowNormal; no Revit launch/closure, push or release. Full broker review required at release. Explicit new worktree _WIP/revit-patch-admit from origin/main.",
       "scope": [
+        "../15.RELEASES/installer/build_host_bridges.ps1",
         "01.APP/colleague_setup.py",
-        "01.APP/nodelang/host_broker_installation.py",
         "01.APP/nodelang/host_addin_retarget.py",
         "01.APP/nodelang/host_artifact_review.py",
-        "02.TESTS/tests_replica/test_revit_patch_admission.py",
+        "01.APP/nodelang/host_broker_installation.py",
+        "01.APP/nodelang/settings_owner.py",
         "02.TESTS/tests_replica/test_fresh_machine_host_brokers.py",
-        "02.TESTS/tests_replica/test_revit_addin_packaging.py",
-        "02.TESTS/tests_replica/test_update_release_path.py",
         "02.TESTS/tests_replica/test_install_prune.py",
-        "../15.RELEASES/installer/build_host_bridges.ps1",
+        "02.TESTS/tests_replica/test_revit_addin_packaging.py",
+        "02.TESTS/tests_replica/test_revit_patch_admission.py",
+        "02.TESTS/tests_replica/test_update_release_path.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     }

@@ -214,7 +214,14 @@ def _guard_agent_effects(server, commands):
             if host in HOST_EFFECT_PROGRAMS:
                 caller = _host_policy_call(name, params, context)
                 if caller:
-                    admission = decide(caller[0], caller[1])
+                    from .hook_decision import _HOST_DISPATCH
+                    from .native_workshop_profile import SERVER_NAME
+                    # This manager belongs to ArchHub's own MCP server. Identity comes from its native attachment.
+                    dispatch = _HOST_DISPATCH.set((caller[1], caller[0]['session_id'], SERVER_NAME))
+                    try:
+                        admission = decide(caller[0], caller[1])
+                    finally:
+                        _HOST_DISPATCH.reset(dispatch)
                     if admission['verdict'] == 'refuse':
                         raise ToolError('Refused: ' + '; '.join(admission['notes'] or admission['rules']))
                     if admission.get('standingPolicy'):

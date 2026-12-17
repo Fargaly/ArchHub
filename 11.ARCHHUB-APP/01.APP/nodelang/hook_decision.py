@@ -647,6 +647,8 @@ def session_file(event) -> tuple[str, dict, dict]:
 # An in-app run (session_files._dispatch_node) names the session document it runs in, so connector.call, host.exec
 # and the canvas Approve card decide with that session's and project's run mode (D-056).
 RUN_DOCUMENT = contextvars.ContextVar("archhub_run_document", default=None)
+# Set only around the native command manager's decision; payload hints are never copied here.
+_HOST_DISPATCH = contextvars.ContextVar("archhub_host_dispatch", default=None)
 # The verified caller of a canvas run (canvas_tools.canvas_run): {'key': '<agent label>|<MCP connection key>', 'label':
 # 'agent:<client name>'}. None is the app's own Canvas Run. The key is the card's asker (dedupe and grouping); the label
 # is only what the card shows.
@@ -662,7 +664,8 @@ def session_document(event) -> tuple[dict | None, str]:
     if isinstance(running, dict):
         found = (running, "")
     else:
-        path, _task, row = session_file(event)
+        event["_session_file"] = session_file(event)
+        path, _task, row = event["_session_file"]
         try:
             document = None
             if path:  # session_files pulls the canvas engines (hundreds of ms): only when there is a file (B3p)
@@ -2641,12 +2644,73 @@ def set_standing_approval(level, owner, action, value, *, path=None, capability=
         return write_permissions({"standing": standing}, environment, path, capability)
 
 
+def _registered_native_host_server(event, environment):
+    """The native attachment and this install's registered connector, never tool arguments."""
+    from .assistant_registration import preflight_install_connectors
+    from .native_agent_mcp import _default_context
+    from .native_workshop_profile import SERVER_NAME
+    metadata = _default_context()
+    if not event.get('session') or list(metadata.values()) != [event['session']]:
+        return ''
+    vendor = {'gemini-cli': 'gemini'}.get(event['vendor'], event['vendor'])
+    ownership = preflight_install_connectors(environment, warning=lambda message: None)
+    return SERVER_NAME if ownership.get(vendor) == 'current' else ''
+
+
+def _native_host_dispatch_matches(event, environment):
+    from .native_workshop_profile import SERVER_NAME
+    dispatch = _HOST_DISPATCH.get()
+    if dispatch is not None:
+        return dispatch == (event.get('vendor'), event.get('session'), SERVER_NAME)
+    server = _registered_native_host_server(event, environment)
+    # This is the outer native dispatch namespace. Nested connector/tool/server hints cannot change it.
+    pieces = event['tool'].split('__')
+    return bool(server and len(pieces) == 3 and pieces[0] == 'mcp' and pieces[1] == server)
+
+
 def _standing_context(event, scope, environment):
     roots = _json_object(_settings_dir(environment) / "workspaces.json").get("roots") or []
     path = _call_path(event)
     project = _project_row(roots, scope.get("project"), path)
     if not project or not project.get("path") or not _under(path, Path(project["path"])):
-        return [], ""
+        # A native chat may live outside its project. Its existing document or explicit Workshop root binds only
+        # host calls; an explicit destination or a different registered cwd remains the stronger boundary.
+        document = session_document(event)[0]
+        properties = (document or {}).get("properties")
+        bound = properties.get("project") if isinstance(properties, dict) else None
+        matches = [row for row in roots if isinstance(row, dict) and row.get("root_id", row.get("id")) == bound]
+        if document is None:
+            native = event.get("_session_file") or ("", {}, {})
+            declaration = native[2] if not native[0] else {}  # a broken document must not fall back to a declaration
+            name = declaration.get("project")
+            matches = [row for row in roots if isinstance(row, dict) and isinstance(name, str) and name
+                       and name in (row.get("root_id", row.get("id")), row.get("label"), row.get("name"))]
+            if (declaration.get("native_session_id") != event.get("session") or len(matches) != 1
+                    or not matches[0].get("path")
+                    or not any(isinstance(raw, str) and Path(raw).is_absolute()
+                               and Path(raw).resolve() == Path(matches[0]["path"]).resolve()
+                               for raw in declaration.get("paths") or [])):
+                return [], ""
+            bound = matches[0].get("root_id", matches[0].get("id"))
+        from .native_host_tools import HOST_TOOLS
+        tool = event["tool"].casefold()
+        leaf = tool.split("__")[-1]
+        if leaf in ("revit_run", "autocad_run"):
+            leaf = str(event["input"].get("tool") or "")
+        engine = str(event["input"].get("engine") or event["input"].get("name") or "")
+        declared_host = any(row["id"] == leaf or tool in ("host.exec", "connector.call") and row["engine"] == engine
+                            for row in HOST_TOOLS)
+        targets = ("file_path", "path", "filePath", "workdir", "cwd", "output_path", "destination", "target")
+        if (not isinstance(bound, str) or not bound or (document is not None and bound != scope.get("project")) or len(matches) != 1
+                or not matches[0].get("path")
+                or matches[0].get("state") != "registered"
+                or not _native_host_dispatch_matches(event, environment)
+                or not declared_host
+                or _host_call_kind(event, "") != "host-model write"
+                or _project_row(roots, path=Path(event["cwd"]).resolve())
+                or any(part.get(key) for part in _call_parts(event["input"]) for key in targets)):
+            return [], ""
+        project = matches[0]
     parents = [row for row in roots if isinstance(row, dict) and row.get("path")
                and _under(Path(project["path"]), Path(row["path"]))]
     parents.sort(key=lambda row: len(str(row["path"])))
@@ -2710,7 +2774,9 @@ def _model_only_host_code(data):
     model_calls = set(('Transaction TransactionGroup SubTransaction SaveAsOptions Start Commit RollBack Dispose Set SetValueString '
                        'Regenerate MoveElement MoveElements RotateElement RotateElements CopyElement CopyElements '
                        'Create CreateBound CreateUnbound NewFamilyInstance NewDetailCurve NewModelCurve NewRoom NewSpace '
-                       'Activate ChangeTypeId Delete Erase Purge Demolish SaveAs Close').split())
+                       'HideElements UnhideElements SetCategoryHidden SetFilterVisibility SetVisibility '
+                       'SetElementOverrides SetWorksetVisibility ImageExportOptions ExportImage SetViewsAndSheets '
+                       'Activate ChangeTypeId Delete Erase Purge Demolish SaveAs').split())
     calls = re.findall(r'\b([A-Za-z_]\w*)\s*(?:<[^;(){}]*>)?\s*\(', text)
     return all(name in _HOST_QUERY_CALLS or name in model_calls for name in calls)
 
@@ -2718,6 +2784,8 @@ def _model_only_host_code(data):
 def _new_project_save(data, event, project, environment):
     """Standing writes cover a new project-local SaveAs, never an overwrite or an unknown destination."""
     code = _COMMENTS['csharp'].sub('', str(data.get('code') or data.get('script') or ''))
+    if not _new_project_image(data, event, project, environment):
+        return False
     count = len(re.findall(r'\bSaveAs\s*\(', code))
     if not count:
         return True
@@ -2733,6 +2801,58 @@ def _new_project_save(data, event, project, environment):
             target = Path(json.loads(literal))
             target = (target if target.is_absolute() else Path(event['cwd']) / target).resolve()
             if not _under(target, Path(row['path'])) or target.exists():
+                return False
+        except (OSError, ValueError, TypeError):
+            return False
+    return True
+
+
+def _new_project_image(data, event, project, environment):
+    """Image export is bounded to a literal new project-local prefix, including Revit's generated names."""
+    code = _COMMENTS['csharp'].sub('', str(data.get('code') or data.get('script') or ''))
+    text = _STRING_LITERAL.sub('""', code)
+    count = len(re.findall(r'\bExportImage\s*\(', text))
+    if not count:
+        return True
+    calls = re.findall(r'\bExportImage\s*\(\s*(\w+)\s*\)', text)
+    row = _project_row(_json_object(_settings_dir(environment) / 'workspaces.json').get('roots') or [], project)
+    if len(calls) != count or not row or not row.get('path'):
+        return False
+    for options in calls:
+        name = re.escape(options)
+        definitions = list(re.finditer(r'\b' + name + r'\s*=\s*new\s+ImageExportOptions\s*'
+                                      r'(?:\(\s*\))?\s*(\{[^{}]*\})?\s*;', code))
+        if len(definitions) != 1:
+            return False
+        definition = definitions[0]
+        initializer = (definition[1] or '{}')[1:-1]
+        body = code[:definition.start()] + code[definition.end():]
+        literal = r'("(?:[^"\\]|\\.)*")'
+        paths = re.findall(r'(?:^|,)\s*FilePath\s*=\s*' + literal + r'\s*(?=,|$)', initializer)
+        paths += re.findall(r'\b' + name + r'\.FilePath\s*=\s*' + literal + r'\s*;', body)
+        # An options reference may only construct, configure or export this one local object. No aliases,
+        # collection escapes, compound path assignments or unreviewed destinations after validation.
+        fields = ('FilePath|ExportRange|ZoomType|FitDirection|PixelSize|Zoom|ImageResolution|'
+                  'HLRandWFViewsFileType|ShadowViewsFileType|ShouldCreateWebSite')
+        value = r'(?:"(?:[^"\\]|\\.)*"|\w+(?:\.\w+)*)'
+        remaining_initializer = re.sub(r'\b(?:' + fields + r')\s*=\s*' + value + r'\s*(?:,|$)', '', initializer).strip()
+        remaining = re.sub(r'\b' + name + r'\.(?:' + fields + r')\s*=\s*' + value + r'\s*;', '', body)
+        remaining = re.sub(r'\bExportImage\s*\(\s*' + name + r'\s*\)', '', remaining)
+        remaining = re.sub(r'\b' + name + r'\.SetViewsAndSheets\s*\(([^;]*)\)\s*;',
+                           lambda m: m[0] if re.search(r'\b' + name + r'\b', _STRING_LITERAL.sub('""', m[1])) else '', remaining)
+        website = initializer + ';' + re.sub(r'\b' + name + r'\.', '', body)
+        if (len(paths) != 1 or remaining_initializer
+                or re.search(r'\b' + name + r'\b', _STRING_LITERAL.sub('""', remaining))
+                or re.search(r'\bShouldCreateWebSite\s*=\s*(?!false\b)\w', website)):
+            return False
+        try:
+            target = Path(json.loads(paths[0]))
+            target = (target if target.is_absolute() else Path(event['cwd']) / target).resolve()
+            if not _under(target, Path(row['path'])) or target.exists() or not target.name:
+                return False
+            # Revit can append a view name and choose an extension. Refuse any existing matching prefix.
+            if target.parent.exists() and any(p.name.casefold().startswith(target.stem.casefold())
+                                              for p in target.parent.iterdir()):
                 return False
         except (OSError, ValueError, TypeError):
             return False
@@ -6986,7 +7106,7 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
     if payload and text and payload.pop("missing", None):
         payload.update(text=text, textLabel=label)
     # Who exactly asks, and for which task: the agent's own declaration and its task, never only its vendor.
-    session = session_file(event) if payload is not None else ("", {}, {})
+    session = (event["_session_file"] if "_session_file" in event else session_file(event)) if payload is not None else ("", {}, {})
     named = str(session[2].get("display_name") or session[2].get("agent") or "")
     saved = {"id": "", "new": False}
     asked_by = _asker(event, scope)  # the only identity that may later take this card's permit

@@ -9,6 +9,7 @@
         "01.APP/nodelang/studio/api.js",
         "01.APP/nodelang/studio/ui.jsx",
         "02.TESTS/tests/test_card_fields.py",
+        "02.TESTS/tests_replica/test_whatsapp_approvals.py",
         "02.TESTS/tests_js/card_fields.test.cjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]

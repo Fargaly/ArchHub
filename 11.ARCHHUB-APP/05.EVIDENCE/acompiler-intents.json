@@ -1,6 +1,18 @@
 {
   "schema_version": 1,
   "intents": {
+    "CARDFIELDS": {
+      "source": "Founder urgent builder request 2026-12-17: derive approval Project, Requested by, Effect, Why and readable How from existing workspace, task, classified action and tool input in the shared card owner for Home and WhatsApp; omit genuinely unknown rows. Reproduce the frozen hook-latency call and repair routine registered-workspace Ask misclassification while preserving real boundaries. Dedicated card-fields worktree from origin/main; apply_patch writes only; red/green via run-heavy BelowNormal; commit -F with process-local JSON intent. No approval, denial, replay, push or release. Report SHA and before/after to Claude session-3333a03fcbb6 within 35 minutes.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/whatsapp_approvals.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ui.jsx",
+        "02.TESTS/tests/test_card_fields.py",
+        "02.TESTS/tests_js/card_fields.test.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "SCHEDULEREADS": {
       "source": "Founder urgent builder request 2026-12-17: read-only Revit 2023 schedule request transaction false held at PreToolUse fcd1ca77d0c5d949a9cf2fdc. Add only GetTableData GetSectionData GetCellText GetCellType GetColumnWidth GetRowHeight GetSectionTypes GetLinkDocuments GetLinkInstances to _HOST_QUERY_CALLS if missing. Preserve property-assignment and Add/Append guards. Red/green existing hook tests: schedule getters plus link names never ask; same script plus SetCellText, InsertRow or RemoveRow still asks. New schedule-reads worktree from origin/main, apply_patch writes only; tests through run-heavy BelowNormal, zero new failures; separate intent registration first commit if required, commit -F with process-local JSON intent. No Revit calls, card replay, push or release. Report SHA and test names to Claude session-3333a03fcbb6 within 30 minutes.",
       "scope": [

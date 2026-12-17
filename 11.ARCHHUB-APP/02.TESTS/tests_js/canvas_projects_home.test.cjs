@@ -46,6 +46,8 @@ async function fixture(t, options = {}) {
     const Btn = ({children,p,sm,plain,ghost,...props}) => React.createElement('button',props,children);
     window.AHIcon = () => null;
     window.UI = {Btn,taskRowReason:()=>'',useAction:()=>({state:'loaded',run:fn=>fn()}),
+      useApprovalSelection:()=>({tick:()=>null,buttons:(cards,props)=>React.createElement(Btn,{...props,onClick:()=>window.ArchHubAPI.approveAll()},'Approve all')}),
+      ApprovalDescription:({card})=>React.createElement('span',null,card.payload?.what||card.title),
       useData:()=>React.useSyncExternalStore(fn=>{listeners.add(fn);return()=>listeners.delete(fn);},()=>window.state),
       useApp:()=>({act:fn=>fn(),show:(...args)=>window.events.push(['show',...args]),setToast:toast=>{window.lastToast=toast;},go:()=>{}}),
       Av:()=>React.createElement('span',{className:'av','aria-hidden':true},'A'),Composer:()=>null,officeRules:()=>[],communityWorkflows:()=>[],productLabel:x=>x};

@@ -12,7 +12,7 @@ const script=name=>name.endsWith('.jsx')?(process.env.APPROVEALL_SOURCE==='1'?tr
 const registry=JSON.parse(fs.readFileSync(process.env.ARCHHUB_COMMAND_REGISTRY||path.join(root,'.cache/testiso-commandregistry/commands.json'),'utf8'));
 const proof=path.resolve(root,'../_WIP/proof');
 
-async function open(t,{group=false,fail=false,dock=false,missing=false}={}){
+async function open(t,{group=false,fail=false,dock=false,missing=false,retryCase="",closed=false,agentFailures=false,cardContext=false}={}){
  const browser=await chromium.launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'});t.after(()=>browser.close());
  const page=await browser.newPage({viewport:{width:1496,height:960}});page.setDefaultTimeout(8000);
  const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error(e.stack);});
@@ -22,7 +22,7 @@ async function open(t,{group=false,fail=false,dock=false,missing=false}={}){
  await page.addStyleTag({content:xyflow.css()+read('style.css')+'html,body{margin:0;height:100%;font:13px/1.45 Inter,system-ui,sans-serif}#root{overflow:hidden}'});
  for(const name of ['vendor/react.js','vendor/react-dom.js','tokens.jsx','ds/index.jsx','icons.jsx'])await page.addScriptTag({content:script(name)});
  await page.addScriptTag({content:xyflow.script()});
- await page.evaluate(({registry,group,fail,missing})=>{
+ await page.evaluate(({registry,group,fail,missing,retryCase,closed,agentFailures,cardContext})=>{
   window.calls=[];window.ARCHHUB_BOOT={token:'fixture',csrf:'fixture'};
   const chain=['Project','Host','Filter','Step','Results'];
   window.scattered={format:'archhub',version:1,id:'task-doc',title:'Scattered task',groups:[],notes:[],viewport:{x:0,y:0,zoom:1},properties:{revision:4,canvasLayout:'v48',taskContext:{task:'task-1'}},
@@ -30,6 +30,13 @@ async function open(t,{group=false,fail=false,dock=false,missing=false}={}){
    wires:chain.slice(1).map((_,i)=>({id:'w'+i,from:{node:'n'+i,socket:'value'},to:{node:'n'+(i+1),socket:'in'}}))};
   const blank={...window.scattered,id:'blank',title:'Untitled',nodes:[],wires:[],properties:{revision:1}};
   const cards=Array.from({length:3},(_,i)=>({id:'ask-'+i,input_digest:'digest-'+i,approvalKind:'ask',status:'pending',title:'Command '+i,who:'Builder',groupBulk:false,...(group?{group:'group-1'}:{}),payload:{what:'Command '+i,run:'echo '+i,to:'Project'}}));
+  const taskRows=retryCase?[{id:'task-1',title:'Failed agent task',status:'IN REVIEW',outcome:'failed',sessionPath:'C:/isolated/task.archhub',owner:'Claude',members:[{name:'Claude',live:false}],workflow:retryCase==='node'?[{id:'n2',type:'param.text',title:'Failed step'}]:[],activity:retryCase==='node'?[{id:'n2',status:'Error'}]:[]}]:agentFailures?[
+   {id:'agent-failed',title:'Agent interrupted',status:'IN REVIEW',outcome:'interrupted'},
+   {id:'session-failed',title:'Agent limit',status:'IN REVIEW',capacity:'LIMIT_REACHED',rowState:'limit reached'},
+   {id:'question',title:'Choose the finish',status:'IN REVIEW'}
+  ]:[];
+  if(cardContext){Object.assign(cards[0],{project:'Tower',asker:{session:'session-1'},taskTitle:'Coordinate door tags'});Object.assign(cards[0].payload,{effect:'Rename two wall tags',undo:'Revit Undo',why:'Resolve coordination',steps:['Read current tags','Rename the selected tags']});}
+  if(retryCase||agentFailures)cards.splice(0);
   if(missing)cards[1].payload.missing='The request has no reviewable payload';
   const grouped=()=>({id:'group-1',input_digest:'group-digest',approvalKind:'group',status:cards.some(c=>c.status==='pending')?'pending':'closed',title:'Run commands',who:'Builder',action:'Run commands',bulkApprove:false,waiting:cards.filter(c=>c.status==='pending').length,members:cards.map(c=>({...c,text:c.payload.run}))});
   window.fetch=async(url,init={})=>{
@@ -44,25 +51,35 @@ async function open(t,{group=false,fail=false,dock=false,missing=false}={}){
    else if(action==='validate')data={ok:true,document:body.document};
    else if(action==='catalogue')data={ok:true,items:[],sessions:[],directory:'mem'};
    else if(action==='solve')data={ok:true,results:{},solved:[],stale:[],ms:0};
+   else if(action==='run'){
+    window.retryStarted=true;await new Promise(resolve=>{window.finishRetry=resolve;});taskRows[0].outcome='';taskRows[0].status='DONE';taskRows[0].activity=[{id:'n2',status:'Done'}];
+    data={ok:true,succeeded:true,results:{n2:{status:'Done',output:'retried'}}};
+   }
    else if(action==='head')data={ok:true,revision:4};
    else if(action==='save'||action==='autosave')data={ok:true,path:body.path,revision:5,document:{...body.document,properties:{...body.document.properties,revision:5}}};
    else if(url==='/api/universal/workshop'){
-    if(body.function==='listApprovals')data={ok:true,result:group?[grouped(),...cards]:cards};
+    if(body.function==='listTasks')data={ok:true,result:taskRows};
+    else if(body.function==='listLiveAgents')data={ok:true,result:window.taskRunning?[{id:'live-agent',name:'Claude',status:'working',task:'task-1'}]:[]};
+    else if(body.function==='reassignTask'){
+     window.retryStarted=true;await new Promise(resolve=>{window.finishRetry=resolve;});window.taskRunning=true;taskRows[0].status='WIP';taskRows[0].outcome='';taskRows[0].activity=[];data={ok:true,result:taskRows[0]};
+    }
+    else if(body.function==='listApprovals')data={ok:true,result:group?[grouped(),...cards]:cards};
     else if(body.function==='listWorkshopMessages')data={ok:true,result:{messages:[]}};
     else if(body.function==='openTaskGraph')data={ok:true,result:{id:'task-1',taskId:'task-1',path:'C:/isolated/task.archhub',title:'Scattered task',workflow:[],parameters:[],activity:[],messages:[]}};
     else if(body.function==='answerApproval'){
      const card=cards.find(c=>c.id===body.args[1]);
-     if(fail&&card?.id==='ask-1')data={ok:true,result:{ok:false,error:'Command 1 refused'}};
+     if(closed){card.status='denied';data={ok:true,result:{ok:false,error:'This approval is closed.'}};}
+     else if(fail&&card?.id==='ask-1')data={ok:true,result:{ok:false,error:'Command 1 refused'}};
      else {if(card)card.status='approved';data={ok:true,result:{ok:true,id:card?.id,status:'approved'}};}
     }
    }
    else if(url==='/api/universal/settings-action'&&body.function==='readHomeLayout')data={ok:true,result:{homeLayout:{width:300,collapsed:false,order:[],hidden:[],board:{v:1,cols:12,blocks:[{id:'sessions',type:'sessions',x:0,y:0,w:12,h:4,p:{}}]}}}};
    return {ok:true,status:200,headers:{get:()=>null},json:async()=>data};
   };
- },{registry,group,fail,missing});
+ },{registry,group,fail,missing,retryCase,closed,agentFailures,cardContext});
  for(const name of ['studio-authority.js','api.js'])await page.addScriptTag({content:script(name)});
  await page.evaluate(()=>window.ArchHubAPI.ready);
- for(const name of ['ui.jsx','answer-widgets.jsx','ds_home2.jsx','ds_library.jsx','ds_screens.jsx','context-menus.jsx'])await page.addScriptTag({content:script(name)});
+ for(const name of ['ui.jsx','answer-widgets.jsx','ds_home2.jsx','ds_workshop3.jsx','ds_library.jsx','ds_screens.jsx','context-menus.jsx'])await page.addScriptTag({content:script(name)});
  await page.addScriptTag({path:path.join(studio,'compiled/react-resizable-panels.js')});
  if(dock)await page.addScriptTag({content:script('dock.jsx')});
  await page.evaluate(()=>Object.assign(window.UI,{Workshop:()=>null,Settings:()=>null,Composer:()=>null,AccountIdentity:()=>null,BaboomSprite:()=>null,GraphProperties:()=>null,NodeRunPolicy:()=>null,MixedProperties:()=>null,CapabilityRows:()=>null}));
@@ -159,4 +176,38 @@ test('opening scattered task renders project, host, filter, steps, results in or
  await screenshot(page,'canvas');await page.evaluate(()=>window.ArchHubAPI.saveSession());
  const saved=await page.evaluate(()=>window.calls.find(c=>c.body?.action==='save').body.document);
  for(let i=1;i<saved.nodes.length;i++)assert.ok(saved.nodes[i].position.x>saved.nodes[i-1].position.x);assert.deepEqual(errors,[]);
+});
+
+test('a concurrently closed approval leaves Home immediately and stays absent after refresh',async t=>{
+ const {page,errors}=await open(t,{closed:true});
+ const row=page.locator('[data-hbrow="approval:ask-0"]');await row.locator('[data-hbok]').click();
+ await page.getByText('This request already closed. Removed from Needs you.',{exact:true}).waitFor();
+ assert.equal(await row.count(),0);await page.evaluate(()=>window.ArchHubAPI.listTasks());assert.equal(await row.count(),0);assert.deepEqual(errors,[]);
+});
+for(const retryCase of ['node','agent'])test('Retry '+retryCase+' failure executes its existing owner while Home shows running',async t=>{
+ const {page,errors}=await open(t,{retryCase});const row=page.locator('[data-home-task="task-1"]');
+ await row.getByRole('button',{name:'Retry',exact:true}).click();
+ await page.waitForFunction(()=>window.retryStarted===true);
+ assert.equal(await row.getAttribute('data-home-state'),'Running');
+ assert.ok(await page.locator('[data-home-ready]').count(),'Retry keeps Home open');
+ const calls=await page.evaluate(()=>window.calls);
+ if(retryCase==='node')assert.ok(calls.some(c=>c.body?.action==='run'&&c.body.again===true&&c.body.roots?.includes('n2')));
+ else {assert.ok(calls.some(c=>c.body?.function==='reassignTask'&&c.body.args[0]==='task-1'));assert.equal(calls.filter(c=>c.body?.function==='openTaskGraph').length,0);}
+ await page.evaluate(()=>window.finishRetry());await page.waitForTimeout(100);assert.deepEqual(errors,[]);
+});
+test('agent and session failures stay outside Needs you while a founder question remains',async t=>{
+ const {page,errors}=await open(t,{agentFailures:true});
+ const needs=page.locator('[data-hbgrp="need"]');
+ assert.equal(await needs.locator('[data-home-task="agent-failed"]').count(),0);
+ assert.equal(await needs.locator('[data-home-task="session-failed"]').count(),0);
+ assert.equal(await needs.locator('[data-home-task="question"]').count(),1);
+ assert.equal(await page.locator('[data-home-task="agent-failed"]').count(),1);
+ assert.equal(await page.locator('[data-home-task="session-failed"]').count(),1);assert.deepEqual(errors,[]);
+});
+for(const dock of [false,true])test((dock?'Workshop':'Home')+' approval cards show only supplied project, requester, effect, steps and reason',async t=>{
+ const {page,errors}=await open(t,{cardContext:true,dock});
+ const context=page.locator((dock?'[data-ws-approval="ask-0"]':'[data-hbrow="approval:ask-0"]')+' [data-approval-context]');
+ assert.match(await context.innerText(),/Project: Tower/);assert.match(await context.innerText(),/Requested by: Builder · session-1/);
+ assert.match(await context.innerText(),/Rename two wall tags · Revit Undo/);assert.match(await context.innerText(),/Resolve coordination/);
+ assert.deepEqual(await context.locator('li').allTextContents(),['Read current tags','Rename the selected tags']);assert.deepEqual(errors,[]);
 });

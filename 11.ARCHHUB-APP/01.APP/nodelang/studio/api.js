@@ -792,6 +792,20 @@ for(const fn of ['setTaskStatus','archiveTask','restoreArchivedTask','reassignTa
  api[fn]=async(...args)=>{const result=await workshop(fn,args);if(result?.ok===false)return result;await refreshTasks();if(['reassignTask','setTaskDelegate','setTaskAgentAccess'].includes(fn)&&sessionDocument?.properties?.taskContext?.task===args[0])await pollFile(true).catch(()=>{});return result;};
 }
 api.continueTaskWithAgent=(id,agent)=>api.reassignTask(id,agent);
+api.retryTask=async id=>{
+ const task=state.tasks.find(row=>row.id===id);
+ if(!task)throw Error('This task is no longer listed. Refresh Home and retry.');
+ const failed=(task.activity||[]).find(step=>/^(failed|error)$/i.test(step.status||'')&&(task.workflow||[]).some(node=>node.id===step.id));
+ if(failed){
+  const opened=await api.openTaskGraph(id);
+  if(opened?.cancelled)throw Error('The task changed before Retry. Choose it again.');
+  const result=await api.runNode(failed.id,true);
+  await refreshTasks();return result;
+ }
+ const result=await api.reassignTask(id,task.delegate||task.owner||'');
+ if(result?.ok===false)throw Error(result.error||result.message||'The agent did not accept Retry.');
+ return result;
+};
 api.deleteTask=async(id,revision=null)=>{
  const isOpen=()=>sessionDocument?.properties?.taskContext?.task===id;
  if(isOpen()){
@@ -892,13 +906,28 @@ for(const name of hostSkillActions)api[name]=async(...args)=>{
  await refreshHostSkills();await refreshApprovals();return result;
 };
 const settleCard=(id,status)=>publish({approvals:state.approvals.map(c=>c.id===id?{...c,status}:c)});
+async function answerHeld(card, decision, remember='') {
+ try {
+  const result=await workshop('answerApproval',[card.approvalKind,card.id,card.input_digest,decision,remember]);
+  if(result?.ok===false)throw Error(result.error||result.message||'The approval could not be saved.');
+  return result;
+ } catch(error) {
+  if(!/This approval is closed\.|This group is no longer listed\.|Decide the exact approval shown\./.test(error.message||''))throw error;
+  settleCard(card.id,'closed');
+  await refreshApprovals();
+  const message='This request already closed. Removed from Needs you.';
+  publish({approvalNotice:message});
+  return {ok:true,status:'closed',message};
+ }
+}
 const approveDelegation=api.approve;
 api.approve=async(id,...args)=>{
  const card=state.approvals.find(c=>c.id===id);
  if(['ask','canvas'].includes(card?.approvalKind)){
   if(card.approvalKind==='canvas')await flushAutosave();
   const remember=['Project','Session'].includes(args[0]) ? args[0] : '';
-  const result=await workshop('answerApproval',[card.approvalKind,id,card.input_digest,'approve',remember]);
+  const result=await answerHeld(card,'approve',remember);
+  if(result?.status==='closed')return result;
   if(result?.status!=='approved')throw Error(result?.error||result?.message||'The held action was not released.');
   settleCard(id,result.status);  // the owner's answer closes the card at once; the list re-read follows
   if(card.approvalKind==='canvas' && card.path===sessionPath)await pollFile(true);
@@ -924,7 +953,8 @@ api.decline=async id=>{
  const card=state.approvals.find(c=>c.id===id);
  if(['ask','canvas'].includes(card?.approvalKind)){
   if(card.approvalKind==='canvas')await flushAutosave();
-  const result=await workshop('answerApproval',[card.approvalKind,id,card.input_digest,'deny']);
+  const result=await answerHeld(card,'deny');
+  if(result?.status==='closed')return result;
   if(result?.status!=='declined')throw Error(result?.error||result?.message||'The held action was not refused.');
   settleCard(id,result.status);
   if(card.approvalKind==='canvas'&&card.path===sessionPath)await pollFile(true);
@@ -1375,6 +1405,16 @@ api.approvalUndoable=card=>card.recoverable===true||card.undoable===true||card.c
 api.approvalMeta=card=>{
  const p=card.payload||{},when=card.at?Number(card.at)*1000:Date.parse(card.created_at||''),minutes=Math.max(0,Math.floor((Date.now()-when)/60000));
  return [p.host||card.host,p.model_name||p.model||p.document_name||p.document||card.where,p.view_name||p.view||p.sheet||card.view,card.who||'An agent',Number.isFinite(minutes)?(minutes<1?'now':minutes<60?minutes+' min':Math.floor(minutes/60)+' h'):null].filter(Boolean).join(' · ');
+};
+api.approvalContext=card=>{
+ const p=card.payload||{},task=state.tasks.find(t=>t.id===(card.taskId||card.work)||card.taskIds?.includes(t.id));
+ const project=card.project||task?.project||p.project,workspace=state.workspaces.find(w=>w.id===(task?.workspace||project));
+ const steps=p.steps||card.steps||task?.plan||task?.workflow||[];
+ return {project:workspace?.label||workspace?.name||project||'Not supplied',
+  requester:[card.who,card.asker?.session||card.session].filter(Boolean).join(' · ')||'Not supplied',
+  effect:[p.effect||p.changeSummary||p.target||p.model_name||card.where,p.undo].filter(Boolean).join(' · ')||'Not supplied',
+  steps:(Array.isArray(steps)?steps:[]).map(step=>typeof step==='string'?step:step.title||step.what||step.name).filter(Boolean),
+  why:p.why||card.why||card.taskTitle||task?.description||task?.title||'Not supplied'};
 };
 api.approveAll=async(pending=api.pendingApprovals())=>{
  if(!pending.length)throw Error('No requests are pending.');

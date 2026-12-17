@@ -24,6 +24,87 @@ CARD = {"id": "app:ask:abc", "input_digest": "d1", "approvalKind": "ask", "statu
         "title": "Send", "who": "Codex", "summary": "Codex: sends the weekly report to the client"}
 
 
+def test_group_note_omits_closed_members_without_renumbering():
+    text = wa.group_text({'who':'Codex', 'action':'Edit', 'members':[
+        {'id':'closed','status':'expired'}, {'id':'open','status':'pending'}]})
+    assert '\n1.' not in text and '\n2.' in text
+
+
+@pytest.mark.parametrize("decision,restart", [("deny", False), ("approve", False), ("approve", True)])
+def test_decided_revit_retry_never_notifies(root, monkeypatch, decision, restart):
+    from nodelang import hook_decision as owner
+    from nodelang import studio_tunnel
+    notified = []
+    monkeypatch.setattr(studio_tunnel, "notify_phone", lambda *args: notified.append(args))
+    monkeypatch.setattr(wa, "_quiet", lambda now: False)
+    event = {"tool": "revit_execute_csharp", "input": {"code": "result = 1;", "transaction": True},
+             "vendor": "codex", "session": "revit-session"}
+    digest = owner._call_digest(event, "write", "tool-ask")
+    def request():
+        return owner._remember(event, "write", "tool-ask", digest, "Revit change", os.environ,
+                               replay={"kind": "permit", "tool": event["tool"], "arguments": event["input"]})
+    hold = request()
+    assert wa.post_cards(owner.ask_reviews(), lambda identity: True, base=root) == [hold]
+    founder_decision.ask_apply(hold, digest, decision, os.environ)
+    recorded = owner.approval_record(os.environ, hold)
+    notified.clear()
+    if restart:
+        monkeypatch.setattr(owner, "_SEAL_KEY", b"new server run" * 3)
+        monkeypatch.setattr(owner, "_PERMITS", {})
+        monkeypatch.setattr(owner, "_DECIDED", {})
+        monkeypatch.setattr(owner, "NOTICE_SECTIONS", [])
+        owner.settle_unsealed_approvals(os.environ)
+        assert not owner._take_permit_here(digest, owner._asker(event), hold, os.environ)
+    with pytest.raises(owner._AlreadyDecided, match='already decided'):
+        request()
+    assert owner.approval_record(os.environ, hold) == recorded
+    assert not [card for card in owner.ask_reviews() if card["status"] == "pending"]
+    assert owner.ask_groups() == []
+    assert wa.post_cards(owner.ask_reviews(), lambda identity: True, base=root) == []
+    assert notified == []
+
+
+def test_undecided_revit_retry_posts_exactly_once(root, monkeypatch):
+    from nodelang import hook_decision as owner
+    monkeypatch.setattr(wa, "_quiet", lambda now: False)
+    def request():
+        return owner.agent_permission(os.environ, "Codex", "revit_execute_csharp", "write",
+                                      {"code": "result = 1;", "transaction": True}, "revit-session")
+    hold, digest = request()
+    assert request() == (hold, digest)
+    assert wa.post_cards(owner.ask_reviews(), lambda identity: True, base=root) == [hold]
+    assert wa.post_cards(owner.ask_reviews(), lambda identity: True, base=root) == []
+
+
+def test_old_requeued_decision_is_suppressed_and_retained(root, monkeypatch):
+    from nodelang import hook_decision as owner
+    monkeypatch.setattr(wa, "_quiet", lambda now: False)
+    hold, digest = owner.agent_permission(os.environ, "Codex", "revit_execute_csharp", "write",
+                                         {"code": "result = 1;"}, "revit-session")
+    founder_decision.ask_apply(hold, digest, "deny", os.environ)
+    duplicate = hold + ":2"
+    def requeue(path):
+        saved = owner._read_holds(path)
+        saved["holds"][duplicate] = json.loads(json.dumps(saved["holds"][hold]))
+        saved["holds"][duplicate].update(id=duplicate, status="pending", record={"decided": None})
+        # Exercise the real owner's history pruning, not a separate dedup fixture/store.
+        for index in range(201):
+            identity = "expired-" + str(index)
+            saved["holds"][identity] = {"id": identity, "input_digest": identity,
+                                        "status": "expired", "at": time.time()}
+        owner._write_holds(path, saved)
+    owner._with_ask_file(os.environ, requeue)
+    assert owner.approval_record(os.environ, hold)["decided"]["outcome"] == "denied"
+    assert not owner.needs_founder(duplicate)
+    assert not [card for card in owner.ask_reviews() if card["status"] == "pending"]
+    assert owner.ask_groups() == []
+    assert wa.post_cards(owner.ask_reviews(), lambda identity: True, base=root) == []
+    changed, _ = owner.agent_permission(os.environ, "Codex", "revit_execute_csharp", "write",
+                                        {"code": "result = 2;"}, "revit-session")
+    assert changed != hold
+    assert wa.post_cards(owner.ask_reviews(), lambda identity: True, base=root) == [changed]
+
+
 @pytest.fixture(autouse=True)
 def bridge_signs(monkeypatch):
     """The rows here play what the spawned bridge signed (test-only signing helper, D-085 rev 2)."""

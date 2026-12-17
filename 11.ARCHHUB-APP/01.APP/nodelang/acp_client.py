@@ -761,8 +761,14 @@ def approve_card(agent_label, deadline, stopped=lambda: False, cwd='', refused=l
             refused(reason)
             return {'outcome': 'selected', 'optionId': options.get('reject_once'), 'reason': reason}
         # The owner's permit-only entry: what the agent calls its action is shown, never used to choose what Approve does.
-        hold, digest = hook_decision.agent_permission(os.environ, agent_label, title, action, call.get('rawInput'),
-                                                      request.get('sessionId'))
+        try:
+            hold, digest = hook_decision.agent_permission(os.environ, agent_label, title, action, call.get('rawInput'),
+                                                          request.get('sessionId'))
+        except hook_decision._AlreadyDecided as decided:
+            reason = str(decided)
+            refused(reason)
+            return {'outcome': 'selected', 'optionId': options['reject_once'], 'reason': reason} if options.get('reject_once') else {
+                'outcome': 'cancelled', 'reason': reason}
         options = {row.get('kind'): row.get('optionId') for row in request.get('options') or ()}
         if not hold:
             return {'outcome': 'cancelled'}
@@ -773,8 +779,10 @@ def approve_card(agent_label, deadline, stopped=lambda: False, cwd='', refused=l
             except OSError:   # the file could not be read just now: unknown, not a denial; read again
                 time.sleep(ACP_NODE['params']['card_poll_seconds'])
                 continue
-            if status == 'approved' and hook_decision._take_permit(digest, os.environ, asker, card=hold) and options.get('allow_once'):
-                return {'outcome': 'selected', 'optionId': options['allow_once']}
+            if status == 'approved':
+                if hook_decision._take_permit(digest, os.environ, asker, card=hold) and options.get('allow_once'):
+                    return {'outcome': 'selected', 'optionId': options['allow_once']}
+                break  # an already-used or revoked approval is terminal, never an endless wait
             if status not in ('pending', 'releasing', 'approved'):
                 break
             time.sleep(ACP_NODE['params']['card_poll_seconds'])
@@ -783,7 +791,14 @@ def approve_card(agent_label, deadline, stopped=lambda: False, cwd='', refused=l
             if hook_decision.approval_status(os.environ, hold) == 'pending':
                 hook_decision.withdraw_approval(os.environ, hold, agent_label)
         rejected = options.get('reject_once')
-        return {'outcome': 'selected', 'optionId': rejected} if rejected else {'outcome': 'cancelled'}
+        try:
+            recorded = hook_decision.approval_record(os.environ, hold).get('decided') or {}
+        except KeyError:
+            recorded = {}
+        reason = (hook_decision.DECIDED_REFUSAL if recorded.get('outcome') in ('approved', 'denied')
+                  else 'Approval was not granted; nothing ran.')
+        refused(reason)
+        return {'outcome': 'selected', 'optionId': rejected, 'reason': reason} if rejected else {'outcome': 'cancelled', 'reason': reason}
     return permission
 
 

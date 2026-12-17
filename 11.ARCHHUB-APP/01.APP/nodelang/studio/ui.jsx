@@ -424,7 +424,7 @@
         const result = await u.act(() => mode === 'decline' ? api.decline(id) : api.approve(id, remember || mode));
         if (result?.ok === false) setDecisionError(result.message);
         if (result && result.ok !== false) {
-          if (mode !== 'decline') setJustApproved(true);
+          if (mode !== 'decline' && result.status !== 'closed') setJustApproved(true);
           await api.listTasks?.();
         }
       } catch (error) {
@@ -1330,10 +1330,15 @@
     };
     return {pending, selected, tick, buttons, confirm};
   };
-  window.UI.ApprovalDescription = ({card}) => <div className="approval-description">
+  window.UI.ApprovalDescription = ({card}) => { const context=window.ArchHubAPI.approvalContext(card); return <div className="approval-description">
     <div data-approval-summary="" dir="auto">{window.ArchHubAPI.approvalSummary(card)}</div>
     <div className="soft approval-meta">{window.ArchHubAPI.approvalMeta(card)}</div>
+    <div data-approval-context="" className="grid" style={{gap:2}}>
+      <span><b>Project:</b> {context.project}</span><span><b>Requested by:</b> {context.requester}</span>
+      <span><b>Effect:</b> {context.effect}</span><span><b>Why:</b> {context.why}</span>
+      <div><b>How:</b> {context.steps.length ? <ol style={{margin:'2px 0',paddingInlineStart:20}}>{context.steps.map((step,i)=><li key={i}>{step}</li>)}</ol> : 'Steps not supplied'}</div>
+    </div>
     {window.ArchHubAPI.approvalCode(card) ? <details className="approval-details"><summary>Show code</summary><pre>{String(window.ArchHubAPI.approvalCode(card))}</pre></details> : null}
-  </div>;
+  </div>; };
 
 })();

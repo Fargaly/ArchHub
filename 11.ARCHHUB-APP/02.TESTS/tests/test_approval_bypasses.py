@@ -306,8 +306,8 @@ def test_a_push_to_another_remote_asks(tmp_path):
 
 def test_unsealed_approvals_from_before_the_update_make_one_notice_not_a_card_flood(tmp_path):
     """D-085 update step: 12 approvals decided before the update and not yet used carry no seal. On first start they
-    close into ONE Home notice listing them and make no card; each agent is told once to ask again; its next ask is its
-    normal single card. The step runs once."""
+    close quietly without changing the recorded decision or opening execution authority. Retries stay quiet.
+    The step runs once."""
     work, env = _guard_rig(tmp_path)
     folders = []
     for number in range(12):
@@ -319,29 +319,27 @@ def test_unsealed_approvals_from_before_the_update_make_one_notice_not_a_card_fl
     held = json.loads(store.read_text(encoding="utf-8"))
     for hold in holds:  # as a build before D-085 left them: approved, permit open, no seal
         held["holds"][hold].update(status="approved", permit_open=True)
-        held["holds"][hold]["record"]["decided"] = {"who": "founder", "when": "2026-12-10T00:00:00Z", "outcome": "approved"}
+        held["holds"][hold]["record"]["decided"] = {"who": "founder", "when": hook_decision._approval_now(), "outcome": "approved"}
     store.write_text(json.dumps(held), encoding="utf-8")
     pending = lambda: [r for r in hook_decision._read_holds(store)["holds"].values() if r.get("status") == "pending"]
 
     assert hook_decision.settle_unsealed_approvals(env) == 12
     notices = [g for g in hook_decision.ask_groups(env) if g.get("notice")]
-    assert [g["notice"]["text"] for g in notices] == ["12 earlier approvals need a fresh yes"], notices
-    assert len(notices[0]["members"]) == 12 and pending() == []           # one list, no new card
+    assert notices == [] and pending() == []
     for folder in folders:                                                 # each waiting agent: one plain refusal
         told = _remove(env, work, folder)
-        assert told["verdict"] == "refuse" and told["rules"] == ["fresh-yes-needed"], told
+        assert told["verdict"] == "refuse" and told["rules"] == ["already-decided"], told
     assert pending() == []
-    for folder in folders:                                                 # its next ask: its normal single card
-        assert _remove(env, work, folder)["verdict"] == "ask"
-        assert _remove(env, work, folder)["verdict"] == "ask"             # asking twice is still one card
-    assert len(pending()) == 12
+    for folder, hold in zip(folders, holds):
+        assert _remove(env, work, folder)["verdict"] == "refuse"
+        assert _remove(env, work, folder)["verdict"] == "refuse"
+    assert pending() == []
     assert hook_decision.settle_unsealed_approvals(env) == 0               # ran once
-    assert len([g for g in hook_decision.ask_groups(env) if g.get("notice")]) == 1
+    assert not [g for g in hook_decision.ask_groups(env) if g.get("notice")]
 
 
-def test_restart_replacements_and_the_notice_are_bounded(tmp_path, monkeypatch):
-    """Codex d45f1036 #6: the per-asker cap on replacement cards is checked under the insert lock, and the notice
-    lists at most _NOTICE_MEMBERS (its text still counts all)."""
+def test_restart_decided_retries_create_no_replacements_or_notice(tmp_path, monkeypatch):
+    """A replacement-card cap never turns a recorded decision into a new notification."""
     monkeypatch.setattr(hook_decision, "_REPLACEMENT_CAP", 5)
     monkeypatch.setattr(hook_decision, "_NOTICE_MEMBERS", 4)
     work, env = _guard_rig(tmp_path)
@@ -355,12 +353,11 @@ def test_restart_replacements_and_the_notice_are_bounded(tmp_path, monkeypatch):
     held = json.loads(store.read_text(encoding="utf-8"))
     for hold in holds:
         held["holds"][hold].update(status="approved", permit_open=True)
-        held["holds"][hold]["record"]["decided"] = {"who": "founder", "when": "2026-12-10T00:00:00Z", "outcome": "approved"}
+        held["holds"][hold]["record"]["decided"] = {"who": "founder", "when": hook_decision._approval_now(), "outcome": "approved"}
     store.write_text(json.dumps(held), encoding="utf-8")
     assert hook_decision.settle_unsealed_approvals(env) == 12
-    [notice] = [g for g in hook_decision.ask_groups(env) if g.get("notice")]
-    assert notice["notice"]["text"] == "12 earlier approvals need a fresh yes" and len(notice["members"]) == 4
+    assert not [g for g in hook_decision.ask_groups(env) if g.get("notice")]
     for folder in folders:
-        assert _remove(env, work, folder)["rules"] == ["fresh-yes-needed"]
-    verdicts = [_remove(env, work, folder)["verdict"] for folder in folders]
-    assert verdicts.count("ask") == 5 and verdicts.count("refuse") == 7, verdicts
+        assert _remove(env, work, folder)["rules"] == ["already-decided"]
+    assert all(_remove(env, work, folder)["verdict"] == "refuse" for folder in folders)
+    assert not [card for card in hook_decision.ask_reviews(env) if card["status"] == "pending"]

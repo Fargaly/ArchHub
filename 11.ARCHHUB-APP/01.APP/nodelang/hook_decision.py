@@ -4799,9 +4799,10 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
             elif taken is None:   # no running ArchHub answered: nothing can approve it now, so nothing is held
                 mode = ("refuse", "app-not-running")
                 notes.append(APP_NOT_RUNNING)
-            elif (fresh := _fresh_yes(digest, environment, _asker(event, scope))) == "refuse":
-                mode = ("refuse", "fresh-yes-needed")  # once: its next ask is one normal card (D-085 rev 2)
-                notes.append(FRESH_YES)
+            elif (fresh := _fresh_yes(digest, environment, _asker(event, scope))) in ("refuse", "decided"):
+                reason = DECIDED_REFUSAL if fresh == "decided" else FRESH_YES
+                mode = ("refuse", "already-decided" if fresh == "decided" else "fresh-yes-needed")
+                notes.append(reason)
             else:
                 summary = _RISKY.get(action, _REASONS[mode[1]]) if mode[1] == "risky-action" else _REASONS.get(mode[1], mode[1])
                 try:
@@ -4812,6 +4813,9 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
                 except _TooManyWaiting:
                     mode = ("refuse", "too-many-waiting")
                     notes.append(_REASONS["too-many-waiting"])
+                except _AlreadyDecided:
+                    mode = ("refuse", "already-decided")
+                    notes.append(DECIDED_REFUSAL)
     if mode:
         rules = [mode[1]]
     # The version line records which scanner ran. It is not a reason to hold the call.
@@ -5538,6 +5542,9 @@ def _payload_sources(data) -> list:
         inner = data.get(key) if isinstance(data, dict) else None
         if isinstance(inner, dict):
             sources.extend(_payload_sources(inner))
+    for key in ('commands', 'calls'):
+        for inner in data.get(key, []) if isinstance(data, dict) and isinstance(data.get(key), list) else []:
+            sources.extend(_payload_sources(inner))
     return sources
 
 
@@ -5835,7 +5842,16 @@ def _read_holds(path: Path) -> dict:
 
 
 def _write_holds(path: Path, data: dict) -> None:
-    closed = [(key, row) for key, row in data["holds"].items() if row.get("status") != "pending"]
+    # Decided rows expire after seven days; the 200-row cap is for other
+    # closed history. Pending work and a release in flight are never evicted.
+    cutoff = time.time() - 7 * 86400
+    for key, row in list(data['holds'].items()):
+        outcome = (_approval_record(row).get('decided') or {}).get('outcome')
+        if outcome in ('approved', 'denied') and _decision_time(row) < cutoff and row.get('status') != 'releasing':
+            data['holds'].pop(key)
+    closed = [(key, row) for key, row in data["holds"].items()
+              if row.get("status") not in ("pending", "releasing")
+              and not _recorded_decision(row)]
     if len(closed) > 200:
         closed.sort(key=lambda item: item[1].get("at") or 0)
         for key, _row in closed[:len(closed) - 200]:
@@ -5929,6 +5945,32 @@ def _approval_record(row):
             "decided": decided}
 
 
+def _recorded_decision(row):
+    """Durable notification suppression only; this never opens an execution permit."""
+    return ((_approval_record(row).get("decided") or {}).get("outcome") in ("approved", "denied")
+            and _decision_time(row) >= time.time() - 7 * 86400)
+
+
+def _decision_time(row):
+    try:
+        return datetime.fromisoformat(row['record']['decided']['when'].replace('Z', '+00:00')).timestamp()
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return float(row.get('at') or 0)
+
+
+def _request_key(row):
+    return row.get("input_digest"), json.dumps(row.get("asker"), sort_keys=True)
+
+
+def _notification_rows(rows):
+    """Older clients may already have re-queued a decided request under a new card id."""
+    decided = {_request_key(row) for row in rows.values() if _recorded_decision(row)}
+    return {identity: row for identity, row in rows.items()
+            if row.get("status") != "pending" or (
+                _request_key(row) not in decided
+                and time.time() - float(row.get("at") or 0) < APPROVAL_NODE["params"]["expire_seconds"])}
+
+
 def _stamp_decision(row, who, outcome):
     if outcome not in APPROVAL_OUTCOMES:
         raise ValueError("Approval outcome must be approved, denied, expired or withdrawn")
@@ -5943,6 +5985,9 @@ def approval_status(environment, hold_id):
     Raises OSError when the file cannot be read right now: that is unknown, never a denial; read again."""
     environment = os.environ if environment is None else environment
     row = _read_holds(_ask_path(environment))["holds"].get(hold_id) or {}
+    if row.get('status') == 'pending' and (_recorded_decision(row)
+            or time.time() - float(row.get('at') or 0) >= APPROVAL_NODE['params']['expire_seconds']):
+        return 'expired'  # a legacy stale row cannot leave its waiting agent asleep
     if row.get("status") in ("approved", "releasing") and not _sealed(row, environment):
         return "unsealed"   # marked approved outside the running app: nothing waiting on it runs (D-085)
     return row.get("status")
@@ -6018,6 +6063,12 @@ def _ask_card(row: dict) -> dict:
     card.update({key: row[key] for key in ('taskTitle', 'project', 'receipt') if row.get(key)})
     if isinstance(payload, dict):
         card['payload'] ={key: value for key, value in payload.items() if not (key == 'missing' and card['text'])}
+    # Old cards kept code in their raw text; derive the same disclosure from
+    # their frozen arguments, without reading a host or changing the request.
+    code_payload = ask_payload({'tool': str(replay.get('tool') or replay.get('action') or '')}, 'write', replay.get('arguments'), git=False)
+    if code_payload.get('code'):
+        card['payload'] = {**(card.get('payload') or {}), **code_payload}
+        card['text'] = ''
     canvas = row.get('canvas') or {}
     if canvas.get('path') and canvas.get('nodeId'):
         card.update(path=canvas['path'], nodeId=canvas['nodeId'], canvasNodes=[dict(canvas)])
@@ -6149,7 +6200,7 @@ def needs_founder(hold_id, environment=None) -> bool:
     effect (FOUNDER_RULES). Only such cards reach his phone channel; the rest wait in the app."""
     environment = os.environ if environment is None else environment
     try:
-        row = _read_holds(_ask_path(environment))["holds"].get(hold_id)
+        row = _notification_rows(_read_holds(_ask_path(environment))["holds"]).get(hold_id)
         permissions = read_permissions(environment)
     except OSError:
         return False
@@ -6227,10 +6278,9 @@ NOTICE_SECTIONS = [_whatsapp_kept_numbers]
 def settle_unsealed_approvals(environment=None) -> int:
     """At every server start (D-085 rev 2: permits live in the server's memory, so a restart forgets them): rows
     decided but not used (an approved permit still open, or a release in flight) that this run did not seal are
-    quarantined, never replayed and never turned into cards. ONE Home notice ("N earlier approvals need a fresh yes")
-    lists them; an unseen notice from an earlier start is extended, not repeated. The agent waiting on each gets one
-    plain refusal telling it to ask again; its next ask is its normal single card (deduplicated by asker and input,
-    at most _REPLACEMENT_CAP waiting per asker). Returns how many were quarantined now."""
+    quarantined and never replayed. Recorded decisions stay recorded and notify no surface again.
+    Legacy rows without a recorded decision share one Home notice; an unseen notice is extended.
+    Returns how many were quarantined now. Execution permits are never restored from disk."""
     environment = os.environ if environment is None else environment
     count = {"n": 0}
     sections = []
@@ -6246,13 +6296,22 @@ def settle_unsealed_approvals(environment=None) -> int:
     def change(file_path):
         held = _read_holds(file_path)
         closed = []
+        quiet_closed = 0
         for row in held["holds"].values():
             open_use = row.get("status") == "releasing" or (row.get("status") == "approved" and row.get("permit_open") is True)
             if open_use and not _sealed(row):
+                if _recorded_decision(row):
+                    # Restart revokes execution authority, not the founder's recorded decision.
+                    row.update(status="expired", permit_open=False, freshYes=True, error=FRESH_YES)
+                    quiet_closed += 1
+                    continue
                 _stamp_decision(row, "ArchHub restart", "expired")
                 row.update(status="expired", permit_open=False, freshYes=True, error=FRESH_YES)
                 closed.append({"id": row["id"], "input_digest": row.get("input_digest") or ""})
         if not closed and not sections:
+            if quiet_closed:
+                _write_holds(file_path, held)
+                count["n"] = quiet_closed
             return
         groups = held.setdefault("groups", {})
         group = next((g for g in groups.values() if g.get("key") == _NOTICE_KEY and g.get("notice")
@@ -6272,15 +6331,19 @@ def settle_unsealed_approvals(environment=None) -> int:
         group["sections"] = sections
         group["notice"] = {"text": "; ".join(lines), "who": "ArchHub", "at": time.time(), "seen": False}
         _write_holds(file_path, held)
-        count["n"] = len(closed)
+        count["n"] = len(closed) + quiet_closed
 
     _with_ask_file(environment, change)
     return count["n"]
 
 
+DECIDED_REFUSAL = "This request was already decided. This repeat request was refused; nothing ran. Change the request before asking again."
+_REASONS['already-decided'] = DECIDED_REFUSAL
+
+
 def _fresh_yes(digest, environment, asker):
-    """For a call approved before a restart (settle_unsealed_approvals): "refuse" once (it is told to ask again; the
-    flag is used up in the same locked write), then "replacement" for its next asks; None for any other call."""
+    """Refuse an interrupted permit once, then return its retry state. _remember retains a recorded decision;
+    only legacy rows without one may create a replacement. None for any other call."""
     path = _ask_path(environment)
     if not path.is_file() or not isinstance(asker, dict):
         return None
@@ -6289,7 +6352,12 @@ def _fresh_yes(digest, environment, asker):
     def change(file_path):
         held = _read_holds(file_path)
         for row in held["holds"].values():
-            if row.get("input_digest") != digest or row.get("asker") != asker or "freshYes" not in row:
+            if row.get("input_digest") != digest or row.get("asker") != asker:
+                continue
+            if _recorded_decision(row):
+                found["state"] = "decided"
+                return
+            if "freshYes" not in row:
                 continue
             if row["freshYes"] is True:
                 row["freshYes"] = False
@@ -6381,6 +6449,10 @@ class _TooManyWaiting(Exception):
     """A restart's replacement card past the per-asker cap (checked inside the store's lock)."""
 
 
+class _AlreadyDecided(ValueError):
+    """A terminal answer for every direct caller, never another waiting card."""
+
+
 def _replay_bound(row) -> bool:
     """D-085 rev 2 (Codex review of d45f1036, finding 4): the row's input digest is recomputed from the call it
     recorded, and the held call must be that same call. A row whose replay was swapped (a dangerous digest kept,
@@ -6429,6 +6501,13 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
 
     def change(path):
         held = _read_holds(path)
+        decided = next((row for row in held["holds"].values()
+                        if row.get("input_digest") == digest and row.get("asker") == asked_by
+                        and _recorded_decision(row)), None)
+        if decided is not None:
+            saved["id"] = decided["id"]
+            saved['decided'] = True
+            return None
         for row in held["holds"].values():
             if row.get("status") == "pending" and row.get("input_digest") == digest and row.get("asker") == asked_by:
                 saved["id"] = row["id"]
@@ -6470,6 +6549,8 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
         logging.getLogger(__name__).warning("Approval card save failed (%s, winerror=%s)",
                                             type(error).__name__, getattr(error, "winerror", None))
         return ""
+    if saved.get('decided'):
+        raise _AlreadyDecided(DECIDED_REFUSAL)
     if saved.get("full"):
         raise _TooManyWaiting()
     if saved["new"] and (replay or {}).get("kind") != "canvas":  # a canvas run is already its node
@@ -6621,7 +6702,7 @@ def _group_card(group, rows) -> dict:
                         "at": row.get("at")})
     pending = [m for m in members if m["status"] == "pending"]
     return {"id": group["id"], "approvalKind": "group", "kind": "group", "input_digest": _members_sha(group["members"]),
-            "status": "pending" if pending else "closed", "title": "%s · %d requests" % (group["action"], len(members)),
+            "status": "pending" if pending else "closed", "title": "%s · %d requests" % (group["action"], len(pending) or len(members)),
             "who": re.sub(r"\s*/\s*session-[0-9a-f]{6,}\b", "", str(group.get("who") or "")) or "An agent",
             "class": group["class"], "cardKind": group["kind"], "priority": group.get("priority") or "P1",
             "pathClass": group.get("pathClass") or "unknown", "action": group["action"], "at": group["at"],
@@ -6646,7 +6727,7 @@ def ask_groups(environment=None) -> list:
         held = _read_holds(path)
     except OSError:
         return []
-    rows = held["holds"]
+    rows = _notification_rows(held["holds"])
     stored = held.get("groups") if isinstance(held.get("groups"), dict) else {}
     shown = _SHOWN_GROUPS.setdefault(str(path), {})
     for identity in [i for i, g in shown.items() if i in stored or not _group_open(g, rows)]:
@@ -6773,7 +6854,7 @@ def ask_reviews(environment=None) -> list:
     if not path.is_file():
         return []
     try:
-        rows = list(_read_holds(path)["holds"].values())
+        rows = list(_notification_rows(_read_holds(path)["holds"]).values())
     except OSError:
         return []
     rows.sort(key=lambda row: row.get("at") or 0)
@@ -6874,6 +6955,13 @@ def ask_apply(root, digest, decision, environment=None, decided_by=None, receipt
         row = held["holds"].get(root)
         if row is None or row.get("input_digest") != digest:
             raise ValueError("Decide the exact approval shown.")
+        if (row.get('status') == 'pending'
+                and time.time() - float(row.get('at') or 0) >= APPROVAL_NODE['params']['expire_seconds']):
+            _stamp_decision(row, 'clock', 'expired')
+            row.update(status='expired', permit_open=False)
+            _write_holds(path, held)
+        if row.get('status') == 'pending' and _recorded_decision(row):
+            raise ValueError("This approval is closed.")
         if automatic and not _automatic_row(row, digest, decision, decided_by, environment):
             claimed["refused"] = True   # changed since the first check; PermissionError is an OSError, so not here
             return None

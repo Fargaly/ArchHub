@@ -18,6 +18,149 @@ import pytest
 import founder_decision
 
 
+def test_decided_retention_bounds_5000_rows_and_read_cost(tmp_path):
+    from nodelang import hook_decision as owner
+    path = owner._ask_path(os.environ)
+    old = time.time() - 8 * 86400
+    rows = {}
+    for i in range(5000):
+        row = {'id': str(i), 'status': 'declined', 'at': old, 'input_digest': str(i)}
+        row['record'] = {'decided': {'outcome': 'denied', 'when': '2020-01-01T00:00:00Z'}}
+        rows[str(i)] = row
+    rows['pending'] = {'id':'pending', 'status':'pending', 'at':time.time()}
+    rows['recent'] = {'id':'recent', 'status':'approved', 'at':time.time(),
+                      'record':{'decided':{'outcome':'approved', 'when':owner._approval_now()}}}
+    owner._write_holds(path, {'holds': rows})
+    started = time.perf_counter()
+    for _ in range(20):
+        read = owner._read_holds(path)
+    elapsed = time.perf_counter() - started
+    assert set(read['holds']) == {'pending', 'recent'}
+    assert path.stat().st_size < 2_000
+    assert elapsed / 20 < 0.05
+    print(f"5000 decided rows: retained={len(read['holds'])}, bytes={path.stat().st_size}, read_ms={elapsed * 50:.2f}")
+
+
+def test_restart_retry_gets_terminal_refusal_in_hook_wire_format(tmp_path, monkeypatch):
+    from nodelang import hook_decision as owner
+    monkeypatch.setattr(owner, '_private_pushes', lambda *args: False)
+    first = _ask_push('restart-terminal', tmp_path)
+    _approve(first['hold'])
+    monkeypatch.setattr(owner, '_sealed', lambda *args: False)
+    monkeypatch.setattr(owner, 'NOTICE_SECTIONS', [])
+    owner._PERMITS.clear()
+    owner.settle_unsealed_approvals()
+    for _ in range(2):
+        answer = _ask_push('restart-terminal', tmp_path)
+        assert answer['verdict'] == 'refuse'
+        wire = owner.render(answer, 'codex')['hookSpecificOutput']
+        assert wire['permissionDecision'] == 'deny'
+        assert 'already decided' in wire['permissionDecisionReason'].lower()
+        assert 'retry' not in wire['permissionDecisionReason'].lower()
+    assert not any(c['status'] == 'pending' for c in owner.ask_reviews())
+
+
+@pytest.mark.parametrize('restart', [False, True])
+def test_waiting_acp_agent_receives_plain_terminal_rejection(monkeypatch, restart):
+    from nodelang import acp_client, hook_decision as owner
+    monkeypatch.setattr(acp_client, 'CHAT_ACTIONS', True)
+    monkeypatch.setattr(acp_client, '_guards_refuse', lambda *args: None)
+    monkeypatch.setattr(owner, 'NOTICE_SECTIONS', [])
+    hold, digest = owner.agent_permission(os.environ, 'Codex', 'Edit model', 'write', {'path': 'model.rvt'}, 'waiter')
+    founder_decision.ask_apply(hold, digest, 'approve', os.environ)
+    owner._PERMITS.clear()
+    if restart:
+        monkeypatch.setattr(owner, '_sealed', lambda *args: False)
+        owner.settle_unsealed_approvals()
+    refused = []
+    waiter = acp_client.approve_card('Codex', time.monotonic() + 30, refused=refused.append)
+    answer = waiter({'sessionId': 'waiter', 'toolCall': {'title': 'Edit model', 'kind': 'edit', 'rawInput': {'path': 'model.rvt'}},
+                     'options': [{'kind': 'allow_once', 'optionId': 'yes'}, {'kind': 'reject_once', 'optionId': 'no'}]}, {}, {})
+    assert answer == {'outcome': 'selected', 'optionId': 'no', 'reason': owner.DECIDED_REFUSAL}
+    assert refused == [owner.DECIDED_REFUSAL]
+
+
+def test_home_decided_approval_in_real_chromium(tmp_path, monkeypatch):
+    import subprocess
+    from test_task_session_roundtrip import _isolate, _Studio
+    from nodelang import hook_decision as owner
+    from nodelang.nograph_server import NoGraphServer
+    cache = os.environ['PLAYWRIGHT_BROWSERS_PATH']
+    _isolate(monkeypatch, tmp_path / 'desktop')
+    (tmp_path / 'desktop/USERPROFILE/AppData/Roaming').mkdir(parents=True)
+    monkeypatch.setattr(NoGraphServer, '_probe_hosts', staticmethod(lambda: []))
+    monkeypatch.setattr(NoGraphServer, '_start_admitted_services', lambda self: None)
+    server = NoGraphServer(Path(os.environ['ARCHHUB_TEST_STATE_DIR'])).start()
+    client = _Studio(server)
+    try:
+        ids = []
+        for number in range(4):
+            params = {'code': '// C_SHARP_SENTINEL\n' + 'var a = 1;\n' * 300 + str(number),
+                      'transaction_name':'Rename walls', 'transaction':True}
+            event = {'tool':'revit_execute_csharp',
+                     'input':{'connector':'archhub.commands','arguments':params},
+                     'vendor':'archhub','session':'commands'}
+            digest = owner._call_digest(event, 'write', 'command')
+            ids.append(owner._remember(event, 'write', 'command', digest, 'Edit model', os.environ,
+                replay={'kind':'connector','connector':'archhub.commands','action':'revit_execute_csharp','arguments':params}))
+        held = owner._read_holds(owner._ask_path(os.environ))
+        held['holds'][ids[2]]['at'] -= owner.APPROVAL_NODE['params']['expire_seconds'] + 1
+        owner._stamp_decision(held['holds'][ids[3]], 'founder', 'denied')  # a legacy row wrongly left pending
+        owner._write_holds(owner._ask_path(os.environ), held)
+        assert not owner.needs_founder(ids[2]) and not owner.needs_founder(ids[3])
+        root = Path(__file__).resolve().parents[2]
+        result = subprocess.run(['node','02.TESTS/tests_js/home_decided_approval.cjs'], cwd=root,
+            input=json.dumps({'url':server.public_url,'cookie':server._cookie_token,'browserCache':cache,
+                'expired':ids[2],'decided':ids[3],'screenshot':str(tmp_path / 'home-closed.png')}),
+            capture_output=True,text=True,encoding='utf-8',timeout=90,
+            creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        print(result.stdout, flush=True)
+        if result.returncode:
+            print(result.stderr, flush=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+    finally:
+        client.close()
+        server.close()
+
+
+@pytest.mark.parametrize('decided', [False, True])
+def test_legacy_pending_row_is_terminal_to_its_waiter(decided):
+    from nodelang import hook_decision as owner
+    hold, _digest = _card()
+    path = owner._ask_path(os.environ)
+    held = owner._read_holds(path)
+    row = held['holds'][hold]
+    if decided:
+        owner._stamp_decision(row, 'founder', 'denied')
+    else:
+        row['at'] -= owner.APPROVAL_NODE['params']['expire_seconds'] + 1
+    owner._write_holds(path, held)
+    assert owner.approval_status(os.environ, hold) == 'expired'
+    assert not any(c['status'] == 'pending' for c in owner.ask_reviews())
+
+
+def test_code_disclosure_keeps_every_command_in_the_reviewed_batch():
+    from nodelang import hook_decision as owner
+    payload = owner.ask_payload({'tool':'archhub.commands'}, 'write', {'commands':[
+        {'arguments':{'code':'first();', 'transaction_name':'Rename walls', 'document_name':'Test model', 'view_name':'Ground Floor'}},
+        {'arguments':{'code':'second();'}}]}, git=False)
+    assert payload['code'] == 'first();\n\nsecond();'
+    assert payload['what'] == 'Rename walls in Test model / Ground Floor'
+    assert 'run' not in payload
+
+
+def test_direct_revit_hold_returns_plain_refusal_after_its_decision():
+    from nodelang import hook_decision as owner
+    params = {'code':'result = 1;', 'transaction_name':'Edit walls', 'transaction':True}
+    hold = owner.held_effect_card('revit_execute_csharp', params, 'Edit walls', os.environ)
+    row = owner._read_holds(owner._ask_path(os.environ))['holds'][hold]
+    founder_decision.ask_apply(hold, row['input_digest'], 'deny', os.environ)
+    with pytest.raises(owner._AlreadyDecided, match='already decided') as refusal:
+        owner.held_effect_card('revit_execute_csharp', params, 'Edit walls', os.environ)
+    assert str(refusal.value) == owner.DECIDED_REFUSAL
+    assert not any(c['status'] == 'pending' for c in owner.ask_reviews())
+
+
 @pytest.mark.parametrize("tool, expected", [("Read", 0), ("Write", 2)])
 def test_hook_database_failure_blocks_effects(monkeypatch, capsys, tool, expected):
     from nodelang import hook_decision
@@ -807,7 +950,7 @@ def test_another_askers_identical_command_is_not_released_by_this_cards_approval
     assert first['verdict'] == 'ask', first
     _approve(first['hold'])
     other = _ask_push('', tmp_path)
-    assert other['verdict'] == 'ask', other
+    assert other['verdict'] == 'refuse' and other['rules'] == ['already-decided'], other
     # A named session's card is never taken by another session, even when the digest is handed over.
     mine = _ask_push('session-a', tmp_path)
     _approve(mine['hold'])
@@ -857,21 +1000,22 @@ def test_a_withdrawn_card_releases_nothing(tmp_path):
     assert _rows()[first['hold']]['status'] == 'withdrawn'
 
 
-def test_an_approved_permit_past_the_base_expiry_is_not_usable_without_a_new_card(tmp_path, monkeypatch):
+def test_an_expired_permit_stays_unusable_without_repeating_its_decision(tmp_path, monkeypatch):
     """Admission 9ad101ffc6da (design owner ruling b): a permit's age starts when its card was made, as in build
     20261207-1836-0b5c1c3; approving it never resets or extends that age. A card older than the expiry gives no
-    usable permit, so a fresh card is needed; a fresh one gives one use (control). Both cards are made by the hook and
+    usable permit. Retrying the decided request stays quiet; a distinct request gives one use (control). Both cards are made by the hook and
     approved through his Approve (the product path), never planted."""
     from nodelang import hook_decision
     expiry = hook_decision.APPROVAL_NODE["params"]["expire_seconds"]
     now = time.time
-    monkeypatch.setattr(time, "time", lambda: now() - expiry - 5)   # the card is made before the expiry window
     old = _ask_push('s-expiry', tmp_path)
-    monkeypatch.setattr(time, "time", now)
     _approve(old['hold'])
+    monkeypatch.setattr(time, 'time', lambda: now() + expiry + 5)
     row = _rows()[old['hold']]
     assert hook_decision._take_permit_here(row['input_digest'], row['asker']) is False
-    fresh = _ask_push('s-expiry', tmp_path)
+    assert _ask_push('s-expiry', tmp_path)['rules'] == ['already-decided']
+    assert hook_decision._take_permit_here(row['input_digest'], row['asker']) is False
+    fresh = _ask_push('s-expiry-new-request', tmp_path)
     assert fresh['hold'] != old['hold']
     _approve(fresh['hold'])
     row = _rows()[fresh['hold']]

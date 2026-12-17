@@ -212,6 +212,7 @@
       if(held.some(card=>row.approval===card.id)||waiting.has(row.id))return 'Needs you';  // a held run needs him, whoever is working
       if(row.notice)return 'Today';
       if([row.outcome,row.status].some(value=>/^(failed|error)$/i.test(value||''))||(row.activity||[]).some(step=>/^(failed|error)$/i.test(step.status||''))||Object.values(progressBag(row.progress)||{}).some(value=>/fail|error/i.test(typeof value==='object'?value?.status||value?.state||'':String(value))))return 'Failed';
+      if(window.UI.taskRowReason?.(row)||['interrupted','unknown'].includes(row.outcome)||row.capacity==='LIMIT_REACHED')return 'Failed';
       if(row.status==='IN REVIEW')return 'Needs you';
       if(paused(row))return 'Paused';
       if(row.workingNow&&!['DONE','ARCHIVED','STOPPED','FAILED','ERROR'].includes(row.status))return 'Working now';
@@ -1027,6 +1028,7 @@
     const [listing, setListing] = React.useState({groups: null});
     const [sel, setSel] = React.useState(''), [cfg, setCfg] = React.useState(''), [cust, setCust] = React.useState(false), [menu, setMenu] = React.useState(null);
     const [fixing, setFixing] = React.useState({});  // notice id -> 'busy' | 'done' while its Repair runs and shows
+    const [retrying, setRetrying] = React.useState({});
     // A block's menu closes on Esc like every other menu (it covered Home until clicked away).
     React.useEffect(() => { if (!menu) return; const key = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setMenu(null); } }; window.addEventListener('keydown', key, true); return () => window.removeEventListener('keydown', key, true); }, [menu]);
     const [preview, setPreview] = React.useState(null), gridRef = React.useRef(null), [rowH, setRowH] = React.useState(180);
@@ -1062,8 +1064,8 @@
     const selection = window.UI.useApprovalSelection();
     const all = rows.sessionRows.filter(rows.shown);
     const byId = new Map(all.map(r => [r.id, r]));
-    const stateOf = r => rows.needs(r) ? 'need' : rows.working(r) ? 'run' : r.status === 'DONE' ? 'done' : 'plan';
-    const failedOf = r => rows.sectionOf(r) === 'Failed';
+    const stateOf = r => retrying[r.id] ? 'run' : rows.needs(r) ? 'need' : rows.working(r) ? 'run' : r.status === 'DONE' ? 'done' : 'plan';
+    const failedOf = r => !retrying[r.id] && rows.sectionOf(r) === 'Failed';
     const failedStep = r => { const a = (r.activity || []).find(x => /fail|error/i.test(String(x?.status || ''))); return a ? {id: a.id, title: ((r.workflow || []).find(n => n.id === a.id) || {}).title || a.id} : null; };
     const reasonOf = r => describe(r.reason || r.error || r.detail || r.result || '');
     // A project id never shows: one no longer registered reads "Unregistered folder" (founder 2026-12-01).
@@ -1124,7 +1126,11 @@
         // The repaired state stays as long as a notice does (toast_visible_ms, the Settings row "Notices stay for").
         put('done'); const shown = Number(api.getSnapshot().runtimeParameters?.toast_visible_ms ?? window.ARCHHUB_BOOT?.toast_visible_ms); if (Number.isSafeInteger(shown) && shown > 0) await new Promise(ok => setTimeout(ok, shown));
         try { return await api.seenGroupNotice(id); } finally { put(''); } }); };
-    const retry = r => { const f = failedStep(r); return f ? u.act(async () => { await u.openTaskFile(r.id); return api.runNode(f.id, true); }) : open(r); };
+    const retry = r => u.act(async () => {
+      setRetrying(current => ({...current, [r.id]: true}));
+      try { return await api.retryTask(r.id); }
+      finally { setRetrying(current => { const next = {...current}; delete next[r.id]; return next; }); }
+    });
     const pick = id => { setSel(id === sel ? '' : id); setPreview(null); };
     React.useEffect(() => { homeShown = sel && byId.get(sel) && !String(sel).startsWith('approval:') ? sel : '';
       if (!sel || !byId.get(sel)?.sessionPath) return undefined; let ok = true;
@@ -1287,7 +1293,7 @@
         {commRead.state === 'error' && <p className="hbstate" role="alert">{commRead.error} <button type="button" onClick={ev => executeAction('ui.select', readHome, ev)}>Retry</button></p>}
         {layoutRead.state === 'empty' && <span data-home-unread="" hidden />}
         {layoutRead.state === 'loaded' && <span data-home-ready="" hidden />}
-        <div className="hbtop"><div className="hbhi"><h1>Good {hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening'}, {String(s.profile?.name || 'there').split(' ')[0]}</h1><p data-home-status="">{sum}</p></div><span className="fill" />
+        <div className="hbtop"><div className="hbhi"><h1>Good {hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening'}, {String(s.profile?.name || 'there').split(' ')[0]}</h1><p data-home-status="">{sum}</p>{s.approvalNotice ? <p role="status" data-design="approval.closed">{s.approvalNotice}</p> : null}</div><span className="fill" />
           <span className="hbacts">{selection.buttons(undefined, {"data-home-approve-all": ""})}</span>
           <Btn sm plain onClick={ev => executeAction('ui.select', () => u.show('Workspaces', {newProject:true}), ev)}><Icon name="plus" size={13} /> New project</Btn><Btn sm plain p={cust} id="hbcust" aria-pressed={cust} onClick={ev => executeAction('ui.select', () => setCust(!cust), ev)}><Icon name="arrange" size={13} /> {cust ? 'Done' : 'Customise'}</Btn></div>
         {cust ? <div className="hbcbar" role="toolbar" aria-label="Customise Home"><b>Customising Home</b><span className="hbcl">Drag a title to move a block, its corner to resize it.</span><span className="fill" />

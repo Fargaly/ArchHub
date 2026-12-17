@@ -18,6 +18,9 @@
         "01.APP/nodelang/native_host_tools.py",
         "01.APP/bridges/sources/revit_mcp_core/RevitMCPCore.cs",
         "02.TESTS/tests_replica/test_held_revit_preflight.py",
+        "02.TESTS/tests_replica/test_host_effect_boundary.py",
+        "02.TESTS/tests_replica/revit_open_fixture/Fakes.cs",
+        "02.TESTS/tests_replica/revit_open_fixture/Program.cs",
         "05.EVIDENCE/acompiler-intents.json",
         "../14.DOCS/FAILURE_LOG.md"
       ]

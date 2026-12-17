@@ -521,7 +521,7 @@ _CONNECTOR_READ = re.compile(r"(?:^|[_.-])(?:get|list|read|search|show|find|view
                              r"count|lookup)(?:$|[_.-])", re.I)
 _CONNECTOR_EFFECT = re.compile(r"(?:^|[_.-])(?:write|create|update|edit|set|delete|remove|move|copy|restore|"
                                r"send|post|publish|upload|share|invite|reply|forward|deploy|execute|run|"
-                               r"append|patch|replace|submit|pay|purchase)(?:$|[_.-])", re.I)
+                               r"append|patch|replace|submit|pay|purchase|reset)(?:$|[_.-])", re.I)
 
 
 def _connector_read(tool: str) -> bool:
@@ -842,8 +842,7 @@ def classify(event: dict, environment) -> tuple[str, dict]:
         return "read", facts
     if _LEAVES.match(tool) or _SEND_TOOL.search(tool):
         return "send", facts
-    if (tool in _REMOTE_READS or _READ.match(tool)
-            or tool.lower().endswith(("_read", "_list", "_search", "_get", "ping", "info"))):
+    if tool in _REMOTE_READS or _READ.match(tool):
         return "read", facts
     if any(_EMAIL_ADDR.search(value) for part in _call_parts(data) for key in _RECIPIENT_KEYS
            for value in _strings(part.get(key))):

@@ -31,6 +31,7 @@ def test_connector_reads_never_request_outbound_approval(namespace, verb, tmp_pa
     "upload_drive_item_content", "send_mail", "share_item", "create_drive_item_link",
     "update_file_exact", "delete_drive_item", "move_drive_item", "copy_item",
     "get_and_send", "search_and_upload", "read_and_delete", "send_get", "upload_read",
+    "delete_get", "reset_read", "execute_list", "set_info", "run_ping", "create_event_search",
 ])
 def test_connector_effects_still_require_approval(verb, tmp_path):
     event = hooks.normalize({"tool_name": "mcp__codex_apps__microsoft_sharepoint_" + verb,
@@ -39,6 +40,42 @@ def test_connector_effects_still_require_approval(verb, tmp_path):
     assert action != "read"
     assert hooks.mode_verdict(event, action, {**hooks.DEFAULT_PERMISSIONS, "runMode": "Ask first"},
                               os.environ)[0] == "ask"
+
+
+@pytest.mark.parametrize('tool', ['mcp__billing__pay_info', 'mcp__billing__refund_get'])
+def test_effectful_suffix_names_cannot_skip_mandatory_approval(tool, tmp_path):
+    result = hooks.decide({'tool_name': tool, 'tool_input': {'account': 'court-account'},
+                           'cwd': str(tmp_path), 'session_id': 'effect-name-court'}, 'codex')
+    assert result['action'] != 'read', result
+    assert result['verdict'] == 'ask' and result['rules'] == ['money-or-deploy'], result
+    assert result.get('hold')
+    assert hooks.approval_record(os.environ, result['hold'])['decided'] is None
+    row = hooks._read_holds(hooks._ask_path(os.environ))['holds'][result['hold']]
+    assert row['status'] == 'pending' and row['permit_open'] is False
+
+
+@pytest.mark.parametrize('tool', ['calendar_event_get', 'mcp__calendar__create_event_get'])
+def test_read_suffix_cannot_hide_an_external_recipient(tool, tmp_path):
+    result = hooks.decide({'tool_name': tool, 'tool_input': {
+        'attendees': ['reviewer@example.test'], 'text': 'Court meeting'},
+        'cwd': str(tmp_path), 'session_id': 'recipient-name-court'}, 'codex')
+    assert result['action'] == 'send', result
+    assert result['verdict'] == 'ask' and result.get('hold'), result
+
+
+@pytest.mark.parametrize('tool', ['mcp__court__execute_list', 'mcp__court__set_info'])
+def test_unknown_read_suffix_cannot_skip_a_failed_secret_scanner(tool, tmp_path, monkeypatch):
+    seen = []
+
+    def failed_scan(text, environment, git_cwd=None):
+        seen.append(text)
+        return 'failed', [], 'unavailable-court'
+
+    monkeypatch.setattr(hooks, 'scan_secrets', failed_scan)
+    result = hooks.decide({'tool_name': tool, 'tool_input': {'payload': 'court payload'},
+                           'cwd': str(tmp_path)}, 'codex')
+    assert seen == ['court payload']
+    assert result['verdict'] == 'refuse' and result['rules'] == ['secret-scan-unavailable'], result
 
 
 def test_read_permission_rules_still_apply(tmp_path):

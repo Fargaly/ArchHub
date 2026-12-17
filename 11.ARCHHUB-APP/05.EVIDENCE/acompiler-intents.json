@@ -15265,6 +15265,20 @@
         "02.TESTS/tests/test_card_refuse.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "DEADCONTROLS": {
+      "source": "Founder builder request 2026-12-17: every visible Settings control acts; otherwise show UI.Soon or remove it. Audit installed Studio BUILD_ID 20261217-1142-c9c5001 in a disposable profile and own port, every Settings page/control, recording label, expected result, actual request/response, saved reload readback and visible result in audit.md. Fix real owners on isolated dead-controls branch from origin/main, prove before/after on fresh compiled Studio. Use existing agent channel owner for setup and repair, expose unsupported actions honestly, preserve founder-only standing approval boundaries. apply_patch only; run-heavy BelowNormal; git commit -F with process-local intent JSON. No founder live app, screen, mouse, keyboard, restart, push or release.",
+      "scope": [
+        "01.APP/nodelang/studio/agent-states.jsx",
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/studio/ui.jsx",
+        "02.TESTS/tests/test_settings_dead_controls.py",
+        "02.TESTS/tests_js/settings_dead_controls.cjs",
+        "05.EVIDENCE/acompiler-intents.json",
+        "../audit.md",
+        "../_WIP/sweep.py"
+      ]
     }
   }
 }

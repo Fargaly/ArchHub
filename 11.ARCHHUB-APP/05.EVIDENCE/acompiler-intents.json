@@ -1,6 +1,16 @@
 {
   "schema_version": 1,
   "intents": {
+    "PLANNEDTIME": {
+      "source": "Founder planned queue 2026-12-17, task 0073dce97855474da304ff973d0e6b09: freshness checks must refuse future timestamps. Extend existing card and WhatsApp time-window checks, preserving valid current timestamps. Isolated real approval owner and in-memory bridge protocol tests through run-heavy BelowNormal. One task commit with process-local context and commit -F. No live messages, held effects, host documents, sync, hook registration changes or external delivery.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/bridges/whatsapp/authorize.mjs",
+        "02.TESTS/tests_replica/test_decision_capability.py",
+        "02.TESTS/tests_replica/whatsapp_reaction_vouch.test.mjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PLANNEDREPLAY": {
       "source": "Founder planned queue 2026-12-17, task ba78434dbcc14a9c8393d2088cad0369: stored connector replay must match the payload shown on its approval card, including manual approval. Reuse existing digest binding before releasing a connector. Isolated fake-connector behavioral red/green tests through run-heavy BelowNormal, zero new failures, one task commit with process-local intent and commit -F. No real held cards, host documents, sync, hook registrations, push or release.",
       "scope": [

@@ -14961,6 +14961,23 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "DESIGNDECLUTTER": {
+      "source": "Founder urgent UI builder 2026-12-17: remove misplaced and undesigned controls across Home Canvas Workshop Settings against read-only archhub-directions; fix raw presence labels, approval summaries, tab overflow, internal task titles, overlapping empty Thread and toast/composer overlap. Recover earlier founder requests from Workshop and 14.DOCS. Real compiled Studio browser comparisons in _WIP/proof, baseline Studio suites through run-heavy BelowNormal with zero new failures. New design-declutter worktree from origin/main 70b55fd17 or newer, apply_patch edits only, separate intent first commit, commit -F and process-local context. No push or release; report to Claude session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/ds_workshop3.jsx",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/studio/ui.jsx",
+        "01.APP/nodelang/studio/dock.jsx",
+        "01.APP/nodelang/studio/style.css",
+        "01.APP/nodelang/studio/design-tokens.json",
+        "02.TESTS/tests_js/studio_design_declutter.test.cjs",
+        "02.TESTS/tests_js/design_declutter_proof.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "WAFOUNDERNUMBERS": {
       "source": "Founder 2026-12-15 (\"هو الايجنت بتاع الواتساب مبيردش عليا من امبارح بالليل ليه؟\", the WhatsApp responder ignored his messages from his second number): the responder treats a message in his channel from any of his recorded founder numbers as his, strangers still ignored.",
       "scope": [

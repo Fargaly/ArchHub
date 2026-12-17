@@ -9,14 +9,84 @@ function Emit($value) { $value | ConvertTo-Json -Depth 12 -Compress }
 try {
     $request = if ($InteractiveSignIn) { @{operation='connect'} } else { [Console]::In.ReadToEnd() | ConvertFrom-Json }
     $operation = [string]$request.operation
-    if ($operation -notin @('prerequisites', 'status', 'connect', 'inbox', 'disconnect', 'categories', 'categorize', 'meeting_transcripts', 'meeting_transcript')) {
+    if ($operation -notin @('prerequisites', 'status', 'setup_runtime', 'connect', 'inbox', 'disconnect', 'categories', 'categorize', 'meeting_transcripts', 'meeting_transcript')) {
         Emit @{ok=$false;state='unsupported';reason='Unsupported operation';out=@()}; exit
     }
     if ($PSVersionTable.PSVersion.Major -lt 7) {
         Emit @{ok=$false;state='dependency-missing';reason='PowerShell 7 is required for Microsoft Graph';out=@()}; exit
     }
+    if ($operation -eq 'setup_runtime') {
+        # No SDK import, account access or sign-in here. Gallery's version-specific
+        # SHA512 authenticates the archive; every saved payload file is compared to it.
+        $name = 'Microsoft.Graph.Authentication'
+        $version = '2.39.0'
+        $stage = Join-Path ([IO.Path]::GetTempPath()) ('archhub-graph-' + [guid]::NewGuid().ToString('N'))
+        $mutex = [Threading.Mutex]::new($false, 'Local\ArchHubGraphAuthentication2390')
+        $locked = $false
+        try {
+            try { $locked = $mutex.WaitOne(150000) }
+            catch [Threading.AbandonedMutexException] { $locked = $true }
+            if (-not $locked) { throw 'Pinned Graph runtime setup is already running' }
+            if (-not (Get-Module -ListAvailable $name | Where-Object Version -eq $version)) {
+                $repo = Get-PSRepository -Name PSGallery
+                if ($repo.SourceLocation.TrimEnd('/') -ne 'https://www.powershellgallery.com/api/v2') { throw 'Unexpected PSGallery source' }
+                [IO.Directory]::CreateDirectory($stage) | Out-Null
+                $metadata = Invoke-RestMethod "https://www.powershellgallery.com/api/v2/Packages(Id='$name',Version='$version')"
+                $properties = $metadata.entry.properties
+                if (-not $properties) { $properties = $metadata.properties }
+                if ($properties.PackageHashAlgorithm -ne 'SHA512' -or -not $properties.PackageHash) { throw 'Gallery package hash unavailable' }
+                $package = Join-Path $stage 'module.nupkg'
+                Invoke-WebRequest "https://www.powershellgallery.com/api/v2/package/$name/$version" -OutFile $package -TimeoutSec 60
+                $actual = [Convert]::ToBase64String([Security.Cryptography.SHA512]::HashData([IO.File]::ReadAllBytes($package)))
+                if ($actual -cne [string]$properties.PackageHash) { throw 'Graph package hash mismatch' }
+                Save-Module -Name $name -RequiredVersion $version -Repository PSGallery -Path $stage -Force -Confirm:$false
+                $saved = Join-Path $stage "$name/$version"
+                $manifest = Import-PowerShellDataFile (Join-Path $saved "$name.psd1")
+                if ([string]$manifest.ModuleVersion -ne $version) { throw 'Graph module version mismatch' }
+                $archive = [IO.Compression.ZipFile]::OpenRead($package)
+                try {
+                    $verified = 0
+                    $hashes = @{}
+                    foreach ($entry in $archive.Entries) {
+                        if (-not $entry.Name -or $entry.FullName -match '^(_rels/|package/|\[Content_Types\]\.xml$)' -or $entry.FullName -like '*.nuspec') { continue }
+                        $file = [IO.Path]::GetFullPath((Join-Path $saved $entry.FullName))
+                        if (-not $file.StartsWith([IO.Path]::GetFullPath($saved) + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid Graph package path' }
+                        $stream = $entry.Open()
+                        try { $expected = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
+                        finally { $stream.Dispose() }
+                        if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -cne $expected) { throw 'Saved Graph payload hash mismatch' }
+                        $hashes[$entry.FullName] = $expected
+                        $verified++
+                    }
+                    if ($verified -lt 1) { throw 'Empty Graph package' }
+                } finally { $archive.Dispose() }
+                Install-Module -Name $name -RequiredVersion $version -Repository PSGallery -Scope CurrentUser -Force -Confirm:$false
+                try {
+                    $installed = Get-Module -ListAvailable $name | Where-Object Version -eq $version | Select-Object -First 1
+                    if (-not $installed) { throw 'Pinned Graph module is not discoverable' }
+                    foreach ($relative in $hashes.Keys) {
+                        if ((Get-FileHash -LiteralPath (Join-Path $installed.ModuleBase $relative) -Algorithm SHA256).Hash -cne $hashes[$relative]) {
+                            throw 'Installed Graph payload hash mismatch'
+                        }
+                    }
+                } catch {
+                    # This attempt created the previously absent version. Never leave
+                    # a failed payload discoverable for the next status/import.
+                    Uninstall-Module -Name $name -RequiredVersion $version -Force -Confirm:$false -ErrorAction Stop
+                    throw
+                }
+            }
+            if (-not (Get-Module -ListAvailable $name | Where-Object Version -eq $version)) { throw 'Pinned Graph module is not discoverable' }
+            Emit @{ok=$true;state='runtime-ready';out=@()}
+        } finally {
+            if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+            if ($locked) { $mutex.ReleaseMutex() }
+            $mutex.Dispose()
+        }
+        exit
+    }
     if (-not (Get-Module -ListAvailable Microsoft.Graph.Authentication | Where-Object Version -eq '2.39.0')) {
-        Emit @{ok=$false;state='dependency-missing';reason='Install Microsoft.Graph.Authentication 2.39.0 for the current Windows user';out=@()}; exit
+        Emit @{ok=$false;state='dependency-missing';reason='Pinned Microsoft Graph runtime will be prepared on first use';out=@()}; exit
     }
     # Passive prerequisite discovery stops before importing the SDK or reading
     # an authentication context. It never signs in or contacts Microsoft.

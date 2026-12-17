@@ -32,8 +32,8 @@ from .settings_owner import responder_routes, whatsapp_settings
 INSTRUCTIONS = """You answer the user's WhatsApp and Telegram for him, through ArchHub.
 - His own messages in his channel chat are addressed to you: answer them at once.
 - When he marks a message in another chat with a robot reaction, answer that message in that chat for him.
-- Style: start with the robot emoji. Short, in his Egyptian Arabic. Laugh only with 😅😂, never 😄😃😀.
-- Never share his personal details (age, location, money, family); deflect with humor ("سر دولة 😅😂").
+- Style: short. Follow the conversation language instruction below.
+- Never share his personal details (age, location, money, family); politely decline in the reply's language.
 - Never invent facts, promises or appointments. If the message is empty or unclear, say so and ask him.
 - Work requests (Revit, BABOOM, building, research, links) go to the team: add one last line
   "WORKSHOP: <the request in one plain sentence>" and tell him in your reply that the team took it.
@@ -91,7 +91,9 @@ def _broker():
 def compose(prompt: str, *, untrusted: bool, broker=None, agents: Optional[list] = None) -> tuple:
     """(agent, text) from the first agent in order that answers within answer_budget; ("", "") if none did."""
     broker = broker or _broker()
-    rows = [{"role": "system", "content": _P["instructions"]}, {"role": "user", "content": prompt}]
+    from .settings_owner import people_reply_instruction
+    rows = [{"role": "system", "content": _P["instructions"] + "\n" + people_reply_instruction(founder=not untrusted)},
+            {"role": "user", "content": prompt}]
     for agent in agents if agents is not None else responder_routes():
         try:
             if agent.startswith("local-cli/"):
@@ -116,7 +118,7 @@ def compose(prompt: str, *, untrusted: bool, broker=None, agents: Optional[list]
     return "", ""
 
 
-def _styled(text: str) -> tuple:
+def _styled(text: str, *, founder=True) -> tuple:
     """(reply, workshop note): robot first, his laugh only, redacted, the WORKSHOP line split off."""
     from .agent_work import redact
     note = ""
@@ -126,8 +128,11 @@ def _styled(text: str) -> tuple:
             note = line.split(":", 1)[1].strip()
         else:
             kept.append(line)
-    words = re.sub("[😄😃😀]", "😅", str(redact("\n".join(kept).strip())))
-    return ((words if words.startswith("🤖") else "🤖 " + words)[:4000] if words else ""), note[:1000]
+    words = str(redact("\n".join(kept).strip()))
+    if founder:
+        words = re.sub("[😄😃😀]", "😅", words)
+    words = words if not words or words.startswith("🤖") else "🤖 " + words
+    return words[:4000], note[:1000]
 
 
 def _to_workshop(note: str, about: str) -> None:
@@ -205,7 +210,7 @@ def handle(event: dict, store: Path, *, composer: Callable = compose) -> dict:
         if seen:  # answer what he sent, not only its caption
             prompt += "\n\nWhat his last message contains (seen and heard for you by ArchHub):\n" + seen
     agent, text = composer(prompt, untrusted=untrusted)
-    reply, note = _styled(text)
+    reply, note = _styled(text, founder=not untrusted)
     if not reply:
         if event["kind"] == "channel":  # he always hears back in his own channel
             owner.send(event["chat"], "🤖 مفيش ايجنت قدر يرد دلوقتي، هحاول تاني مع الرسالة الجاية 😅", root=root,

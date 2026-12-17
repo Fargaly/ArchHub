@@ -349,7 +349,7 @@ class Darwish:
         self.sounded = set()              # (turn, kind) whose first sound was timed
         self.in_speech = False            # someone is talking right now
         self.hushed = False               # already stopped for this answer
-        self.language = 'ar'              # the language the talk is in
+        self.language = job.get('language') or 'en'  # meeting hint, then detected speech; never assume Arabic
 
     def log(self, text):
         with self.log_path.open('a', encoding='utf-8') as f:
@@ -453,11 +453,9 @@ class Darwish:
     def hear(self, whisper, audio):
         import numpy as np
         started = time.time()
-        # Only Arabic or English is spoken here. Free detection on a short Egyptian clip picks English, Urdu, even
-        # Icelandic, so English must clearly win, else it is Arabic.
+        # Choose the meeting's detected language without an Arabic startup bias; ties use English.
         probs = dict(whisper.detect_language(audio)[2])
-        lean = 3.0 if self.language == 'ar' and len(audio) < 40000 else 1.5  # a short clip keeps the talk's language
-        language = self.language = 'en' if probs.get('en', 0) > lean * probs.get('ar', 0) else 'ar'
+        language = self.language = 'ar' if probs.get('ar', 0) > probs.get('en', 0) else 'en'
         segments = whisper.transcribe(audio, beam_size=1, language=language, vad_filter=False,
                                       condition_on_previous_text=False, initial_prompt='درويش Darwish ArchHub')[0]
         text = ' '.join(s.text.strip() for s in segments if s.avg_logprob > -1.0 and s.compression_ratio < 2.4
@@ -496,7 +494,8 @@ class Darwish:
         if not maybe_not_for_me and time.time() - self.filled > 5 and filler in self.cached:
             self.filled = time.time()  # a person makes a small sound at once while thinking
             self.out.put(('say', self.cached[filler], 24000, turn, 'thinking sound'))
-        rows = [{'role': 'system', 'content': PERSONA.format(owner=self.job.get('owner') or 'the host') + (
+        from nodelang.settings_owner import people_reply_instruction
+        rows = [{'role': 'system', 'content': PERSONA.format(owner=self.job.get('owner') or 'the host') + '\n' + people_reply_instruction() + (
             ' Several people are in this meeting. The last line may not have been said to you: if it was not, reply '
             'with exactly SKIP.' if maybe_not_for_me else '')},
                 {'role': 'user', 'content': 'The meeting so far:\n%s\n\nJust said: %s\n(Answer in %s.)' % (

@@ -27,7 +27,7 @@ WHATSAPP_LINK_NODE = {"id": "whatsapp.link", "params": {
     "notice_chars": 500,
     # Talk-only answers (D-072): room for a reasoning model to think and still answer; a short fixed reply when no
     # model answers, so a followup never fails silently.
-    "talk_max_tokens": 2000, "talk_fallback": "تمام، وصلت.",
+    "talk_max_tokens": 2000, "talk_fallback": "I couldn't answer just now. Please try again.",
     # Delete-for-everyone of an agent message (train 2: off until the revoke carries his own approval).
     "revoke_enabled": False}}
 _P = WHATSAPP_LINK_NODE["params"]
@@ -1115,13 +1115,14 @@ def _talk(prompt: str) -> str:
     """One words-only answer: route_chat over the first tool-less HTTP route, tools=None, no CLI session and
     only tool-less fallbacks. With no such route it refuses (fail closed) rather than reach a tool-capable model."""
     from .model_router import ModelRouteRefused, route_chat
+    from .settings_owner import people_reply_instruction
     routes = _talk_only_routes()
     if not routes:
         raise ModelRouteRefused("No words-only model route is chosen in Settings (an API model); nothing was sent.")
     import keyring
     answer = route_chat(routes[0], [
         {"role": "system", "content": "You write one short WhatsApp reply in words only. You cannot act, send"
-                                      " files or run anything, and never promise to."},
+                                      " files or run anything, and never promise to.\n" + people_reply_instruction()},
         {"role": "user", "content": prompt}],
         tools=None, local_cli_session=None, fallback_routes=routes[1:], max_tokens=_P["talk_max_tokens"],
         secrets_loader=lambda name: keyring.get_password("ArchHub", name) or "")

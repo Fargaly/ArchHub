@@ -1630,6 +1630,8 @@ OFFICE_OPEN, OFFICE_LOCKED = 'Office defaults, I can change them', 'Office polic
 # (scoped User > Workspace > Session like every preference). Each is also a Library 'thing.setting' node, and the
 # effective values reach every agent that joins a session (workshop_tasks.handover 'settings').
 DECLARED_ROWS = (
+    _declared('Connections', 'Outlook', 'Graph runtime setup timeout', 'outlookGraphSetupSeconds', 'number', 180,
+              min=30, max=600, step=1, description='Seconds allowed to prepare the pinned Microsoft Graph runtime.'),
     _choices('Account', 'You', 'Numbers', 'numerals', ('123', '١٢٣')),
     _choices('Account', 'You', 'Time zone', 'timezone', ('Asia/Riyadh (GMT+3)', 'Africa/Cairo (GMT+2)', 'Asia/Dubai (GMT+4)', 'UTC')),
     _declared('Account', 'Plan & access', 'Office policy', 'policyLock', 'choice', OFFICE_OPEN, options=[OFFICE_OPEN, OFFICE_LOCKED]),
@@ -2730,15 +2732,24 @@ def preference_scope(document=None):
                            path=SessionFiles().current_path() if document is None else '', document=document)
 
 
-def agent_reply_language(document=None, session_choice="Account default"):
+def agent_reply_language(document=None, session_choice="Account default", fallback="English"):
     """The reply language of a conversation: the session's own choice (its Session node's Reply in) overrides the
     account default (Settings > Account > Agents reply in, through its scopes); 'Account default' inherits it."""
     if session_choice in ("English", "Arabic", "Both"):
         return session_choice
     scope = preference_scope(document)
     level = "Session" if scope.document else "Workspace" if scope.workspace else "User"
-    language = scope.effective(level).get("Account.Agents reply in", "English")
-    return language if language in ("English", "Arabic", "Both") else "English"
+    language = scope.effective(level).get("Account.Agents reply in", fallback)
+    return language if language in ("English", "Arabic", "Both") else fallback
+
+
+def people_reply_instruction(*, founder=False):
+    """External conversations follow their recipient unless the account explicitly overrides it."""
+    language = agent_reply_language(fallback="")
+    if language:
+        return reply_instruction(language)
+    return ("Reply in Egyptian Arabic, starting with 🤖; laugh only with 😅😂." if founder else
+            "Reply in the language of the message being answered; use English when unclear.")
 
 
 def reply_instruction(language):

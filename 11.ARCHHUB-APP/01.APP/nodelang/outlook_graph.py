@@ -23,7 +23,7 @@ def _failure(state: str, reason: str) -> dict:
     return {"ok": False, "state": state, "reason": reason, "out": []}
 
 
-def invoke(operation: str, params: Mapping[str, object]) -> dict:
+def invoke(operation: str, params: Mapping[str, object], *, _runtime_checked: bool = False) -> dict:
     if operation not in OPERATIONS:
         return _failure("unsupported", "Unsupported Graph mailbox operation")
     request = {"operation": operation}
@@ -119,6 +119,22 @@ def invoke(operation: str, params: Mapping[str, object]) -> dict:
         if operation == "categorize" and request.get("apply"):
             return _failure("write-outcome-unknown", "Category transport failed; reconcile state before retrying")
         return _failure("unavailable", "Microsoft Graph transport failed")
+    if result.get("state") == "dependency-missing" and operation != "prerequisites" and not _runtime_checked:
+        from .settings_owner import declared_setting
+        # Passive discovery stays passive. A real first use owns its pinned runtime;
+        # setup has no authentication path and the original operation is retried once.
+        try:
+            setup = subprocess.run(
+                [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(SCRIPT)],
+                input=json.dumps({"operation": "setup_runtime"}), capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=declared_setting("Connections.Graph runtime setup timeout"),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            ready = json.loads(setup.stdout)
+            if setup.returncode or not isinstance(ready, dict) or ready.get("state") != "runtime-ready":
+                return _failure("dependency-missing", "Pinned Microsoft Graph runtime setup failed; retry connector status")
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return _failure("dependency-missing", "Pinned Microsoft Graph runtime setup failed; retry connector status")
+        return invoke(operation, params, _runtime_checked=True)
     return result
 
 

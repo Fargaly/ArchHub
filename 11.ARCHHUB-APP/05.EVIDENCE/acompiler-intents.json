@@ -1,6 +1,15 @@
 {
   "schema_version": 1,
   "intents": {
+    "PLANNEDCOMCACHE": {
+      "source": "Founder planned queue 2026-12-17, task a83555bc42064b4abef34fbb429e48b8: courts must not write comtypes generated wrappers into the gate interpreter. Reuse existing profile guard and process-attribution child bootstrap, directing generation into one per-run cache through comtypes.client.gen_dir and its generation namespace. Remove the old gate-environment pre-generation workaround. Official prior art: https://comtypes.readthedocs.io/en/stable/client.html#gen-dir and installed comtypes client cache implementation. Behavioral RED/GREEN with actual Windows typelib generation, child/grandchild coverage and protected interpreter writes refused; run-heavy BelowNormal, one source task commit and process-local commit -F context. No application install, host/model/UI control, synchronization, held-card replay, hook registration edits, push or release.",
+      "scope": [
+        "03.TOOLS/tools/real_app_check/profile_guard.py",
+        "03.TOOLS/tools/pipeline/gate_test_env.py",
+        "02.TESTS/tests_replica/test_court_comtypes_cache.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PLANNEDREADKIND": {
       "source": "Founder planned queue 2026-12-17, task 13e88093301b433992329140fdfc4d07: read-like tool names must not classify effectful calls as reads and skip scanning or admission. Remove blanket suffix-based read classification for unknown tools; reuse the existing explicit and connector read rules. Extend existing connector behavioral tests, preserving genuine read admission and proving effectful names still require a decision. BelowNormal run-heavy red/green, zero new failures, one source commit with process-local intent and commit -F. No real external calls, host documents, held effects, synchronization, hook registration changes, push or release.",
       "scope": [

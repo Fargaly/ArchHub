@@ -3748,6 +3748,10 @@ def _workspace_read_commands(command):
         return False
     parts = _commands(text)
     for part in parts:
+        if re.fullmatch(r"(?i)Select-Object(?:\s+-(?:First|Skip|Last)\s+\d+)+", part):
+            continue  # numeric slicing cannot execute a property expression
+        if re.fullmatch(r"(?i)git\s+status(?:\s+(?:--short|--porcelain(?:=v?[12])?|--untracked-files=no|-uno))*", part):
+            continue
         if re.fullmatch(r"(?i)git\s+diff\s+--(?:numstat|stat|name-only|name-status|check)", part):
             continue
         words = part.split()
@@ -6435,6 +6439,80 @@ def _plain_where(row: dict) -> str:
     return parts[-1] if parts else str(path)
 
 
+def _card_value(value) -> str:
+    from .agent_work import redact
+    if not isinstance(value, str) or re.search(
+            r"(?i)\b(?:not supplied|steps not supplied|name not supplied)\b|gAAAAA|```|[{}]|"
+            r"\b(?:using\s+[\w.]+\s*;|System\.|(?:result|var\s+\w+)\s*=)", value):
+        return ""
+    return " ".join(str(redact(value)).split())
+
+
+def _command_steps(command: str) -> list:
+    """Describe known operations without executing them or exposing source as prose."""
+    steps = []
+    label = lambda raw: re.sub(r"[_-]+", " ", re.split(r"[\\/]", raw.strip("\"'"))[-1].rsplit('.', 1)[0])
+    for part in _commands(command):
+        words = _shell_words(part)
+        if not words:
+            continue
+        program = re.split(r"[\\/]", words[0])[-1].lower().removesuffix('.exe')
+        operands = [word for word in words[1:] if not word.startswith('-')]
+        target = operands[0] if operands else ''
+        if program in ('get-content', 'gc', 'cat', 'head', 'tail') and target:
+            steps.append('Read ' + ('workspace hook configuration' if 'product-hooks/' in target.replace('\\', '/') else label(target)))
+        elif program in ('get-childitem', 'gci', 'ls', 'dir'):
+            steps.append('List files' + (' in ' + re.split(r'[\\/]', target)[-1] if target else ''))
+        elif program == 'git' and target in ('status', 'diff', 'log', 'ls-files'):
+            steps.append({'status': 'Check repository status', 'diff': 'Review repository changes',
+                          'log': 'Read repository history', 'ls-files': 'List tracked files'}[target])
+        elif program in ('python', 'python3', 'py', 'node', 'pwsh', 'powershell'):
+            script = next((word for word in operands if re.search(r'\.(?:py|cjs|mjs|js|ps1)$', word)), '')
+            if script:
+                agents = re.search(r'(?i)--agents(?:=|\s+)(\d+)\b', part)
+                steps.append('Run ' + label(script) + (' with ' + agents[1] + ' agents' if agents else ''))
+                output = re.search(r'''(?i)--(?:output|out)(?:=|\s+)("[^"]+"|'[^']+'|\S+)''', part)
+                if output:
+                    steps.append('Write results to ' + re.split(r'[\\/]', output[1].strip("\"'"))[-1])
+    return [_card_value(step) for step in steps if _card_value(step)]
+
+
+def approval_context(card: dict) -> dict:
+    """One plain projection for Home and WhatsApp; absent facts stay absent."""
+    payload = card.get('payload') if isinstance(card.get('payload'), dict) else {}
+    known = card.get('approvalContext') if isinstance(card.get('approvalContext'), dict) else {}
+    classified = payload.get('classified_action') or payload.get('classification') or {}
+    classified = classified if isinstance(classified, dict) else {}
+    project = _card_value(known.get('project') or card.get('projectName') or card.get('where'))
+    if not project and not str(card.get('project') or '').startswith(('workspace:', 'app:')):
+        project = _card_value(card.get('project'))
+    title = _card_value(card.get('taskTitle') or card.get('session'))
+    who = _card_value(card.get('who') or card.get('agent'))
+    requester = ' · '.join(part for part in (re.split(r'\s*/\s*', who)[0], title) if part)
+    command = payload.get('run') or payload.get('command') or card.get('command') or ''
+    steps = payload.get('steps') or card.get('steps') or classified.get('steps') or []
+    steps = [_card_value(step if isinstance(step, str) else step.get('title') or step.get('what') or '')
+             for step in steps if isinstance(step, (str, dict))] if isinstance(steps, list) else []
+    steps = [step for step in steps if step and not re.search(r'[{};]|\bSystem\.', step)]
+    if not steps and isinstance(command, str):
+        steps = _command_steps(command)
+    action = payload.get('action') or card.get('action')
+    if command and _workspace_read_commands(command):
+        action = 'read'
+    effect = _card_value(payload.get('effect') or classified.get('effect') or classified.get('summary'))
+    target = _card_value(payload.get('target') or payload.get('to'))
+    if not effect:
+        effect = {'read': 'Read files and inspect repository state', 'write': 'Edit ' + (target or 'the requested files'),
+                  'delete': 'Delete ' + (target or 'the selected files'), 'send': 'Send the prepared content' + (' to ' + target if target else ''),
+                  'publish': 'Publish the prepared content' + (' to ' + target if target else ''),
+                  'shell': 'Run the requested local programs' if steps else ''}.get(action, '')
+        if effect:
+            effect += (' in ' + project if project and not target else '') + '.'
+    why = _card_value(payload.get('why') or card.get('why') or payload.get('intent') or card.get('intent') or title)
+    return {'project': project, 'requester': _card_value(known.get('requester')) or requester,
+            'effect': effect, 'why': why, 'steps': steps}
+
+
 def _ask_card(row: dict) -> dict:
     continuation = (row.get('replay') or {}).get('payload', {}).get('continuation') or {}
     task = continuation.get('document', {}).get('properties', {}).get('taskContext', {}).get('task')
@@ -6500,6 +6578,9 @@ def _ask_card(row: dict) -> dict:
         card.update(approvalKind='canvas', kind='canvas', taskId=task or '', work=task or row['id'],
                     path=continuation.get('path') or '', nodeId=refs[0]['nodeId'], canvasNodes=refs,
                     taskIds=list(dict.fromkeys(ref['taskId'] for ref in refs if ref['taskId'])))
+    card['approvalContext'] = approval_context({**card, 'projectName': (row.get('scope') or {}).get('projectName')})
+    if card.get('payload', {}).get('run') and _workspace_read_commands(card['payload']['run']):
+        card['payload'] = {**card['payload'], 'what': 'Inspect files and repository state'}
     return card
 
 

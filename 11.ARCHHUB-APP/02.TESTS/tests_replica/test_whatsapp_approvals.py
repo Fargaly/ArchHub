@@ -68,7 +68,8 @@ def test_context_revit_read_posts_recorded_project_effect_and_steps_without_code
 def test_context_missing_fields_are_explicit():
     text = wa.card_text({})
     for label in ("المشروع", "مين طالب", "هيعمل إيه", "التأثير", "ليه", "الخطوات"):
-        assert label + ": مش متاح" in text
+        assert label + ":" not in text
+    assert 'مش متاح' not in text and 'Not supplied' not in text
 
 
 @pytest.mark.parametrize("unsafe", ["gAAAAA" + "x" * 100,

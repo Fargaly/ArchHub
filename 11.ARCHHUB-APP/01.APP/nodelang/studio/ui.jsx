@@ -1345,9 +1345,9 @@
     <div data-approval-summary="" dir="auto">{window.ArchHubAPI.approvalSummary(card)}</div>
     <div className="soft approval-meta">{window.ArchHubAPI.approvalMeta(card)}</div>
     <div data-approval-context="" className="grid" style={{gap:2}}>
-      <span><b>Project:</b> {context.project}</span><span><b>Requested by:</b> {context.requester}</span>
-      <span><b>Effect:</b> {context.effect}</span><span><b>Why:</b> {context.why}</span>
-      <div><b>How:</b> {context.steps.length ? <ol style={{margin:'2px 0',paddingInlineStart:20}}>{context.steps.map((step,i)=><li key={i}>{step}</li>)}</ol> : 'Steps not supplied'}</div>
+      {context.project && <span><b>Project:</b> {context.project}</span>}{context.requester && <span><b>Requested by:</b> {context.requester}</span>}
+      {context.effect && <span><b>Effect:</b> {context.effect}</span>}{context.why && <span><b>Why:</b> {context.why}</span>}
+      {context.steps.length > 0 && <div><b>How:</b><ol style={{margin:'2px 0',paddingInlineStart:20}}>{context.steps.map((step,i)=><li key={i}>{step}</li>)}</ol></div>}
     </div>
     {window.ArchHubAPI.approvalCode(card) ? <details className="approval-details"><summary>Show code</summary><pre>{String(window.ArchHubAPI.approvalCode(card))}</pre></details> : null}
   </div>; };

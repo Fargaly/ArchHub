@@ -86,20 +86,16 @@ def card_text(card: dict) -> str:
     what = next((value for value in (payload.get("what"), card.get("what"), payload.get("summary"),
                                     card.get("summary"), card.get("description"), card.get("title"))
                  if _field(value) != "مش متاح"), None)
-    asker = card.get("asker") if isinstance(card.get("asker"), dict) else {}
-    task = card.get("taskTitle") or asker.get("session") or card.get("session")
-    who = _field(card.get("who")) + (" لـ " + _field(task) if task else "")
-    # Same field precedence as studio/api.js approvalContext; no inferred project, effect or plan.
-    effect = payload.get("effect") or payload.get("changeSummary") or payload.get("target") or payload.get("model_name") or card.get("where")
-    steps = payload.get("steps") or card.get("steps") or []
-    steps = [step if isinstance(step, str) else next((step.get(key) for key in ("title", "what", "name") if step.get(key)), None)
-             if isinstance(step, dict) else None for step in steps] if isinstance(steps, list) else []
-    lines = ["🤖 موافقة مطلوبة" + (": " + _field(card["title"]) if card.get("title") else ""),
-             "المشروع: " + _field(card.get("project") or payload.get("project")),
-             "مين طالب: " + who, "هيعمل إيه: " + _field(what),
-             "التأثير: " + _field(effect) + (" · " + _field(payload["undo"]) if payload.get("undo") else ""),
-             "ليه: " + _field(payload.get("why") or card.get("why") or card.get("taskTitle")),
-             "الخطوات: " + (_field(" ".join("%d. %s" % (i, _field(step)) for i, step in enumerate(steps, 1))) if steps else "مش متاح")]
+    from .hook_decision import approval_context
+    context = approval_context(card)
+    lines = ["🤖 موافقة مطلوبة" + (": " + _field(card["title"]) if card.get("title") else "")]
+    fields = [("المشروع", context['project']), ("مين طالب", context['requester'].replace(' · ', ' لـ ', 1)),
+              ("هيعمل إيه", what), ("التأثير", context['effect']), ("ليه", context['why'])]
+    lines += [name + ': ' + _field(value) for name, value in fields if value and _field(value) != 'مش متاح']
+    if context['steps']:
+        lines.append('الخطوات: ' + ' '.join('%d. %s' % (i, _field(step)) for i, step in enumerate(context['steps'], 1)))
+    if payload.get('undo') and _field(payload['undo']) != 'مش متاح':
+        lines.append('التراجع: ' + _field(payload['undo']))
     if payload.get("to"):
         lines.append("هيوصل لمين: " + _field(payload["to"]))
     detail = card.get("text") or payload.get("text")

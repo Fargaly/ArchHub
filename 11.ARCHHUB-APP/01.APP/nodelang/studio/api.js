@@ -1409,6 +1409,7 @@ api.approvalMeta=card=>{
  return [p.host||card.host,p.model_name||p.model||p.document_name||p.document||card.where,p.view_name||p.view||p.sheet||card.view,card.who||'An agent',Number.isFinite(minutes)?(minutes<1?'now':minutes<60?minutes+' min':Math.floor(minutes/60)+' h'):null].filter(Boolean).join(' · ');
 };
 api.approvalContext=card=>{
+ if(card.approvalContext)return card.approvalContext;
  const p=card.payload||{},task=state.tasks.find(t=>t.id===(card.taskId||card.work)||card.taskIds?.includes(t.id));
  const clean=value=>typeof value==='string'&&!/^(?:\(?name not supplied\)?|not supplied)$/i.test(value.trim())?value.replace(/\b(run|read|write|check)\s+\1\b/gi,'$1').trim():'';
  const project=clean(card.project||task?.project||p.project),classified=p.classified_action||p.classification||card.classified_action||card.classification||{};
@@ -1419,11 +1420,11 @@ api.approvalContext=card=>{
  const title=clean(card.taskTitle||task?.title),who=clean(card.who||card.agent||agent?.name||task?.owner);
  const summary=api.approvalSummary(card),steps=p.steps||card.steps||classified.steps||task?.plan||task?.workflow||[];
  const how=(Array.isArray(steps)?steps:[]).map(step=>clean(typeof step==='string'?step:step.title||step.what||step.name)).filter(Boolean);
- return {project:clean(workspace?.label||workspace?.name)||project||'Not supplied',
-  requester:[who?api.agentName(who):'',title?api.taskTitle(title):''].filter(Boolean).join(' · ')||'Not supplied',
-  effect:[clean(p.effect||p.changeSummary||classified.effect||classified.summary||p.target||p.model_name||card.where)||summary,clean(p.undo)].filter(Boolean).join(' · '),
+ return {project:clean(workspace?.label||workspace?.name)||project||clean(card.where),
+  requester:[who?api.agentName(who):'',title?api.taskTitle(title):''].filter(Boolean).join(' · '),
+  effect:clean(p.effect||p.changeSummary||classified.effect||classified.summary)||summary,
   steps:how.length?how:summary!=='Run the requested action'?[summary]:[],
-  why:clean(p.why||card.why||task?.description||title)||'Not supplied'};
+  why:clean(p.why||card.why||task?.description||title)};
 };
 api.taskTitle=task=>{
  const text=typeof task==='string'?task:task?.sessionTitle||task?.title||'';

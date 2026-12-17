@@ -50,6 +50,45 @@ print('namespace import PASS')
         assert archive.read('namespace_fixture/namespace/nested/data.json') == b'{"value": 42}'
 
 
+def test_filesystem_data_package_stays_plain(tmp_path):
+    package = tmp_path / 'site/pypdfium2'
+    package.mkdir(parents=True)
+    (package / '__init__.py').write_text(
+        'from pathlib import Path\nVERSION = Path(__file__).with_name("version.json").read_text()\n',
+        encoding='utf-8')
+    (package / 'version.json').write_text('{"version": "fixture"}', encoding='utf-8')
+    archive = tmp_path / 'site.zip'
+    packed = pack_runtime.pack_site(package.parent, archive)
+    with zipfile.ZipFile(archive) as contents:
+        assert not any(name.startswith('pypdfium2/') for name in contents.namelist())
+    assert 'pypdfium2' not in packed
+    probe = 'import sys; sys.path[:0] = sys.argv[1:]; import pypdfium2; assert "fixture" in pypdfium2.VERSION'
+    subprocess.run([sys.executable, '-I', '-B', '-c', probe, str(archive), str(package.parent)], check=True)
+
+
+def test_top_level_namespace_packages_import_from_zip(tmp_path):
+    site_dir = tmp_path / 'site'
+    for name in ('jaraco/functools', 'opentelemetry/trace'):
+        package = site_dir / name
+        package.mkdir(parents=True)
+        (package / '__init__.py').write_text('VALUE = "packed"\n', encoding='utf-8')
+    (site_dir / 'opentelemetry/version.py').write_text('VALUE = "packed"\n', encoding='utf-8')
+    archive = tmp_path / 'site.zip'
+    packed = pack_runtime.pack_site(site_dir, archive)
+    assert packed == ['jaraco', 'opentelemetry']
+    with zipfile.ZipFile(archive) as contents:
+        assert {'jaraco/', 'opentelemetry/', 'jaraco/functools/', 'opentelemetry/trace/'} <= set(contents.namelist())
+    probe = '''
+import sys
+sys.path[:] = [sys.argv[1]]
+import jaraco.functools, opentelemetry.trace, opentelemetry.version
+assert jaraco.functools.VALUE == opentelemetry.trace.VALUE == opentelemetry.version.VALUE == 'packed'
+assert all(str(module.__file__).startswith(sys.argv[1]) for module in
+           (jaraco.functools, opentelemetry.trace, opentelemetry.version))
+'''
+    subprocess.run([sys.executable, '-I', '-B', '-c', probe, str(archive)], check=True)
+
+
 def test_release_packs_with_the_python_version_setup_supplies():
     yaml = pytest.importorskip('yaml')
     installer = (ROOT / '../15.RELEASES/installer/ArchHub.iss').read_text(encoding='utf-8')

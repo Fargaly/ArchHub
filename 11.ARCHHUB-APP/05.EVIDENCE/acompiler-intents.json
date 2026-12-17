@@ -15094,6 +15094,9 @@
         "01.APP/nodelang/host_artifact_review.py",
         "02.TESTS/tests_replica/test_revit_patch_admission.py",
         "02.TESTS/tests_replica/test_fresh_machine_host_brokers.py",
+        "02.TESTS/tests_replica/test_revit_addin_packaging.py",
+        "02.TESTS/tests_replica/test_update_release_path.py",
+        "02.TESTS/tests_replica/test_install_prune.py",
         "../15.RELEASES/installer/build_host_bridges.ps1",
         "05.EVIDENCE/acompiler-intents.json"
       ]

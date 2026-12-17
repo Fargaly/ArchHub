@@ -44,6 +44,45 @@ def test_read_only_revit_clearance_never_cards_and_is_audited(project, vendor):
     assert log[0]['class'] == 'host-model read' and log[0]['vendor'] == vendor
 
 
+@pytest.fixture
+def schedule_read_code():
+    return '''var schedule = Doc.GetElement(new ElementId(1)) as ViewSchedule;
+      var table = schedule.GetTableData();
+      var section = table.GetSectionData(SectionType.Body);
+      var text = schedule.GetCellText(SectionType.Body, 0, 0);
+      var cellType = section.GetCellType(0, 0);
+      var width = section.GetColumnWidth(0); var height = section.GetRowHeight(0);
+      var sectionTypes = table.GetSectionTypes();
+      var documents = schedule.GetLinkDocuments(); var instances = schedule.GetLinkInstances();
+      var names = new List<string>();
+      foreach (RevitLinkInstance link in new FilteredElementCollector(Doc).OfClass(typeof(RevitLinkInstance))) {
+        var linked = link.GetLinkDocument(); names.Add(link.Name + linked.Title);
+      }
+      result = text + string.Join(";", names);'''
+
+
+@pytest.mark.parametrize('vendor', ['claude-code', 'codex', 'opencode', 'gemini-cli', 'goose'])
+def test_revit_schedule_getters_and_link_names_never_ask(project, tmp_path, schedule_read_code, vendor):
+    result = call((tmp_path / 'native-chat', project[1]),
+                  'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': schedule_read_code, 'transaction': False}, vendor)
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+    assert hooks.ask_reviews() == []
+    assert hooks.recent_decisions()[0]['class'] == 'host-model read'
+
+
+@pytest.mark.parametrize('mutation', [
+    'section.SetCellText(0, 0, "changed");',
+    'section.InsertRow(0);',
+    'section.RemoveRow(0);',
+])
+def test_revit_schedule_mutations_still_ask(project, schedule_read_code, mutation):
+    result = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': schedule_read_code + mutation, 'transaction': False})
+    assert result['verdict'] == 'ask' and result.get('hold'), result
+    assert hooks.recent_decisions()[0]['class'] == 'host-model write'
+
+
 def test_native_revit_identity_and_sheet_inventory_is_read_only_without_project(project, tmp_path):
     project = (tmp_path / 'native-chat', project[1])
     code = ('var identity = new Guid("00000000-0000-0000-0000-000000000000"); '

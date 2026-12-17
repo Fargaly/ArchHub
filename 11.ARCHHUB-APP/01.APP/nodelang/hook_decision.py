@@ -2683,6 +2683,8 @@ _HOST_QUERY_CALLS = frozenset((
     "get_BoundingBox get_Geometry GetBoundingBox GetTransform GetTotalTransform GetInstanceGeometry GetSymbolGeometry "
     "GetEndPoint GetLength GetEdgesAsCurveLoops GetCurve GetFace GetSurface GetType GetHashCode ToString "
     "GetCloudModelPath GetModelGUID GetProjectGUID GetLinkDocument GetAllPlacedViews Guid IsMatch Substring "
+    "GetTableData GetSectionData GetCellText GetCellType GetColumnWidth GetRowHeight GetSectionTypes "
+    "GetLinkDocuments GetLinkInstances "
     "StartsWith EndsWith OfPoint OfVector Exception "
     "Where Select SelectMany OrderBy OrderByDescending ThenBy GroupBy Any All First FirstOrDefault Single SingleOrDefault "
     "Count Sum Min Max Average Distinct Contains Cast OfType Concat Union Intersect Except Skip Take "

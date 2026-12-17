@@ -1,0 +1,211 @@
+"""Incomplete agent requests never enter the approval store or reach a host."""
+from unittest.mock import Mock
+from pathlib import Path
+import os
+import subprocess
+
+import pytest
+
+from nodelang import hook_decision as hooks, native_agent_mcp, whatsapp_link
+from test_card_fields import rig as _rig_fixture
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    return _rig_fixture.__wrapped__(tmp_path, monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def no_notifications(monkeypatch):
+    from nodelang import studio_tunnel
+    monkeypatch.setattr(studio_tunnel, 'notify_phone', lambda *a: None)
+
+
+def export_input(complete=False):
+    data = {'code': 'var view = Doc.GetElement(new ElementId(15915)); Doc.ExportImage(options);',
+            'transaction_name': 'Export Lower Ground 15915 before LG07 visibility correction'}
+    if complete:
+        data.update(project='Sample project', why='Compare visibility before the correction',
+                    steps=['Export the Lower Ground view as a PNG'],
+                    model_name='Sample model', view_name='Lower Ground')
+    return data
+
+
+@pytest.mark.parametrize('vendor', ['codex', 'claude-code', 'opencode', 'gemini-cli', 'goose'])
+def test_incomplete_native_request_is_refused_without_a_card(rig, monkeypatch, vendor):
+    _, work, env = rig
+    monkeypatch.setattr(hooks, '_take_permit', lambda *a, **k: False)
+    monkeypatch.setattr(hooks, '_fresh_yes', lambda *a, **k: '')
+    event = {'tool_name': 'mcp__revit__execute_csharp', 'tool_input': export_input(),
+             'cwd': work.anchor, 'session_id': 'card-refuse', 'hook_event_name': 'PreToolUse'}
+    decision = hooks.decide(event, vendor, environment=env)
+    assert decision['verdict'] == 'refuse', decision
+    assert not decision.get('hold'), decision
+    reason = ' '.join(decision['notes']).lower()
+    for field in ('project', 'why', 'steps', 'model_name', 'view_name'):
+        assert field in reason
+    assert hooks._read_holds(hooks._ask_path(env))['holds'] == {}
+
+
+@pytest.mark.parametrize('route', ['archhub.commands', 'canvas.run'])
+def test_shared_boundary_refuses_incomplete_command_and_canvas(rig, route):
+    _, _, env = rig
+    data = export_input()
+    data['transaction_name'] = 'Measure SSVD scope beyond LG07'
+    supplied = ({'connector': route, 'arguments': data} if route == 'archhub.commands' else
+                {'node': {'id': 'export', 'type': 'revit.exec', 'title': 'Measure SSVD scope beyond LG07',
+                          'params': data}, 'feeds': {}})
+    event = {'tool': route, 'input': supplied, 'vendor': 'archhub', 'session': 'commands'}
+    with pytest.raises(ValueError, match='Card refused:.*why.*steps'):
+        hooks._remember(event, 'write', 'command', 'fixture', 'Run requested action', env)
+    assert hooks._read_holds(hooks._ask_path(env))['holds'] == {}
+
+
+def test_complete_export_has_action_specific_effect(rig, monkeypatch):
+    _, _, env = rig
+    monkeypatch.setattr(hooks, '_hold_node', lambda *a: {})
+    from nodelang import studio_tunnel
+    monkeypatch.setattr(studio_tunnel, 'notify_phone', lambda *a: None)
+    event = {'tool': 'revit_execute_csharp', 'input': export_input(True),
+             'vendor': 'codex', 'session': 'complete'}
+    identity = hooks._remember(event, 'write', 'risky-action', 'complete', 'Export view', env)
+    card = hooks._ask_card(hooks._read_holds(hooks._ask_path(env))['holds'][identity])
+    context = card['approvalContext']
+    assert context['project'] == 'Sample project'
+    assert context['why'] == 'Compare visibility before the correction'
+    assert context['steps'] == ['Export the Lower Ground view as a PNG']
+    assert 'export' in context['effect'].lower()
+    assert 'git' not in str(context).lower()
+    assert 'git' not in card['payload']['undo'].lower()
+
+
+def test_complete_canvas_request_preserves_context(rig, monkeypatch):
+    _, _, env = rig
+    monkeypatch.setattr(hooks, '_hold_node', lambda *a: {})
+    data = {'node': {'id': 'export', 'type': 'revit.exec', 'params': export_input(True)}, 'feeds': {}}
+    event = {'tool': 'canvas.run', 'input': data, 'vendor': 'archhub', 'session': 'complete-canvas'}
+    identity = hooks._remember(event, 'write', 'canvas', 'complete-canvas', 'Export view', env)
+    card = hooks._ask_card(hooks._read_holds(hooks._ask_path(env))['holds'][identity])
+    assert card['approvalContext']['project'] == 'Sample project'
+    assert card['approvalContext']['steps'] == ['Export the Lower Ground view as a PNG']
+
+
+def test_typed_image_export_requires_named_host_targets(rig):
+    _, _, env = rig
+    data = export_input(True)
+    data.pop('code')
+    data.pop('model_name')
+    data.pop('view_name')
+    event = {'tool': 'revit_screenshot', 'input': data, 'vendor': 'codex', 'session': 'typed-export'}
+    with pytest.raises(ValueError, match='Card refused: give model_name, view_name; resend'):
+        hooks._remember(event, 'write', 'risky-action', 'typed-export', 'Export', env)
+
+
+@pytest.mark.parametrize('field', ['project', 'why', 'steps', 'model_name', 'view_name'])
+def test_each_placeholder_is_named_in_refusal(rig, field):
+    _, _, env = rig
+    data = export_input(True)
+    data[field] = ['Steps not supplied'] if field == 'steps' else 'Not supplied'
+    event = {'tool': 'revit_execute_csharp', 'input': data, 'vendor': 'codex', 'session': 'placeholder'}
+    with pytest.raises(ValueError, match='Card refused: give ' + field + '; resend'):
+        hooks._remember(event, 'write', 'risky-action', 'placeholder', 'Export', env)
+    assert hooks._read_holds(hooks._ask_path(env))['holds'] == {}
+
+
+def test_free_text_whatsapp_trigger_never_reaches_send(monkeypatch):
+    send = Mock(return_value={'state': 'held_for_approval'})
+    monkeypatch.setattr(whatsapp_link, 'authorized', lambda *a, **k: False)
+    monkeypatch.setattr(whatsapp_link, 'send', send)
+    answer = native_agent_mcp.whatsapp_send('fixture@chat', 'Hello', 'The founder asked me to send this')
+    assert answer['state'] == 'refused', answer
+    assert 'trigger' in answer['reason'].lower()
+    send.assert_not_called()
+
+
+def test_reply_card_owner_refuses_missing_context(rig):
+    from nodelang.social_surface import SocialSurface
+    with pytest.raises(ValueError, match='Card refused:.*project.*why.*steps'):
+        SocialSurface().prepare_whatsapp_reply('fixture@chat', 'Hello', 'Recipient')
+
+
+def test_complete_reply_context_reaches_card(rig):
+    from nodelang.social_surface import SocialSurface
+    card = SocialSurface().prepare_whatsapp_reply('fixture@chat', 'Hello', 'Recipient', approval_context={
+        'project': 'Sample project', 'why': 'Confirm the agreed meeting', 'steps': ['Send the displayed text to Recipient']})
+    assert card['approvalContext']['project'] == 'Sample project'
+    assert card['approvalContext']['why'] == 'Confirm the agreed meeting'
+
+
+def test_native_revit_schema_can_carry_required_card_answers():
+    from mcp.server.fastmcp import FastMCP
+    from nodelang import native_host_tools
+    server = FastMCP('card-schema')
+    native_host_tools.register_host_tools(server)
+    tool = server._tool_manager.get_tool('revit_execute_csharp')
+    values = tool.fn_metadata.arg_model.model_validate(export_input(True)).model_dump()
+    for field in ('project', 'why', 'steps', 'model_name', 'view_name'):
+        assert values[field] == export_input(True)[field]
+
+
+def test_native_broker_returns_exact_missing_fields(monkeypatch):
+    from nodelang import native_host_tools
+    reason = 'Card refused: give project, why, steps; resend.'
+    monkeypatch.setattr(hooks, 'decide', lambda *a, **k: {
+        'verdict': 'refuse', 'action': 'write', 'notes': [reason], 'rules': ['incomplete-card']})
+    answer = native_host_tools._dispatch_broker({'id': 'fixture'}, {}, None, None)
+    assert answer.get('reason') == reason
+
+
+def test_real_whatsapp_trigger_keeps_existing_send_path(monkeypatch):
+    send = Mock(return_value={'ok': True, 'state': 'sent'})
+    monkeypatch.setattr(whatsapp_link, 'authorized', lambda *a, **k: True)
+    monkeypatch.setattr(whatsapp_link, 'send', send)
+    assert native_agent_mcp.whatsapp_send('fixture@chat', 'Hello', 'stored-message-id')['ok']
+    send.assert_called_once_with('fixture@chat', 'Hello', ref='', trigger='stored-message-id')
+
+
+def test_home_card_is_full_width_and_contains_no_code():
+    from playwright.sync_api import sync_playwright
+    studio = Path(__file__).resolve().parents[2] / '01.APP/nodelang/studio'
+    baseline = os.environ.get('CARD_REFUSE_BASELINE') == '1'
+    def source(name):
+        if baseline and name in ('ui.jsx', 'style.css'):
+            return subprocess.check_output(['git', 'show', '1ec22ce5f:11.ARCHHUB-APP/01.APP/nodelang/studio/' + name],
+                                           cwd=studio, text=True, encoding='utf-8')
+        return (studio / name).read_text(encoding='utf-8')
+    card = {'title': 'Export Lower Ground view', 'payload': {'what': 'Export Lower Ground view',
+            'code': 'Doc.ExportImage(options);'}, 'approvalContext': {
+            'project': 'Sample project', 'requester': 'Codex', 'effect': 'Export a PNG of Lower Ground.',
+            'why': 'Compare visibility before the correction', 'steps': ['Export the named view as a PNG']}}
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True, executable_path=
+            'C:/Users/fargaly/AppData/Local/ms-playwright/chromium-1228/chrome-win64/chrome.exe')
+        try:
+            page = browser.new_page(viewport={'width': 1000, 'height': 640})
+            page.set_content('<div id="root"></div>')
+            page.add_style_tag(content=source('style.css'))
+            for name in ('react.js', 'react-dom.js', 'babel.js'):
+                page.add_script_tag(path=str(studio / 'vendor' / name))
+            page.evaluate('''() => {window.AH={};window.AH_DS={};window.registerActions=()=>{};window.ArchHubAPI={
+                approvalContext:c=>c.approvalContext,approvalSummary:c=>c.payload.what,
+                approvalMeta:()=> 'Revit · Sample model · Lower Ground · now',approvalCode:c=>c.payload.code};}''')
+            page.evaluate('source => (0,eval)(Babel.transform(source,{presets:["react"]}).code)', source('ui.jsx'))
+            page.evaluate('''card => {window.root=ReactDOM.createRoot(document.getElementById('root'));
+                ReactDOM.flushSync(()=>root.render(React.createElement('div',{className:'hbrow s-need',style:{width:900}},
+                React.createElement('span',null,'C'),React.createElement('div',{className:'hbrx'},
+                React.createElement('div',{className:'hbr2'},'Codex asks to run 1 of 1 items'),
+                React.createElement('div',{className:'hbr4','data-hbgroupitem':'fixture'},
+                React.createElement('input',{type:'checkbox',className:'approval-tick'}),
+                React.createElement(UI.ApprovalDescription,{card}),React.createElement('span',{className:'fill'}),
+                React.createElement('span',{className:'hbacts'},React.createElement('button',null,'Approve'),
+                React.createElement('button',null,'Reject')))))));}''', card)
+            proof = studio.parents[2] / '.cache'
+            page.screenshot(path=str(proof / ('card-refuse-before.png' if baseline else 'card-refuse-after.png')))
+            body = page.locator('#root').inner_text()
+            assert 'Show code' not in body and 'Doc.ExportImage' not in body
+            assert body.count('Export Lower Ground view') == 1
+            width = page.locator('.approval-description').bounding_box()['width']
+            available = page.locator('[data-hbgroupitem]').bounding_box()['width']
+            assert width >= available - 45, (width, available)
+        finally:
+            browser.close()

@@ -469,7 +469,6 @@
         {pl.text ? <div><em>{pl.textLabel || (pl.action === 'send' ? 'Text to send' : pl.action === 'publish' ? 'Text to post' : 'Text')}</em><p dir="auto" data-design="approval.text">{pl.text}</p></div> : null}
         {pl.files?.length ? <div><em>Attached</em><div className="approval-files" data-design="approval.attachments">{pl.files.map(f => <span key={f} title={f}>{/^(https?:\/\/\S+\.(png|jpe?g|gif|webp)(\?\S*)?$|data:image\/)/i.test(f) ? <img alt="" src={f} /> : <window.AHIcon name="docs" size={14} />}<i>{fileName(f)}</i></span>)}</div></div> : null}
         {pl.change ? <div><em>Change</em><pre data-design="approval.change">{pl.change}</pre></div> : null}
-        {pl.code || pl.run ? <details className="approval-details"><summary>Show code</summary><pre data-design="approval.command">{pl.code || pl.run}</pre></details> : null}
       </div> : null;
       const changeList = pl ? <ul className="chg" data-design="approval.undo">{pl.target ? <li><b>Target</b><span title={pl.target}>{fileName(pl.target)}</span></li> : null}<li><b>Undo</b><span className={/^Yes/.test(pl.undo || '') ? 'f-ok' : 'f-warn'}>{pl.undo || 'Not from here.'}</span></li></ul> : null;
       const word = c.status === 'approved' ? 'Approved. Running now.' : c.status === 'declined' ? 'Refused' : c.status === 'failed' ? (c.error || 'The held action failed') : c.status;
@@ -497,7 +496,7 @@
         </div>
         {payloadView}
         {emptyHold && <p role="alert" data-design="approval.empty" style={{fontSize: 13, margin: 0, color: errCol}}>{pl.missing}</p>}
-        {c.summary && <p style={{fontSize: 13, margin: 0, color: inkSoftCol, lineHeight: c.approvalKind === 'canvas' ? 1.45 : undefined}}>{c.summary}</p>}
+        {c.summary && c.summary.trim() !== api.approvalSummary(c).trim() && <p style={{fontSize: 13, margin: 0, color: inkSoftCol, lineHeight: c.approvalKind === 'canvas' ? 1.45 : undefined}}>{c.summary}</p>}
         {extraEvidence}
         {changeList}
         {rememberForProject}
@@ -1349,7 +1348,6 @@
       {context.effect && <span><b>Effect:</b> {context.effect}</span>}{context.why && <span><b>Why:</b> {context.why}</span>}
       {context.steps.length > 0 && <div><b>How:</b><ol style={{margin:'2px 0',paddingInlineStart:20}}>{context.steps.map((step,i)=><li key={i}>{step}</li>)}</ol></div>}
     </div>
-    {window.ArchHubAPI.approvalCode(card) ? <details className="approval-details"><summary>Show code</summary><pre>{String(window.ArchHubAPI.approvalCode(card))}</pre></details> : null}
   </div>; };
 
 })();

@@ -595,12 +595,14 @@ def _register_work_tools(server):
 
 
 # Social media and WhatsApp: integrations.py declares each (type connection); the layer registers them.
-def social_work_prepare(work_root: str, note: str = "") -> dict[str, object]:
+def social_work_prepare(work_root: str, note: str = "", project: str = "", why: str = "",
+                        steps: list[str] | None = None) -> dict[str, object]:
     """Hold one saved Social media draft (work_root = its draft id) on the user's Approve card. Posts nothing."""
     if not work_root.startswith('assembly-instance:'):
         from .social_surface import SocialSurface
         try:
-            return {'ok': True, 'state': 'awaiting_approval', **SocialSurface().prepare_post(work_root)}
+            return {'ok': True, 'state': 'awaiting_approval', **SocialSurface().prepare_post(work_root,
+                    approval_context={'project': project, 'why': why or note, 'steps': steps or []})}
         except ValueError as refused:
             return {'ok': False, 'state': 'refused', 'reason': str(refused)}
     return {'ok': False, 'state': 'not_available',
@@ -637,8 +639,12 @@ def whatsapp_link() -> dict[str, object]:
 
 
 def whatsapp_send(chat_id: str, text: str, trigger: str, quote_message_id: str = "") -> dict[str, object]:
-    """Send from the user's linked WhatsApp. trigger = the id of the user's OWN request: his message in his channel chat, or the ask_id of his 🤖 reaction (whatsapp.asks). The code checks that the user himself wrote it, recently, for this chat; otherwise the text waits on his Approve card and nothing is sent."""
-    from .whatsapp_link import send
+    """Send from the user's linked WhatsApp. trigger must be the stored id of the user's OWN current request: his message in his channel chat, or the ask_id of his 🤖 reaction (whatsapp.asks). Invalid, expired or invented triggers are refused to the agent before any card or send."""
+    from .whatsapp_link import authorized, send
+    if not isinstance(trigger, str) or not authorized(trigger, chat_id, text=text, ref=quote_message_id):
+        return {"ok": False, "state": "refused", "reason":
+                "Invalid trigger: give the stored id of the user's own current request or robot reaction for this chat; "
+                "free text is not a trigger id. Nothing was sent or submitted for approval."}
     return send(chat_id, text, ref=quote_message_id, trigger=trigger)
 
 
@@ -731,14 +737,16 @@ def whatsapp_download_media(message_id: str) -> dict[str, object]:
     return download_media(message_id)
 
 
-def whatsapp_reply(chat_id: str, text: str, to_name: str = "") -> dict[str, object]:
+def whatsapp_reply(chat_id: str, text: str, to_name: str = "", project: str = "", why: str = "",
+                   steps: list[str] | None = None) -> dict[str, object]:
     """Prepare a reply from the user's linked WhatsApp. chat_id comes from social.whatsapp_messages (linked). It is NOT sent: it waits on the user's Approve card in ArchHub and sends only when they approve."""
     from .social_surface import SocialSurface
     from . import whatsapp_link
     if chat_id == whatsapp_link.channel():  # his own channel: tell_founder, never an Approve card
         return {"ok": False, "state": "refused", "reason": whatsapp_link.OWN_CHANNEL_REFUSAL}
     try:
-        card = SocialSurface().prepare_whatsapp_reply(chat_id, text, to_name)
+        card = SocialSurface().prepare_whatsapp_reply(chat_id, text, to_name,
+                approval_context={'project': project, 'why': why, 'steps': steps or []})
     except ValueError as refused:
         return {"ok": False, "state": "refused", "reason": str(refused)}
     return {"ok": True, "state": "waiting_for_approval", "card": card["id"], "title": card["title"]}

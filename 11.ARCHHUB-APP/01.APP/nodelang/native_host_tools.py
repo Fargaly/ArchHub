@@ -255,20 +255,26 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
 
     @server.tool(name="revit_execute_csharp")
     def revit_execute_csharp(code: str, transaction_name: str = "ArchHub",
-                             port: int | None = None, transaction: bool = True) -> dict:
+                             port: int | None = None, transaction: bool = True,
+                             project: str = "", why: str = "", steps: list[str] | None = None,
+                             model_name: str = "", view_name: str = "") -> dict:
         """C# with UIApp/UIDoc/Doc and result. Doc is null at Home; transaction:false for app calls. Needs local host effect permission."""
         return effect("revit", _at(lambda: _broker("revit", "/exec",
                       {"code": code, "transaction_name": transaction_name,
                        **({"transaction": False} if not transaction else {})}, port, EXEC_WAIT_LIMIT),
-                      "revit.execute_csharp", {"code": code, "transaction_name": transaction_name}))
+                      "revit.execute_csharp", {"code": code, "transaction_name": transaction_name,
+                      "project": project, "why": why, "steps": steps or [],
+                      "model_name": model_name, "view_name": view_name}))
 
     @server.tool(name="revit_screenshot")
     def revit_screenshot(output_path: str = SCREENSHOT_PATH, width_px: int = 1920,
-                         port: int | None = None) -> dict:
+                         port: int | None = None, project: str = "", why: str = "",
+                         steps: list[str] | None = None, model_name: str = "", view_name: str = "") -> dict:
         """Export the active Revit view as PNG to output_path. Needs local revit effect permission."""
         return effect("revit", _at(lambda: _broker("revit", "/screenshot",
                       {"output_path": output_path, "width_px": width_px}, port, EXEC_WAIT_LIMIT),
-                      "revit.screenshot", {"output_path": output_path}))
+                      "revit.screenshot", {"output_path": output_path, "project": project, "why": why,
+                      "steps": steps or [], "model_name": model_name, "view_name": view_name}))
 
     @server.tool(name="acad_ping")
     def acad_ping() -> dict:
@@ -432,12 +438,16 @@ HOST_TOOLS = (
      "types": {"path": "text", "activate": "bool", "view": "text", "port": "integer"}},
     {"id": "revit_execute_csharp", "kind": "write", "title": "Revit C#", "engine": "revit.execute_csharp",
      "sub": "Run C# in the open Revit",
-     "params": {"code": "", "transaction_name": "ArchHub", "port": None, "transaction": True},
-     "types": {"code": "text", "transaction_name": "text", "port": "integer", "transaction": "bool"}},
+     "params": {"code": "", "transaction_name": "ArchHub", "port": None, "transaction": True,
+                "project": "", "why": "", "steps": [], "model_name": "", "view_name": ""},
+     "types": {"code": "text", "transaction_name": "text", "port": "integer", "transaction": "bool",
+               "project": "text", "why": "text", "steps": "list", "model_name": "text", "view_name": "text"}},
     {"id": "revit_screenshot", "kind": "write", "title": "Revit screenshot", "engine": "revit.screenshot",
      "sub": "Export the active view as PNG",
-     "params": {"output_path": SCREENSHOT_PATH, "width_px": 1920, "port": None},
-     "types": {"output_path": "text", "width_px": "integer", "port": "integer"}},
+     "params": {"output_path": SCREENSHOT_PATH, "width_px": 1920, "port": None,
+                "project": "", "why": "", "steps": [], "model_name": "", "view_name": ""},
+     "types": {"output_path": "text", "width_px": "integer", "port": "integer",
+               "project": "text", "why": "text", "steps": "list", "model_name": "text", "view_name": "text"}},
     {"id": "acad_ping", "kind": "read", "title": "AutoCAD ping", "engine": "acad.ping", "sub": "Live AutoCAD sessions",
      "params": {}, "types": {}},
     {"id": "acad_info", "kind": "read", "title": "AutoCAD info", "engine": "acad.info", "sub": "Active AutoCAD document",
@@ -504,7 +514,8 @@ def _dispatch_broker(spec, arguments, read, effect):
     })
     if decision["verdict"] not in ("allow", "organize"):
         return {"ok": False, "gated": True, "verdict": decision["verdict"],
-                "action": decision["action"], "out": []}
+                "action": decision["action"], "out": [],
+                "reason": '; '.join(decision.get('notes') or decision.get('rules') or [])}
     params = {}
     for name, value in spec["params"].items():
         incoming = provided.get(name, value)

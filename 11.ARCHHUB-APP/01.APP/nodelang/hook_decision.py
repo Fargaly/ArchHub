@@ -5295,6 +5295,9 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
                 except _AlreadyDecided:
                     mode = ("refuse", "already-decided")
                     notes.append(DECIDED_REFUSAL)
+                except _CardRefused as incomplete:
+                    mode = ("refuse", "incomplete-card")
+                    notes.append(str(incomplete))
     if mode:
         rules = [mode[1]]
     # The version line records which scanner ran. It is not a reason to hold the call.
@@ -6201,6 +6204,12 @@ def ask_payload(event, action, data, *, git=True) -> dict:
     def pick(keys):
         return next((src[k] for src in sources for k in keys if src.get(k) not in (None, "", [], {})), None)
 
+    for key, aliases in (("project", ("project_name", "project")), ("why", ("why", "intent", "purpose")),
+                         ("steps", ("steps", "how")), ("effect", ("effect",))):
+        value = pick(aliases)
+        if value is not None:
+            payload[key] = value
+
     # Destination = platform + account + where (channel, recipient, repo, url), each named once.
     parts = [pick(keys) for keys in (("platform", "provider"), ("account", "handle"), _TO_KEYS[:10] + _TO_KEYS[14:])]
     parts = [", ".join(map(str, part)) if isinstance(part, list) else str(part) for part in parts if part is not None]
@@ -6248,14 +6257,26 @@ def ask_payload(event, action, data, *, git=True) -> dict:
     if code:
         change = pick(('transaction_name', 'summary', 'description'))
         change = str(change).splitlines()[0][:180] if change else 'Apply the requested model changes'
-        revit = 'revit' in str(event.get('tool') or '').lower()
+        revit = ('revit' in str(event.get('tool') or '').lower()
+                 or str(pick(('host', 'application')) or '').casefold() == 'revit')
         model = pick(('model_name', 'model', 'document_name', 'document')) or (
             'current Revit model (name not supplied)' if revit else 'current model (name not supplied)')
         view = pick(('view_name', 'view')) or ('current view (name not supplied)' if revit else None)
         payload.update(code=code, host='Revit' if revit else pick(('host', 'application')) or '',
                        model_name=str(model), view_name=str(view or ''),
                        what=change + ' in ' + str(model) + (' / ' + str(view) if view else ''))
+        host = payload['host'] or 'the host program'
+        exporting = bool(re.search(r'\bExportImage\s*\(', code)) and revit
+        payload['effect'] = ('Export an image from ' if exporting else 'Change ') + str(model) + (
+            ' / ' + str(view) if view else '') + ' using ' + host + '.'
+        payload['undo'] = ('Remove the exported image file if it is no longer needed.' if exporting else
+                           'Use ' + host + "'s own undo or recovery, where available.")
         payload.pop('run', None)
+    elif re.search(r'(?i)revit.*(?:screenshot|export)', str(event.get('tool') or '')):
+        payload.update(host='Revit', model_name=str(pick(('model_name', 'document_name')) or ''),
+                       view_name=str(pick(('view_name', 'view')) or ''),
+                       effect='Export an image from the named Revit view.',
+                       undo='Remove the exported image file if it is no longer needed.')
     if not payload.get("what"):  # the one plain line of what it does
         verb = {"send": "Send", "publish": "Post", "write": "Edit", "delete": "Delete"}.get(action, "Run")
         where = payload.get("to") or (Path(payload["target"]).name if payload.get("target") else "")
@@ -6579,7 +6600,7 @@ def _plain_where(row: dict) -> str:
 
 def _card_value(value) -> str:
     from .agent_work import redact
-    if not isinstance(value, str) or re.search(
+    if not isinstance(value, str) or re.fullmatch(r"(?i)(?:[a-z]:[\\/]*|an unregistered folder)", value.strip()) or re.search(
             r"(?i)\b(?:not supplied|steps not supplied|name not supplied)\b|gAAAAA|```|[{}]|"
             r"\b(?:using\s+[\w.]+\s*;|System\.|(?:result|var\s+\w+)\s*=)", value):
         return ""
@@ -6621,7 +6642,7 @@ def approval_context(card: dict) -> dict:
     known = card.get('approvalContext') if isinstance(card.get('approvalContext'), dict) else {}
     classified = payload.get('classified_action') or payload.get('classification') or {}
     classified = classified if isinstance(classified, dict) else {}
-    project = _card_value(known.get('project') or card.get('projectName') or card.get('where'))
+    project = _card_value(known.get('project') or payload.get('project') or card.get('projectName') or card.get('where'))
     if not project and not str(card.get('project') or '').startswith(('workspace:', 'app:')):
         project = _card_value(card.get('project'))
     title = _card_value(card.get('taskTitle') or card.get('session'))
@@ -6629,6 +6650,8 @@ def approval_context(card: dict) -> dict:
     requester = ' · '.join(part for part in (re.split(r'\s*/\s*', who)[0], title) if part)
     command = payload.get('run') or payload.get('command') or card.get('command') or ''
     steps = payload.get('steps') or card.get('steps') or classified.get('steps') or []
+    if isinstance(steps, str):
+        steps = [steps]
     steps = [_card_value(step if isinstance(step, str) else step.get('title') or step.get('what') or '')
              for step in steps if isinstance(step, (str, dict))] if isinstance(steps, list) else []
     steps = [step for step in steps if step and not re.search(r'[{};]|\bSystem\.', step)]
@@ -6649,6 +6672,22 @@ def approval_context(card: dict) -> dict:
     why = _card_value(payload.get('why') or card.get('why') or payload.get('intent') or card.get('intent') or title)
     return {'project': project, 'requester': _card_value(known.get('requester')) or requester,
             'effect': effect, 'why': why, 'steps': steps}
+
+
+def require_approval_context(card: dict) -> dict:
+    """All card owners use the same refusal before storing a pending request."""
+    context = approval_context(card)
+    payload = card.get('payload') or {}
+    missing = [field for field in ('project', 'why', 'steps') if not context.get(field)]
+    if payload.get('code'):
+        missing.extend(field for field in ('model_name', 'view_name')
+                       if (field == 'model_name' or payload.get('host') == 'Revit')
+                       and not _card_value(payload.get(field)))
+    elif payload.get('host') == 'Revit':
+        missing.extend(field for field in ('model_name', 'view_name') if not _card_value(payload.get(field)))
+    if missing:
+        raise _CardRefused('Card refused: give ' + ', '.join(missing) + '; resend. Nothing was sent for approval.')
+    return context
 
 
 def _ask_card(row: dict) -> dict:
@@ -7070,6 +7109,10 @@ class _TooManyWaiting(Exception):
     """A restart's replacement card past the per-asker cap (checked inside the store's lock)."""
 
 
+class _CardRefused(ValueError):
+    """The caller must complete the request before it can ask the user."""
+
+
 class _AlreadyDecided(ValueError):
     """A terminal answer for every direct caller, never another waiting card."""
 
@@ -7115,12 +7158,21 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
     # ('canvas.run', node + feeds from the document it runs) or its replay server-side; a call's input never does.
     from_server = event.get("tool") == "canvas.run" or bool(replay and replay.get("kind") == "canvas")
     text, label = _ask_text(action, preview, event.get("tool", ""), from_server)
-    payload = None if (replay or {}).get("kind") == "canvas" else ask_payload(event, action, data)  # a canvas run shows its parameters
+    card_input = preview
+    if isinstance(preview.get('node'), dict) and from_server:
+        card_input = {**preview, 'params': preview['node'].get('params') or {},
+                      'input': preview.get('feeds') or {}}
+    payload = ask_payload(event, action, card_input)
     if payload and text and payload.pop("missing", None):
         payload.update(text=text, textLabel=label)
     # Who exactly asks, and for which task: the agent's own declaration and its task, never only its vendor.
-    session = (event["_session_file"] if "_session_file" in event else session_file(event)) if payload is not None else ("", {}, {})
+    session = event["_session_file"] if "_session_file" in event else session_file(event)
     named = str(session[2].get("display_name") or session[2].get("agent") or "")
+    candidate = {'payload': payload, 'taskTitle': str(session[1].get('title') or ''),
+                 'project': str(session[1].get('project') or ''), 'scope': scope or {},
+                 'replay': replay if replay is not None else _ask_replay(event, action)}
+    require_approval_context({**candidate, 'where': _plain_where(candidate),
+                              'projectName': (scope or {}).get('projectName')})
     saved = {"id": "", "new": False}
     asked_by = _asker(event, scope)  # the only identity that may later take this card's permit
     triage = _triage_facts(event, action, rule, replay, environment)  # outside the lock: it may read folders

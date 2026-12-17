@@ -604,8 +604,10 @@ class SocialSurface:
         from . import social_connections
         return social_connections.connection(network)
 
-    def prepare_post(self, identity):
+    def prepare_post(self, identity, *, approval_context=None):
         """Rebuild the exact provider request for one saved draft and hold it for approval."""
+        from .hook_decision import require_approval_context
+        context = require_approval_context({'payload': {'action': 'publish', **(approval_context or {})}})
         with self.lock:
             state = self.get_state()
             draft = self._row(state["social"]["drafts"], identity)
@@ -637,23 +639,27 @@ class SocialSurface:
                 posts.append({"id": root, "draft": identity, "platform": draft["platform"],
                               "account": connection.get("display_name") or connection["account_id"],
                               "inputs": inputs, "input_digest": digest, "operation": operation,
-                              "text": draft["text"], "status": "pending", "created": time.time()})
+                              "text": draft["text"], "status": "pending", "created": time.time(),
+                              "approvalContext": context})
                 self.store.update({"posts": _retained(posts)})
             return self.card(root)
 
-    def prepare_whatsapp_reply(self, chat_id, text, label=""):
+    def prepare_whatsapp_reply(self, chat_id, text, label="", *, approval_context=None):
         """Hold one reply for the user's linked WhatsApp on the Approve card; nothing is sent before Approve."""
         if not isinstance(chat_id, str) or "@" not in chat_id:
             raise ValueError("A WhatsApp reply needs a chat_id from social.whatsapp_messages and text.")
-        return self._prepare_reply("WhatsApp", chat_id, text, label or chat_id.split("@")[0])
+        return self._prepare_reply("WhatsApp", chat_id, text, label or chat_id.split("@")[0], approval_context)
 
-    def prepare_telegram_reply(self, chat_id, text, label=""):
+    def prepare_telegram_reply(self, chat_id, text, label="", *, approval_context=None):
         """Hold one message for the user's Telegram on the Approve card (D-075); nothing is sent before Approve."""
         if not isinstance(chat_id, str) or not chat_id.lstrip("-").isdigit():
             raise ValueError("A Telegram reply needs a chat_id from telegram messages and text.")
-        return self._prepare_reply("Telegram", chat_id, text, label or chat_id)
+        return self._prepare_reply("Telegram", chat_id, text, label or chat_id, approval_context)
 
-    def _prepare_reply(self, platform, chat_id, text, label):
+    def _prepare_reply(self, platform, chat_id, text, label, approval_context=None):
+        from .hook_decision import require_approval_context
+        context = require_approval_context({'payload': {'action': 'send', 'to': label,
+                                                        **(approval_context or {})}})
         text = str(text or "").strip()
         if not text or len(text) > 4000:
             raise ValueError("A %s reply needs text of at most 4000 characters." % platform)
@@ -671,7 +677,7 @@ class SocialSurface:
             if not any(row.get("id") == root for row in posts):
                 posts.append({"id": root, "draft": "", "platform": platform, "account": label[:80], "inputs": inputs,
                               "input_digest": digest, "operation": platform.lower() + ".reply", "text": text,
-                              "status": "pending", "created": time.time()})
+                              "status": "pending", "created": time.time(), "approvalContext": context})
                 self.store.update({"posts": _retained(posts)})
             return self.card(root)
 
@@ -683,6 +689,7 @@ class SocialSurface:
         text = row["inputs"]["text"] if reply else row["text"]
         return {"id": root, "delegation": root, "work": row["draft"], "input_digest": row["input_digest"],
                 "approvalKind": "social", "kind": "social", "who": "Social media",
+                "approvalContext": row.get('approvalContext') or {},
                 # the title names the same destination as To; the agent's label is never shown on a reply card
                 "title": ("Reply on %s to %s" % (row["platform"], to)) if reply else "Post to " + row["platform"],
                 "summary": ("Sends from your linked %s when you approve." % row["platform"] if reply else

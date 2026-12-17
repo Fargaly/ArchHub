@@ -2072,7 +2072,13 @@ details.ah-disclosure-menu[open]>:not(summary){margin-top:4px}
 
 /* Option C: the design source uses the same quiet selection and disclosure. */
 .approval-tick{width:16px;height:16px;accent-color:var(--color-accent);flex:none;cursor:pointer;margin:4px 8px 0 0}
-.approval-description{min-width:0;flex:1}.approval-meta{font-size:12px;margin-top:3px;overflow-wrap:anywhere}
+.approval-description{min-width:0;flex:1;width:100%;overflow-wrap:anywhere}.approval-meta{font-size:12px;margin-top:3px;overflow-wrap:anywhere}
+[data-hbgroupitem]{display:grid;grid-template-columns:16px minmax(0,1fr);align-items:start;gap:8px}
+[data-hbgroupitem]>.approval-description{grid-column:2}
+[data-hbgroupitem]>.fill{display:none}
+[data-hbgroupitem]>.hbacts{grid-column:2;justify-content:flex-end}
+.approval-description [data-approval-summary]{font-weight:600;color:var(--color-ink)}
+.approval-description [data-approval-context]{margin-top:8px;line-height:1.5}
 .approval-details{margin-top:6px;font-size:12px}.approval-details summary{cursor:pointer;color:var(--color-ink-soft)}
 .approval-details pre{max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .approval-confirm-detail ul{list-style:none;padding:0;display:grid;gap:8px}.approval-confirm-detail li{overflow-wrap:anywhere}

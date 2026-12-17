@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "PLANNEDSCOPEPATH": {
+      "source": "Founder planned queue 2026-12-17, task d867a1aa84c64e7f80219f33c7c3d52a: approval-scope lookup must be text-only, without resolving or probing caller-controlled mapped or UNC paths before admission. Reuse existing lexical normalization and containment, preserving deepest registered project selection and read-only policy. Isolated behavioral red/green through run-heavy BelowNormal; one source task commit, process-local intent context and commit -F. No network path access, live host documents, held-card replay, synchronization, hook registration edits, push or release.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests_replica/test_scope_path_no_probe.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PLANNEDSOCIAL": {
       "source": "Founder planned queue 2026-12-17, task e08bd5e708894734a1293f014ffab248: pending social-card state must reject raw agent file changes through the existing protected-store rule, while read access remains allowed. Extend the current file-destination guard without probing user files. Isolated admission red/green tests through run-heavy BelowNormal; one task commit with process-local context and commit -F. No actual social state changes, host documents, synchronization, hook registration edits or external delivery.",
       "scope": [

@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "PLANNEDREPLAY": {
+      "source": "Founder planned queue 2026-12-17, task ba78434dbcc14a9c8393d2088cad0369: stored connector replay must match the payload shown on its approval card, including manual approval. Reuse existing digest binding before releasing a connector. Isolated fake-connector behavioral red/green tests through run-heavy BelowNormal, zero new failures, one task commit with process-local intent and commit -F. No real held cards, host documents, sync, hook registrations, push or release.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests_replica/test_connector_payload_binding.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PLANNEDSTALE": {
       "source": "Founder planned queue 2026-12-17, task e7e3dbc7f4fa4b9283e8cc7d5379dd61: never auto-archive unfinished work or label it done. Exhausted resume attempts leave tasks open and reclaimable; a rightful builder can reclaim a released task. Adapt existing Workshop task owner and replace obsolete archive-expecting supervisor assertions with open/reclaimable/bounded-offer assertions. Preserve unknown-effect reconciliation. One commit per task, run-heavy BelowNormal red/green, no push/release, live host access, held-card replay or hook registration edits.",
       "scope": [

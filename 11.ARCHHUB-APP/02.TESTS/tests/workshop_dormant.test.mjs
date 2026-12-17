@@ -11,8 +11,10 @@ const fixture=process.env.WORKSHOP2_FIXTURE;
 assert.ok(fixture&&path.isAbsolute(fixture),'an isolated fixture root is required');
 const state=path.join(fixture,'STATE');
 await fs.mkdir(state,{recursive:true});
+await fs.mkdir(path.join(fixture,'TMP'),{recursive:true});
 process.env.WORKSHOP_STATE_DIR=state;
-Object.assign(process.env,{HOME:fixture,USERPROFILE:fixture,
+// TEMP sits inside the fixture home too: a wake's empty folder may have no agent config above it, up to home.
+Object.assign(process.env,{HOME:fixture,USERPROFILE:fixture,TEMP:path.join(fixture,'TMP'),TMP:path.join(fixture,'TMP'),
  LOCALAPPDATA:path.join(fixture,'LOCAL'),APPDATA:path.join(fixture,'ROAMING'),
  CODEX_HOME:path.join(fixture,'CODEX_CONFIG'),CLAUDE_CONFIG_DIR:path.join(fixture,'CLAUDE_CONFIG'),
  CODEX_BIN:process.execPath});

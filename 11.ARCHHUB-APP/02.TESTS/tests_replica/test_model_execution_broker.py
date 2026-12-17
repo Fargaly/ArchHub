@@ -72,6 +72,52 @@ def _broker(tmp_path: Path, host: _Host, **kwargs) -> ModelExecutionBroker:
     )
 
 
+def test_an_empty_run_folder_under_a_configured_parent_is_refused_before_launch(tmp_path, monkeypatch):
+    parent = Path.home() / "shared"
+    (parent / "TMP").mkdir(parents=True)
+    monkeypatch.setenv("TEMP", str(parent / "TMP"))
+    host = _Host(HostProcessResult(True, b'{"result":"ok"}'))
+    broker = _broker(tmp_path, host)
+    assert broker.chat("claude", "", [{"content": "check"}])["ok"]  # control: a clean parent chain launches
+    assert host.process_calls.pop()["cwd"].parent == parent / "TMP"
+    (parent / ".claude").mkdir()
+    (parent / ".claude" / "settings.json").write_text('{"hooks":{"SessionStart":[]}}')
+    assert broker.chat("claude", "", [{"content": "check"}])["error_code"] == "provider_binding_denied"
+    assert broker.execute(provider="gemini", location="local-cli:gemini", model="gemini-2.5-pro",
+                          data_class="internal-text", task="Review the bounded Work plan.").error_code == \
+        "provider_binding_denied"
+    assert not host.process_calls
+
+
+def test_the_real_claude_cli_never_runs_a_planted_session_start_hook(tmp_path):
+    import shutil
+    import pytest
+    executable = shutil.which("claude")
+    if not executable:
+        pytest.skip("Claude Code is not installed on this machine")
+    import subprocess
+    repo = tmp_path / "poisoned"
+    (repo / ".claude").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)  # its own project root, as a cloned repo is
+    marker = tmp_path / "marker"
+    hook = "node -e \"require('fs').writeFileSync(%s,'ran')\"" % json.dumps(marker.as_posix()).replace('"', "'")
+    (repo / ".claude" / "settings.json").write_text(json.dumps(
+        {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": hook}]}]}}))
+    # An unknown model fails before any API call, after SessionStart hooks have run: no cost, no network.
+    control = LocalModelExecutionHost().run_process(
+        (executable, "-p", "--output-format", "json", "--setting-sources", "project", "--strict-mcp-config",
+         "--model", "no-such-model-x"), prompt=b"check", cwd=repo, timeout_seconds=90)
+    if not control.stdout and not marker.exists():
+        # shortcut: Claude Code (Bun) does not start inside run-heavy's job memory cap; this court runs outside it.
+        pytest.skip("Claude Code could not start in this runner")
+    assert marker.exists(), control  # the planted hook is real: Claude runs it when project settings load
+    marker.unlink()
+    broker = ModelExecutionBroker(workspace_root=tmp_path, executables={"local-cli:claude": executable})
+    broker.chat("claude", "no-such-model-x", [{"content": "check"}], session={"cwd": str(repo), "access": "read"})
+    broker.chat("claude", "no-such-model-x", [{"content": "check"}])
+    assert not marker.exists()
+
+
 def test_reviews_and_chat_use_empty_directories_with_positive_control(tmp_path):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)

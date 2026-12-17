@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "RESPONDERFALLBACK": {
+      "source": "Founder 2026-12-17: \"الموديل بتاع الواتساب مبيردش عليا ليه؟\" (why doesn't the WhatsApp model answer me?). Coordinator Workshop 786471756d40418585bf534c122ffe01: in whatsapp_responder, an ask that ends no_agent retries with the next installed agent and never drops, with one plain line after the last fallback; a reply answers his newest message with its quoted context first. Real cases ask:3EB0EC246316BCAEF57D12 (copilot policy-refused, claude sign-in expired, codex timed out) and the 16:16 quoted link answered with an older topic. Worktree from origin/main 0bf85a011, run-heavy, commit only.",
+      "scope": [
+        "01.APP/nodelang/whatsapp_responder.py",
+        "02.TESTS/tests_replica/test_whatsapp_responder.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "CARDFIELDS": {
       "source": "Founder urgent builder request 2026-12-17: derive approval Project, Requested by, Effect, Why and readable How from existing workspace, task, classified action and tool input in the shared card owner for Home and WhatsApp; omit genuinely unknown rows. Reproduce the frozen hook-latency call and repair routine registered-workspace Ask misclassification while preserving real boundaries. Dedicated card-fields worktree from origin/main; apply_patch writes only; red/green via run-heavy BelowNormal; commit -F with process-local JSON intent. No approval, denial, replay, push or release. Report SHA and before/after to Claude session-3333a03fcbb6 within 35 minutes.",
       "scope": [

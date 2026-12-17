@@ -712,3 +712,22 @@ def test_owned_native_manager_binds_outside_cwd_and_clears_private_dispatch(proj
     assert dispatches == [('codex', 'native-bound', 'archhub_agent_coordination')] * 2
     assert hooks._HOST_DISPATCH.get() is None
     assert hooks.recent_decisions()[0]['project'] == 'p1'
+
+
+@pytest.mark.parametrize('local,model,mixed,allowed', [('Allow', 'Ask', False, True),
+                                                    ('Ask', 'Allow', False, False),
+                                                    ('Allow', 'Ask', True, False)])
+def test_image_only_export_obeys_local_write_policy(project, local, model, mixed, allowed):
+    policy(project, 'Project', 'p1', 'local write', local)
+    policy(project, 'Project', 'p1', 'host-model write', model)
+    code = ('var options = new ImageExportOptions { FilePath = '
+            + json.dumps((project[0] / 'new-image').as_posix())
+            + ', HLRandWFViewsFileType = ImageFileType.PNG }; Doc.ExportImage(options);')
+    if mixed:
+        code += 'view.HideElements(ids);'
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    if allowed:
+        assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+        assert hooks.recent_decisions()[0]['class'] == 'local write'
+    else:
+        assert answer['verdict'] == 'ask' and answer.get('hold'), answer

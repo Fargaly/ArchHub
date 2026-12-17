@@ -2807,13 +2807,13 @@ def _new_project_save(data, event, project, environment):
     return True
 
 
-def _new_project_image(data, event, project, environment):
+def _new_project_image(data, event, project, environment, *, read_only=False):
     """Image export is bounded to a literal new project-local prefix, including Revit's generated names."""
     code = _COMMENTS['csharp'].sub('', str(data.get('code') or data.get('script') or ''))
     text = _STRING_LITERAL.sub('""', code)
     count = len(re.findall(r'\bExportImage\s*\(', text))
     if not count:
-        return True
+        return not read_only
     calls = re.findall(r'\bExportImage\s*\(\s*(\w+)\s*\)', text)
     row = _project_row(_json_object(_settings_dir(environment) / 'workspaces.json').get('roots') or [], project)
     if len(calls) != count or not row or not row.get('path'):
@@ -2856,7 +2856,7 @@ def _new_project_image(data, event, project, environment):
                 return False
         except (OSError, ValueError, TypeError):
             return False
-    return True
+    return not read_only or _read_only_host_code({'code': remaining})
 
 
 def _host_call_kind(event, action):
@@ -2931,6 +2931,9 @@ def standing_verdict(event, action, permissions, scope, environment):
     scopes, project = _standing_context(event, scope, environment)
     raw_boundary = (kind in ('host-model write', 'delete')
                     and (not _model_only_host_code(data) or not _new_project_save(data, event, project, environment)))
+    if (kind == 'host-model write' and not raw_boundary
+            and _new_project_image(data, event, project, environment, read_only=True)):
+        kind = 'local write'  # image-only scripts affect files; mixed model writes keep their existing class
     policy = permissions.get("standing") or {}
     if not scopes and kind not in policy.get("General", {}):
         if kind == "host-model write":

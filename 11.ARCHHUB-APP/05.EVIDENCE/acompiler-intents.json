@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "SCHEDULEREADS": {
+      "source": "Founder urgent builder request 2026-12-17: read-only Revit 2023 schedule request transaction false held at PreToolUse fcd1ca77d0c5d949a9cf2fdc. Add only GetTableData GetSectionData GetCellText GetCellType GetColumnWidth GetRowHeight GetSectionTypes GetLinkDocuments GetLinkInstances to _HOST_QUERY_CALLS if missing. Preserve property-assignment and Add/Append guards. Red/green existing hook tests: schedule getters plus link names never ask; same script plus SetCellText, InsertRow or RemoveRow still asks. New schedule-reads worktree from origin/main, apply_patch writes only; tests through run-heavy BelowNormal, zero new failures; separate intent registration first commit if required, commit -F with process-local JSON intent. No Revit calls, card replay, push or release. Report SHA and test names to Claude session-3333a03fcbb6 within 30 minutes.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "RESPONDERLANGGRAPH": {
       "source": "Founder urgent builder request 2026-12-17: reply in the answered message language, English when unclear, Egyptian Arabic robot style only in founder channel; respect Account Agents reply in. Audit Messenger/Instagram/email and minimally repair Darwish language start with dc5bc991 coordination. Graph self-installs pinned Microsoft.Graph.Authentication 2.39.0 from PSGallery, hash/version checked and windowless, then rechecks; no sign-in or credentials. Fake message and PowerShell red/green tests through run-heavy BelowNormal, zero new failures against origin/main. Diagnose CLI provider_failed read-only. Isolated responder-lang-graph worktree, apply_patch only, commit -F with process-local intent; no real messages, push or release. Report to Claude session 3333a03fcbb6 within 45 minutes.",
       "scope": [

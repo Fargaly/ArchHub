@@ -66,6 +66,42 @@ def schedule_read_code():
       result = text + string.Join(";", names);'''
 
 
+@pytest.fixture
+def view_range_tag_owner_code():
+    return '''var view = Doc.GetElement(new ElementId(1)) as ViewPlan;
+      var range = view.GetViewRange();
+      var level = Doc.GetElement(range.GetLevelId(PlanViewPlane.CutPlane)) as Level;
+      var offset = range.GetOffset(PlanViewPlane.CutPlane);
+      var elevation = level.Elevation; var projectElevation = level.ProjectElevation;
+      var tag = Doc.GetElement(new ElementId(2)) as IndependentTag;
+      var localIds = tag.GetTaggedLocalElementIds();
+      var taggedIds = tag.GetTaggedElementIds();
+      var references = tag.GetTaggedReferences();
+      foreach (var id in localIds) result = Doc.GetElement(id).Id;
+      foreach (var id in taggedIds) {
+        var link = Doc.GetElement(id.LinkInstanceId) as RevitLinkInstance;
+        result = link.GetLinkDocument().GetElement(id.LinkedElementId).Id;
+      }
+      foreach (var reference in references) result = reference.ElementId;'''
+
+
+def test_revit_view_range_and_tag_owners_never_ask(project, view_range_tag_owner_code):
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': view_range_tag_owner_code, 'transaction': False})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.ask_reviews() == []
+    assert hooks.recent_decisions()[0]['class'] == 'host-model read'
+
+
+@pytest.mark.parametrize('mutation', ['view.SetViewRange(range);',
+                                    'range.SetOffset(PlanViewPlane.CutPlane, 1.0);'])
+def test_revit_view_range_and_tag_owner_mutations_still_ask(project, view_range_tag_owner_code, mutation):
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': view_range_tag_owner_code + mutation, 'transaction': False})
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert hooks.recent_decisions()[0]['class'] == 'host-model write'
+
+
 @pytest.mark.parametrize('vendor', ['claude-code', 'codex', 'opencode', 'gemini-cli', 'goose'])
 def test_revit_schedule_getters_and_link_names_never_ask(project, tmp_path, schedule_read_code, vendor):
     result = call((tmp_path / 'native-chat', project[1]),

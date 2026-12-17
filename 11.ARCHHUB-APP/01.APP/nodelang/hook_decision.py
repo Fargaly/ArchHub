@@ -2728,6 +2728,7 @@ _HOST_QUERY_CALLS = frozenset((
     "GetCloudModelPath GetModelGUID GetProjectGUID GetLinkDocument GetAllPlacedViews Guid IsMatch Substring "
     "GetTableData GetSectionData GetCellText GetCellType GetColumnWidth GetRowHeight GetSectionTypes "
     "GetLinkDocuments GetLinkInstances IsHidden IsPointInRoom "
+    "GetViewRange GetLevelId GetOffset ProjectElevation Elevation GetTaggedLocalElementIds GetTaggedElementIds GetTaggedReferences "
     "StartsWith EndsWith OfPoint OfVector Exception "
     "Where Select SelectMany OrderBy OrderByDescending ThenBy GroupBy Any All First FirstOrDefault Single SingleOrDefault "
     "Count Sum Min Max Average Distinct Contains Cast OfType Concat Union Intersect Except Skip Take "

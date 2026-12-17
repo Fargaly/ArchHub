@@ -11,8 +11,8 @@ installer writes and removes for a client.
 * Codex: one ``[mcp_servers.SERVER_NAME]`` table appended to
   %USERPROFILE%\\.codex\\config.toml (or $CODEX_HOME), bytes before it kept.
   Codex hands CODEX_THREAD_ID to the server through ``env_vars``.
-* OpenCode: on consent one portable Workshop plugin is written to its config
-  folder, importing this install's opencode-plugin.mjs pinned by sha256.
+* OpenCode: on consent the native MCP entry and portable Workshop plugin are
+  written to its config folder, importing opencode-plugin.mjs pinned by sha256.
   Its V1 config hook and V2 MCP transform inject ``archhub-agent`` (the same
   supervised native owner) alongside ``archhub-tools`` (custom connections).
   A native OPENCODE_SESSION_ID is forwarded when available; otherwise the
@@ -48,7 +48,7 @@ from .client_mcp_installation import (
 )
 from .native_workshop_profile import SERVER_NAME
 
-CLIENTS = ("claude-code", "codex", "opencode")
+CLIENTS = ("claude-code", "codex", "opencode", "gemini-cli", "cursor", "copilot", "goose")
 _MAX_CONFIG_BYTES = 4 * 1024 * 1024
 
 
@@ -77,28 +77,96 @@ def mcp_server_spec(client: str, *, existing=None, environment=None) -> dict:
     """
     env = os.environ if environment is None else environment
     root, state = install_roots(env)
+    if client == "baboom":
+        return {"client":client,"server_name":SERVER_NAME,"add":{},"remove":{},"ask":{},
+                "in_process":"ApplicationServer.shared_agent_mail"}
+    entry = _native_entry(client, root, state)
+    name = "archhub-agent" if client == "opencode" else SERVER_NAME
+    return {"client": client, "server_name": name, "add": {name: entry},
+            "remove": stale_entries(existing or {}), "ask": confirm_entries(existing or {})}
+
+
+def _native_entry(client, root, state):
+    """One installed owner, rendered in each client's native MCP schema."""
     if client == "claude-code":
         entry = managed_entry(root, state)
     elif client == "codex":
         entry = codex_entry(root, state)
-    elif client in {"opencode", "antigravity", "antigravity-ide", "gemini-cli", "goose"}:
+    elif client in {"opencode", "antigravity", "antigravity-ide", "gemini-cli", "goose", "cursor", "copilot"}:
         entry = managed_entry(root, state)
         entry["env"]["ARCHHUB_COORDINATION_VENDOR"] = client
         if client == "opencode":
             entry = {"type":"local", "enabled":True,
                 "command":[entry["command"], *entry["args"]], "environment":entry["env"]}
-        elif client in {"antigravity", "antigravity-ide", "gemini-cli"}:
+        elif client in {"antigravity", "antigravity-ide", "gemini-cli", "cursor"}:
             entry.pop("type", None)
+        elif client == "copilot":
+            entry.update(type="local", tools=["*"])
         elif client == "goose":
             entry = {"type":"stdio", "enabled":True, "name":SERVER_NAME,
                 "cmd":entry["command"], "args":entry["args"], "envs":entry["env"]}
-    elif client == "baboom":
-        return {"client":client,"server_name":SERVER_NAME,"add":{},"remove":{},"ask":{},
-                "in_process":"ApplicationServer.shared_agent_mail"}
     else:
         raise ValueError("no MCP server spec for %r" % client)
-    return {"client": client, "server_name": SERVER_NAME, "add": {SERVER_NAME: entry},
-            "remove": stale_entries(existing or {}), "ask": confirm_entries(existing or {})}
+    return entry
+
+
+def _native_config(client, env):
+    home = env.get("USERPROFILE")
+    if not home:
+        raise RegistrationRefused("client home directory is unavailable")
+    if client == "opencode":
+        return _opencode_config_dir(env) / "opencode.json", "mcp"
+    if client == "goose":
+        base = Path(env.get("XDG_CONFIG_HOME") or str(Path(home) / ".config"))
+        return base / "goose" / "config.yaml", "extensions"
+    relative = {"gemini-cli": ".gemini/settings.json", "cursor": ".cursor/mcp.json",
+                "copilot": ".copilot/mcp-config.json"}[client]
+    return Path(home) / relative, "mcpServers"
+
+
+def _register_native_config(client, root, state, env):
+    """Merge one native entry; refuse foreign entries and protect previous settings."""
+    import hashlib
+    import yaml
+    from .client_mcp_installation import _require_plain
+    from .workshop_config import write_with_backup
+    from .runtime_credentials import protect_current_user_data
+    path, table = _native_config(client, env)
+    _require_plain(path, "file", may_be_absent=True)
+    raw = path.read_bytes() if path.exists() else None
+    if raw is not None and len(raw) > _MAX_CONFIG_BYTES:
+        raise RegistrationRefused("connector settings are over budget")
+    # Do not introduce a higher-precedence JSON file over a person's JSONC settings.
+    if client == "opencode" and path.with_suffix(".jsonc").exists():
+        return {"client": client, "state": "conflict", "reason": "existing OpenCode JSONC settings need reconciliation"}
+    try:
+        data = (yaml.safe_load(raw) if client == "goose" else json.loads(raw)) if raw else {}
+    except (ValueError, UnicodeError, yaml.YAMLError):
+        raise RegistrationRefused("connector settings are unreadable") from None
+    if client == "goose" and data is None:
+        data = {}
+    if type(data) is not dict or type(data.get(table, {})) is not dict:
+        raise RegistrationRefused("connector table is unreadable")
+    servers = data.setdefault(table, {})
+    entry = _native_entry(client, root, state)
+    name = "archhub-agent" if client == "opencode" else SERVER_NAME
+    old = servers.get(name)
+    if old is not None and old != entry:
+        return {"client": client, "state": "conflict", "config": str(path)}
+    deploy_supervisor(root, state)
+    if old != entry:
+        servers[name] = entry
+        path.parent.mkdir(parents=True, exist_ok=True)
+        backup = Path(state) / "private-client-backups"
+        backup.mkdir(parents=True, exist_ok=True)
+        text = yaml.safe_dump(data, sort_keys=False) if client == "goose" else json.dumps(data, indent=2) + "\n"
+        write_with_backup(path, text, backup,
+            expected_digest=hashlib.sha256(raw).hexdigest() if raw is not None else "absent",
+            protect_backup=lambda value: protect_current_user_data(value, purpose='archhub.client-hook-backup/v1'))
+    saved = yaml.safe_load(path.read_bytes()) if client == "goose" else json.loads(path.read_bytes())
+    if saved.get(table, {}).get(name) != entry:
+        raise RegistrationRefused("native MCP entry readback failed")
+    return {"client": client, "state": "registered", "config": str(path)}
 
 
 def _codex_home(env) -> Path | None:
@@ -464,11 +532,16 @@ def opencode_readiness(install_root, state_root, environment=None) -> dict:
 
 
 def register_opencode(install_root, state_root, *, consent, environment=None) -> dict:
-    """Write the portable plugin only on consent, keep a backup of what it replaces, re-read."""
+    """Register the native owner and its identity plugin on consent, then re-read."""
     from .workshop_config import write_with_backup, WorkshopConfigRefused
     env = os.environ if environment is None else environment
     before = opencode_readiness(install_root, state_root, env)
-    if consent is not True or before["state"] != "ready_to_register":
+    if consent is not True or before["state"] not in ("ready_to_register", "registered"):
+        return before
+    native = _register_native_config("opencode", install_root, state_root, env)
+    if native["state"] != "registered":
+        return native
+    if before["state"] == "registered":
         return before
     deploy_supervisor(install_root, state_root)
     target = Path(before["config"])
@@ -499,7 +572,7 @@ def refresh_opencode_plugin(environment=None) -> dict:
     env = os.environ if environment is None else environment
     root, state = install_roots(env)
     before = opencode_readiness(root, state, env)
-    if before["state"] != "ready_to_register" or not before.get("config_exists"):
+    if before["state"] not in ("ready_to_register", "registered") or not Path(before.get("config", "")).is_file():
         return before
     return register_opencode(root, state, consent=True, environment=env)
 
@@ -561,6 +634,8 @@ def register(client: str, *, consent, environment=None) -> dict:
         return dict(report, client=client, state=state_name)
     if client == "codex":
         return register_codex(root, state, consent=True, environment=env)
+    if client != "opencode":
+        return _register_native_config(client, root, state, env)
     return register_opencode(root, state, consent=True, environment=env)
 
 
@@ -855,6 +930,14 @@ def connect_hooks_on_setup(*, consent, environment=None) -> list:
                             **({"reason": done["reason"]} if said == "conflict" else {})})
         except (WorkshopConfigRefused, RegistrationRefused, OSError, ValueError):
             results.append({"client": "opencode", "state": "not_connected"})
+        for client in ("gemini-cli", "cursor", "copilot", "goose"):
+            try:
+                path, _table = _native_config(client, env)
+                if not path.parent.is_dir():
+                    continue
+                results.append(_register_native_config(client, root, state, env))
+            except (WorkshopConfigRefused, RegistrationRefused, OSError, ValueError):
+                results.append({"client": client, "state": "not_connected"})
     return results
 
 

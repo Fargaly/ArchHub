@@ -2398,7 +2398,7 @@ def _project_row(rows, project="", path=None):
         return next((r for r in rows if r.get("root_id", r.get("id")) == project), None)
     if path is None:
         return None
-    holding = [r for r in rows if r.get("path") and _under(Path(path), Path(r["path"]))]
+    holding = [r for r in rows if r.get("path") and _same_tree(Path(path), Path(r["path"]))]
     return max(holding, key=lambda r: len(str(r["path"])), default=None)
 
 
@@ -2627,10 +2627,10 @@ def _standing_context(event, scope, environment):
     roots = _json_object(_settings_dir(environment) / "workspaces.json").get("roots") or []
     path = _call_path(event)
     project = _project_row(roots, scope.get("project"), path)
-    if not project or not project.get("path") or not _under(path, Path(project["path"])):
+    if not project or not project.get("path") or not _same_tree(path, Path(project["path"])):
         return [], ""
     parents = [row for row in roots if isinstance(row, dict) and row.get("path")
-               and _under(Path(project["path"]), Path(row["path"]))]
+               and _same_tree(Path(project["path"]), Path(row["path"]))]
     parents.sort(key=lambda row: len(str(row["path"])))
     return [str(row.get("root_id", row.get("id")) or "") for row in parents], str(project.get("root_id", project.get("id")) or "")
 
@@ -2827,7 +2827,7 @@ def _call_path(event: dict):
     raw = str(data.get("file_path") or data.get("path") or data.get("filePath") or data.get("workdir")
               or data.get("cwd") or event["cwd"])
     path = Path(raw) if Path(raw).is_absolute() else Path(event["cwd"]) / raw
-    return path.resolve()  # non-strict: a file still to be written resolves too
+    return Path(_norm(path))  # Scope lookup is lexical: a caller path must never start network authentication.
 
 
 def read_only_workspace(event: dict, action: str, environment) -> str:
@@ -2837,7 +2837,7 @@ def read_only_workspace(event: dict, action: str, environment) -> str:
     from .settings_owner import read_only_workspace_roots
     path = _call_path(event)
     for root in read_only_workspace_roots(_settings_dir(environment)):
-        if _under(path, root):
+        if _same_tree(path, root):
             return str(root)
     return ""
 

@@ -2678,7 +2678,7 @@ def _standing_context(event, scope, environment):
         targets = ("file_path", "path", "filePath", "workdir", "cwd", "output_path", "destination", "target")
         if (not isinstance(bound, str) or not bound or (document is not None and bound != scope.get("project")) or len(matches) != 1
                 or not matches[0].get("path")
-                or matches[0].get("state") not in (None, "registered")
+                or matches[0].get("state") != "registered"
                 or server not in ("", "archhub", "archhub-agent", "archhub_agent_coordination")
                 or not declared_host
                 or _host_call_kind(event, "") != "host-model write"

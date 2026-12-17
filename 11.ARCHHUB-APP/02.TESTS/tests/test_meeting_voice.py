@@ -74,6 +74,17 @@ def test_the_real_canvas_run_card_shows_where_the_meeting_goes():
     assert BRAIN in shown and 'Microsoft Edge text-to-speech' in shown
 
 
+def test_the_card_tells_two_meetings_apart_and_keeps_the_passcode_off():
+    import json
+    from nodelang import agent_work
+    node = {'id': 'darwish', 'type': 'daily.meeting_join', 'title': 'Darwish joins the meeting'}
+    cards = [json.dumps(agent_work.request_approval(node, {'link': ''}, {'link': link}), ensure_ascii=False)
+             for link in ('https://teams.live.com/_#/meet/9352112423296?p=SECRETPASS', LINK)]
+    assert cards[0] != cards[1]
+    assert 'teams.live.com/_#/meet/9352112423296' in cards[0] and 'SECRETPASS' not in cards[0]
+    assert 'meet.google.com/abc-defg-hij' in cards[1]
+
+
 def test_a_forged_node_in_a_call_cannot_change_the_card_destination():
     from nodelang import hook_decision
     forged = {'to': 'someone@example.com', 'text': 'hello',

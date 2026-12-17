@@ -15218,6 +15218,17 @@
         "02.TESTS/tests/test_meeting_voice.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "REVITREADS2": {
+      "source": "Founder urgent builder request 2026-12-17: host-model reads never ask. Fix outer PreToolUse and native broker read classification for link/view-template visibility, dimension references and linked equipment room containment; typed list_links and list_dimensions must read without transactions and preserve explicit Revit session targeting. Keep schedule getter coverage, property-assignment and Add/Append guards. New revit-reads-2 worktree from origin/main 0bf85a011 or newer, apply_patch writes only, red/green tests via run-heavy BelowNormal, zero new failures, git commit -F with process-local JSON intent. No Revit calls, card replay, push or release; report SHA and tests to Claude session-3333a03fcbb6 within 30 minutes.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/clean_revit_adapter.py",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "02.TESTS/tests_replica/test_recomp_revit_adapter.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

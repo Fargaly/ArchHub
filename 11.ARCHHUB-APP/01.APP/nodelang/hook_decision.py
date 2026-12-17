@@ -4959,7 +4959,7 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
     if action in ("send", "publish") and not _SHELL.match(event["tool"]):
         effect_text = ""  # Message bodies and attachments are not settings writes; sharing has its own boundary.
     if action != "read" and (re.search(
-        r"(?i)(?<![\w.-])(?:ask-approvals\.(?:json|lock|seal)|permissions\.json)(?![\w.-])",
+        r"(?i)(?<![\w.-])(?:ask-approvals\.(?:json|lock|seal)|(?:permissions|social)\.json)(?![\w.-])",
         effect_text,
     ) or _SETTINGS_OWNER_WRITE.search(effect_text + "\n" + _keys_text(event["input"]))
             and _SETTINGS_OWNER_TARGET.search(effect_text)

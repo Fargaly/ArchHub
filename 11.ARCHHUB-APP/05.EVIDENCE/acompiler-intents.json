@@ -15244,6 +15244,14 @@
         "02.TESTS/tests/test_standing_approvals.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "AGENTHOSTPARITY": {
+      "source": "Founder urgent builder request 2026-12-17: register OpenCode archhub-agent using the existing native MCP owner with identity supplied by the plugin; audit and repair Gemini, Copilot, Cursor and Goose installer registration. Prove temp-home config registration and real isolated OpenCode discovery of revit_ping and hosts_state. Worktree opencode-host-tools from origin/main; apply_patch writes, run-heavy BelowNormal tests, no real OpenCode profile edits, no push or release; report SHA to session-3333a03fcbb6 within 40 minutes.",
+      "scope": [
+        "01.APP/nodelang/assistant_registration.py",
+        "02.TESTS/tests_replica/test_assistant_host_parity.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

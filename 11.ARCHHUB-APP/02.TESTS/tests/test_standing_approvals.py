@@ -682,3 +682,33 @@ def test_image_export_destination_cannot_change_after_validation(project, taint)
             + tails[taint] + ' Doc.ExportImage(options);')
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
     assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+
+
+def test_owned_native_manager_binds_outside_cwd_and_clears_private_dispatch(project, tmp_path, monkeypatch):
+    import asyncio
+    from nodelang import command_registry, native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    declaration = {'native_session_id': 'native-bound', 'project': 'Project', 'paths': [str(project[0])]}
+    monkeypatch.setattr(hooks, 'session_file', lambda event: ('', {}, declaration))
+    monkeypatch.setattr(command_registry, '_host_policy_call', lambda name, params, context:
+                        ({'tool_name': name, 'tool_input': params, 'cwd': str(tmp_path / 'native-chat'),
+                          'session_id': 'native-bound'}, 'codex'))
+    reached, dispatches = [], []
+    monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs:
+                        reached.append(args) or {'ok': True, 'result': []})
+    original = hooks._native_host_dispatch_matches
+    def dispatch_matches(event, environment):
+        dispatches.append(hooks._HOST_DISPATCH.get())
+        return original(event, environment)
+    monkeypatch.setattr(hooks, '_native_host_dispatch_matches', dispatch_matches)
+    server = build_server(mailbox_call=lambda *args, **kwargs: {})
+    arguments = {'code': 'view.HideElements(ids); Doc.Regenerate();', 'transaction': True}
+    first = asyncio.run(server.call_tool('revit_execute_csharp', arguments))
+    assert 'approvalId' in json.dumps(first, default=str) and reached == []
+    assert hooks._HOST_DISPATCH.get() is None
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    second = asyncio.run(server.call_tool('revit_execute_csharp', arguments))
+    assert 'approvalId' not in json.dumps(second, default=str) and len(reached) == 1
+    assert dispatches == [('codex', 'native-bound', 'archhub_agent_coordination')] * 2
+    assert hooks._HOST_DISPATCH.get() is None
+    assert hooks.recent_decisions()[0]['project'] == 'p1'

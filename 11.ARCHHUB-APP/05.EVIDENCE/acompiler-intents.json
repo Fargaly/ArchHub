@@ -15258,6 +15258,8 @@
       "scope": [
         "01.APP/nodelang/hook_decision.py",
         "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/native_host_tools.py",
+        "01.APP/nodelang/social_surface.py",
         "01.APP/nodelang/studio/ui.jsx",
         "01.APP/nodelang/studio/style.css",
         "02.TESTS/tests/test_card_refuse.py",

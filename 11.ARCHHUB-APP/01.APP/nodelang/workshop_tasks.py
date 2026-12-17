@@ -2021,8 +2021,8 @@ def offer_handovers(history, declarations, paused=None, *, now=None):
     Workshop delivery, for each stopped piece of work (lease expired, owner dead, released, interrupted):
     1. its owner, when still live and allowed to claim again, is asked to resume it, with the reason;
     2. else its nominated successor, a named agent, then any live agent of any vendor in its project;
-    3. after resume_max_attempts offers nobody claimed (each waits one lease), it is archived as stale with the
-       reason on its card (archive is a move; Restore brings it back).
+    3. after resume_max_attempts offers nobody claimed (each waits one lease), it stays open and reclaimable;
+       automatic offers stop until somebody claims it. Unfinished work is never archived by the supervisor.
     Each offer is one compare-and-set on the row revision, so parallel supervisors send exactly one. Resuming
     re-runs agent work only: effects still pass the Approve card. With auto_resume off only step 2's named
     successors are offered, as before."""
@@ -2035,12 +2035,12 @@ def offer_handovers(history, declarations, paused=None, *, now=None):
     window = TASKS_NODE["params"]["lease_seconds"]
     live = {r["session"]: r for r in declarations if r.get("current") and r.get("session")}
     pending = history._db.execute(
-        "SELECT id,project,session_path,revision,handover_route,outcome,updated_at FROM workshop_tasks "
+        "SELECT id,project,session_path,revision,handover_route,outcome,updated_at,result FROM workshop_tasks "
         "WHERE handover_route IS NOT NULL AND status='open' AND IFNULL(archived,0)=0 "
         "ORDER BY updated_at").fetchall()
-    for task, project, path, revision, raw, outcome, updated in pending:
+    for task, project, path, revision, raw, outcome, updated, previous_result in pending:
         route = json.loads(raw)
-        if not path or (not auto and not project):
+        if route.get("exhausted") or not path or (not auto and not project):
             continue
         if auto and not route.get("tried") and (updated or "") < since:
             continue  # older than the interrupted-session age when first seen: the archiver's, never woken here
@@ -2052,19 +2052,17 @@ def offer_handovers(history, declarations, paused=None, *, now=None):
         tried = [t.get("to") for t in route.get("tried") or []]
         reason = route.get("reason") or "stopped"
         if auto and len(tried) >= most:
-            stale = "Archived as stale: nobody resumed it after %d attempts (%s)." % (len(tried), reason)
-            route.update(stale=stale)
+            stopped = "Still open: nobody resumed it after %d attempts (%s)." % (len(tried), reason)
+            result = stopped + ("\n" + previous_result if previous_result else "")
+            route.update(exhausted=True)
             route.pop("offered", None)
-            with history._transaction(write=True):   # archive(), its reason and the activity: one revision check
+            with history._transaction(write=True):   # exhaustion and its activity: one revision check
                 won = history._db.execute(
-                    "UPDATE workshop_tasks SET archive_previous=status, archive_revision=revision+1, status='done', "
-                    "archived=1, lease_until=NULL, handover_route=?, result=?, updated_at=?, revision=revision+1 "
+                    "UPDATE workshop_tasks SET handover_route=?, result=?, updated_at=?, revision=revision+1 "
                     "WHERE id=? AND revision=? AND status='open' AND archived=0",
-                    (json.dumps(route), stale, _now(), task, revision)).rowcount == 1
+                    (json.dumps(route), result, _now(), task, revision)).rowcount == 1
                 if won:
-                    record_activity(history, "system", "archive_stale", task, reason=reason, attempts=len(tried))
-            if won:
-                _file_state(get(history, task), 'archived')
+                    record_activity(history, "system", "resume_exhausted", task, reason=reason, attempts=len(tried))
             continue
         nominated = (context.get("handover") or {}).get("successor")
         names = context.get("agents") or []

@@ -64,9 +64,10 @@ def test_dead_owner_goes_to_another_live_agent_of_any_vendor():
         assert workshop_tasks.claim(history, task, "second", "Second")
 
 
-def test_unanswered_attempts_archive_as_stale_with_the_reason():
+def test_unanswered_attempts_keep_undone_work_open_and_reclaimable():
     with application_history() as history:
         task = _stopped_task(history)
+        history._db.execute("UPDATE workshop_tasks SET result='Partial builder evidence' WHERE id=?", (task,))
         agents = [_agent("first", "First"), _agent("second", "Second")]
         now, lease = time.time(), workshop_tasks.TASKS_NODE["params"]["lease_seconds"]
         workshop_tasks.offer_handovers(history, agents, now=now)                 # attempt 1: the owner
@@ -74,13 +75,18 @@ def test_unanswered_attempts_archive_as_stale_with_the_reason():
         assert [t["to"] for t in workshop_tasks.get(history, task)["handover_route"]["tried"]] == ["first", "second"]
         workshop_tasks.offer_handovers(history, agents, now=now + 2 * lease + 2)
         row = workshop_tasks.get(history, task)
-        assert row["archived"] and row["status"] == "done"                       # a move, never a delete
-        assert row["result"].startswith("Archived as stale: nobody resumed it after 2 attempts (lease_expired)")
-        assert row["handover_route"]["stale"] == row["result"]
+        assert not row["archived"] and row["status"] == "open"
+        assert row["result"].startswith("Still open: nobody resumed it after 2 attempts (lease_expired)")
+        assert "Partial builder evidence" in row["result"]
+        assert row["handover_route"]["exhausted"] is True
+        assert "offered" not in row["handover_route"]
         assert history._db.execute("SELECT count(*) FROM workshop_activity WHERE action='resume' AND target=?",
                                    (task,)).fetchone()[0] == 2                  # each attempt recorded
-        assert workshop_tasks.restore_archived(history, task, row["revision"])
-        assert workshop_tasks.get(history, task)["handover_route"] == {}         # restored: a fresh start
+        for step in range(3, 6):
+            workshop_tasks.offer_handovers(history, agents, now=now + step * (lease + 1))
+        assert workshop_tasks.get(history, task)["revision"] == row["revision"]
+        assert workshop_tasks.claim(history, task, "first", "First")
+        assert workshop_tasks.get(history, task)["handover_route"] == {}
 
 
 def test_one_live_agent_is_asked_again_until_attempts_run_out():
@@ -91,7 +97,21 @@ def test_one_live_agent_is_asked_again_until_attempts_run_out():
         for step in range(3):
             workshop_tasks.offer_handovers(history, agents, now=now + step * (lease + 1))
         assert _messages(history, "To Second:%Workshop handover for task " + task + "%") == 2
-        assert workshop_tasks.get(history, task)["archived"]
+        row = workshop_tasks.get(history, task)
+        assert not row["archived"] and row["status"] == "open"
+        assert workshop_tasks.claim(history, task, "second", "Second")
+
+
+def test_released_task_named_successor_can_reclaim_without_archiving():
+    with application_history() as history:
+        task = _stopped_task(history)
+        assert workshop_tasks.claim(history, task, "first", "First")
+        workshop_tasks.update_session(history, task, {"handover": {"successor": "Second"}})
+        assert workshop_tasks.release(history, task, "first", reason="manual")
+        workshop_tasks.offer_handovers(history, [_agent("second", "Second")])
+        assert workshop_tasks.claim(history, task, "second", "Second")
+        row = workshop_tasks.get(history, task)
+        assert row["status"] == "claimed" and not row["archived"]
 
 
 def test_owner_now_in_another_project_is_not_asked():

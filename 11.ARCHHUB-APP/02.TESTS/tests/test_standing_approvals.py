@@ -73,6 +73,141 @@ def test_inventory_read_extensions_do_not_admit_effects_without_project(project,
     assert answer['verdict'] in ('ask', 'refuse'), answer
 
 
+@pytest.mark.parametrize('sync', [False, True])
+def test_native_host_task_project_without_registered_cwd(project, tmp_path, sync):
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    token = hooks.RUN_DOCUMENT.set({'id': 'bound-task', 'properties': {'project': 'p1'}})
+    try:
+        code = ('Doc.SynchronizeWithCentral(new TransactWithCentralOptions(), new SynchronizeWithCentralOptions());'
+                if sync else 'Doc.Regenerate();')
+        answer = call((tmp_path / 'native-chat', project[1]),
+                      'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    finally:
+        hooks.RUN_DOCUMENT.reset(token)
+    if sync:
+        assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    else:
+        assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+        assert hooks.recent_decisions()[0]['project'] == 'p1'
+
+
+def test_native_task_file_binds_host_write_and_loads_once(project, tmp_path, monkeypatch):
+    from nodelang.session_files import new_document, write_document
+    document = new_document('Anonymous native task')
+    document['properties']['project'] = 'p1'
+    path = tmp_path / 'native-task.archhub'
+    write_document(path, document)
+    lookups = []
+    def native_file(event):
+        lookups.append(event['session'])
+        return str(path), {'session_path': str(path)}, {'agent': 'Anonymous native agent'}
+    monkeypatch.setattr(hooks, 'session_file', native_file)
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    answer = call((tmp_path / 'native-chat', project[1]),
+                  'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': 'Doc.Regenerate();'})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.recent_decisions()[0]['project'] == 'p1'
+    assert lookups == ['standing-codex']
+
+
+@pytest.mark.parametrize('boundary', ['allow', 'sync', 'missing-root', 'no-exact-path', 'two-roots',
+                                    'unregistered', 'wrong-native-id', 'untrusted', 'outside-path',
+                                    'other-workspace', 'broken-document', 'unknown-document-project'])
+def test_native_declaration_root_binds_only_its_host_write(project, tmp_path, monkeypatch, boundary):
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    declaration = {'native_session_id': 'standing-codex', 'project': 'Project',
+                   'paths': [str(project[0]), str(project[0] / 'notes.txt')]}
+    path, cwd = '', tmp_path / 'native-chat'
+    tool, data = 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': 'Doc.Regenerate();'}
+    if boundary == 'sync':
+        data['code'] = 'Doc.SynchronizeWithCentral(new TransactWithCentralOptions(), new SynchronizeWithCentralOptions());'
+    elif boundary == 'missing-root':
+        declaration['project'] = 'Unknown'
+    elif boundary == 'no-exact-path':
+        declaration['paths'] = [str(project[0] / 'notes.txt')]
+    elif boundary in ('two-roots', 'unregistered'):
+        roots = project[1].workspaces.read()
+        if boundary == 'two-roots':
+            roots['roots'].append({'root_id': 'p2', 'label': 'Project', 'path': str(tmp_path / 'other')})
+            declaration['paths'].append(str(tmp_path / 'other'))
+        else:
+            roots['roots'][1]['state'] = 'unregistered'
+        project[1].workspaces.write(roots)
+    elif boundary == 'wrong-native-id':
+        declaration['native_session_id'] = 'another-native-session'
+    elif boundary == 'untrusted':
+        tool = 'mcp__untrusted__revit_execute_csharp'
+    elif boundary == 'outside-path':
+        data['path'] = str(tmp_path / 'other/model.rvt')
+    elif boundary == 'other-workspace':
+        cwd = project[0].parent / 'OtherProject'
+    elif boundary in ('broken-document', 'unknown-document-project'):
+        path = str(tmp_path / 'task.archhub')
+        if boundary == 'broken-document':
+            from pathlib import Path
+            Path(path).write_text('invalid document', encoding='utf-8')
+        else:
+            from nodelang.session_files import new_document, write_document
+            document = new_document('Anonymous task')
+            document['properties']['project'] = 'unknown'
+            write_document(path, document)
+    lookups = []
+    def native_file(event):
+        lookups.append(event['session'])
+        return path, {}, declaration
+    monkeypatch.setattr(hooks, 'session_file', native_file)
+    answer = call((cwd, project[1]), tool, data)
+    if boundary == 'allow':
+        assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+        assert hooks.recent_decisions()[0]['project'] == 'p1'
+    else:
+        assert answer['verdict'] in ('ask', 'refuse'), answer
+    assert lookups == ['standing-codex']
+
+
+@pytest.mark.parametrize('boundary', ['missing', 'unknown', 'ambiguous', 'duplicate', 'outside-path',
+                                    'nested-path', 'other-workspace', 'untrusted', 'local-file', 'shell',
+                                    'host-hinted-local-file', 'host-hinted-shell', 'unknown-host-tool', 'connector-hint'])
+def test_native_host_task_project_fallback_keeps_boundaries(project, tmp_path, boundary):
+    doc = {'id': 'bound-task', 'properties': {'project': 'p1'}}
+    tool, data, cwd = 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': 'Doc.Regenerate();'}, tmp_path / 'native-chat'
+    if boundary == 'missing':
+        doc = None
+    elif boundary == 'unknown':
+        doc['properties']['project'] = 'unknown'
+    elif boundary == 'ambiguous':
+        doc['properties']['project'] = ['p1', 'w1']
+    elif boundary == 'duplicate':
+        roots = project[1].workspaces.read()
+        roots['roots'].append({'root_id': 'p1', 'path': str(tmp_path / 'other')})
+        project[1].workspaces.write(roots)
+    elif boundary == 'outside-path':
+        data['path'] = str(tmp_path / 'other/model.rvt')
+    elif boundary == 'nested-path':
+        data = {'engine': 'revit.execute_csharp', 'arguments': {**data, 'output_path': str(tmp_path / 'out.png')}}
+        tool = 'host.exec'
+    elif boundary == 'other-workspace':
+        cwd = project[0].parent / 'OtherProject'
+    elif boundary == 'untrusted':
+        tool = 'mcp__untrusted__revit_execute_csharp'
+    elif boundary == 'local-file':
+        tool, data = 'Write', {'file_path': str(tmp_path / 'out.txt'), 'content': 'text'}
+    elif boundary == 'shell':
+        tool, data = 'exec_command', {'cmd': 'echo text'}
+    elif boundary == 'host-hinted-local-file':
+        tool, data = 'Write', {'host': 'revit', 'content': 'text'}
+    elif boundary == 'host-hinted-shell':
+        tool, data = 'exec_command', {'host': 'revit', 'cmd': 'echo text'}
+    elif boundary == 'unknown-host-tool':
+        tool = 'mcp__archhub_agent_coordination__revit_unknown'
+    elif boundary == 'connector-hint':
+        tool, data = 'connector.call', {'connector': 'unrelated', 'host': 'revit', 'action': 'write'}
+    event = hooks.normalize({'tool_name': tool, 'tool_input': data, 'cwd': str(cwd)}, 'codex')
+    event['_session_document'] = (doc, '')
+    scope = hooks.approval_scope(doc, os.environ, hooks._call_path(event))
+    assert hooks._standing_context(event, scope, os.environ) == ([], '')
+
+
 def test_host_write_asks_until_project_explicitly_allows_it(project):
     tool, args = 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();', 'transaction': True}
     result = call(project, tool, args)

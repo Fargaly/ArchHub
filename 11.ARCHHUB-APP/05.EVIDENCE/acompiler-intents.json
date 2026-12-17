@@ -15025,6 +15025,14 @@
         "../14.DOCS/DECISIONS.md"
       ]
     },
+    "PACKNAMESPACE": {
+      "source": "Founder builder request 2026-12-17: fix pack_site so every Python module below a packed package, including implicit namespace subpackages, is importable from site.zip. Prove temp namespace package red/green and actual installed desktop wheelhouse anthropic._decoders.jsonl import with zip-only paths; audit all other omitted packages. Use run-heavy BelowNormal. New worktree pack-runtime-namespace from origin/main; apply_patch only, separate intent registration commit, commit -F with process-local ARCHHUB_INTENT_CONTEXT; no push or release; report SHA and evidence to Claude session-3333a03fcbb6 within 40 minutes.",
+      "scope": [
+        "03.TOOLS/packaging/pack_runtime.py",
+        "02.TESTS/tests_replica/test_pack_runtime.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "APPROVEOPTIONC": {
       "source": "Founder option C 2026-12-16: select several cards and approve them at once; an in-app prompt lists which items cannot be undone. Every pending Home/Workshop approval gets selection; Approve selected (N) and always-visible Approve all (N) confirm a frozen selection and use the existing individual owner path. Plain-English summary and host/document/view/requester/age metadata; code collapsed. Propagate to archhub-directions design, WhatsApp summaries and approval docs. Repair scattered task canvas layout on screen without writing until Save. Worktree approveall-visible from origin/main, real Chromium red/green and Studio checks through run-heavy, compile Studio, commit -F with process-local intent; no push/release. Supersedes 83c79b8f6 undoable-only bulk restriction.",
       "scope": [

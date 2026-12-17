@@ -15190,6 +15190,16 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "BAGCBINDING": {
+      "source": "Founder urgent builder request 2026-12-17: re-land d851fcf35 and 1ec22ce5f hardened against foreign or blank MCP server identity; retain exact registered root, calling native session, declared host model writes and all previous boundaries. Add guarded Revit visibility verbs and new project-local image exports without overwrite. Worktree bagc-binding from origin/main; apply_patch writes only, RED/GREEN standing and held Revit preflight suites through run-heavy BelowNormal. Register intent separately first; commit -F with process-local ARCHHUB_INTENT_CONTEXT. No Revit calls, replay, push, release or policy writes. Send SHA and boundary statement to coordinator session-3333a03fcbb6 within 45 minutes.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/command_registry.py",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "02.TESTS/tests_replica/test_held_revit_preflight.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "DARWISHCARD": {
       "source": "Codex release re-review of 5d08280d6 (coordinator Workshop c4acdcc8bdb040edab6c49ddfa5f5a7f) on D-091 Darwish: the Approve card he sees names where the meeting goes, the broker's data-class rule binds Darwish's direct router calls, OpenRouter-only options stay on OpenRouter, tests on the real card, router and broker paths.",
       "scope": [

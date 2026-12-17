@@ -25,6 +25,7 @@ def rig(tmp_path):
     ('cursor', '.cursor/mcp.json', 'mcpServers'),
     ('copilot', '.copilot/mcp-config.json', 'mcpServers'),
     ('goose', '.config/goose/config.yaml', 'extensions'),
+    ('antigravity-ide', '.gemini/antigravity/mcp_config.json', 'mcpServers'),
 ])
 def test_registration_writes_native_owner_and_preserves_other_servers(tmp_path, monkeypatch, client, relative, table):
     root, home, state, env = rig(tmp_path)
@@ -54,6 +55,7 @@ def test_registration_writes_native_owner_and_preserves_other_servers(tmp_path, 
     ('cursor', '.cursor/mcp.json', 'mcpServers'),
     ('copilot', '.copilot/mcp-config.json', 'mcpServers'),
     ('goose', '.config/goose/config.yaml', 'extensions'),
+    ('antigravity-ide', '.gemini/antigravity/mcp_config.json', 'mcpServers'),
 ])
 def test_foreign_same_name_is_preserved(tmp_path, monkeypatch, client, relative, table):
     root, home, state, env = rig(tmp_path)
@@ -85,7 +87,8 @@ def test_setup_connects_all_installed_native_clients(tmp_path, monkeypatch):
                ('gemini-cli', '.gemini/settings.json', 'mcpServers'),
                ('cursor', '.cursor/mcp.json', 'mcpServers'),
                ('copilot', '.copilot/mcp-config.json', 'mcpServers'),
-               ('goose', '.config/goose/config.yaml', 'extensions')]
+               ('goose', '.config/goose/config.yaml', 'extensions'),
+               ('antigravity-ide', '.gemini/antigravity/mcp_config.json', 'mcpServers')]
     for _client, relative, _table in clients:
         (home / relative).parent.mkdir(parents=True, exist_ok=True)
     results = registration.connect_hooks_on_setup(consent=True, environment=env)

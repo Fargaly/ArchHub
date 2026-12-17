@@ -48,7 +48,7 @@ from .client_mcp_installation import (
 )
 from .native_workshop_profile import SERVER_NAME
 
-CLIENTS = ("claude-code", "codex", "opencode", "gemini-cli", "cursor", "copilot", "goose")
+CLIENTS = ("claude-code", "codex", "opencode", "gemini-cli", "cursor", "copilot", "goose", "antigravity-ide")
 _MAX_CONFIG_BYTES = 4 * 1024 * 1024
 
 
@@ -120,6 +120,7 @@ def _native_config(client, env):
         base = Path(env.get("XDG_CONFIG_HOME") or str(Path(home) / ".config"))
         return base / "goose" / "config.yaml", "extensions"
     relative = {"gemini-cli": ".gemini/settings.json", "cursor": ".cursor/mcp.json",
+                "antigravity-ide": ".gemini/antigravity/mcp_config.json",
                 "copilot": ".copilot/mcp-config.json"}[client]
     return Path(home) / relative, "mcpServers"
 
@@ -127,10 +128,13 @@ def _native_config(client, env):
 def _register_native_config(client, root, state, env):
     """Merge one native entry; refuse foreign entries and protect previous settings."""
     import hashlib
-    import yaml
     from .client_mcp_installation import _require_plain
     from .workshop_config import write_with_backup
     from .runtime_credentials import protect_current_user_data
+    load, parse_errors = json.loads, (ValueError, UnicodeError)
+    if client == "goose":
+        import yaml
+        load, parse_errors = yaml.safe_load, (*parse_errors, yaml.YAMLError)
     path, table = _native_config(client, env)
     _require_plain(path, "file", may_be_absent=True)
     raw = path.read_bytes() if path.exists() else None
@@ -140,8 +144,8 @@ def _register_native_config(client, root, state, env):
     if client == "opencode" and path.with_suffix(".jsonc").exists():
         return {"client": client, "state": "conflict", "reason": "existing OpenCode JSONC settings need reconciliation"}
     try:
-        data = (yaml.safe_load(raw) if client == "goose" else json.loads(raw)) if raw else {}
-    except (ValueError, UnicodeError, yaml.YAMLError):
+        data = load(raw) if raw else {}
+    except parse_errors:
         raise RegistrationRefused("connector settings are unreadable") from None
     if client == "goose" and data is None:
         data = {}
@@ -163,7 +167,7 @@ def _register_native_config(client, root, state, env):
         write_with_backup(path, text, backup,
             expected_digest=hashlib.sha256(raw).hexdigest() if raw is not None else "absent",
             protect_backup=lambda value: protect_current_user_data(value, purpose='archhub.client-hook-backup/v1'))
-    saved = yaml.safe_load(path.read_bytes()) if client == "goose" else json.loads(path.read_bytes())
+    saved = load(path.read_bytes())
     if saved.get(table, {}).get(name) != entry:
         raise RegistrationRefused("native MCP entry readback failed")
     return {"client": client, "state": "registered", "config": str(path)}
@@ -930,7 +934,7 @@ def connect_hooks_on_setup(*, consent, environment=None) -> list:
                             **({"reason": done["reason"]} if said == "conflict" else {})})
         except (WorkshopConfigRefused, RegistrationRefused, OSError, ValueError):
             results.append({"client": "opencode", "state": "not_connected"})
-        for client in ("gemini-cli", "cursor", "copilot", "goose"):
+        for client in ("gemini-cli", "cursor", "copilot", "goose", "antigravity-ide"):
             try:
                 path, _table = _native_config(client, env)
                 if not path.parent.is_dir():

@@ -719,9 +719,9 @@ def test_stable_publish_refuses_inventory_that_would_retire_working_hosts(tmp_pa
     original = _registration(assembly)
     registration.write_bytes(original)
     outcome = colleague_setup.register_revit_add_ins(root, environment=env, detected_years=[year])
-    assert outcome[0]["status"] == "retired_pending_host_restart"
-    assert registration.with_suffix(".addin.retired").read_bytes() == original
-    assert not registration.exists()
+    assert outcome[0]["status"] == "refused"
+    assert registration.read_bytes() == original
+    assert not registration.with_suffix(".addin.retired").exists()
 
 
 @pytest.mark.parametrize(("omit", "missing"), [

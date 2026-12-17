@@ -37,6 +37,10 @@ Manifest JSON, schema archhub-host-artifacts/v1:
 * runtime_closure_reviewed: true, established during release review;
 * host_api: RevitAPI.dll and RevitAPIUI.dll, each {size, sha256}, matched against
   the selected host installation, never redistributed;
+* host_api_contract (optional): {min_version, max_version_exclusive}, an
+  independently reviewed CLR assembly range inside this year, used instead of
+  host file hashes. The release check binds it to the review record's
+  revit_api_contracts[year]. Bridge closure files always remain hash-pinned;
 * activation: {eligibility: reviewed-authenticated-broker, review_sha256: ...},
   referring to the release's actual custody review. Current unauthenticated
   legacy brokers are ineligible. Setup must never invent these review fields
@@ -86,6 +90,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import tempfile
 import time
 import uuid
@@ -215,12 +220,57 @@ def _manifest(root, path, expected, year, host):
         if not isinstance(row, dict):
             raise _refuse("invalid host API pin", path)
         library = host.parent / name
+        if "host_api_contract" in value:
+            _verify_api_contract(library, value["host_api_contract"], year)
+            continue
         try:
             _verify_file(library, row)
         except RegistrationRefused as error:
             raise _refuse("selected host API differs from reviewed target; "
                           "host update requires compatibility review", library) from error
     return root / PurePosixPath(value["assembly"])
+
+
+def _assembly_identity(path):
+    """Read CLR metadata in a separate Windows process; never load host code."""
+    from .settings_owner import declared_setting
+    HOST_BROKER_NODE = {"id": "host.broker.installation",
+                        "params": {"metadata_timeout_seconds": declared_setting('Connections.Revit metadata timeout (seconds)')}}
+    _require_plain(path, "file")
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    script = ("$ErrorActionPreference='Stop'; "
+              "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false); "
+              "$a=[Reflection.AssemblyName]::GetAssemblyName([Console]::In.ReadToEnd()); "
+              "@{name=$a.Name;version=$a.Version.ToString()} | ConvertTo-Json -Compress")
+    try:
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+                                input=str(path), encoding="utf-8", capture_output=True,
+                                timeout=HOST_BROKER_NODE["params"]["metadata_timeout_seconds"],
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode != 0:
+            raise ValueError("metadata reader refused assembly")
+        value = json.loads(result.stdout)
+        return value["name"], value["version"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+        raise _refuse("host API assembly metadata unavailable", path) from error
+
+
+def _verify_api_contract(library, contract, year):
+    """A review may widen patches only inside the explicitly selected API major."""
+    def version(value):
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,5}(\.[0-9]{1,5}){3}", value):
+            raise _refuse("invalid reviewed host API assembly range", library)
+        return tuple(map(int, value.split(".")))
+
+    if not isinstance(contract, dict) or set(contract) != {"min_version", "max_version_exclusive"}:
+        raise _refuse("invalid reviewed host API assembly range", library)
+    lower, upper = version(contract["min_version"]), version(contract["max_version_exclusive"])
+    major = int(year) - 2000
+    if lower[0] != major or not lower < upper <= (major + 1, 0, 0, 0):
+        raise _refuse("reviewed host API range crosses selected Revit major", library)
+    name, actual = _assembly_identity(library)
+    if name != library.stem or not lower <= version(actual) < upper:
+        raise _refuse("selected host API is outside reviewed assembly contract", library)
 
 
 def _registration(assembly):
@@ -354,7 +404,7 @@ def _remove(path):
 
 
 def retire_revit_registrations(*, user_addins_root, machine_addins_root, host_version,
-                               keep_path=None, keep_bytes=None):
+                               keep_path=None, keep_bytes=None, moves=None):
     """Retire only manifests wholly owned by ArchHub; never start or close a host."""
     if not isinstance(host_version, str) or not re.fullmatch(r"20[0-9]{2}", host_version):
         raise RegistrationRefused("an exact selected Revit year is required")
@@ -397,6 +447,8 @@ def retire_revit_registrations(*, user_addins_root, machine_addins_root, host_ve
                 raise _refuse("registration changed during verification", candidate)
             # Windows rename refuses an existing destination, preserving earlier retirements.
             candidate.rename(destination)
+            if moves is not None:
+                moves[destination] = candidate
             retired.append(str(destination))
     return retired
 

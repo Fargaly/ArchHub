@@ -49,12 +49,14 @@ if (-not $DotnetPath) {
 $dotnet = (Resolve-Path -LiteralPath $DotnetPath).Path
 
 $review = $null
+$revitApiContracts = $null
 if ($BrokerReviewPath) {
     $reviewFile = (Resolve-Path -LiteralPath $BrokerReviewPath).Path
     $review = [ordered]@{
         eligibility   = 'reviewed-authenticated-broker'
         review_sha256 = (Get-FileHash -LiteralPath $reviewFile -Algorithm SHA256).Hash.ToLowerInvariant()
     }
+    $revitApiContracts = (Get-Content -LiteralPath $reviewFile -Raw | ConvertFrom-Json).revit_api_contracts
 }
 
 function Get-Pin([string]$Path) {
@@ -145,8 +147,8 @@ foreach ($year in 2020..2030) {
             Build-Project $project @("-p:TargetFramework=$framework", "-p:RevitYear=$year", "-p:RevitInstallDir=$hostDir") $payload $work
         }
     } catch {
-        # No entry means setup retires this year's legacy ArchHub manifests.
-        Write-Warning "Revit $year unsupported by this build; setup will retire its ArchHub manifests: $_"
+        # No admitted replacement: setup preserves this year's working registration.
+        Write-Warning "Revit $year unsupported by this build; existing ArchHub registration will be kept: $_"
         if (Test-Path -LiteralPath $work) { Remove-BuildScratch $work }
         Remove-BuildScratch $payload
         continue
@@ -164,6 +166,10 @@ foreach ($year in 2020..2030) {
     if ($review) {
         $manifest.runtime_closure_reviewed = $true
         $manifest.activation = $review
+        # Copy only the independent review's explicit compatibility decision.
+        # Never derive admission from the build machine's patch version.
+        $contract = if ($revitApiContracts) { $revitApiContracts.PSObject.Properties["$year"] } else { $null }
+        if ($contract) { $manifest.host_api_contract = $contract.Value }
     }
     $manifestPath = Join-Path $output "bridges/revit/$year/host-artifacts.json"
     [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 6) + "`n", $utf8)

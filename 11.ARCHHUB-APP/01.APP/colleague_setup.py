@@ -526,7 +526,7 @@ def register_revit_add_ins(root: Path, *, environment=None, install=None,
     registration owner (nodelang/host_broker_installation.py) verifies the
     closure, the host API pins and the custody review, then writes the user's
     RevitMCP.addin. Legacy ArchHub-only manifests in both roots are retired
-    before activation, including installed years without a supported payload.
+    only after payload admission, and restored if registration does not publish.
     Other vendors are untouched; no host is started or closed. Machine-wide
     retirement requires the caller to have write access to that directory.
     """
@@ -542,7 +542,7 @@ def register_revit_add_ins(root: Path, *, environment=None, install=None,
         index = {"revit": {}}
     revit = index.get("revit") if isinstance(index, dict) else None
     if not isinstance(revit, dict):
-        print("  revit add-in: HOST_ARTIFACTS.json is unreadable; retiring legacy registrations")
+        print("  revit add-in: HOST_ARTIFACTS.json is unreadable; existing registrations kept")
         revit = {}
     detected = set(_setup_host_installations().get("revit") or []) if detected_years is None else set(detected_years)
     outcomes = []
@@ -568,31 +568,33 @@ def register_revit_add_ins(root: Path, *, environment=None, install=None,
                 keep_bytes = _registration(_manifest(root, root / row["manifest"], row["sha256"], year, host))
         except (RegistrationRefused, OSError, KeyError, TypeError) as exc:
             unavailable = str(exc)
-            print("  revit %s   : payload unavailable: %s" % (year, exc))
+        if keep_bytes is None:
+            outcomes.append({"host_version": year, "status": "refused", "registered": False,
+                             "reason": unavailable, "retired": []})
+            print("  revit %s   : existing registration kept: %s" % (year, unavailable))
+            continue
+        retired = []
+        moves = {}
+        result = {}
         try:
             retired = retire_revit_registrations(
                 user_addins_root=user_root, machine_addins_root=machine_root,
-                host_version=year, keep_path=keep_path, keep_bytes=keep_bytes)
+                host_version=year, keep_path=keep_path, keep_bytes=keep_bytes, moves=moves)
+            result = install(
+                package_root=str(root), manifest_path=str(root / row["manifest"]),
+                expected_manifest_sha256=row["sha256"], host_version=year,
+                host_executable=str(host), user_profile_root=env["USERPROFILE"],
+                user_addins_root=str(user_root), machine_addins_root=str(machine_root))
         except (RegistrationRefused, OSError) as exc:
-            outcomes.append({"host_version": year, "status": "failed", "reason": str(exc)})
-            print("  revit %s   : retirement failed: %s" % (year, exc))
-            continue
-        if not row:
-            if retired:
-                outcomes.append({"host_version": year, "status": "retired_pending_host_restart", "retired": retired})
-                print("  revit %s   : legacy add-ins retired; restart required" % year)
-            continue
-        if keep_bytes is None:
-            outcomes.append({"host_version": year, "status": "refused", "registered": False,
-                             "reason": unavailable, "retired": retired})
-            continue
-        result = install(
-            package_root=str(root), manifest_path=str(root / row["manifest"]),
-            expected_manifest_sha256=row["sha256"], host_version=year,
-            host_executable=str(Path(program_files) / "Autodesk" / ("Revit %s" % year) / "Revit.exe"),
-            user_profile_root=env["USERPROFILE"],
-            user_addins_root=str(Path(env["APPDATA"]) / "Autodesk" / "Revit" / "Addins"),
-            machine_addins_root=str(Path(env.get("ProgramData", r"C:\ProgramData")) / "Autodesk" / "Revit" / "Addins"))
+            result = {"host_version": year, "status": "failed", "registered": False, "reason": str(exc)}
+        finally:
+            if not result.get("registered"):
+                for path, original in reversed(list(moves.items())):
+                    # Never overwrite a concurrent writer while recovering.
+                    if original.exists():
+                        raise RegistrationRefused("registration changed during recovery: " + str(original))
+                    path.rename(original)
+                retired = []
         result["retired"] = retired
         outcomes.append(result)
         print("  revit %s   : %s%s" % (year, result["status"],

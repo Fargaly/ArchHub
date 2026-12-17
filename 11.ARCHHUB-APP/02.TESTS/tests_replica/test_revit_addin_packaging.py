@@ -98,8 +98,10 @@ def test_an_unreviewed_payload_is_never_registered(machine):
 
 def test_a_build_without_the_payload_says_so(machine, capsys):
     machine.install.mkdir()
-    assert colleague_setup.register_revit_add_ins(machine.install, environment=machine.env,
-                                                  detected_years=["2025"]) == []
+    rows = colleague_setup.register_revit_add_ins(machine.install, environment=machine.env,
+                                                 detected_years=["2025"])
+    assert rows[0]["status"] == "refused"
+    assert not (machine.appdata / "Autodesk/Revit/Addins/2025").exists()
     assert "carries no Revit add-in payload" in capsys.readouterr().out
 
 
@@ -270,7 +272,7 @@ def test_the_legacy_sweep_payload_keep_check_still_holds():
 
 
 @pytest.mark.parametrize("payload", ["reviewed", "unreviewed", "absent"])
-def test_setup_retires_legacy_archhub_for_all_installed_years(machine, payload):
+def test_setup_keeps_legacy_when_no_replacement_can_register(machine, payload):
     from nodelang.host_broker_installation import _registration
     years = ["2020", "2023", "2024", "2025", "2027"]
     machine.install.mkdir(parents=True)
@@ -292,17 +294,17 @@ def test_setup_retires_legacy_archhub_for_all_installed_years(machine, payload):
             foreign.append((other, other.read_bytes()))
     colleague_setup.register_revit_add_ins(machine.install, environment=machine.env, detected_years=years)
     for path, raw in owned:
-        assert not path.exists(), str(path)
-        assert path.with_suffix(".addin.retired").read_bytes() == raw
+        assert path.read_bytes() == raw
+        assert not path.with_suffix(".addin.retired").exists()
     for path, raw in foreign:
         assert path.read_bytes() == raw
     # Repeated setup cannot overwrite retired evidence or foreign registrations.
     colleague_setup.register_revit_add_ins(machine.install, environment=machine.env, detected_years=years)
     for path, raw in owned:
-        assert path.with_suffix(".addin.retired").read_bytes() == raw
+        assert path.read_bytes() == raw
 
 
-def test_setup_replaces_supported_legacy_and_retires_unsupported(machine):
+def test_setup_replaces_supported_legacy_and_preserves_unsupported(machine):
     from nodelang.host_broker_installation import _registration
     _package(machine, "2025", reviewed=True)
     paths = []
@@ -318,7 +320,8 @@ def test_setup_replaces_supported_legacy_and_retires_unsupported(machine):
     assert next(r for r in rows if r["host_version"] == "2025")["registered"] is True
     expected = machine.appdata / "Autodesk/Revit/Addins/2025/RevitMCP.addin"
     assert expected.read_bytes() == _registration(machine.install / "bridges/revit/2025/RevitMCP.dll")
-    assert all(not p.exists() for p in paths if p != expected)
+    assert all(p.exists() for p in paths if p.parent.name != "2025")
+    assert all(not p.exists() for p in paths if p.parent.name == "2025" and p != expected)
 
 
 @pytest.mark.parametrize("year", [str(y) for y in range(2020, 2028)])
@@ -361,7 +364,7 @@ def test_retirement_preserves_collision_and_mixed_vendor_manifests(machine):
     assert old.read_bytes() == mixed
 
 
-def test_tampered_payload_retires_legacy_instead_of_loading_it(machine):
+def test_tampered_payload_preserves_working_legacy(machine):
     from nodelang.host_broker_installation import _registration
     _package(machine, "2025", reviewed=True)
     (machine.install / "bridges/revit/2025/RevitMCP.dll").write_bytes(b"tampered")
@@ -370,10 +373,12 @@ def test_tampered_payload_retires_legacy_instead_of_loading_it(machine):
     old.write_bytes(_registration(Path("C:/Legacy/RevitMCP.dll")))
     rows = colleague_setup.register_revit_add_ins(machine.install, environment=machine.env, detected_years=["2025"])
     assert rows[0]["status"] == "refused"
-    assert not old.exists() and old.with_suffix(".addin.retired").exists()
+    assert old.read_bytes() == _registration(Path("C:/Legacy/RevitMCP.dll"))
+    assert not old.with_suffix(".addin.retired").exists()
 
 
-def test_bridge_packager_omits_failed_year_and_keeps_supported_year(tmp_path):
+@pytest.mark.parametrize("with_contract", [False, True])
+def test_bridge_packager_omits_failed_year_and_keeps_supported_year(tmp_path, with_contract):
     import os
     import subprocess
     # Use the OS executable and its modules; Store PowerShell can refuse launch inside the release job.
@@ -398,6 +403,17 @@ def test_bridge_packager_omits_failed_year_and_keeps_supported_year(tmp_path):
         '  [IO.File]::WriteAllText((Join-Path $out $name), "fixture bridge")\n'
         '}\nexit 0\n')
     out = tmp_path / "payload"
+    review_args = []
+    contract = {"min_version": "27.0.0.0", "max_version_exclusive": "28.0.0.0"}
+    if with_contract:
+        from nodelang import host_artifact_review
+        review_file = tmp_path / "review.json"
+        review_file.write_text(json.dumps({
+            "schema": host_artifact_review.SCHEMA, "source_revision": "a" * 40,
+            "bridges_tree_sha256": host_artifact_review.bridges_tree_sha256(source),
+            "reviewer": "independent fixture reviewer", "decision": host_artifact_review.DECISION,
+            "hosts": ["revit"], "revit_api_contracts": {"2027": contract}}))
+        review_args = ["-BrokerReviewPath", str(review_file)]
     runner = tmp_path / "build.ps1"
     runner.write_text("$ErrorActionPreference = 'Stop'\n"
                       "$env:ProgramFiles = $env:ARCHHUB_FIXTURE_PROGRAMFILES\n"
@@ -405,7 +421,7 @@ def test_bridge_packager_omits_failed_year_and_keeps_supported_year(tmp_path):
     result = subprocess.run([
         str(powershell), "-NoProfile", "-File", str(runner),
         "-SourceRoot", str(source), "-OutputRoot", str(out), "-SourceRevision", "a" * 40,
-        "-BuildId", "fixture", "-DotnetPath", str(dotnet)],
+        "-BuildId", "fixture", "-DotnetPath", str(dotnet), *review_args],
         env=dict(os.environ, PATH="", PSMODULEPATH=str(powershell.parent / "Modules"),
                  ARCHHUB_FIXTURE_PROGRAMFILES=str(program_files),
                  ARCHHUB_FIXTURE_BUILDER=str(ROOT / "../15.RELEASES/installer/build_host_bridges.ps1")),
@@ -413,5 +429,7 @@ def test_bridge_packager_omits_failed_year_and_keeps_supported_year(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     index = json.loads((out / "HOST_ARTIFACTS.json").read_text())
     assert set(index["revit"]) == {"2027"}, result.stdout + result.stderr
+    generated = json.loads((out / index["revit"]["2027"]["manifest"]).read_text())
+    assert generated.get("host_api_contract") == (contract if with_contract else None)
     assert not list(out.rglob(".build-*"))
     assert not list((out / "bridges/revit/2020").rglob("*.dll"))

@@ -15,6 +15,9 @@ Review record, UTF-8 JSON, schema archhub-broker-review/v1:
   folder (print it with "python host_artifact_review.py digest <bridges>");
 * reviewer: who reviewed it; decision: "approve-activation";
 * hosts: the hosts approved, a subset of revit, autocad, max.
+* revit_api_contracts (optional): per-year {min_version, max_version_exclusive}
+  assembly ranges whose used API surface the reviewer checked. Without one,
+  that year's host API files still require the exact reviewed hashes.
 
 Command line (stdlib only, so the release script runs it by path):
   digest <bridges>                        print the tree digest to review
@@ -79,8 +82,23 @@ def load_review(path, *, source_revision: str, bridges_root) -> dict:
     if (not isinstance(hosts, list) or not hosts or len(set(hosts)) != len(hosts)
             or not all(host in HOSTS for host in hosts)):
         raise ReviewRefused("review record hosts must be a non-empty subset of %s" % ", ".join(HOSTS))
+    contracts = record.get("revit_api_contracts", {})
+    if not isinstance(contracts, dict) or contracts and "revit" not in hosts:
+        raise ReviewRefused("Revit API contracts require a Revit custody review")
+    for year, contract in contracts.items():
+        if (not re.fullmatch(r"20[0-9]{2}", year) or not isinstance(contract, dict)
+                or set(contract) != {"min_version", "max_version_exclusive"}
+                or not all(isinstance(v, str) and re.fullmatch(r"[0-9]{1,5}(\.[0-9]{1,5}){3}", v)
+                           for v in contract.values())):
+            raise ReviewRefused("invalid reviewed Revit API assembly range")
+        lower = tuple(map(int, contract["min_version"].split(".")))
+        upper = tuple(map(int, contract["max_version_exclusive"].split(".")))
+        major = int(year) - 2000
+        if lower[0] != major or not lower < upper <= (major + 1, 0, 0, 0):
+            raise ReviewRefused("reviewed Revit API range crosses selected major")
     return {"activation": {"eligibility": ELIGIBILITY, "review_sha256": hashlib.sha256(raw).hexdigest()},
-            "hosts": sorted(hosts), "reviewer": reviewer.strip()}
+            "hosts": sorted(hosts), "reviewer": reviewer.strip(),
+            "revit_api_contracts": contracts}
 
 
 def check_index(index_path, review: dict) -> tuple[list[str], list[str]]:
@@ -101,7 +119,8 @@ def check_index(index_path, review: dict) -> tuple[list[str], list[str]]:
                 manifest = json.loads(raw)
                 ok = (hashlib.sha256(raw).hexdigest() == row.get("sha256")
                       and manifest.get("activation") == activation
-                      and manifest.get("runtime_closure_reviewed") is True)
+                      and manifest.get("runtime_closure_reviewed") is True
+                      and manifest.get("host_api_contract") == (review.get("revit_api_contracts") or {}).get(year))
             except (OSError, KeyError, TypeError, ValueError):
                 ok = False
         judge("revit %s" % year, "revit", ok)

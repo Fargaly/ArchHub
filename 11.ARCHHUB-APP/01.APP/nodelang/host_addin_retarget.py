@@ -2,8 +2,8 @@
 
 The installer runs this after the new DLLs are in
 bridges/<host>/<year>/<build-id>/. It never starts Revit or AutoCAD. An
-unsupported Revit year's ArchHub manifests are retired; changes take effect
-at the next host start. Retirement failures are reported to setup.
+refused replacement preserves the existing registration and closure; changes
+take effect at the next host start. Registration failures are reported to setup.
 """
 from __future__ import annotations
 
@@ -470,6 +470,18 @@ def prune(root, expected):
         save_receipt(root, raw, deferred, years)
         return []
     deferred = {}
+    # Setup prunes before registration admission. An unloaded but registered
+    # old DLL is just as live as a mapped one: preserve its whole dependency
+    # folder, retaining receipts so a later install can reclaim it after retarget.
+    registered = registered_revit_folders(root)
+    for name in list(candidates):
+        if any(name.startswith(prefix) for prefix in registered):
+            path = root / name
+            if _plain(path) and path.is_file():
+                deferred[name] = pending.get(name, {"sha256": candidates[name],
+                                                    "mtime_ns": path.stat().st_mtime_ns})
+            candidates.pop(name)
+            print("PRUNE kept: existing Revit registration references " + name, flush=True)
     removed = _prune_revit_builds(root, candidates, keep, pending, cutoff, deferred)
     for name, digest in sorted(candidates.items()):
         path = root / name
@@ -517,6 +529,32 @@ def _plain(path):
 
 def addins_roots(environment):
     return [Path(environment[key]) / "Autodesk/Revit/Addins" for key in ("APPDATA", "ProgramData")]
+
+
+def registered_revit_folders(root):
+    folders = set()
+    for key in ("APPDATA", "ProgramData"):
+        if key not in os.environ:
+            continue
+        base = Path(os.environ[key]) / "Autodesk/Revit/Addins"
+        if not _plain(base) or not base.is_dir():
+            continue
+        for year in base.iterdir():
+            if not re.fullmatch(r"20[0-9]{2}", year.name) or not _plain(year) or not year.is_dir():
+                continue
+            for path in year.glob("*.addin"):
+                from nodelang.host_broker_installation import (
+                    _read_registration, _parse_registration, _under_our_year, RegistrationRefused)
+                try:
+                    _, text = _read_registration(path)
+                    for entry in _parse_registration(path, text).iter("AddIn"):
+                        assembly = entry.findtext("Assembly", "").strip()
+                        if _under_our_year(assembly, root, year.name):
+                            folders.add(Path(assembly).parent.relative_to(root).as_posix().casefold() + "/")
+                except (RegistrationRefused, OSError, ValueError):
+                    # An unreadable registration may still name our bridge.
+                    folders.add("bridges/revit/" + year.name + "/")
+    return folders
 
 
 def foreign_manifests(roots):
@@ -582,6 +620,9 @@ def main(argv=None) -> int:
         prepare(Path(argv[1]), Path(argv[2]), argv[3])
         return 0
     if len(argv) == 3 and argv[0] == "--prune":
+        # Inno runs this file by path with isolated Python flags; the installed
+        # package root is not otherwise on sys.path.
+        sys.path.insert(0, str(Path(argv[1])))
         prune(Path(argv[1]), argv[2])
         return 0
     if len(argv) != 1:

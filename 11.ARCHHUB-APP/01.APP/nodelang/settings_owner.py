@@ -1652,6 +1652,8 @@ DECLARED_ROWS = (
               pattern=r'(?:[A-Za-z]:\\[^\x00-\x1f]{0,397})?'),
     _declared('Connections', 'Program options', 'Connect when a program opens', 'autoConnect', 'boolean', True, unavailable=WATCH),
     _choices('Connections', 'Program options', 'Revit version', 'revitVer', ('Newest installed', '2026', '2025', '2024', '2023')),
+    _declared('Connections', 'Program options', 'Revit metadata timeout (seconds)',
+              'host.broker.installation.metadata_timeout_seconds', 'number', 15, min=1, max=300),
     _choices('Connections', 'Program options', 'AutoCAD version', 'acadVer', ('Newest installed', '2026', '2025', '2024')),
     _declared('Connections', 'Program options', 'Other Windows apps agents may drive', 'uiaApps', 'text', '', pattern=r'[^\x00-\x1f]{0,400}', unavailable=DRIVER),
     _declared('Connections', 'Phone and cloud', 'Let your cloud agents reach this PC', 'cloudReach', 'boolean', False, unavailable=CLOUD),

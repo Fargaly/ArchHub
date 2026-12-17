@@ -384,6 +384,10 @@ RestartApplications=no
 OutputBaseFilename=prune-court
 [Files]
 Source: "{#Source}"; DestDir: "{app}\\nodelang"; Flags: ignoreversion
+Source: "{#Support}\\host_broker_installation.py"; DestDir: "{app}\\nodelang"; Flags: ignoreversion
+Source: "{#Support}\\client_mcp_installation.py"; DestDir: "{app}\\nodelang"; Flags: ignoreversion
+Source: "{#Support}\\native_workshop_profile.py"; DestDir: "{app}\\nodelang"; Flags: ignoreversion
+Source: "{#Support}\\__init__.py"; DestDir: "{app}\\nodelang"; Flags: ignoreversion
 Source: "{#Source}"; Flags: dontcopy
 Source: "{#Manifest}"; DestDir: "{app}"; DestName: "source-manifest.tsv"; Flags: ignoreversion
 [Code]
@@ -409,9 +413,11 @@ end;
     # The copied pruner is itself in this build's manifest.
     helper = ROOT / "01.APP/nodelang/host_addin_retarget.py"
     manifest = app / "source-manifest.tsv"
+    for name in ("host_broker_installation.py", "client_mcp_installation.py", "native_workshop_profile.py", "__init__.py"):
+        manifest.write_text(manifest.read_text() + "nodelang/" + name + "\t" + hashlib.sha256((helper.parent / name).read_bytes()).hexdigest() + "\n")
     manifest.write_text(manifest.read_text() + "nodelang/host_addin_retarget.py\t" + hashlib.sha256(helper.read_bytes()).hexdigest() + "\n")
     digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
-    build = subprocess.run([str(compiler), "/Q", "/O" + str(tmp_path), "/DSource=" + str(helper), "/DManifest=" + str(manifest), "/DDigest=" + digest, str(script)], capture_output=True, text=True, timeout=90)
+    build = subprocess.run([str(compiler), "/Q", "/O" + str(tmp_path), "/DSource=" + str(helper), "/DSupport=" + str(helper.parent), "/DManifest=" + str(manifest), "/DDigest=" + digest, str(script)], capture_output=True, text=True, timeout=90)
     assert build.returncode == 0, build.stdout + build.stderr
     command = [str(tmp_path / "prune-court.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/app=" + str(app), "/python=" + sys.executable, "/LOG=" + str(tmp_path / "install.log")]
     old = "bridges/revit/2027/old/RevitMCP.dll"
@@ -750,9 +756,10 @@ def test_production_postinstall_events(tmp_path, install_root, monkeypatch, faul
     (shipped / 'nodelang/legacy_cleanup_identities.json').write_bytes(legacy_inventory.read_bytes())
     (shipped / 'nodelang/log_rotation.py').write_bytes((ROOT / '01.APP/nodelang/log_rotation.py').read_bytes())
     for name, data in {"nodelang/__init__.py": b"", "nodelang/assistant_registration.py": b"",
-                       "nodelang/host_broker_installation.py": b"def _read_registration(path): raise RegistrationRefused()\ndef _parse_registration(*args): pass\ndef _same_id(value): return False\nCLASS_NAME=VENDOR_ID=\"court\"\nclass RegistrationRefused(Exception): pass\n",
                        "colleague_setup.py": b"def register_revit_add_ins(root): return []\ndef register_autocad_add_ins(root): return []\n"}.items():
         (shipped / name).write_bytes(data)
+    for name in ("host_broker_installation.py", "client_mcp_installation.py", "native_workshop_profile.py"):
+        (shipped / "nodelang" / name).write_bytes((helper.parent / name).read_bytes())
     manifest = tmp_path / "source-manifest.tsv"
     rows = [prune.HEADER, "path\tsha256"]
     for path in shipped.rglob('*'):

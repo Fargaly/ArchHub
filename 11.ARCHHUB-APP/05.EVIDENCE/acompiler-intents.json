@@ -35,6 +35,21 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "STANDINGAPPROVALS": {
+      "source": "Founder standing-approvals builder request and continuation 2026-12-17: General, Workspace and Project policy per action class in the existing hook_decision and Settings approvals owners; registered own-agent routine work and host-model reads never card; preserve real-edge approvals and audit every action for every vendor. Apply the preserved setter patch, add anonymized SS02 clearance and Application.Documents regressions, rebase origin/main, compare focused real paths and all 555 existing cases through run-heavy with zero new failures. Intent registration is authorized as a separate first commit following fcd45547d. Commit with git commit -F only; no push or release.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/studio/ui.jsx",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json",
+        "05.EVIDENCE/standing-approvals.design.patch"
+      ]
+    },
     "CLASSIFIERFP": {
       "source": "Founder request relayed through Codex 0fc3da91 on 2026-12-16: Follow up with the coordinator, fix the approval issue properly and finish the CLI isolation task. Builder scope confirmed by coordinator: classifier false positives only; CLI isolation remains with its existing owner. Classify target paths and real effects, not source or message content; ordinary source edits, patches, local test/intent environment and the standard test queue are routine. Preserve protection for workspace hooks, user agent configuration, permission settings and persistent compiler-intent changes. Red/green real-classifier tests through run-heavy.ps1. Commit only; no release or push.",
       "scope": [

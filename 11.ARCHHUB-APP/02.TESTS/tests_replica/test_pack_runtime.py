@@ -18,6 +18,38 @@ sys.path.insert(0, str(ROOT / '03.TOOLS/packaging'))
 import pack_runtime  # noqa: E402
 
 
+def test_pack_site_imports_implicit_namespace_subpackages(tmp_path):
+    package = tmp_path / 'site' / 'namespace_fixture'
+    nested = package / 'namespace' / 'nested'
+    regular = package / 'regular'
+    nested.mkdir(parents=True)
+    regular.mkdir()
+    (package / '__init__.py').write_text('', encoding='utf-8')
+    (regular / '__init__.py').write_text('', encoding='utf-8')
+    (regular / 'module.py').write_text('VALUE = 7', encoding='utf-8')
+    (nested / 'module.py').write_text('VALUE = 42', encoding='utf-8')
+    (nested / 'data.json').write_text('{"value": 42}', encoding='utf-8')
+    archive_path = tmp_path / 'site.zip'
+    assert pack_runtime.pack_site(package.parent, archive_path) == ['namespace_fixture']
+    probe = '''
+import sys
+sys.path[:] = [sys.argv[1]]
+from namespace_fixture.namespace.nested.module import VALUE
+from namespace_fixture.regular.module import VALUE as regular
+assert (VALUE, regular) == (42, 7)
+print('namespace import PASS')
+'''
+    run = subprocess.run([sys.executable, '-I', '-B', '-c', probe, str(archive_path)],
+                         capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stdout + run.stderr
+    with zipfile.ZipFile(archive_path) as archive:
+        names = archive.namelist()
+        assert len(names) == len(set(names))
+        assert 'namespace_fixture/regular/module.pyc' in names
+        assert 'namespace_fixture/regular/module.py' not in names
+        assert archive.read('namespace_fixture/namespace/nested/data.json') == b'{"value": 42}'
+
+
 def test_release_packs_with_the_python_version_setup_supplies():
     yaml = pytest.importorskip('yaml')
     installer = (ROOT / '../15.RELEASES/installer/ArchHub.iss').read_text(encoding='utf-8')

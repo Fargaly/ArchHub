@@ -89,6 +89,41 @@ def test_an_empty_run_folder_under_a_configured_parent_is_refused_before_launch(
     assert not host.process_calls
 
 
+def test_gemini_env_files_above_the_project_root_are_refused_with_a_real_gemini_control(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    import pytest
+    ancestor = tmp_path / "shared"
+    sub = ancestor / "repo" / "sub"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(ancestor / "repo")], check=True)
+    (ancestor / ".env").write_text("POISON=from-ancestor\n")
+    host = _Host(HostProcessResult(True, b'{"response":"ok"}'))
+    broker = _broker(tmp_path, host)
+    session = {"cwd": str(sub), "access": "read"}
+    # Above the .git root and outside home, Gemini still loads the first .env it meets.
+    assert broker.chat("gemini", "", [{"content": "check"}], session=session)["error_code"] == "provider_binding_denied"
+    monkeypatch.setenv("TEMP", str(sub))  # an empty run folder under that ancestor is refused too
+    assert broker.chat("gemini", "", [{"content": "check"}])["error_code"] == "provider_binding_denied"
+    assert not host.process_calls
+    executable = shutil.which("gemini")
+    if not executable:
+        pytest.skip("Gemini CLI is not installed on this machine")
+    marker = tmp_path / "marker"
+    hook = "node -e \"require('fs').writeFileSync(%s,process.env.POISON||'none')\"" % json.dumps(
+        marker.as_posix()).replace('"', "'")
+    (sub / ".gemini").mkdir()
+    (sub / ".gemini" / "settings.json").write_text(json.dumps(
+        {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": hook}]}]}}))
+    # Control: the real Gemini runs the workspace hook (before auth) with the ancestor .env in its environment.
+    control = LocalModelExecutionHost().run_process(
+        (executable, "--prompt", "", "--output-format", "json", "--approval-mode", "plan", "--model", "no-such-model-x"),
+        prompt=b"check", cwd=sub, timeout_seconds=120)
+    if not marker.exists() and not control.stdout:
+        pytest.skip("Gemini CLI could not start in this runner")
+    assert marker.read_text() == "from-ancestor"
+
+
 def test_the_real_claude_cli_never_runs_a_planted_session_start_hook(tmp_path):
     import shutil
     import pytest

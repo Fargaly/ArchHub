@@ -1,6 +1,20 @@
 {
   "schema_version": 1,
   "intents": {
+    "RESPONDERLANGGRAPH": {
+      "source": "Founder urgent builder request 2026-12-17: reply in the answered message language, English when unclear, Egyptian Arabic robot style only in founder channel; respect Account Agents reply in. Audit Messenger/Instagram/email and minimally repair Darwish language start with dc5bc991 coordination. Graph self-installs pinned Microsoft.Graph.Authentication 2.39.0 from PSGallery, hash/version checked and windowless, then rechecks; no sign-in or credentials. Fake message and PowerShell red/green tests through run-heavy BelowNormal, zero new failures against origin/main. Diagnose CLI provider_failed read-only. Isolated responder-lang-graph worktree, apply_patch only, commit -F with process-local intent; no real messages, push or release. Report to Claude session 3333a03fcbb6 within 45 minutes.",
+      "scope": [
+        "01.APP/nodelang/whatsapp_responder.py",
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/meeting_voice.py",
+        "01.APP/nodelang/outlook_graph.py",
+        "01.APP/nodelang/outlook_graph.ps1",
+        "02.TESTS/tests/test_graph_prerequisites.py",
+        "02.TESTS/tests_replica/test_responder_lang_graph.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "HOMEURGENT": {
       "source": "Founder urgent builder request 2026-12-16: in land-option-c compare option C focused and Home/approval Studio suites with origin/main 1525f5cca and fix new failures; adopt dup-notify fcb08b092 and cf88ddef7 plus its staged fix without rewriting; Retry must run the failed step or redispatch to the existing task agent and show running; Needs you contains founder approvals/questions, never agent/session failures. Compiled Studio real Chromium red/green, queued BelowNormal through run-heavy.ps1, apply_patch edits only, commits with -F and process-local JSON intent; no push/release.",
       "scope": [

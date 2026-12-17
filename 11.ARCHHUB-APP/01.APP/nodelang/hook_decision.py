@@ -621,7 +621,6 @@ def session_file(event) -> tuple[str, dict, dict]:
     if not native:
         return "", {}, {}
     from .workshop_mailbox import application_history
-    from .workshop_tasks import _declared_id, rows
     try:
         with application_history(read_only=True) as history:
             # Archived rows too: a native session id names one agent session, live or not. Only that one row is read:
@@ -633,6 +632,8 @@ def session_file(event) -> tuple[str, dict, dict]:
                 if history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_declarations'").fetchone() \
                 else None
             row = json.loads(found[0]) if found else None
+            if row:
+                from .workshop_tasks import _declared_id, rows
             held = next(iter(rows(history, row.get("work") or _declared_id(row["session"]), settle=False)), None) if row else None
     except sqlite3.Error:
         logging.getLogger(__name__).debug("Session policy database unavailable", exc_info=True)
@@ -2356,13 +2357,15 @@ def _signed_tools(tools: dict, signature, version, settings_dir: Path) -> bool:
         return False
 
 
-def _stored_permissions(path: Path, verify: bool = True) -> dict:
+def _stored_permissions(path: Path, verify: bool = True, *, read_only=False) -> dict:
     try:
         held = json.loads(path.read_text(encoding="utf-8"))
         values = checked_permissions(held)
     except (OSError, ValueError, TypeError):
         return checked_permissions({})
-    if verify and values["tools"] and not _signed_tools(values["tools"], held.get(TOOLS_SIGNATURE),
+    if read_only:
+        values["tools"] = {name: mode for name, mode in values["tools"].items() if mode != "Allowed"}
+    elif verify and values["tools"] and not _signed_tools(values["tools"], held.get(TOOLS_SIGNATURE),
                                                         held.get(TOOLS_VERSION, 0), path.parent):
         values["tools"] = {name: mode for name, mode in values["tools"].items() if mode != "Allowed"}
     if verify and any(values["standing"].values()) and not _signed_tools({"standing": values["standing"]}, held.get(STANDING_SIGNATURE),
@@ -2467,7 +2470,7 @@ def migrate_tool_modes(environment=None, capability=None) -> bool:
     return True
 
 
-def read_permissions(environment=None, path: Path | None = None, reader: str = "") -> dict:
+def read_permissions(environment=None, path: Path | None = None, reader: str = "", *, read_only=False) -> dict:
     """Settings > Hooks parameters; a missing or broken file is the default (never blocks). runMode is the
     Everywhere level of the scope chain (settings.json beside this file); runModeLocked its lock.
     reader SETTINGS_WRITER: only the settings route shows his 0.x tool choices, which its first save signs.
@@ -2476,7 +2479,10 @@ def read_permissions(environment=None, path: Path | None = None, reader: str = "
     settings_route = reader == SETTINGS_WRITER or migration
     environment = os.environ if environment is None else environment
     path = path or _settings_dir(environment) / "permissions.json"
-    values = _stored_permissions(path, not migration)
+    # Allowed grants cannot admit anything extra on a read: Off and Ask take precedence and a plain read is
+    # otherwise allowed. Drop those unused grants instead of cold-loading the vault and all keyring backends.
+    # Effect decisions still verify both the signature and its anti-rollback floor on every call.
+    values = _stored_permissions(path, not migration, read_only=read_only)
     if settings_route and not path.is_file():  # until Settings > Hooks first saves (then a removal sticks)
         values["tools"] = {**_legacy_tool_modes(path.parent), **values["tools"]}
     values.pop("runMode", None)
@@ -2761,8 +2767,11 @@ def _new_project_save(data, event, project, environment):
 
 
 def _host_call_kind(event, action):
-    from .native_host_tools import HOST_TOOLS
     tool, outer = event["tool"].casefold(), event["input"]
+    if (action == "read" and tool not in ("host.exec", "connector.call")
+            and not _HOST_TOOL.search(tool + " " + str(outer.get("host") or outer.get("connector") or ""))):
+        return ""  # the same plain-read boundary as session_refusal; no host catalogue to import
+    from .native_host_tools import HOST_TOOLS
     data = _call_parts(outer)[-1]
     server, _names = _dispatched(tool, outer)
     leaf = tool.split("__")[-1]
@@ -4124,6 +4133,15 @@ def protected_config_for(event: dict, action: str, environment) -> tuple[str, st
                                   r"\s*,[^)]+,\s*['\"](?:User|Machine)['\"]\s*\)", command)):
                 return "ask", "security-config"
         writes = bool(_SHELL_WRITES.search(command) or _INDIRECT_WRITES.search(command))
+        if not writes:
+            # In a mixed batch, a reader's file operands do not become another command's settings targets.
+            # Only simple profile-variable paths qualify; expressions and indirect execution stay conservative.
+            plain = re.sub(r"(?i)\$(?:HOME\b|env:(?:USERPROFILE|LOCALAPPDATA|APPDATA)\b)", "PROFILE", command)
+            if not re.search(r"[<>`$@%{}()\x00-\x1f\x7f]", plain):
+                remaining = [part for part in _commands(plain) if not _workspace_read_commands(part)]
+                if not remaining:
+                    return "", ""
+                command = "; ".join(remaining)
         if not _shell_words(command) and command.strip():
             # A line the parser cannot split: a writer naming his home, or anything naming a protected path, asks.
             if _protected_kind(command, environment, cwd) or writes and _touches_home(command, environment):
@@ -4949,10 +4967,12 @@ def _close_ran_cards(payload: dict, vendor: str, environment) -> dict:
             "findings": [], "scanners": {}, "closed": closed}
 
 
-def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
+def decide(payload: dict, vendor: str = "", *, environment=None, replay=None, _read_broker=False):
     """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
     environment = os.environ if environment is None else environment
-    result = _decide(payload, vendor, environment=environment, replay=replay)
+    result = _decide(payload, vendor, environment=environment, replay=replay, _read_broker=_read_broker)
+    if result.get("_cold_required"):
+        return result
     scope = result.pop("_decision_scope", None)
     if scope and scope.get("standingClass"):
         result["standingPolicy"] = {"action": scope["standingClass"], "level": scope["standingLevel"]}
@@ -4982,18 +5002,22 @@ def harm_refusal(payload: dict, environment=None) -> dict:
     return _decide(payload, "", environment=environment, harm_only=True)
 
 
-def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, harm_only=False):
+def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, harm_only=False, _read_broker=False):
     """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
     environment = os.environ if environment is None else environment
-    _release_draft_cards(environment)
     if "approval" in payload:  # an Approve click answers at once: the reclassification runs on agents' calls
+        _release_draft_cards(environment)
         return _decide_approval(payload, environment)
     if str(payload.get("hook_event_name") or "") in _AFTER_TOOL_EVENTS:
         return _close_ran_cards(payload, vendor, environment)
-    _release_routine_cards(environment)
     vendor = _ALIAS.get(vendor, vendor)
     event = normalize(payload, vendor)
     action, facts = classify(event, environment)
+    if action != "read":
+        # Replaying another card is effect maintenance, not part of admitting an unrelated read. Effects retain
+        # the existing migration path; reads do not contend on its writer mutex or cold-load grant credentials.
+        _release_draft_cards(environment)
+        _release_routine_cards(environment)
     # A source edit or a saved patch may describe settings as data. Only its destinations change files.
     targets = _file_targets(event, action)
     effect_text = "\n".join(targets) if targets or _WRITE.match(event["tool"]) else facts["text"]
@@ -5029,7 +5053,9 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
     # its separators too: "555 123 456" is a phone number with no four digits in a row).
     # The recipient itself is not data leaving: its exact to/cc/bcc/chat_id value is not scanned; the send still asks.
     pii_cause, content = "", "\n".join(_content_strings(event["input"]))
-    if action in ("publish", "send") and re.search(r"@|\+\d|\d{4,}|\d(?:[\s().-]*\d){6,}", content):
+    if (action in ("publish", "send")
+            and _leaves_his_account(action, event["tool"], event["input"], event.get("cwd") or "")
+            and re.search(r"@|\+\d|\d{4,}|\d(?:[\s().-]*\d){6,}", content)):
         scanners["pii"], found, pii_cause = scan_pii(content)
         findings += found
     trifecta, looping, scanners["trace"] = trace_rules(event, action, facts, environment)
@@ -5079,7 +5105,7 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
         notes.append(RAW_OUTLOOK_REASON)
     if facts.get("pdf_read"):
         notes.append(PDF_TEXT_NOTE)
-    permissions = read_permissions(environment)
+    permissions = read_permissions(environment, read_only=action == "read")
     loose = permissions["rules"]["loose-root-file"]
     instead = (loose_root_file(event["tool"], facts["target"], loose["params"])
                if loose["state"] == "On" and _rule_applies(loose, vendor) else "")
@@ -5097,7 +5123,15 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
                 "scanners": scanners, "secret": secret}
     # The asking session's task and project decide the run mode (Session > Project > Everywhere). A plain read with
     # no tool rule skips the lookup: reads never ask, so the hook stays as fast as before.
-    scope = approval_scope(session_document(event)[0], environment, _call_path(event)) if not rules else None
+    # Session run modes cannot restrict a plain read. Scoped remembered choices and explicit standing read
+    # rules still need its document; unrelated tool rules must not open and validate Workshop on every read.
+    standing = permissions.get("standing") or {}
+    plain_read = (action == "read" and not _HOST_TOOL.search(event["tool"])
+                  and not permissions["allow"]
+                  and not any("read" in row for level in ("Workspace", "Project")
+                              for row in (standing.get(level) or {}).values()))
+    scope = approval_scope(None if plain_read else session_document(event)[0], environment,
+                           _call_path(event)) if not rules else None
     mode = None if rules else mode_verdict(event, action, permissions, environment, scope)  # a forbid wins
     hold_id = ""
     if mode and mode[0] == "ask" and secret:
@@ -5106,6 +5140,10 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
         mode = ("refuse", "secret-in-held-call")
         notes.append("A secret is in this call; it was not held for approval (that would save it). Remove the secret.")
     if mode and mode[0] == "ask":
+        if _read_broker:
+            # Even a read can consume a one-shot permit. Keep every Ask on the original path, so a native
+            # timeout and fallback cannot consume its approval twice or replace it with another card.
+            return {"_cold_required": True}
         # A release in progress, or a one-shot permit from Approve, runs this call.
         # Every other ask is one pending card in the approval file.
         if _RELEASING.get(False):
@@ -5517,12 +5555,33 @@ def _within_deadline(handle, overlapped) -> bool:
     return False
 
 
+def _broker_read_decision(request, environment):
+    """Warm admission for reads only; this endpoint never accepts an Approve or replays an effect.
+
+    The native launcher checks the same server SID/image/parent as the permit client. Unsupported requests
+    use its existing local Python path, so old servers and oversized requests remain compatible.
+    """
+    payload, vendor = request.get("payload"), request.get("vendor")
+    if type(payload) is not dict or vendor not in ("codex", "claude", "claude-code", "gemini", "gemini-cli"):
+        return {}
+    if ("approval" in payload or payload.get("hook_event_name", "PreToolUse") not in ("PreToolUse", "BeforeTool")
+            or not any(isinstance(payload.get(key), str) and payload[key] for key in ("tool_name", "tool", "toolName"))
+            or not any(key in payload for key in ("tool_input", "args", "toolArgs", "input"))):
+        return {}
+    event = normalize(payload, _ALIAS.get(vendor, vendor))
+    if classify(event, environment)[0] != "read":
+        return {}
+    result = decide(payload, vendor, environment=environment, _read_broker=True)
+    return {} if result.get("_cold_required") else {"decision": render(result, vendor)}
+
+
 def serve_decisions(environment=None, capability=None) -> str:
     """Start the held-call broker in the running server: a named pipe whose first instance uses
     FILE_FLAG_FIRST_PIPE_INSTANCE (if another process already holds the name, ArchHub's broker fails to start: a
     visible denial of service, never a shared pipe and never an approval), maximum instances fixed and all created
-    here, a DACL for his own SID with no create-instance right, local clients only. It answers one question, "take my
-    permit", from _PERMITS. Only a process holding this pipe decides, and only for this state folder (_SERVED).
+    here, a DACL for his own SID with no create-instance right, local clients only. It answers "take my permit"
+    from _PERMITS and admits read-only hook requests without a cold Python process per call. Only a process holding
+    this pipe decides, and only for this state folder (_SERVED).
     Reads and writes on each connection have deadlines, so an idle client never holds an instance."""
     import win32file, win32pipe, pywintypes
     environment = os.environ if environment is None else environment
@@ -5560,6 +5619,8 @@ def serve_decisions(environment=None, capability=None) -> str:
                                                environment)
             if reply["taken"]:
                 _permit_used(environment, request.get("card"), request["digest"], request.get("asker"))
+        elif type(request) is dict and request.get("op") == "decide_tool":
+            reply = _broker_read_decision(request, environment)
         started, _ = win32file.WriteFile(handle, json.dumps(reply).encode("utf-8"), overlapped)
         if not within(handle, overlapped, started):
             raise TimeoutError("the client did not take the answer in time")
@@ -5598,7 +5659,8 @@ def serve_decisions(environment=None, capability=None) -> str:
             except TimeoutError as stalled:
                 fairness.stalled(key)
                 logging.getLogger(__name__).warning("Decision broker connection dropped: %s", stalled)
-            except (pywintypes.error, ValueError, TypeError, OSError) as failed:
+            except (pywintypes.error, ValueError, TypeError, OSError, sqlite3.Error, builtins.MemoryError) as failed:
+                # A failed store/scan must not permanently remove one of the broker's bounded worker slots.
                 logging.getLogger(__name__).warning("Decision broker connection dropped: %s", failed)
             finally:
                 fairness.release(key)

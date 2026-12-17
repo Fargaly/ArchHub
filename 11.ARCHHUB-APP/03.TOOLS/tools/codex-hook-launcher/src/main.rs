@@ -449,6 +449,217 @@ fn contain() -> Result<(), String> {
     Ok(())
 }
 
+/// Use the app's existing authenticated decision pipe before paying for another Python interpreter.
+/// This is transport only: the same Python owner classifies and renders the call, and canonical() below
+/// still validates its vendor wire format. An old app that only serves permits keeps the existing fallback.
+fn broker_answer(vendor: Vendor, payload: &[u8], within: f64) -> Option<String> {
+    broker_answer_at(vendor, payload, within, install_root().ok()?, state_directory())
+}
+
+fn broker_answer_at(vendor: Vendor, payload: &[u8], within: f64, root: PathBuf, state: PathBuf) -> Option<String> {
+    if payload.len() > 60_000 || !matches!(parse(payload), Ok(Json::Object(_))) {
+        return None;
+    }
+    let body = std::str::from_utf8(payload).ok()?;
+    let request = format!("{{\"op\":\"decide_tool\",\"vendor\":{},\"payload\":{body}}}", quote(vendor.name()));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // A synchronous Windows pipe operation is isolated in this bounded worker. The process cannot wait on
+    // a stalled server: the receive deadline ends this attempt and the existing fail-closed path remains.
+    std::thread::spawn(move || {
+        let answer = broker_transport(&root, &state, request.as_bytes());
+        let _ = sender.send(answer);
+    });
+    let wait = Duration::from_secs_f64((within * 2.0 / 3.0).min(1.0));
+    let answer = receiver.recv_timeout(wait).ok()??;
+    broker_reply(vendor, &answer)
+}
+
+fn broker_reply(vendor: Vendor, bytes: &[u8]) -> Option<String> {
+    let Json::Object(pairs) = parse(bytes).ok()? else { return None };
+    if pairs.len() != 1 || pairs[0].0 != "decision" {
+        return None;
+    }
+    canonical(vendor, &pairs[0].1).map(|(_, answer)| answer)
+}
+
+#[cfg(not(windows))]
+fn broker_transport(_root: &Path, _state: &Path, _request: &[u8]) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(windows)]
+fn broker_transport(root: &Path, state: &Path, request: &[u8]) -> Option<Vec<u8>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    let canonical = native_broker::canonical(state)?;
+    let digest = native_broker::sha256(canonical.as_bytes())?;
+    let name = format!(r"\\.\pipe\ArchHub-decisions-{}", &digest[..24]);
+    let until = Instant::now() + Duration::from_millis(900);
+    let mut pipe = loop {
+        // FILE_READ/WRITE_DATA, FILE_READ/WRITE_ATTRIBUTES, SYNCHRONIZE. Generic write also asks for
+        // FILE_CREATE_PIPE_INSTANCE, which the existing broker deliberately excludes from its DACL.
+        match std::fs::OpenOptions::new().read(true).write(true).access_mode(0x100183).open(&name) {
+            Ok(pipe) => break pipe,
+            Err(error) if error.raw_os_error() == Some(231) && Instant::now() < until => {
+                native_broker::wait_pipe(&name);
+            }
+            Err(_) => return None,
+        }
+    };
+    if !native_broker::trusted(pipe.as_raw_handle(), root) {
+        return None;
+    }
+    native_broker::message_mode(pipe.as_raw_handle())?;
+    pipe.write_all(request).ok()?;
+    let mut answer = vec![0; 65536];
+    let count = pipe.read(&mut answer).ok()?;
+    if count == 0 || count == answer.len() {
+        return None;
+    }
+    answer.truncate(count);
+    Some(answer)
+}
+
+#[cfg(windows)]
+mod native_broker {
+    use super::*;
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct FileTime { low: u32, high: u32 }
+    impl FileTime {
+        fn ticks(self) -> u64 { ((self.high as u64) << 32) | self.low as u64 }
+    }
+    #[repr(C)]
+    struct ProcessBasicInformation {
+        exit_status: i32, peb: Handle, affinity: usize, priority: i32, pid: usize, parent: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CloseHandle(handle: Handle) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn GetCurrentProcess() -> Handle;
+        fn QueryFullProcessImageNameW(handle: Handle, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+        fn GetProcessTimes(handle: Handle, created: *mut FileTime, exited: *mut FileTime,
+                           kernel: *mut FileTime, user: *mut FileTime) -> i32;
+        fn GetNamedPipeServerProcessId(pipe: Handle, pid: *mut u32) -> i32;
+        fn SetNamedPipeHandleState(pipe: Handle, mode: *const u32, max: *const u32, timeout: *const u32) -> i32;
+        fn WaitNamedPipeW(name: *const u16, timeout: u32) -> i32;
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(process: Handle, class: u32, value: *mut c_void,
+                                     size: u32, returned: *mut u32) -> i32;
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+        fn GetTokenInformation(token: Handle, class: u32, value: *mut c_void, size: u32, needed: *mut u32) -> i32;
+        fn EqualSid(left: *const c_void, right: *const c_void) -> i32;
+    }
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptOpenAlgorithmProvider(algorithm: *mut Handle, name: *const u16, implementation: *const u16, flags: u32) -> i32;
+        fn BCryptHash(algorithm: Handle, secret: *const u8, secret_size: u32, input: *const u8,
+                      input_size: u32, output: *mut u8, output_size: u32) -> i32;
+        fn BCryptCloseAlgorithmProvider(algorithm: Handle, flags: u32) -> i32;
+    }
+    struct Owned(Handle);
+    impl Owned {
+        fn new(handle: Handle) -> Option<Self> {
+            (!handle.is_null() && handle as isize != -1).then_some(Self(handle))
+        }
+    }
+    impl Drop for Owned {
+        fn drop(&mut self) { unsafe { CloseHandle(self.0); } }
+    }
+    fn wide(text: &str) -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() }
+    pub fn canonical(path: &Path) -> Option<String> {
+        let value = std::fs::canonicalize(path).ok()?.to_str()?.replace('/', "\\");
+        let plain = if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else { value.strip_prefix(r"\\?\").unwrap_or(&value).to_string() };
+        Some(if plain.len() == 3 && plain.as_bytes()[1] == b':' {
+            plain.to_lowercase()
+        } else { plain.trim_end_matches('\\').to_lowercase() })
+    }
+    pub fn sha256(text: &[u8]) -> Option<String> {
+        let size: u32 = text.len().try_into().ok()?;
+        let mut algorithm = std::ptr::null_mut();
+        let mut digest = [0u8; 32];
+        unsafe {
+            if BCryptOpenAlgorithmProvider(&mut algorithm, wide("SHA256").as_ptr(), std::ptr::null(), 0) != 0 {
+                return None;
+            }
+            let status = BCryptHash(algorithm, std::ptr::null(), 0, text.as_ptr(), size,
+                                    digest.as_mut_ptr(), digest.len() as u32);
+            BCryptCloseAlgorithmProvider(algorithm, 0);
+            (status == 0).then(|| digest.iter().map(|b| format!("{b:02x}")).collect())
+        }
+    }
+    pub fn wait_pipe(name: &str) { unsafe { WaitNamedPipeW(wide(name).as_ptr(), 25); } }
+    pub fn message_mode(handle: Handle) -> Option<()> {
+        let mode = 2; // PIPE_READMODE_MESSAGE
+        (unsafe { SetNamedPipeHandleState(handle, &mode, std::ptr::null(), std::ptr::null()) } != 0).then_some(())
+    }
+    fn token(process: Handle) -> Option<Owned> {
+        let mut value = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(process, 8, &mut value) } == 0 { return None }
+        Owned::new(value)
+    }
+    fn user(token: Handle) -> Option<Vec<usize>> {
+        let mut needed = 0;
+        unsafe { GetTokenInformation(token, 1, std::ptr::null_mut(), 0, &mut needed); }
+        if needed == 0 || needed > 65536 { return None }
+        // TOKEN_USER starts with a SID pointer; usize storage keeps that pointer aligned on both Windows ABIs.
+        let mut data = vec![0usize; (needed as usize + std::mem::size_of::<usize>() - 1) / std::mem::size_of::<usize>()];
+        if unsafe { GetTokenInformation(token, 1, data.as_mut_ptr().cast(), needed, &mut needed) } == 0 { return None }
+        Some(data)
+    }
+    fn same_user(process: Handle, own: Handle) -> Option<()> {
+        let token = token(process)?;
+        let left = user(token.0)?;
+        let right = user(own)?;
+        (unsafe { EqualSid(left[0] as *const c_void, right[0] as *const c_void) } != 0).then_some(())
+    }
+    fn image(process: Handle) -> Option<String> {
+        let mut text = vec![0u16; 32768];
+        let mut size = text.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(process, 0, text.as_mut_ptr(), &mut size) } == 0 { return None }
+        canonical(Path::new(&String::from_utf16(&text[..size as usize]).ok()?))
+    }
+    fn created(process: Handle) -> Option<u64> {
+        let (mut born, mut ended, mut kernel, mut user) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+        (unsafe { GetProcessTimes(process, &mut born, &mut ended, &mut kernel, &mut user) } != 0).then(|| born.ticks())
+    }
+    fn parent(process: Handle) -> Option<u32> {
+        // Query the process already pinned by our handle. Enumerating the entire machine for every hook
+        // amplified12 simultaneous decisions; the existing Python trust check uses this same bounded query.
+        let mut row: ProcessBasicInformation = unsafe { std::mem::zeroed() };
+        let status = unsafe { NtQueryInformationProcess(process, 0, (&mut row as *mut ProcessBasicInformation).cast(),
+                                    std::mem::size_of::<ProcessBasicInformation>() as u32, std::ptr::null_mut()) };
+        if status < 0 { return None }
+        row.parent.try_into().ok()
+    }
+    fn check(pipe: Handle, root: &Path) -> Option<()> {
+        let config = std::fs::read_to_string(root.join(".venv/pyvenv.cfg")).ok()?;
+        let base = config.lines().find_map(|line| line.split_once('=').filter(|(k, _)| k.trim() == "home").map(|(_, v)| PathBuf::from(v.trim())))?;
+        let expected = canonical(&base.join("pythonw.exe"))?;
+        let expected_parent = canonical(&root.join(".venv/Scripts/pythonw.exe"))?;
+        let mut pid = 0;
+        if unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) } == 0 { return None }
+        let process = Owned::new(unsafe { OpenProcess(0x1000, 0, pid) })?;
+        if image(process.0)? != expected { return None }
+        let own = token(unsafe { GetCurrentProcess() })?;
+        same_user(process.0, own.0)?;
+        let parent = Owned::new(unsafe { OpenProcess(0x1000, 0, parent(process.0)?) })?;
+        if image(parent.0)? != expected_parent || created(parent.0)? > created(process.0)? { return None }
+        same_user(parent.0, own.0)
+    }
+    pub fn trusted(pipe: Handle, root: &Path) -> bool { check(pipe, root).is_some() }
+}
+
 /// Runs the hook decision with the call on stdin. One deadline covers the answer pipe's end (every holder closed it)
 /// and the child's exit; an answer past the cap, a hang or an unreadable pipe is an Err. Ok((answer, exit code)).
 fn ask(payload: &[u8], within: f64, vendor: &str, python: &Path, script: &Path) -> Result<(Vec<u8>, i32), String> {
@@ -588,8 +799,18 @@ fn run(arguments: &Arguments, payload: &[u8]) -> Result<String, String> {
     if std::env::var_os("ARCHHUB_TEST_LAUNCHER_PANIC").is_some() {
         panic!("a test asked for a panic"); // proves the panic hook; it can only turn this call into a deny
     }
+    let started = Instant::now();
+    if let Some(answer) = broker_answer(arguments.vendor, payload, arguments.within) {
+        return Ok(answer);
+    }
+    // The warm attempt and cold fallback share the original deadline; trying the existing broker never
+    // extends the registered hook budget. ask() takes two thirds of the remaining registration allowance.
+    let remaining = arguments.within - started.elapsed().as_secs_f64() * 1.5;
+    if remaining <= 0.0 {
+        return Err(format!("the hook decision gave no answer within {} s", arguments.within * 2.0 / 3.0));
+    }
     let (python, script) = decision_paths()?;
-    let (out, code) = ask(payload, arguments.within, arguments.vendor.name(), &python, &script)?;
+    let (out, code) = ask(payload, remaining, arguments.vendor.name(), &python, &script)?;
     match parse(&out).ok().as_ref().and_then(|answer| canonical(arguments.vendor, answer)) {
         Some((true, answer)) => Ok(answer), // a deny or ask stops the call at any exit code
         Some((false, answer)) if code == 0 => Ok(answer),
@@ -656,6 +877,96 @@ mod tests {
 
     fn pass(vendor: Vendor, text: &[u8]) -> Option<(bool, String)> {
         parse(text).ok().as_ref().and_then(|answer| canonical(vendor, answer))
+    }
+
+    #[test]
+    fn warm_broker_requires_one_recognized_vendor_decision() {
+        assert_eq!(broker_reply(Vendor::Codex, br#"{"decision":{}}"#), Some("{}".into()));
+        let deny = br#"{"decision":{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"blocked"}}}"#;
+        assert_eq!(broker_reply(Vendor::Codex, deny), Some(hook_output("deny", "blocked")));
+        assert!(broker_reply(Vendor::Gemini, deny).is_none());
+        for malformed in [&br#"{"taken":false}"#[..], br#"{"decision":{},"error":"failed"}"#,
+                          br#"{"decision":{},"decision":{}}"#, br#"{"decision":"{}"}"#,
+                          br#"{"decision":{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}}"#] {
+            assert!(broker_reply(Vendor::Codex, malformed).is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pipe_hash_uses_sha256() {
+        assert_eq!(native_broker::sha256(b"abc").as_deref(),
+                   Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    }
+
+    /// The caller starts the real candidate Pythonw broker in a disposable state folder. This test changes
+    /// neither the installed launcher nor registrations; the production transport and trust checks run intact.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a candidate Pythonw broker and explicit ARCHHUB_HOOK_PROOF_ROOT"]
+    fn warm_broker_load() {
+        std::env::var_os("ARCHHUB_HOOK_PROOF_ROOT").expect("explicit installed interpreter root");
+        assert!(std::env::var_os("ARCHHUB_TEST_STATE_DIR").is_some(), "proof requires disposable state");
+        let times = native_load("tests::warm_broker_one");
+        let p95 = times[(times.len() as f64 * 0.95).ceil() as usize - 1];
+        println!("HOOKLATENCY native agents=12 calls={} passed={} p50_ms={:.3} p95_ms={p95:.3} max_ms={:.3} samples={times:?}",
+                 times.len(), times.len(), times[17], times.last().unwrap());
+        assert_eq!(times.len(), 36);
+        assert!(p95 < 1000.0, "routine read p95 budget exceeded: {p95:.3} ms");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "measures36 native no-broker process starts under the same12-worker load"]
+    fn startup_floor_load() {
+        let times = native_load("tests::arguments_are_strict");
+        let p95 = times[(times.len() as f64 * 0.95).ceil() as usize - 1];
+        println!("HOOKLATENCY startup-only agents=12 calls={} passed={} p50_ms={:.3} p95_ms={p95:.3} max_ms={:.3} samples={times:?}",
+                 times.len(), times.len(), times[17], times.last().unwrap());
+    }
+
+    #[cfg(windows)]
+    fn native_load(test: &'static str) -> Vec<f64> {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(12));
+        let handles: Vec<_> = (0..12).map(|agent| {
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                (0..3).map(|_round| {
+                    let began = Instant::now();
+                    // The broker deliberately admits only one connection per PID. Each fake hook therefore gets
+                    // its own process, just like12 real agents; the sample also includes native process startup.
+                    use std::os::windows::process::CommandExt;
+                    let mut command = Command::new(std::env::current_exe().unwrap());
+                    command.args(["--exact", test, "--nocapture", "--test-threads=1"])
+                        .env("ARCHHUB_HOOK_PROOF_AGENT", format!("{}-{agent}", std::process::id()));
+                    if test == "tests::warm_broker_one" { command.arg("--ignored"); }
+                    let child = command
+                        .creation_flags(CREATE_NO_WINDOW).output().expect("fake native hook started");
+                    let ms = began.elapsed().as_secs_f64() * 1000.0;
+                    assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+                    ms
+                }).collect::<Vec<_>>()
+            })
+        }).collect();
+        let mut times: Vec<_> = handles.into_iter().flat_map(|handle| handle.join().expect("fake agent completed")).collect();
+        times.sort_by(f64::total_cmp);
+        times
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "one fake native hook; launched only by warm_broker_load"]
+    fn warm_broker_one() {
+        let root = PathBuf::from(std::env::var_os("ARCHHUB_HOOK_PROOF_ROOT").expect("explicit installed interpreter root"));
+        assert!(std::env::var_os("ARCHHUB_TEST_STATE_DIR").is_some(), "proof requires disposable state");
+        let state = state_directory();
+        let agent = std::env::var("ARCHHUB_HOOK_PROOF_AGENT").unwrap_or_else(|_| "single".into());
+        let payload = format!("{{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"hook-latency-native-{}\",\"cwd\":{},\"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":{}}}}}",
+                              agent, quote(&root.to_string_lossy()), quote(&root.join("BUILD_ID").to_string_lossy()));
+        let rendered = broker_answer_at(Vendor::Codex, payload.as_bytes(), 30.0, root, state)
+            .expect("trusted production broker answered within the real one-second warm deadline");
+        assert!(pass(Vendor::Codex, rendered.as_bytes()).is_some_and(|(deny, _)| !deny), "{rendered}");
     }
 
     fn words(text: &str) -> Vec<String> {

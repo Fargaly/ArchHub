@@ -19,8 +19,9 @@ def test_revit_surfaces_share_the_adapter_execution_seam(monkeypatch, surface):
     monkeypatch.setattr(adapter, "live_sessions", lambda: [session])
     calls = []
 
-    def execute(selected, script, transaction, *, timeout=None):
+    def execute(selected, script, transaction, *, timeout=None, transaction_mode=True):
         calls.append((selected, script, transaction, timeout))
+        assert transaction_mode is (surface != "read")
         result = {
             "read": [{"id": 9}], "walls": [9],
             "tags": {"tagged": 1, "skipped": 0, "view": "Level 1"},

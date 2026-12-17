@@ -168,6 +168,7 @@ def _guard_agent_effects(server, commands):
     original = manager.call_tool
 
     async def call_tool(name, arguments, context=None, convert_result=False):
+        import os
         command = commands.get(name)
         spec = specs.get(name)
         # R192: a write verb reached through <program>_run is held exactly as its own tool was.
@@ -213,6 +214,10 @@ def _guard_agent_effects(server, commands):
             from .native_host_tools import SETTING_ALLOWS
             if host in HOST_EFFECT_PROGRAMS:
                 caller = _host_policy_call(name, params, context)
+                from .hook_decision import _host_call_kind
+                if caller is None and _host_call_kind({'tool': name, 'input': params}, 'other') == 'host-model read':
+                    # Internal native calls still use the common read classifier; no vendor identity is invented.
+                    caller = ({'tool_name': name, 'tool_input': params, 'cwd': os.getcwd()}, '')
                 if caller:
                     from .hook_decision import _HOST_DISPATCH
                     from .native_workshop_profile import SERVER_NAME
@@ -289,7 +294,6 @@ def _guard_agent_effects(server, commands):
                 _allow_effect(host)
             from hashlib import sha256
             import json
-            import os
             from .hook_decision import _remember
             from .session_files import new_document, validate
             node = {'id': 'command:' + name, 'type': spec['engine'], 'title': spec['title'],

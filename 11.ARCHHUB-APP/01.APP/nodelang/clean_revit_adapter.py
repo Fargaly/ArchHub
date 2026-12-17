@@ -2290,7 +2290,11 @@ def invoke(op_id: str, arguments: Mapping[str, object]) -> dict:
             script = ('if (Doc.Title != %s || Doc.PathName != %s || Doc.ProjectInformation.UniqueId != %s) '
                       'throw new InvalidOperationException("The approved Revit model changed.");\n'
                       % tuple(_cs_string(target[k]) for k in ("document", "path", "project_id"))) + script
-        answer = _execute(session, script, "ArchHub write" if write_grant else "ArchHub read")
+        if op_id in _READS:
+            # Pure typed reads must not commit an empty transaction (the bridge correctly holds unverified commits).
+            answer = _execute(session, script, "ArchHub read", transaction_mode=False)
+        else:
+            answer = _execute(session, script, "ArchHub write" if write_grant else "ArchHub read")
     if answer.get("status") != "ok":
         raise RevitUnreachable(
             "Revit refused %s: %s" % (op_id, answer.get("error"))

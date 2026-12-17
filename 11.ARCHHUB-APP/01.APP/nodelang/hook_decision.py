@@ -2727,7 +2727,7 @@ _HOST_QUERY_CALLS = frozenset((
     "GetEndPoint GetLength GetEdgesAsCurveLoops GetCurve GetFace GetSurface GetType GetHashCode ToString "
     "GetCloudModelPath GetModelGUID GetProjectGUID GetLinkDocument GetAllPlacedViews Guid IsMatch Substring "
     "GetTableData GetSectionData GetCellText GetCellType GetColumnWidth GetRowHeight GetSectionTypes "
-    "GetLinkDocuments GetLinkInstances "
+    "GetLinkDocuments GetLinkInstances IsHidden IsPointInRoom "
     "StartsWith EndsWith OfPoint OfVector Exception "
     "Where Select SelectMany OrderBy OrderByDescending ThenBy GroupBy Any All First FirstOrDefault Single SingleOrDefault "
     "Count Sum Min Max Average Distinct Contains Cast OfType Concat Union Intersect Except Skip Take "
@@ -2917,8 +2917,6 @@ def standing_action(event, action):
 
 
 def standing_verdict(event, action, permissions, scope, environment):
-    if event.get("vendor") not in VENDORS:
-        return False, None
     kind = standing_action(event, action)
     if action == "delete" and kind == "delete" and event.get("_founder_ask") is False:
         # Existing proven empty-folder/agent-owned scratch cleanup removes no founder data.
@@ -2927,6 +2925,8 @@ def standing_verdict(event, action, permissions, scope, environment):
     if kind == "host-model read":
         scope.update(standingClass=kind, standingLevel="General", allowedBy="standing:host-model read")
         return True, None
+    if event.get("vendor") not in VENDORS:
+        return False, None
     data = _call_parts(event['input'])[-1]
     scopes, project = _standing_context(event, scope, environment)
     raw_boundary = (kind in ('host-model write', 'delete')

@@ -88,6 +88,89 @@ def test_revit_schedule_mutations_still_ask(project, schedule_read_code, mutatio
     assert hooks.recent_decisions()[0]['class'] == 'host-model write'
 
 
+@pytest.fixture
+def room_inventory_code(schedule_read_code):
+    return schedule_read_code + '''
+      var room = Doc.GetElement(new ElementId(7)) as Room;
+      var view = Doc.ActiveView; var templateId = view.ViewTemplateId;
+      var template = Doc.GetElement(templateId);
+      foreach (RevitLinkInstance link in new FilteredElementCollector(Doc).OfClass(typeof(RevitLinkInstance))) {
+        var hidden = link.IsHidden(view); var tr = link.GetTotalTransform();
+        foreach (var equipment in new FilteredElementCollector(link.GetLinkDocument()).OfClass(typeof(FamilyInstance))) {
+          var box = equipment.get_BoundingBox(null);
+          if (box != null && room.IsPointInRoom(tr.OfPoint((box.Min + box.Max) * 0.5))) result = equipment.Id;
+        }
+      }
+      foreach (Dimension dimension in new FilteredElementCollector(Doc).OfClass(typeof(Dimension))) {
+        foreach (Reference reference in dimension.References) result = reference.ElementId;
+      }'''
+
+
+def test_revit_room_visibility_dimension_inventory_never_asks(project, room_inventory_code):
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': room_inventory_code, 'transaction': False, 'port': 48891})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.ask_reviews() == []
+    assert hooks._read_only_host_code({'code': room_inventory_code})
+
+
+@pytest.mark.parametrize('mutation', ['section.SetCellText(0, 0, "changed");',
+                                    'section.InsertRow(0);', 'section.RemoveRow(0);'])
+def test_revit_room_inventory_mutations_still_ask(project, room_inventory_code, mutation):
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': room_inventory_code + mutation, 'transaction': False, 'port': 48891})
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+
+
+def test_native_broker_room_inventory_never_asks(project, room_inventory_code, monkeypatch):
+    import asyncio
+    from nodelang import command_registry, native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    reached = []
+    monkeypatch.setattr(command_registry, '_host_policy_call', lambda *args: None)
+    monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs:
+                        reached.append((args, kwargs)) or {'ok': True, 'result': []})
+    answer = asyncio.run(build_server(mailbox_call=lambda *args, **kwargs: {}).call_tool(
+        'revit_execute_csharp', {'code': room_inventory_code, 'transaction': False, 'port': 48891}))
+    assert len(reached) == 1, answer
+    assert reached[0][0][3] == 48891
+    assert reached[0][0][2]['transaction'] is False
+    assert hooks.ask_reviews() == []
+
+
+@pytest.mark.parametrize('operation', ['revit.list_links', 'revit.list_dimensions'])
+@pytest.mark.parametrize('session', ['48891', '49999'])
+def test_typed_revit_reads_use_no_transaction_and_exact_session(project, monkeypatch, operation, session):
+    import asyncio
+    from nodelang import clean_revit_adapter as adapter
+    from nodelang.native_agent_mcp import build_server
+    calls = []
+    monkeypatch.setattr(adapter, 'live_sessions', lambda: [
+        {'port': 48884, 'pid': 1, 'document': 'Other', 'revit_version': '2023'},
+        {'port': 48891, 'pid': 2, 'document': 'Selected', 'revit_version': '2023'}])
+
+    def bridge(port, route, body=None, **kwargs):
+        calls.append((port, route, body))
+        if body.get('transaction') is not False:
+            return {'status': 'held', 'held': 'risky-action', 'unverified': True}
+        return {'status': 'ok', 'result': [{'id': 7}]}
+
+    monkeypatch.setattr(adapter, '_call', bridge)
+    server = build_server(mailbox_call=lambda *args, **kwargs: {})
+    if session == '49999':
+        with pytest.raises(Exception, match='no Revit session matches'):
+            asyncio.run(server.call_tool('revit_run', {'tool': operation.replace('.', '_'),
+                                                      'arguments': {'session': session}}))
+        assert calls == []
+    else:
+        answer = asyncio.run(server.call_tool('revit_run', {'tool': operation.replace('.', '_'),
+                                                          'arguments': {'session': session}}))
+        assert 'row(s)' in str(answer), answer
+        assert len(calls) == 1 and calls[0][0] == 48891
+        assert calls[0][2]['transaction'] is False
+    assert hooks.ask_reviews() == []
+
+
 def test_native_revit_identity_and_sheet_inventory_is_read_only_without_project(project, tmp_path):
     project = (tmp_path / 'native-chat', project[1])
     code = ('var identity = new Guid("00000000-0000-0000-0000-000000000000"); '

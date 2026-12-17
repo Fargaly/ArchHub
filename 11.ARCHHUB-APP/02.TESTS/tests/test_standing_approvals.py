@@ -1,0 +1,335 @@
+"""Standing policies run through the real hook and Settings owners; no host is executed."""
+import json
+import os
+
+import pytest
+
+import founder_decision
+from nodelang import hook_decision as hooks
+from nodelang.nograph_server import JsonFile
+from nodelang.settings_owner import PreferenceScope, approvals_action
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    state, workspace = tmp_path / 'state', tmp_path / 'Workspace'
+    work = workspace / 'Project'
+    work.mkdir(parents=True)
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(state))
+    settings = JsonFile(state / 'settings/settings.json', {})
+    roots = JsonFile(state / 'settings/workspaces.json', {'roots': []})
+    roots.write({'roots': [{'root_id': 'w1', 'label': 'Workspace', 'path': str(workspace)},
+                           {'root_id': 'p1', 'label': 'Project', 'path': str(work)}]})
+    owner = PreferenceScope(settings, roots, workspace='p1')
+    return work, owner
+
+
+def call(project, tool, arguments, vendor='codex'):
+    return hooks.decide({'tool_name': tool, 'tool_input': arguments, 'cwd': str(project[0]),
+                         'session_id': 'standing-' + vendor, 'hook_event_name': 'PreToolUse'},
+                        vendor, environment=dict(os.environ))
+
+
+def policy(project, level, owner, action, value):
+    return approvals_action(project[1], 'setStandingApproval', [level, owner, action, value])
+
+
+@pytest.mark.parametrize('vendor', ['claude-code', 'codex', 'opencode', 'gemini-cli', 'goose'])
+def test_read_only_revit_clearance_never_cards_and_is_audited(project, vendor):
+    result = call(project, 'mcp__archhub__revit_execute_csharp',
+                  {'code': 'result = new FilteredElementCollector(Doc).OfClass(typeof(FamilyInstance)).ToElementIds();',
+                   'transaction': False}, vendor)
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+    log = hooks.recent_decisions(os.environ)
+    assert log[0]['class'] == 'host-model read' and log[0]['vendor'] == vendor
+
+
+def test_host_write_asks_until_project_explicitly_allows_it(project):
+    tool, args = 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();', 'transaction': True}
+    result = call(project, tool, args)
+    assert result['verdict'] == 'ask' and result.get('hold'), result
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    result = call(project, tool, args)
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+
+
+def test_send_to_other_person_still_asks(project):
+    result = call(project, 'mcp__mail__send', {'to': 'colleague@example.invalid', 'text': 'Hello'})
+    assert result['verdict'] == 'ask' and result.get('hold'), result
+
+
+def test_project_remember_uses_same_standing_policy_and_stops_next_card(project):
+    tool, args = 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();', 'transaction': True}
+    first = call(project, tool, args)
+    card = next(row for row in hooks.ask_reviews(os.environ) if row['id'] == first['hold'])
+    assert 'Project' in card['remember'], card
+    result = hooks.decide(founder_decision.server_request({'approval': 'ask', 'id': card['id'],
+                         'digest': card['input_digest'], 'decision': 'approve', 'remember': 'Project'}),
+                         environment=os.environ)
+    assert result['status'] == 'approved', result
+    assert hooks.read_permissions()['standing']['Project']['p1']['host-model write'] == 'Allow'
+    assert not call(project, tool, args).get('hold')
+    assert not call(project, tool, args).get('hold')  # not just the one-shot permit
+
+
+def test_scope_precedence_and_workspace_containment(project):
+    tool, args = 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();', 'transaction': True}
+    policy(project, 'General', '', 'host-model write', 'Allow')
+    policy(project, 'Workspace', 'w1', 'host-model write', 'Ask')
+    assert call(project, tool, args)['verdict'] == 'ask'
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    assert not call(project, tool, args).get('hold')
+    policy(project, 'Project', 'p1', 'host-model write', 'Inherit')
+    assert call(project, tool, args)['verdict'] == 'ask'
+
+
+def test_plain_reads_are_audited_even_without_cards(project):
+    result = call(project, 'Read', {'file_path': str(project[0] / 'notes.txt')})
+    assert not result.get('hold')
+    assert hooks.recent_decisions()[0]['class'] == 'read'
+
+
+def test_chained_workspace_inventory_and_hook_source_read_has_no_card(project):
+    command = ("git diff --numstat; Get-Content C:/Work/00.GOVERNANCE/03.AGENT-HOOKS/product-hooks/pre-commit -TotalCount 130; "
+               "Get-Content 11.ARCHHUB-APP/01.APP/nodelang/hook_decision.py | Select-Object -Skip 5100 -First 110; "
+               "Get-ChildItem 11.ARCHHUB-APP/.cache/evidence -File | "
+               "Where-Object LastWriteTime -gt (Get-Date).AddMinutes(-8) | Select-Object Name,Length,LastWriteTime")
+    result = call(project, 'exec_command', {'cmd': command, 'workdir': str(project[0])})
+    assert result['action'] == 'read' and not result.get('hold'), result
+    assert result['verdict'] in ('allow', 'organize'), result
+
+
+@pytest.mark.parametrize('suffix', [
+    '; Set-Content C:/Work/00.GOVERNANCE/03.AGENT-HOOKS/product-hooks/pre-commit changed',
+    ' | ForEach-Object { Set-Content C:/Work/00.GOVERNANCE/03.AGENT-HOOKS/product-hooks/pre-commit changed }',
+])
+def test_reader_chain_cannot_hide_a_hook_write(project, suffix):
+    result = call(project, 'exec_command', {'cmd': 'Get-Content notes.txt' + suffix})
+    assert result['verdict'] in ('ask', 'refuse'), result
+
+
+def test_new_wip_saveas_is_a_model_write_until_project_allows_it(project):
+    target = (project[0] / '_WIP/reference-cache.rvt').as_posix()
+    code = ('var options = new SaveAsOptions(); options.OverwriteExistingFile = false; '
+            'Doc.SaveAs(' + json.dumps(target) + ', options);')
+    args = {'code': code, 'transaction': False, 'port': 12345}
+    first = call(project, 'mcp__archhub__revit_execute_csharp', args)
+    assert first['verdict'] == 'ask' and first.get('hold'), first
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    result = call(project, 'mcp__archhub__revit_execute_csharp', args)
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+
+
+@pytest.mark.parametrize('effect', ['sync', 'overwrite', 'existing-file', 'outside-project'])
+def test_project_write_allow_does_not_imply_sync_or_model_overwrite(project, effect):
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    target = project[0] / '_WIP/reference-cache.rvt'
+    if effect == 'existing-file':
+        target.parent.mkdir()
+        target.write_text('existing model sentinel', encoding='utf-8')
+    if effect == 'outside-project':
+        target = project[0].parent / 'outside.rvt'
+    code = ('var options = new SaveAsOptions(); options.OverwriteExistingFile = '
+            + ('true' if effect == 'overwrite' else 'false') + '; Doc.SaveAs('
+            + json.dumps(target.as_posix()) + ', options);')
+    if effect == 'sync':
+        code = 'Doc.SynchronizeWithCentral(new TransactWithCentralOptions(), new SynchronizeWithCentralOptions());'
+    result = call(project, 'mcp__archhub__revit_execute_csharp', {'code': code, 'transaction': False})
+    assert result['verdict'] == 'ask' and result.get('hold'), result
+    card = next(row for row in hooks.ask_reviews() if row['id'] == result['hold'])
+    assert 'Project' not in card['remember']
+
+
+def test_client_public_edge_cannot_be_opened_by_standing_allow(project):
+    policy(project, 'General', '', 'publish', 'Allow')
+    result = call(project, 'mcp__social__publish', {'text': 'file in 20.CLIENTS/client/private.txt', 'public': True})
+    assert result['verdict'] in ('ask', 'refuse') and result['rules'], result
+
+
+def test_settings_round_trip_and_validation(project):
+    result = policy(project, 'Project', 'p1', 'delete', 'Allow')
+    assert result['standing']['Project']['p1']['delete'] == 'Allow'
+    assert approvals_action(project[1], 'readApprovals', [])['standing'] == result['standing']
+    for args in (['Project', 'missing', 'read', 'Allow'], ['General', '', 'unknown', 'Allow'],
+                 ['General', '', 'read', 'Whatever']):
+        with pytest.raises(ValueError):
+            approvals_action(project[1], 'setStandingApproval', args)
+
+
+@pytest.mark.parametrize('tool,args', [
+    ('host.exec', {'engine': 'revit.read', 'operation': 'read_schedule'}),
+    ('mcp__archhub__acad_execute_csharp', {'code': 'result = Db.GetType().ToString();'}),
+])
+def test_host_read_entry_points_do_not_add_a_second_card(project, tool, args):
+    result = call(project, tool, args)
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+
+
+def test_folded_host_read_uses_the_existing_catalogue(project):
+    from nodelang.native_host_tools import HOST_TOOLS
+    spec = next(row for row in HOST_TOOLS if row['engine'] == 'revit.read' and row['kind'] == 'read')
+    result = call(project, 'mcp__archhub__revit_run', {'tool': spec['id'], 'arguments': {}})
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+
+
+def test_sanitized_linked_geometry_read_without_a_project_field(project, tmp_path):
+    # Actual SS02 call structure, with all model/client identities removed. No request is replayed.
+    code = '''if (!Doc.Title.Contains("Expected") || !Doc.IsModelInCloud || Doc.IsDetached ||
+      !Doc.GetCloudModelPath().GetModelGUID().ToString().StartsWith("000")) throw new Exception("Mismatch");
+      var link = new FilteredElementCollector(Doc).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>().First();
+      var linked = link.GetLinkDocument(); var tr = link.GetTotalTransform(); var rows = new List<string>();
+      foreach (var e in new FilteredElementCollector(linked).WhereElementIsNotElementType().OfClass(typeof(FamilyInstance))) {
+        var mark = e.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.AsString(); var b = e.get_BoundingBox(null);
+        var p = tr.OfPoint((b.Min+b.Max)*0.5); rows.Add(mark + Math.Round(p.Z)); }
+      result = string.Join(";", rows);'''
+    result = call((tmp_path, project[1]), 'mcp__archhub__revit_execute_csharp',
+                  {'code': code, 'transaction': False, 'port': 12345})
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+    assert hooks.recent_decisions()[0]['class'] == 'host-model read'
+
+
+def test_in_memory_linked_solid_clearance_shape_is_a_read(project, tmp_path):
+    code = '''var geometry = element.get_Geometry(new Options());
+      foreach (var item in geometry) {
+        var instance = item as GeometryInstance;
+        var solids = instance.GetInstanceGeometry().OfType<Solid>().ToList();
+        foreach (var solid in solids) {
+          var placed = SolidUtils.CreateTransformed(solid, transform);
+          var overlap = BooleanOperationsUtils.ExecuteBooleanOperation(placed, other, BooleanOperationsType.Intersect);
+          result = overlap.Volume;
+        }
+      }'''
+    result = call((tmp_path, project[1]), 'mcp__archhub__revit_execute_csharp',
+                  {'code': code, 'transaction': False})
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+    assert hooks.recent_decisions()[0]['class'] == 'host-model read'
+
+
+@pytest.mark.parametrize('vendor', ['claude-code', 'codex', 'opencode', 'gemini-cli', 'goose'])
+@pytest.mark.parametrize('code', [
+    '''var links = new FilteredElementCollector(Doc).OfClass(typeof(RevitLinkInstance));
+       var rows = new List<string>();
+       foreach (RevitLinkInstance link in links) {
+         var linked = link.GetLinkDocument();
+         if (linked == null) continue;
+         var transform = link.GetTotalTransform();
+         foreach (var element in new FilteredElementCollector(linked).WhereElementIsNotElementType()) {
+           var bounds = element.get_BoundingBox(null);
+           if (bounds == null) continue;
+           var lower = transform.OfPoint(bounds.Min);
+           var upper = transform.OfPoint(bounds.Max);
+           rows.Add(element.Id.ToString() + ":" + lower.Z.ToString() + ":" + upper.Z.ToString());
+         }
+       }
+       result = string.Join(";", rows);''',
+    '''var rows = new List<string>();
+       foreach (Document document in Application.Documents) {
+         rows.Add(document.Title + ":" + document.IsLinked.ToString() + ":" + document.IsReadOnly.ToString());
+       }
+       result = string.Join(";", rows);''',
+], ids=['registered-linked-foundation-service-clearance', 'application-documents-inventory-only'])
+def test_installed_risky_action_read_regressions(project, vendor, code):
+    # Anonymized shapes from the two installed holds; never replay a host request or embed client data.
+    result = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': code, 'transaction': False, 'port': 12345}, vendor)
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+    assert hooks.ask_reviews() == []
+    audit = hooks.recent_decisions()[0]
+    assert audit['class'] == 'host-model read' and audit['vendor'] == vendor
+
+
+@pytest.mark.parametrize('code', ['Doc.Delete(new ElementId(1));', 'Doc.Regenerate();',
+                                 'using(var tx = new Transaction(Doc, "test")) { tx.Start(); }'])
+def test_transaction_false_cannot_disguise_a_model_write(project, code):
+    result = call(project, 'mcp__archhub__revit_execute_csharp', {'code': code, 'transaction': False})
+    assert result['verdict'] == 'ask' and result.get('hold'), result
+
+
+def test_interpolated_expressions_are_not_mistaken_for_literal_text(project):
+    result = call(project, 'mcp__archhub__revit_execute_csharp',
+                  {'code': 'result = $"value:{UnclassifiedOperation()}";', 'transaction': False})
+    assert result['verdict'] == 'ask' and result.get('hold'), result
+
+
+def test_standing_rule_does_not_cover_a_different_project(project, tmp_path):
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    roots = project[1].workspaces
+    held = roots.read()
+    other = project[0].parent / 'Other project'
+    other.mkdir()
+    held['roots'].append({'root_id': 'p2', 'label': 'Other project', 'path': str(other)})
+    roots.write(held)
+    result = call((other, project[1]), 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();'})
+    assert result['verdict'] == 'ask' and result.get('hold'), result
+
+
+def test_explicit_general_host_allow_applies_without_a_project_field(project, tmp_path):
+    policy(project, 'General', '', 'host-model write', 'Allow')
+    result = call((tmp_path, project[1]), 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();'})
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+
+
+def test_other_peoples_data_still_asks_or_refuses(project):
+    policy(project, 'General', '', 'send', 'Allow')
+    result = call(project, 'mcp__mail__send', {'to': 'colleague@example.invalid',
+                                           'text': '20.CLIENTS/client/private.txt'})
+    assert result['verdict'] in ('ask', 'refuse') and result['rules'], result
+
+
+def test_model_write_allow_does_not_cover_unclassified_script_effects(project):
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    result = call(project, 'mcp__archhub__revit_execute_csharp', {'code': 'UnclassifiedOperation();'})
+    assert result['verdict'] == 'ask' and result.get('hold'), result
+    card = next(row for row in hooks.ask_reviews() if row['id'] == result['hold'])
+    assert 'Project' not in card['remember']
+
+
+def test_signed_standing_cannot_be_forged_or_set_by_an_agent(project):
+    from nodelang.user_paths import state_directory
+    path = state_directory() / 'settings' / hooks._PERMISSIONS_STORE
+    path.write_text(json.dumps({'standing': {'General': {'host-model write': 'Allow'}}}), encoding='utf-8')
+    result = call(project, 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();'})
+    assert result['verdict'] == 'ask' and result.get('hold'), result
+    with pytest.raises(ValueError):
+        hooks.write_permissions({'standing': {'General': {'host-model write': 'Allow'}}})
+
+
+def test_real_native_command_manager_does_not_card_an_admitted_read(project, monkeypatch):
+    import asyncio
+    from nodelang import command_registry, native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    calls = []
+    # Only the connector-owned native attachment and physical Revit transport are test doubles.
+    # The real tool manager, common decision, native effect adapter and engine guard all run.
+    monkeypatch.setattr(command_registry, '_host_policy_call', lambda name, params, ctx:
+                        ({'tool_name': name, 'tool_input': params, 'cwd': str(project[0]),
+                          'session_id': 'native-read'}, 'codex'))
+    monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs:
+                        calls.append(args) or {'ok': True, 'result': []})
+    answer = asyncio.run(build_server(mailbox_call=lambda *args, **kwargs: {}).call_tool(
+                        'revit_execute_csharp', {'code': 'result = new FilteredElementCollector(Doc).ToElementIds();',
+                                                 'transaction': False}))
+    text = json.dumps(answer, default=str)
+    assert 'approvalId' not in text and 'Waiting for approval' not in text, text
+    assert len(calls) == 1 and calls[0][:2] == ('revit', '/exec'), calls
+    assert hooks.ask_reviews() == []
+
+
+def test_real_native_write_uses_one_card_then_the_project_policy(project, monkeypatch):
+    import asyncio
+    from nodelang import command_registry, native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    calls = []
+    monkeypatch.setattr(command_registry, '_host_policy_call', lambda name, params, ctx:
+                        ({'tool_name': name, 'tool_input': params, 'cwd': str(project[0]),
+                          'session_id': 'native-write'}, 'codex'))
+    monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs:
+                        calls.append(args) or {'ok': True, 'result': []})
+    server = build_server(mailbox_call=lambda *args, **kwargs: {})
+    args = {'code': 'Doc.Regenerate();', 'transaction': True}
+    answer = asyncio.run(server.call_tool('revit_execute_csharp', args))
+    assert 'approvalId' in json.dumps(answer, default=str) and not calls
+    assert len(hooks.ask_reviews()) == 1
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    answer = asyncio.run(server.call_tool('revit_execute_csharp', args))
+    assert 'approvalId' not in json.dumps(answer, default=str) and len(calls) == 1

@@ -112,7 +112,7 @@ when { context.trifecta };
 forbid (principal, action, resource)
 when { context.banned_package };
 '''
-VENDORS = ("claude-code", "codex", "gemini-cli", "antigravity", "opencode")
+VENDORS = ("claude-code", "codex", "gemini-cli", "antigravity", "opencode", "goose")
 _ALIAS = {"claude": "claude-code", "gemini": "gemini-cli"}
 
 _READ = re.compile(r"^(read|glob|grep|ls|list|view|read_file|read_many_files|search_file_content|"
@@ -824,11 +824,15 @@ def classify(event: dict, environment) -> tuple[str, dict]:
              "target": target}
     if _SCREEN_TOOL.search(tool):
         return "screen", facts
+    if _HOST_MODEL.search(tool) and _host_call_kind(event, "other") == "host-model read":
+        return "read", facts
     if _SHELL.match(tool):
         if _publishes(command) or (command and _publish_text(command, event.get("cwd") or "")):
             return "publish", facts
         if _deletes_files(command):
             return "delete", facts
+        if _workspace_read_commands(command):
+            return "read", facts
         return "shell", facts
     if _WRITE.match(tool):
         return "write", facts
@@ -2220,7 +2224,26 @@ def _rule_applies(rule, vendor) -> bool:
     return who.casefold() == "all agents" or vendor.casefold() in {w.strip().casefold() for w in who.split(",")}
 # permissions.json: tool modes, workspace rules, Review before sharing and the remembered Always-allow rules. The run
 # mode left this file for the scope chain (D-056); a 0.x file's runMode is still read until the next write moves it.
-DEFAULT_PERMISSIONS = {"tools": {}, "rules": {}, "reviewBeforeSharing": True, "allow": []}
+ACTION_CLASSES = ("read", "local write", "host-model read", "host-model write", "send", "publish", "delete", "spend")
+STANDING_SIGNATURE = "standingSignature"
+DEFAULT_PERMISSIONS = {"tools": {}, "rules": {}, "reviewBeforeSharing": True, "allow": [], "standing": {}}
+
+
+def checked_standing(value):
+    if type(value) is not dict or set(value) - {"General", "Workspace", "Project"}:
+        raise ValueError("Standing approvals use General, Workspace and Project scopes.")
+    def policy(rows):
+        if (type(rows) is not dict or set(rows) - set(ACTION_CLASSES)
+                or any(mode not in ("Allow", "Ask") for mode in rows.values())):
+            raise ValueError("Each action class is Allow, Ask or inherited.")
+        return dict(rows)
+    result = {"General": policy(value.get("General", {}))}
+    for level in ("Workspace", "Project"):
+        rows = value.get(level, {})
+        if type(rows) is not dict or len(rows) > 500 or any(type(key) is not str or not key or len(key) > 400 for key in rows):
+            raise ValueError("Name a registered folder for each scoped approval.")
+        result[level] = {key: policy(row) for key, row in rows.items()}
+    return result
 _ROUTINE = ("read", "write", "shell", "other")
 _ALLOW_RULE_KEYS = {"id", "scope", "owner", "ownerName", "tool", "target", "label", "at"}
 
@@ -2251,7 +2274,7 @@ def _checked_allow(rules) -> list:
 def checked_permissions(values) -> dict:
     """The permissions parameters, validated; raises ValueError naming what is wrong."""
     if type(values) is not dict or set(values) - set(DEFAULT_PERMISSIONS) - {"runMode", TOOLS_SIGNATURE, TOOLS_VERSION,
-                                                                             TOOLS_MIGRATED}:
+                                                                             TOOLS_MIGRATED, STANDING_SIGNATURE}:
         raise ValueError("Permissions are tool modes, workspace rules and Always-allow rules.")
     legacy = values.get("runMode")
     if legacy is not None and not run_mode_name(legacy):
@@ -2269,7 +2292,8 @@ def checked_permissions(values) -> dict:
     checked = {key: _checked_rule(key, value) for key, value in rules.items()}
     return {"tools": dict(tools), "reviewBeforeSharing": values["reviewBeforeSharing"],
             "rules": {key: checked.get(key) or _rule_default(key) for key in WORKSPACE_RULES},
-            "allow": _checked_allow(values["allow"]), **({"runMode": run_mode_name(legacy)} if legacy else {})}
+            "allow": _checked_allow(values["allow"]), "standing": checked_standing(values["standing"]),
+            **({"runMode": run_mode_name(legacy)} if legacy else {})}
 
 
 # Tool modes count only when the Studio settings route (setPermissions, behind its session token) wrote them: that
@@ -2340,6 +2364,13 @@ def _stored_permissions(path: Path, verify: bool = True) -> dict:
     if verify and values["tools"] and not _signed_tools(values["tools"], held.get(TOOLS_SIGNATURE),
                                                         held.get(TOOLS_VERSION, 0), path.parent):
         values["tools"] = {name: mode for name, mode in values["tools"].items() if mode != "Allowed"}
+    if verify and any(values["standing"].values()) and not _signed_tools({"standing": values["standing"]}, held.get(STANDING_SIGNATURE),
+                                     held.get(TOOLS_VERSION, 0), path.parent):
+        # Unsigned policy may tighten, never grant authority. The same Settings signing key owns both.
+        values["standing"] = {level: ({key: mode for key, mode in rows.items() if mode == "Ask"}
+                              if level == "General" else {owner: {key: mode for key, mode in row.items() if mode == "Ask"}
+                                                         for owner, row in rows.items()})
+                              for level, rows in values["standing"].items()}
     return values
 
 
@@ -2467,13 +2498,15 @@ def write_permissions(changes, environment=None, path: Path | None = None, capab
     if type(changes) is not dict:
         raise ValueError("Permissions are a run mode and a list of tool modes.")
     changes = dict(changes)
-    for key in (TOOLS_SIGNATURE, TOOLS_VERSION):
+    for key in (TOOLS_SIGNATURE, TOOLS_VERSION, STANDING_SIGNATURE):
         changes.pop(key, None)
     raw = _json_object(path)  # the marker, once set, stays; only the settings route sets it
     migrated = raw.get(TOOLS_MIGRATED) is True or (changes.pop(TOOLS_MIGRATED, None) is True and settings_route)
     changes.pop(TOOLS_MIGRATED, None)
     if "tools" in changes and not settings_route:
         raise ValueError("Tool modes are set in Settings > Hooks.")
+    if "standing" in changes and not settings_route:
+        raise ValueError("Standing approvals are set in Settings > Agents > Approvals.")
     stored = _stored_permissions(path)
     if settings_route and not path.is_file():  # the first save carries his 0.x tool choices into this file
         stored["tools"] = {**_legacy_tool_modes(path.parent), **stored["tools"]}
@@ -2498,11 +2531,12 @@ def write_permissions(changes, environment=None, path: Path | None = None, capab
         changes = {**changes, "rules": merged}
     values = checked_permissions({**held, **changes})
     version = 0
-    if values["tools"]:  # held tools passed the signature check; new ones came only from the settings route
+    if values["tools"] or any(values["standing"].values()):
         held_version = raw.get(TOOLS_VERSION) if type(raw.get(TOOLS_VERSION)) is int else 0
         version = max(held_version, _tools_version_floor(path.parent)) + 1  # a copy signed before this save is stale after it
         values[TOOLS_VERSION] = version
         values[TOOLS_SIGNATURE] = _tools_signature(values["tools"], path.parent, create=True, version=version)
+        values[STANDING_SIGNATURE] = _tools_signature({"standing": values["standing"]}, path.parent, create=True, version=version)
     if migrated:
         values[TOOLS_MIGRATED] = True
     if moved:  # the scope chain first: a refused settings.json write leaves permissions.json as it was
@@ -2568,6 +2602,221 @@ def update_permissions(change, environment=None, path: Path | None = None) -> di
     path = path or _settings_dir(environment) / "permissions.json"
     with _PERMISSIONS_LOCK:
         return write_permissions(change(read_permissions(environment, path)), environment, path)
+
+
+
+def set_standing_approval(level, owner, action, value, *, path=None, capability=None, environment=None):
+    """One policy in the existing signed permissions owner; Inherit removes the override."""
+    if level not in ("General", "Workspace", "Project") or action not in ACTION_CLASSES or value not in ("Allow", "Ask", "Inherit"):
+        raise ValueError("Choose a scope, action class and Allow, Ask or Inherit.")
+    path = path or _settings_dir(environment) / "permissions.json"
+    roots = _json_object(path.parent / "workspaces.json").get("roots") or []
+    if (level == "General" and owner or level != "General" and not _project_row(roots, owner)):
+        raise ValueError("Choose a registered workspace or project.")
+    with _PERMISSIONS_LOCK:
+        standing = read_permissions(environment, path)["standing"]
+        rows = standing["General"] if level == "General" else standing[level].setdefault(owner, {})
+        if value == "Inherit":
+            rows.pop(action, None)
+        else:
+            rows[action] = value
+        return write_permissions({"standing": standing}, environment, path, capability)
+
+
+def _standing_context(event, scope, environment):
+    roots = _json_object(_settings_dir(environment) / "workspaces.json").get("roots") or []
+    path = _call_path(event)
+    project = _project_row(roots, scope.get("project"), path)
+    if not project or not project.get("path") or not _under(path, Path(project["path"])):
+        return [], ""
+    parents = [row for row in roots if isinstance(row, dict) and row.get("path")
+               and _under(Path(project["path"]), Path(row["path"]))]
+    parents.sort(key=lambda row: len(str(row["path"])))
+    return [str(row.get("root_id", row.get("id")) or "") for row in parents], str(project.get("root_id", project.get("id")) or "")
+
+
+# A transaction:false flag is not proof: free code can open another transaction or send data.
+# Query/geometry calls are read-only; unknown code remains a host write. Typed reads use their broker contract.
+_HOST_QUERY_CALLS = frozenset((
+    "FilteredElementCollector OfClass OfCategory WhereElementIsNotElementType WhereElementIsElementType "
+    "ToElements ToElementIds ToList ToArray ToDictionary ToHashSet GetElement GetTypeId GetTypeIds "
+    "GetParameters get_Parameter LookupParameter GetOrderedParameters AsString AsValueString AsDouble AsInteger AsElementId "
+    "get_BoundingBox get_Geometry GetBoundingBox GetTransform GetTotalTransform GetInstanceGeometry GetSymbolGeometry "
+    "GetEndPoint GetLength GetEdgesAsCurveLoops GetCurve GetFace GetSurface GetType GetHashCode ToString "
+    "GetCloudModelPath GetModelGUID GetLinkDocument StartsWith EndsWith OfPoint OfVector Exception "
+    "Where Select SelectMany OrderBy OrderByDescending ThenBy GroupBy Any All First FirstOrDefault SingleOrDefault "
+    "Count Sum Min Max Average Distinct Contains Cast OfType Concat Union Intersect Except Skip Take "
+    "XYZ UV BoundingBoxXYZ Outline ElementId ElementIntersectsElementFilter BoundingBoxIntersectsFilter "
+    "ElementCategoryFilter LogicalOrFilter LogicalAndFilter Options List Dictionary HashSet Add AddRange "
+    "Abs Sqrt Pow Round Floor Ceiling Atan2 Sin Cos Tan DistanceTo DotProduct CrossProduct Normalize "
+    "Multiply Divide Negate IsAlmostEqualTo IsInside Overlaps Evaluate ComputeDerivatives ComputeNormal "
+    "ComputeCentroid ComputeClosestPoints Project Tessellate AsCurve CreateTransformed ExecuteBooleanOperation "
+    "ConvertFromInternalUnits ConvertToInternalUnits IsNullOrEmpty IsNullOrWhiteSpace Format Join Append AppendLine "
+    "StringBuilder Serialize SerializeObject typeof if for foreach while switch catch using"
+).split())
+_HOST_DYNAMIC_STRINGS = re.compile(r'(?:\$@?|@\$)"|"{3}')
+
+
+def _read_only_host_code(data):
+    code = str(data.get("code") or data.get("script") or "")
+    if not code.strip() or _HOST_DYNAMIC_STRINGS.search(code):
+        return False
+    text = _COMMENTS["csharp"].sub("", _STRING_LITERAL.sub('""', code))
+    if (re.search(r"\b(?:dynamic|unsafe|DllImport|delegate|Reflection|Activator|GetMethod|Invoke|Load|eval|exec)\b", text)
+            or re.search(r"\.\s*\w+\s*(?:=(?!=)|\+=|-=|\+\+|--)", text)
+            or re.search(r"\)\s*\{", text) and re.search(r"\b(?:public|private|void)\b", text)):
+        return False
+    locals_only = {match[1] for match in re.finditer(
+        r"\b(\w+)\s*=\s*new\s+(?:List|Dictionary|HashSet|StringBuilder)\b", text)}
+    # These names also exist on model/document collections. Only newly-created local collections may mutate.
+    for match in re.finditer(r"\b(\w+)\s*\.\s*(?:Add|AddRange|Append|AppendLine)\s*\(", text):
+        if match[1] not in locals_only:
+            return False
+    calls = re.findall(r"\b([A-Za-z_]\w*)\s*(?:<[^;(){}]*>)?\s*\(", text)
+    return all(name in _HOST_QUERY_CALLS for name in calls)
+
+
+def _model_only_host_code(data):
+    """A model-write allowance cannot grant arbitrary process, filesystem or network code."""
+    code = str(data.get('code') or data.get('script') or '')
+    if not code:
+        return True  # declared typed verbs have their own capability contract
+    if _HOST_DYNAMIC_STRINGS.search(code):
+        return False  # interpolated/raw strings need structural review; their expressions are executable
+    text = _COMMENTS['csharp'].sub('', _STRING_LITERAL.sub('""', code))
+    if re.search(r'\b(?:File|Directory|Process|HttpClient|WebClient|WebRequest|Socket|SmtpClient|Reflection|Activator|dynamic|unsafe|DllImport|delegate|GetMethod|Invoke|Load)\b', text):
+        return False
+    model_calls = set(('Transaction TransactionGroup SubTransaction SaveAsOptions Start Commit RollBack Dispose Set SetValueString '
+                       'Regenerate MoveElement MoveElements RotateElement RotateElements CopyElement CopyElements '
+                       'Create CreateBound CreateUnbound NewFamilyInstance NewDetailCurve NewModelCurve NewRoom NewSpace '
+                       'Activate ChangeTypeId Delete Erase Purge Demolish SaveAs Close').split())
+    calls = re.findall(r'\b([A-Za-z_]\w*)\s*(?:<[^;(){}]*>)?\s*\(', text)
+    return all(name in _HOST_QUERY_CALLS or name in model_calls for name in calls)
+
+
+def _new_project_save(data, event, project, environment):
+    """Standing writes cover a new project-local SaveAs, never an overwrite or an unknown destination."""
+    code = _COMMENTS['csharp'].sub('', str(data.get('code') or data.get('script') or ''))
+    count = len(re.findall(r'\bSaveAs\s*\(', code))
+    if not count:
+        return True
+    calls = re.findall(r'\bSaveAs\s*\(\s*("(?:[^"\\]|\\.)*")\s*,\s*(\w+)\s*\)', code)
+    row = _project_row(_json_object(_settings_dir(environment) / 'workspaces.json').get('roots') or [], project)
+    if len(calls) != count or not row or not row.get('path'):
+        return False
+    for literal, options in calls:
+        if (not re.search(r'\b' + re.escape(options) + r'\s*=\s*new\s+SaveAsOptions\s*\(\s*\)', code)
+                or re.search(r'\b' + re.escape(options) + r'\.OverwriteExistingFile\s*=\s*(?!false\b)\S', code)):
+            return False
+        try:
+            target = Path(json.loads(literal))
+            target = (target if target.is_absolute() else Path(event['cwd']) / target).resolve()
+            if not _under(target, Path(row['path'])) or target.exists():
+                return False
+        except (OSError, ValueError, TypeError):
+            return False
+    return True
+
+
+def _host_call_kind(event, action):
+    from .native_host_tools import HOST_TOOLS
+    tool, outer = event["tool"].casefold(), event["input"]
+    data = _call_parts(outer)[-1]
+    server, _names = _dispatched(tool, outer)
+    leaf = tool.split("__")[-1]
+    # Only our own declared host route can grant a read classification. An arbitrary MCP hint cannot.
+    trusted = server in ("", "archhub", "archhub-agent", "archhub_agent_coordination")
+    if leaf in ("revit_run", "autocad_run"):
+        leaf = str(outer.get("tool") or "")
+    spec = next((row for row in HOST_TOOLS if trusted and row["id"] == leaf), None)
+    engine = str(outer.get("engine") or outer.get("name") or "") if tool in ("host.exec", "connector.call") else ""
+    if spec:
+        engine = spec["engine"]
+        if not _HOST_MODEL.search(engine):
+            return ""
+        if spec.get("kind") == "read" and not next(_code_items(data), None):
+            return "host-model read"
+        if _script_language(engine.split('.')[0], engine) == 'csharp' and _read_only_host_code(data):
+            return "host-model read"
+    elif trusted and engine and _HOST_MODEL.search(engine):
+        if (_host_engine_kind(engine, data) == "read" or
+                _script_language(engine.split('.')[0], engine) == 'csharp' and _read_only_host_code(data)):
+            return "host-model read"
+    elif not _HOST_MODEL.search(tool + " " + str(outer.get("host") or "")):
+        return ""
+    # Deletion remains its own edge even when the user allows ordinary model writes.
+    code = _COMMENTS["csharp"].sub("", _STRING_LITERAL.sub('""', str(data.get("code") or data.get("script") or "")))
+    return "delete" if re.search(r"\b(?:Delete|Erase|Purge|Demolish)\s*\(", code) else "host-model write"
+
+
+def standing_action(event, action):
+    """One action class for every vendor, from declared host reads and conservative free-code queries."""
+    tool, data = event["tool"].casefold(), event["input"]
+    if _public_post(event):
+        return "publish"
+    if any(_outside_recipient(part.get(key)) for part in _call_parts(data) for key in _RECIPIENT_KEYS):
+        return "send"
+    host = _host_call_kind(event, action)
+    if host:
+        return host
+    if _money_or_deploy(tool, _draft_action(event["tool"], data).lower(), data, event.get("cwd") or ""):
+        return "publish" if action == "publish" or _public_post(event) else "spend"
+    if action == "delete" or re.search(r"(?:^|[._])delete(?:[._]|$)", tool.split("__")[-1]):
+        return "delete"
+    if action == "publish" or _public_post(event):
+        return "publish"
+    if action == "send" and _leaves_his_account(action, event["tool"], data, event.get("cwd") or ""):
+        return "send"
+    return "read" if action == "read" else "local write"
+
+
+def standing_verdict(event, action, permissions, scope, environment):
+    if event.get("vendor") not in VENDORS:
+        return False, None
+    kind = standing_action(event, action)
+    if action == "delete" and kind == "delete" and event.get("_founder_ask") is False:
+        # Existing proven empty-folder/agent-owned scratch cleanup removes no founder data.
+        kind = "local write"
+    # A local, verified host query does not cross an approval edge. Some native callers have no project field.
+    if kind == "host-model read":
+        scope.update(standingClass=kind, standingLevel="General", allowedBy="standing:host-model read")
+        return True, None
+    data = _call_parts(event['input'])[-1]
+    scopes, project = _standing_context(event, scope, environment)
+    raw_boundary = (kind in ('host-model write', 'delete')
+                    and (not _model_only_host_code(data) or not _new_project_save(data, event, project, environment)))
+    policy = permissions.get("standing") or {}
+    if not scopes and kind not in policy.get("General", {}):
+        if kind == "host-model write":
+            scope.update(standingClass=kind, standingLevel="Unregistered host", project="")
+            return True, ("ask", "host-effect-approval")
+        return False, None
+    # _standing_context already bound the resolved target to a registered root. Do not probe shell operands again.
+    value, level = ("Allow" if kind in ("read", "local write", "host-model read") else "Ask"), "Workspace default"
+    if kind in policy.get("General", {}):
+        value, level = policy["General"][kind], "General"
+    for workspace in scopes:
+        if kind in policy.get("Workspace", {}).get(workspace, {}):
+            value, level = policy["Workspace"][workspace][kind], "Workspace"
+    if kind in policy.get("Project", {}).get(project, {}):
+        value, level = policy["Project"][project][kind], "Project"
+    if kind == "host-model read":
+        value = "Allow"
+    if raw_boundary:
+        scope['rememberForbidden'] = True
+        if value == 'Allow':
+            scope.update(standingClass=kind, standingLevel='Raw code boundary')
+            return True, ('ask', 'raw-host-code')
+    scope.update(standingClass=kind, standingLevel=level, project=project,
+                 allowedBy=("standing:" + level + ":" + kind) if value == "Allow" else "")
+    reason = {"host-model write": "host-effect-approval", "send": "review-before-sharing",
+              "publish": "review-before-sharing", "spend": "money-or-deploy", "delete": "founder-data-delete"}.get(kind, "standing-approval")
+    if kind == "publish" and _public_post(event):
+        reason = "public-post"
+    elif kind in ("publish", "send") and not permissions.get("reviewBeforeSharing", True) and _money_or_deploy(
+            event['tool'].lower(), _draft_action(event['tool'], event['input']).lower(), event['input'], event.get('cwd') or ''):
+        reason = "money-or-deploy"
+    return True, None if value == "Allow" else ("ask", reason)
 
 
 def _call_path(event: dict):
@@ -3437,6 +3686,26 @@ _EXEC_OPTIONS = re.compile(r"(?i)(?:^|\s)(?:--pre(?:-glob)?\b|-exec(?:dir)?\b|--
 _SEPARATORS = frozenset({"|", "||", ";", "&", "&&", "\n"})
 
 
+def _workspace_read_commands(command):
+    """Conservative reader pipelines, including native date filters and git's summary-only diff."""
+    text = re.sub(r"(?i)\bWhere-Object\s+[A-Za-z]\w*\s+-(?:eq|ne|gt|ge|lt|le)\s+"
+                  r"\(Get-Date\)\.Add(?:Seconds|Minutes|Hours|Days)\(-?\d+\)", "Where-Object", command)
+    if (not text.strip() or re.search(r"[<>`$@%{}()\x00-\x1f\x7f]", text)
+            or _SHELL_WRITES.search(text) or _INDIRECT_WRITES.search(text) or _EXEC_OPTIONS.search(text)):
+        return False
+    parts = _commands(text)
+    for part in parts:
+        if re.fullmatch(r"(?i)git\s+diff\s+--(?:numstat|stat|name-only|name-status|check)", part):
+            continue
+        words = part.split()
+        name = words[0].lower()
+        if name not in _SHELL_READERS | _MEASURE_PROGRAMS | {"get-date", "where-object"}:
+            return False
+        if any(_remote_word(name, word) for word in words[1:]):
+            return False
+    return bool(parts)
+
+
 def _executable_basename(word: str) -> str:
     """The executable's basename as typed: quotes, a path and .exe dropped (C:\\...\\powershell.exe -> powershell)."""
     name = re.split(r"[\\/]", word.strip("\"'"))[-1].lower()
@@ -4021,6 +4290,10 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         return "refuse", "tool-off"
     if protected[0]:
         return protected  # a security configuration change waits for his Approve in every run mode
+    if not permissions.get("runModeLocked") or _host_call_kind(event, action) == "host-model read":
+        applies, decision = standing_verdict(event, action, permissions, scope, environment)
+        if applies:
+            return decision
     if _public_post(event):
         return "ask", "public-post"  # posting publicly is never automatic, whatever the run mode or a tool rule
     # The tool's own decision (agent_parity_tools.memory_write), so a vendor hook on the MCP call adds no second card.
@@ -4181,11 +4454,12 @@ def _rememberable(scope, rule: str, event: dict):
     if scope is None:
         return None
     tool, target = rule_target(event)
-    offer = rule in REMEMBERABLE and target != "python" and tool not in _ALWAYS_ASK_NODES
+    offer = (rule in REMEMBERABLE or scope.get("standingClass")) and not scope.get('rememberForbidden') and target != "python" and tool not in _ALWAYS_ASK_NODES
     remember = [level for level, owner in (("Project", scope.get("project")), ("Session", scope.get("session")))
                 if offer and owner]
     return {**{key: scope.get(key, "") for key in ("mode", "level", "session", "project", "sessionName", "projectName")},
-            "rule": rule, "tool": tool, "target": target, "remember": remember}
+            "rule": rule, "tool": tool, "target": target, "remember": remember,
+            **({"standingClass": scope["standingClass"]} if scope.get("standingClass") else {})}
 
 
 # ---- the one decision log (D-056) -------------------------------------------------------
@@ -4204,7 +4478,7 @@ def log_decision(environment, *, event, action, verdict, rules, scope=None, agen
     scope = scope or {}
     row = {"at": time.time(), "agent": agent or "", "vendor": event.get("vendor") or "", "tool": event.get("tool") or "",
            "input": hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:32],
-           "class": action, "level": scope.get("level") or "Everywhere", "mode": scope.get("mode") or "",
+           "class": scope.get("standingClass") or action, "level": scope.get("standingLevel") or scope.get("level") or "Everywhere", "mode": scope.get("mode") or "",
            "rule": (rules or [""])[0], "ruleId": scope.get("allowedBy") or "", "verdict": verdict,
            "session": scope.get("session") or event.get("session") or "", "project": scope.get("project") or ""}
     if paths:
@@ -4633,7 +4907,18 @@ def _close_ran_cards(payload: dict, vendor: str, environment) -> dict:
 
 def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
-    return _decide(payload, vendor, environment=environment, replay=replay)
+    environment = os.environ if environment is None else environment
+    result = _decide(payload, vendor, environment=environment, replay=replay)
+    scope = result.pop("_decision_scope", None)
+    if scope and scope.get("standingClass"):
+        result["standingPolicy"] = {"action": scope["standingClass"], "level": scope["standingLevel"]}
+    if "approval" not in payload:
+        event = normalize(payload, _ALIAS.get(vendor, vendor))
+        if not log_decision(environment, event=event, action=result.get("action", "other"),
+                            verdict=result.get("verdict", "refuse"), rules=result.get("rules"), scope=scope,
+                            paths=result.get("paths")):
+            result.setdefault("notes", []).append("Decision log unavailable; the rule remains in this decision.")
+    return result
 
 
 def held_effect_card(tool, args, summary, environment=None) -> str:
@@ -4768,8 +5053,7 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
                 "scanners": scanners, "secret": secret}
     # The asking session's task and project decide the run mode (Session > Project > Everywhere). A plain read with
     # no tool rule skips the lookup: reads never ask, so the hook stays as fast as before.
-    scope = (approval_scope(session_document(event)[0], environment, _call_path(event))
-             if not rules and (action != "read" or permissions["tools"] or permissions["allow"]) else None)
+    scope = approval_scope(session_document(event)[0], environment, _call_path(event)) if not rules else None
     mode = None if rules else mode_verdict(event, action, permissions, environment, scope)  # a forbid wins
     hold_id = ""
     if mode and mode[0] == "ask" and secret:
@@ -4792,6 +5076,9 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
             # its own way and the chat client answers No.
             notes.append(_REASONS.get(mode[1], mode[1]) + "; actions are not available in chat yet.")
         else:
+            if scope and scope.get("standingClass"):
+                # A one-shot permit from an earlier policy cannot survive a standing-rule edit/revocation.
+                event["_standing_revision"] = _tools_version_floor(_settings_dir(environment))
             digest = _call_digest(event, action, mode[1], replay=replay)
             taken = _take_permit(digest, environment, _asker(event, scope))
             if taken:
@@ -4837,10 +5124,7 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
         paths.extend(re.findall(r"[A-Za-z]:[\\/][^\s\"\'<>]+", facts["text"]))
         paths = list(dict.fromkeys(paths))
         decision["paths"] = paths
-    if action != "read" or verdict != "allow":
-        if not log_decision(environment, event=event, action=action, verdict=verdict, rules=rules, scope=scope,
-                            agent=event.get("_session_document", (None, ""))[1], paths=decision.get("paths")):
-            notes.append("Decision log unavailable; the rule and paths remain in this decision.")
+    decision["_decision_scope"] = scope
     from .baboom_reactions import emit
     try:
         emit(payload, vendor, verdict=verdict, environment=environment)
@@ -4894,8 +5178,8 @@ def _decide_approval(request: dict, environment):
         _check_rememberable(request.get("id"), request.get("digest"), remember, environment)
     # a group card is read and decided in the caller's own approval store, never the process default (6bab86be9887)
     result = _group(request, decision, environment) if kind == "group" else APPROVALS[kind](request, decision)
-    if remember and isinstance(result, dict) and result.get("status") in ("approved", "failed"):
-        remember_rule(request["id"], remember, environment)
+    if remember and isinstance(result, dict) and result.get("status") == "approved":
+        remember_rule(request["id"], remember, environment, capability=request.get("capability"))
     return result
 
 
@@ -4912,12 +5196,16 @@ def _check_rememberable(hold_id, digest, level, environment) -> None:
         raise ValueError("This action always asks, so it cannot be allowed for the whole %s." % level.lower())
 
 
-def remember_rule(hold_id, level, environment=None) -> dict:
+def remember_rule(hold_id, level, environment=None, *, capability=None) -> dict:
     """Store the narrow Always-allow rule an approved card names: its tool and target, for its project or session."""
     environment = os.environ if environment is None else environment
     scope = (_read_holds(_ask_path(environment))["holds"].get(hold_id) or {}).get("scope") or {}
     if level not in (scope.get("remember") or []):
         raise ValueError("This action always asks, so it cannot be allowed for the whole %s." % level.lower())
+    if level == "Project" and scope.get("standingClass"):
+        set_standing_approval("Project", scope["project"], scope["standingClass"], "Allow",
+                              capability=capability, environment=environment)
+        return {"scope": "Project", "owner": scope["project"], "action": scope["standingClass"], "policy": "Allow"}
     owner = scope["project"] if level == "Project" else scope["session"]
     rule = {"id": "allow-" + hashlib.sha256(json.dumps([level, owner, scope["tool"], scope["target"]]).encode()).hexdigest()[:16],
             "scope": level, "owner": owner, "ownerName": (scope.get("projectName") if level == "Project" else scope.get("sessionName"))
@@ -4940,7 +5228,9 @@ def revoke_rule(rule_id, environment=None, path: Path | None = None) -> dict:
     return update_permissions(change, environment, path)
 
 
-_REASONS = {"risky-action": "this action sends, publishes, or deletes",
+_REASONS = {"raw-host-code": "this host script has effects beyond a verified model operation; review this exact code",
+            "standing-approval": "this action needs approval under this scope's standing policy",
+            "risky-action": "this action sends, publishes, or deletes",
             "approval-store-write": "approval state can only be changed through ArchHub approvals",
             "fresh-yes-needed": "this was approved before ArchHub restarted and needs a fresh yes; ask once more",
             "app-not-running": "open ArchHub to approve this; nothing is held while the app is closed",
@@ -5433,6 +5723,8 @@ def _call_digest(event, action, rule, *, replay=None) -> str:
                 "cwd": str(event.get("cwd") or "")}   # its text: never resolved before the card (84e076a2c751 sweep)
     if replay is not None:
         material["replay"] = replay
+    if "_standing_revision" in event:
+        material["standing_revision"] = event["_standing_revision"]
     raw = json.dumps(material, sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -6047,6 +6339,7 @@ def _ask_card(row: dict) -> dict:
             "description": row.get("summary") or "", "status": row.get("status") or "pending",
             "error": row.get("error") or "", "rows": [], "rubric": {}, "events": [], "at": row.get("at"),
             "remember": list((row.get("scope") or {}).get("remember") or []),
+            "rememberClass": (row.get("scope") or {}).get("standingClass") or "",
             "rememberNames": {"Project": (row.get("scope") or {}).get("projectName") or "",
                               "Session": (row.get("scope") or {}).get("sessionName") or ""},
             # WHO asks (agent and its session), WHERE it lands: plain words, no ids (founder 2026-12-01).
@@ -6180,7 +6473,9 @@ def _permit_rule(row, environment, permissions):
     # A card made before the folder was recorded is judged in a folder that does not exist: a push with no cd
     # of its own names no repository, so it keeps asking rather than being judged against some other repository.
     cwd = str(replay.get("cwd") or Path(tempfile.gettempdir()) / _NO_FOLDER)
-    event = {"vendor": "", "session": "", "tool": str(replay["tool"]), "input": arguments, "cwd": cwd,
+    asker = row.get("asker") or {}
+    event = {"vendor": asker.get("vendor") or "", "session": asker.get("session") or "",
+             "tool": str(replay["tool"]), "input": arguments, "cwd": cwd,
              "_session_document": (None, "")}
     try:
         action, facts = classify(event, environment)
@@ -6188,7 +6483,8 @@ def _permit_rule(row, environment, permissions):
             return ""
         if facts["others"] or facts["private"]:  # judged before mode_verdict probes anything (f9a4a12429d0)
             return "private-path"
-        held = mode_verdict(event, action, permissions, environment, None)
+        scope = approval_scope(None, environment, Path(cwd))
+        held = mode_verdict(event, action, permissions, environment, scope)
         return held[1] if held else ""
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         return str(row.get("rule") or "unjudged")  # cannot be judged now: it keeps asking, for the rule it was held for
@@ -6471,6 +6767,8 @@ def _replay_bound(row) -> bool:
     # the digest is recomputed from the held call itself (no copy of the call is kept): content is never stored twice
     event = {"vendor": material.get("vendor"), "session": material.get("session"), "tool": tool, "input": data,
              "cwd": cwd}
+    if "standing_revision" in material:
+        event["_standing_revision"] = material["standing_revision"]
     try:
         return _call_digest(event, material["action"], row.get("rule"),
                             replay=replay if material.get("replay_in_digest") else None) == row.get("input_digest")
@@ -6538,6 +6836,7 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
             # (_replay_bound). No call content is kept here (no secret or personal data at rest twice).
             "material": {"vendor": event.get("vendor") or "", "session": event.get("session") or "",
                          "action": action, "cwd": str(event.get("cwd") or ""),
+                         **({"standing_revision": event["_standing_revision"]} if "_standing_revision" in event else {}),
                          "replay_in_digest": (replay if digest_replay is _SAME else digest_replay) is not None}}
         _write_holds(path, held)
         saved["id"], saved["new"], saved["who"] = identity, True, asker

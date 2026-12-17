@@ -2198,14 +2198,18 @@ class SettingsDestinationChanged(ValueError):
 
 
 def approvals_action(owner, function, args):
-    from .hook_decision import approval_scope, read_permissions, revoke_rule
+    from .hook_decision import ACTION_CLASSES, _under, approval_scope, read_permissions, revoke_rule
 
     from .hook_decision import APPROVED_UP_FRONT
-    sizes = {'readApprovals': 0, 'setApprovals': 2, 'setApprovalsLock': 1, 'revokeApprovalRule': 1, 'setProjectApproved': 2}
+    sizes = {'readApprovals': 0, 'setApprovals': 2, 'setApprovalsLock': 1, 'revokeApprovalRule': 1,
+             'setProjectApproved': 2, 'setStandingApproval': 4}
     if not isinstance(args, list) or len(args) != sizes[function]:
         raise ValueError('Use the declared arguments for this Approvals action.')
     path = owner.settings.path.with_name('permissions.json')
-    if function == 'setApprovals':
+    if function == 'setStandingApproval':
+        from .nograph_server import _server_set_standing_approval
+        _server_set_standing_approval(*args, path=path)
+    elif function == 'setApprovals':
         level, value = args
         scopes = {'Everywhere': 'User', 'Project': 'Workspace', 'Session': 'Session'}
         if scopes.get(level) != owner.selected() or value not in RUN_MODES:
@@ -2247,14 +2251,19 @@ def approvals_action(owner, function, args):
             owner.workspaces.write(held)
     values = read_permissions(path=path)
     selected = owner.selected()
+    registered = owner.workspaces.read().get('roots') or []
     projects = [{'id': r.get('root_id', r.get('id')),  # the name he reads: his label, else the folder name, never an id
                  'name': r.get('label') or r.get('name') or Path(str(r.get('path') or '')).name or 'Unnamed folder',
-                 'approved': (r.get('settings') or {}).get(RUN_MODE_ROW) == APPROVED_UP_FRONT}
-                for r in owner.workspaces.read().get('roots') or [] if r.get('root_id', r.get('id'))]
+                 'approved': (r.get('settings') or {}).get(RUN_MODE_ROW) == APPROVED_UP_FRONT,
+                 'workspaceChain': [row.get('root_id', row.get('id')) for row in sorted(registered, key=lambda row: len(str(row.get('path') or '')))
+                                    if row.get('path') and r.get('path') and _under(Path(r['path']), Path(row['path']))]}
+                for r in registered if r.get('root_id', r.get('id'))]
     return {**approval_scope(owner.document, None), 'locked': values['runModeLocked'],
             'canLock': owner.settings.read().get('officePolicy', {}).get('admin') is True,
             'selectedMode': owner.effective(selected).get(RUN_MODE_ROW, values['runMode']),
-            'modes': list(RUN_MODES), 'alwaysAllow': values['allow'], 'projects': projects}
+            'modes': list(RUN_MODES), 'alwaysAllow': values['allow'], 'projects': projects,
+            'standing': values['standing'],
+            'actionClasses': list(ACTION_CLASSES)}
 
 
 class PreferenceScope:

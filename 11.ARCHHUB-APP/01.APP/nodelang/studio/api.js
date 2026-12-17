@@ -1430,6 +1430,7 @@ api.approveAll=async(pending=api.pendingApprovals())=>{
  return {ok:true,approved};
 };
 api.setApprovals=(level,value)=>settingsAction('setApprovals',[level,value]);
+api.setStandingApproval=(level,owner,action,value)=>settingsAction('setStandingApproval',[level,owner,action,value]);
 api.setApprovalsLock=on=>settingsAction('setApprovalsLock',[on]);
 api.revokeApprovalRule=id=>settingsAction('revokeApprovalRule',[id]);
 api.openProgram=id=>settingsAction('openProgram',[id]);

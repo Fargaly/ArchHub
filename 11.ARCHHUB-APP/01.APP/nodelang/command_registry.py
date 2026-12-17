@@ -140,6 +140,25 @@ def apply_agent_registry(server, *, read_only=False):
     _guard_agent_effects(server, {row['action']['tool']: row for row in selected})
 
 
+def _host_policy_call(name, params, context):
+    """Connector-owned session/process context, never identity or scope supplied as tool arguments."""
+    from .native_agent_mcp import _caller_context, _default_context
+    from .workshop_mailbox import _identity
+    from .hook_decision import VENDORS, _ALIAS
+    try:
+        metadata = _caller_context(context) if context is not None else _default_context()
+    except ValueError as absent:
+        if str(absent) != 'Context is not available outside of a request':
+            raise
+        return None  # an internal/tool-court invocation has no native attachment; retain its existing admission.
+    identity, runtime, peer = _identity(metadata, None)
+    vendor = _ALIAS.get(runtime, runtime)
+    if vendor not in VENDORS:
+        return None
+    return {'tool_name': name, 'tool_input': params, 'cwd': peer.cwd,
+            'session_id': next(iter(metadata.values()), identity['sender_key'])}, vendor
+
+
 def _guard_agent_effects(server, commands):
     """Hold exact arguments in the existing Approve owner before calling the original tool."""
     from .native_host_tools import HOST_TOOLS, _allow_effect, _valid_argument_type
@@ -190,6 +209,28 @@ def _guard_agent_effects(server, commands):
                 if not host:  # fail closed: an unmapped launch target is never admitted
                     raise ToolError('Refused: no host_effects key admits launching %r' % params.get('app'))
             from .host_brokers import HOST_EFFECT_PROGRAMS
+            from .hook_decision import _RELEASING, EFFECT_CHECK
+            from .native_host_tools import SETTING_ALLOWS
+            if host in HOST_EFFECT_PROGRAMS:
+                caller = _host_policy_call(name, params, context)
+                if caller:
+                    admission = decide(caller[0], caller[1])
+                    if admission['verdict'] == 'refuse':
+                        raise ToolError('Refused: ' + '; '.join(admission['notes'] or admission['rules']))
+                    if admission.get('standingPolicy'):
+                        if admission['verdict'] == 'ask':
+                            answer = {'ok': True, 'status': 'Waiting for approval', 'approvalId': admission.get('hold')}
+                            return tool.fn_metadata.convert_result(answer) if convert_result else answer
+                        # The common policy has admitted this exact call, including harm/Off/Plan-only checks.
+                        # Use the existing admitted execution context so a downstream adapter adds no second card.
+                        tokens = (_RELEASING.set(True), SETTING_ALLOWS.set(True), EFFECT_CHECK.set(False))
+                        try:
+                            answer = invoke_approved(name, params)
+                            return tool.fn_metadata.convert_result(answer) if convert_result else answer
+                        finally:
+                            EFFECT_CHECK.reset(tokens[2])
+                            SETTING_ALLOWS.reset(tokens[1])
+                            _RELEASING.reset(tokens[0])
             from .hook_decision import _strictest, harm_refusal, host_effect_route, host_switch, read_permissions, \
                 tool_allowed
             if host in HOST_EFFECT_PROGRAMS:
@@ -223,8 +264,6 @@ def _guard_agent_effects(server, commands):
                 # Founder 2026-12-01: he set this command or its program to Allowed in Settings > Hooks; that is his
                 # decision, so it runs now with no card (host writes included).
                 # The same release an Approve runs (invoke_approved), in this thread, so the host switch sees his choice.
-                from .hook_decision import _RELEASING, EFFECT_CHECK
-                from .native_host_tools import SETTING_ALLOWS
                 from .enforce import HostEffectHeld
                 tokens = (_RELEASING.set(True), SETTING_ALLOWS.set(True), EFFECT_CHECK.set(route == 'effect_check'))
                 try:

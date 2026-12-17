@@ -78,6 +78,10 @@ def _decision_holder():
         from .hook_decision import write_permissions as write
         return write(changes, None, path, held[0] if held else None)
 
+    def set_standing_approval(level, owner, action, value, *, path):
+        from .hook_decision import set_standing_approval as write
+        return write(level, owner, action, value, path=path, capability=held[0] if held else None)
+
     def migrate_tool_modes():
         from .hook_decision import migrate_tool_modes as migrate
         return migrate(capability=held[0] if held else None)
@@ -89,11 +93,11 @@ def _decision_holder():
     def confirm_founders():
         from .whatsapp_link import confirm_founders as confirm
         return confirm(held[0] if held else None)
-    return give, drop, decide, write_permissions, migrate_tool_modes, serve_decisions, confirm_founders
+    return give, drop, decide, write_permissions, migrate_tool_modes, serve_decisions, confirm_founders, set_standing_approval
 
 
 (_give_capability, _drop_capability, _server_decide, _server_write_permissions, _server_migrate,
- _server_decisions, _server_confirm_founders) = _decision_holder()
+ _server_decisions, _server_confirm_founders, _server_set_standing_approval) = _decision_holder()
 
 _BROKER_HEALTH = {'down': ''}   # why the decision channel is not open ('' = open); shown on Home while set
 _BROKER_BACKOFF = (1.0, 30.0)   # first wait and the longest wait between tries, in seconds
@@ -2811,14 +2815,15 @@ def r_settings_action(s, req):
     scoped_functions = ('readPreferences', 'readEffectivePreferences', 'setAppearance', 'resetAppearance', 'setSettingsScope',
                         'exportPreferences', 'importPreferences', 'resetPreferences',
                         'setKeybinding', 'resetKeybindings')
-    approval_functions = ('readApprovals', 'setApprovals', 'setApprovalsLock', 'revokeApprovalRule', 'setProjectApproved')
+    approval_functions = ('readApprovals', 'setApprovals', 'setApprovalsLock', 'revokeApprovalRule', 'setProjectApproved',
+                          'setStandingApproval')
     if function in scoped_functions or function in approval_functions or function == 'readControls':
         allowed_args = {'readPreferences': (0,), 'readEffectivePreferences': (0,), 'setAppearance': (2,),
                         'resetAppearance': (1,), 'setSettingsScope': (1, 2, 3), 'exportPreferences': (0, 1),
                         'importPreferences': (1,), 'resetPreferences': (0,), 'setKeybinding': (2,),
                         'resetKeybindings': (0,), 'readControls': (0, 1),
                         'readApprovals': (0,), 'setApprovals': (2,), 'setApprovalsLock': (1,), 'revokeApprovalRule': (1,),
-                        'setProjectApproved': (2,)}
+                        'setProjectApproved': (2,), 'setStandingApproval': (4,)}
         if type(args) is not list or len(args) not in allowed_args[function]:
             raise Refused('Use the declared arguments for this Settings action.')
         if function == 'setAppearance' and args[1] is None:

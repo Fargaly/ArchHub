@@ -1,0 +1,50 @@
+--- a/app.js
++++ b/app.js
+@@ -3057,3 +3057,29 @@
+   const AREA_OF = { Appearance: 'Look', Models: 'Agents', Permissions: 'Agents', 'Library & Mods': 'Agents', Connections: 'Connections', Account: 'Account', System: 'You', Hooks: 'Agents', Advanced: 'You', Projects: 'Projects' };
++  // Preview state stays in the design's existing Settings value; the product binds these rows to its approvals owner.
++  const STANDING_ACTIONS = ['read', 'local write', 'host-model read', 'host-model write', 'send', 'publish', 'delete', 'spend'];
++  function standingApprovalsHTML() {
++    const level = S.standingScope || 'General', owner = S.standingOwner || '', policy = sv.standing || {};
++    const own = level === 'General' ? policy.General || {} : (policy[level] || {})[owner] || {};
++    const effective = action => { let value = ['read', 'local write', 'host-model read'].includes(action) ? 'Allow' : 'Ask', source = 'Registered workspace default';
++      for (const [label, rows] of [['General', policy.General], ...(level !== 'General' ? [['Workspace', (policy.Workspace || {})[owner]]] : []), ...(level === 'Project' ? [['Project', (policy.Project || {})[owner]]] : [])])
++        if (rows && rows[action]) { value = rows[action]; source = label; }
++      return action === 'host-model read' ? 'Allow · verified host read' : value + ' · ' + source; };
++    const select = (attr, value, values, disabled = false) => `<select class="field sm" ${attr} ${disabled ? 'disabled' : ''}>${values.map(v => `<option${v === value ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
++    return `<div class="scb"><p class="hint">Project overrides Workspace, which overrides General. Every action is recorded. Synchronizing and overwriting a model need a separate decision.</p>` +
++      `<div class="sp"><span class="spl">Standing scope</span><div class="spc">${select('data-standing-scope aria-label="Standing approval scope"', level, ['General', 'Workspace', 'Project'])}${level !== 'General' ? select('data-standing-owner aria-label="Registered folder"', owner, ['', ...WSL]) : ''}</div><span></span></div>` +
++      STANDING_ACTIONS.map(action => `<div class="sp"><span class="spl">${esc(action)}</span><div class="spc">${select('data-standing-action="' + action + '" aria-label="' + action + ' standing policy"', own[action] || 'Inherit', ['Inherit', 'Allow', 'Ask'], action === 'host-model read' || level !== 'General' && !owner)}<small>${esc(effective(action))}</small></div><span></span></div>`).join('') + '</div>';
++  }
++  document.addEventListener('change', event => {
++    const control = event.target;
++    if (control.matches('[data-standing-scope]')) { S.standingScope = control.value; S.standingOwner = ''; render(); }
++    else if (control.matches('[data-standing-owner]')) { S.standingOwner = control.value; render(); }
++    else if (control.matches('[data-standing-action]')) {
++      const level = S.standingScope || 'General', owner = S.standingOwner || '', action = control.dataset.standingAction;
++      if (action === 'host-model read' || level !== 'General' && !owner) return;
++      const policy = sv.standing = sv.standing || {}, rows = level === 'General' ? policy.General = policy.General || {} : (policy[level] = policy[level] || {})[owner] = (policy[level] || {})[owner] || {};
++      if (control.value === 'Inherit') delete rows[action]; else rows[action] = control.value;
++      saveSv(); render(); toast('Standing approval saved.');
++    }
++  });
+   const CARDS = [
+     { a: 'Look', id: 'theme', t: 'Theme and colour', icon: 'palette', fam: 'look', rows: ['theme', 'themeSet', 'accent', 'highContrast', 'lookIO', 'bgPanel', 'bgCanvas', 'ink'] },
+@@ -3076,3 +3102,3 @@
+     { a: 'Agents', id: 'models', t: 'Models', icon: 'brain', fam: 'agent', node: 'session', rows: ['model', 'effort', 'composerModel', 'preferFree', 'switchOnLimit', 'fallback', 'maxTokens', 'temperature', 'topP', 'localModels'] },
+-    { a: 'Agents', id: 'approvals', t: 'Approvals', icon: 'check', fam: 'check', node: 'session', rows: ['runMode', 'approvalScope', 'approvalLock', 'approvalRules'] },
++    { a: 'Agents', id: 'approvals', t: 'Approvals', icon: 'check', fam: 'check', node: 'session', html: () => standingApprovalsHTML(), rows: ['runMode', 'approvalScope', 'approvalLock', 'approvalRules'] },
+     { a: 'Agents', id: 'perm', t: 'What agents may do', icon: 'shield', fam: 'check', node: 'session', rows: ['toolRules', 'finishReport', 'hostEffects', 'agentComputer', 'scanSkills', 'budgetRun', 'runSecs', 'runCalls', 'elemLimit', 'dailyTokens', 'budgetWindow', 'budgetCurrency', 'questionsDay', 'maxRuns', 'loopCap', 'gradMinRuns', 'driftCheck', 'drift'] },
+@@ -3772,6 +3798,10 @@
+   // Approve card: Always allow in this project or session, remembered under Settings › Agents › Approvals.
+   function alwaysHTML(n) { if (sv.approvalLock) return `<p class="hint cov-alw">Your office locked Approvals. This step always asks.</p>`; const t = taskOf(n.task) || {};
+-    return `<div class="cov-alw" role="group" aria-label="Always allow ${esc(n.title)}"><label><input type="checkbox" data-alw="Project"> Always allow in this project (${esc(t.ws || 'Demo Block')})</label><label><input type="checkbox" data-alw="Session"> Always allow in this session</label></div>`; }
+-  function keepAlways(n, root) { const on = root ? $$('[data-alw]', root).filter(x => x.checked).map(x => x.dataset.alw) : []; if (!on.length) return; const t = taskOf(n.task) || {}, scope = on.includes('Session') ? 'Session' : 'Project';
++    return `<div class="cov-alw" role="group" aria-label="Always allow ${esc(n.title)}"><label><input type="checkbox" data-alw="Project" ${!t.ws || !n.rememberClass || n.rememberForbidden ? 'disabled' : ''}> Remember for this project (${esc(t.ws || 'Demo Block')})</label><label><input type="checkbox" data-alw="Session"> Always allow in this session</label></div>`; }
++  function keepAlways(n, root) { const on = root ? $$('[data-alw]', root).filter(x => x.checked).map(x => x.dataset.alw) : []; if (!on.length) return; const t = taskOf(n.task) || {}, scope = on.includes('Session') ? 'Session' : 'Project';
++    if (scope === 'Project' && t.ws && n.rememberClass && !n.rememberForbidden) {
++      const policy = sv.standing = sv.standing || {}, projects = policy.Project = policy.Project || {}, rows = projects[t.ws] = projects[t.ws] || {};
++      rows[n.rememberClass] = 'Allow'; saveSv(); toast('Remembered for this project. Every action is recorded.'); return;
++    }
+     sv.approvalRules = [...(sv.approvalRules || []).filter(r => !(r.tool === n.title && r.scope === scope)), { tool: n.title, scope, ws: t.ws || 'Demo Block', task: n.task, name: t.name }]; saveSv();
+     setTimeout(() => toast(`${n.title} is always allowed in this ${scope.toLowerCase()}.`, '', ['Revoke', () => { sv.approvalRules = sv.approvalRules.filter(r => !(r.tool === n.title && r.scope === scope)); saveSv(); toast('Revoked. It asks again next time.'); }]), 600); }

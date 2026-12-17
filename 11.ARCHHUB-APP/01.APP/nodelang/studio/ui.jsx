@@ -413,6 +413,13 @@
     const taskLabel = c.taskTitle || taskRow?.title || '';
     const whoLabel = c.who || c.agent || taskRow?.agent || '';
     const reasonText = c.why || c.reason || '';
+    const rememberForProject = c.status === 'pending' && <label className="approval-remember-project">
+      <input type="checkbox" disabled={busy||!c.remember?.includes('Project')}
+        checked={rememberLevel === 'Project'} onChange={event=>setRememberChoice(event.target.checked?{id,level:'Project'}:null)}/>
+      Remember for this project{c.rememberNames?.Project?' ('+c.rememberNames.Project+')':''}
+      {c.remember?.includes('Project')&&c.rememberClass&&<small className="muted">Allow {c.rememberClass} in this project.</small>}
+      {!c.remember?.includes('Project')&&<small className="muted">This card has no registered project or requires a separate decision.</small>}
+    </label>;
     const decide = async mode => {
       const digest = c.input_digest || id;
       if (approvalDecisions.has(digest) || api.getSnapshot().approvals.find(card=>card.id===id)?.status !== 'pending') return;
@@ -493,12 +500,13 @@
         {c.summary && <p style={{fontSize: 13, margin: 0, color: inkSoftCol, lineHeight: c.approvalKind === 'canvas' ? 1.45 : undefined}}>{c.summary}</p>}
         {extraEvidence}
         {changeList}
-        {c.status === 'pending' && c.remember?.length > 0 && <div role="group" aria-label={'Always allow ' + (c.title || 'this action')} className="flex" style={{gap: 8, flexWrap: 'wrap'}}>
-          {c.remember.filter(level => level === 'Project' || level === 'Session').map(level =>
+        {rememberForProject}
+        {c.status === 'pending' && c.remember?.includes('Session') && <div role="group" aria-label={'Always allow ' + (c.title || 'this action')} className="flex" style={{gap: 8, flexWrap: 'wrap'}}>
+          {c.remember.filter(level => level === 'Session').map(level =>
             <label key={level}><input type="checkbox" disabled={busy || emptyHold}
               checked={rememberLevel === level}
               onChange={event => setRememberChoice(event.target.checked ? {id, level} : null)}/>
-              Always allow in this {level.toLowerCase()}{level === 'Project' && c.rememberNames?.Project ? ' (' + c.rememberNames.Project + ')' : ''}
+              {level === 'Project' ? 'Remember for this project' : 'Always allow in this session'}{level === 'Project' && c.rememberNames?.Project ? ' (' + c.rememberNames.Project + ')' : ''}
             </label>)}
         </div>}
         {pl?.code || pl?.run || (pl?.text && pl.text === c.text) ? null : c.text && compact && approvalRows(c.text) ? <><dl className="approval-rows">{approvalRows(c.text).map(([name,value])=><React.Fragment key={name}><dt>{name}</dt><dd>{value}</dd></React.Fragment>)}</dl><details className="approval-details"><summary>Details</summary><pre>{c.text}</pre></details></> : c.text ? <div><div style={{fontSize: 11, color: inkSoftCol, marginBottom: 4}}>{c.textLabel || 'Text'}</div><pre style={{margin: 0, whiteSpace: 'pre-wrap', font: '13px/1.45 Inter, sans-serif', background: bgSoftCol, border: '1px solid ' + lineCol, borderRadius: radMd, padding: '10px 12px'}}>{c.text}</pre></div> : null}
@@ -542,6 +550,7 @@
             }, event)}>Reject row {i + 1}</Btn>}</div></div>)}</div>}
   {decisionError && <p role="alert">{decisionError}</p>}
   {(justApproved || c.status === 'approved') && <p role="status" data-design="approval.confirmed" style={{padding: '8px 18px 0', margin: 0, color: okCol, fontWeight: 600}}>Approved. Running now.</p>}
+  {rememberForProject}
   {['executing','unconfirmed'].includes(c.status) ? <p role="alert">Host outcome is unconfirmed. Inspect the source before another edit; this request will not replay.</p> : s.nativeApproval && c.status === 'refused' ? <p role="alert">This review is closed. Request a fresh review before trying again.</p> : c.status === 'postponed' ? <div className="row spread"><span>Saved for later review.</span>{api.supportsAction?.('resumeApproval') !== false && <Btn p onClick={event => executeAction("sharedUI.ResumeReview.11", {
           api,
           id,

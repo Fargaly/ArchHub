@@ -7,6 +7,7 @@
   "settings.ds_settings3.PermissionsRemove": "PermissionsRemove",
   "settings.ds_settings3.PermissionsAdd": "PermissionsAdd",
   "settings.ds_settings3.ApprovalsRefresh": "ApprovalsRefresh",
+  "settings.ds_settings3.StandingApproval": "StandingApproval",
   "settings.ds_settings3.ApprovalsMode": "ApprovalsMode",
   "settings.ds_settings3.ApprovalsScope": "ApprovalsScope",
   "settings.ds_settings3.ApprovalsLock": "ApprovalsLock",
@@ -1049,6 +1050,7 @@
   // Always allow rules, read from and written to the one approval owner (settings_owner readApprovals).
   function ApprovalsCard() {
     const settings=useData();
+    const [standingScope,setStandingScope]=React.useState('General'),[standingOwner,setStandingOwner]=React.useState('');
     const [saving,setSaving]=React.useState(false),[attempt,setAttempt]=React.useState(0),[load,setLoad]=React.useState({status:'waiting'});
     const shown=value=>({status:value?.modes?.length?'loaded':'empty',approvals:value});
     React.useEffect(()=>{
@@ -1063,6 +1065,7 @@
     };
     const {runAction,actionState,retryAction}=window.UI.useRegisteredActions(WIRE_DS_SETTINGS3_JSX_ACTIONS,{
       ApprovalsRefresh:()=>setAttempt(value=>value+1),
+      StandingApproval:({action,value})=>change(()=>api.setStandingApproval(standingScope,standingOwner,action,value)),
       ApprovalsMode:mode=>change(()=>api.setApprovals(({User:'Everywhere',Workspace:'Project',Session:'Session'})[settings.settingsScope]||'Everywhere',mode)),
       ApprovalsScope:scope=>change(async()=>{await api.setSettingsScope(scope);return api.readApprovals();}),
       ApprovalsLock:on=>change(()=>api.setApprovalsLock(on)),
@@ -1077,7 +1080,26 @@
     if(load.status==='error')return <div role="alert">{load.message}<Btn sm onClick={event=>runAction('settings.ds_settings3.ApprovalsRefresh',event)}>Retry approvals</Btn></div>;
     if(load.status==='empty')return <p>The approval owner reported no modes.</p>;
     const approvals=load.approvals;
+    const inherited=action=>{
+      let value=['read','local write','host-model read'].includes(action)?'Allow':'Ask',source='Registered workspace default';
+      const take=(rows,label)=>{if(rows?.[action]){value=rows[action];source=label;}};
+      if(standingScope!=='General')take(approvals.standing?.General,'General');
+      if(standingScope!=='General')for(const id of approvals.projects.find(project=>project.id===standingOwner)?.workspaceChain||[]){
+        if(standingScope==='Workspace'&&id===standingOwner)break;
+        take(approvals.standing?.Workspace?.[id],'Workspace: '+(approvals.projects.find(project=>project.id===id)?.name||'registered folder'));
+      }
+      return action==='host-model read'?'Allow · read-only host queries':value+' · '+source;
+    };
     return load.status==='loaded'&&<><window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/>
+      <div className="sheet-property-row" data-row="standingScope"><span className="sheet-property-copy">Standing approvals<small>Project overrides Workspace, which overrides General. Every action is recorded.</small></span>
+        <div className="sheet-property-control"><label>Scope<select aria-label="Standing approval scope" value={standingScope} disabled={saving}
+          onChange={event=>{setStandingScope(event.target.value);setStandingOwner('');}}>{['General','Workspace','Project'].map(level=><option key={level}>{level}</option>)}</select></label>
+        {standingScope!=='General'&&<label>{standingScope}<select aria-label={'Standing approval '+standingScope.toLowerCase()} value={standingOwner} disabled={saving}
+          onChange={event=>setStandingOwner(event.target.value)}><option value="">Choose a registered folder</option>{approvals.projects.map(project=><option key={project.id} value={project.id}>{project.name}</option>)}</select></label>}</div></div>
+      {(approvals.actionClasses||[]).map(action=>{const values=standingScope==='General'?approvals.standing?.General:approvals.standing?.[standingScope]?.[standingOwner];
+        const labels={'read':'Read','local write':'Local write in the workspace','host-model read':'Host-model read','host-model write':'Host-model write','send':'Send to others','publish':'Publish','delete':'Delete','spend':'Spend'};
+        return <div key={action} className="sheet-property-row" data-row={'standing-'+action}><span className="sheet-property-copy">{labels[action]}<small>{action==='host-model read'?'Read-only model queries run without a card.':(['read','local write'].includes(action)?'Registered workspace default: Allow.':'Default: Ask. Allow only at the scope you choose.')}</small></span><div className="sheet-property-control"><select aria-label={labels[action]+' standing policy'} value={values?.[action]||'Inherit'} disabled={saving||action==='host-model read'||(standingScope!=='General'&&!standingOwner)}
+          onChange={event=>runAction('settings.ds_settings3.StandingApproval',{action,value:event.target.value},event)}>{['Inherit','Allow','Ask'].map(value=><option key={value}>{value}</option>)}</select><small>{values?.[action]&&action!=='host-model read'?values[action]+' · '+standingScope:inherited(action)}</small></div></div>;})}
       {row('runMode',<div className="sheet-segments" role="group" aria-label={spec.runMode[1]}>{approvals.modes.map(mode=>
         <button type="button" key={mode} disabled={saving||approvals.locked} aria-pressed={approvals.selectedMode===mode}
           onClick={event=>runAction('settings.ds_settings3.ApprovalsMode',mode,event)}>{mode}</button>)}</div>)}

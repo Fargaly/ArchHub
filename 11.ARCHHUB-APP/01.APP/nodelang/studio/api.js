@@ -1396,9 +1396,11 @@ api.bulkApprovable=(approvals=state.approvals)=>api.pendingApprovals(approvals);
 // The same plain-language projection on Home, the dock and review cards. Code is disclosure-only.
 api.approvalSummary=card=>{
  const payload=card.payload||{};
- const candidates=[payload.what,card.what,payload.summary,card.summary,card.title];
- const readable=candidates.find(value=>typeof value==='string'&&value.trim()&&!/[{};]|\b(?:using Autodesk|public class|System\.|powershell|cmd \/c)\b/.test(value));
- return String(readable||'Run the requested action').replace(/\s+/g,' ').trim();
+ const classified=payload.classified_action||payload.classification||card.classified_action||card.classification||{};
+ const candidates=[payload.what,card.what,payload.summary,card.summary,classified.summary,classified.effect,card.title];
+ const readable=candidates.find(value=>typeof value==='string'&&value.trim()&&!/not supplied|name not|run run|remaining requested steps|[{};]|\b(?:using Autodesk|public class|System\.|powershell|cmd \/c)\b/i.test(value));
+ const checks=/run-heavy|run heavy/i.test([payload.run,payload.command,card.command,card.text,...candidates].filter(value=>typeof value==='string').join(' '));
+ return String(readable||(checks?'Run the requested checks':'Run the requested action')).replace(/\b(run|read|write|check)\s+\1\b/gi,'$1').replace(/\s+/g,' ').trim();
 };
 api.approvalCode=card=>{const p=card.payload||{};return p.code||p.run||p.command||card.code||card.command||(!p.what&&card.text)||'';};
 api.approvalUndoable=card=>card.recoverable===true||card.undoable===true||card.canUndo===true||card.payload?.recoverable===true||card.groupBulk===true;
@@ -1408,13 +1410,20 @@ api.approvalMeta=card=>{
 };
 api.approvalContext=card=>{
  const p=card.payload||{},task=state.tasks.find(t=>t.id===(card.taskId||card.work)||card.taskIds?.includes(t.id));
- const project=card.project||task?.project||p.project,workspace=state.workspaces.find(w=>w.id===(task?.workspace||project));
- const steps=p.steps||card.steps||task?.plan||task?.workflow||[];
- return {project:workspace?.label||workspace?.name||project||'Not supplied',
-  requester:[card.who,card.asker?.session||card.session].filter(Boolean).join(' · ')||'Not supplied',
-  effect:[p.effect||p.changeSummary||p.target||p.model_name||card.where,p.undo].filter(Boolean).join(' · ')||'Not supplied',
-  steps:(Array.isArray(steps)?steps:[]).map(step=>typeof step==='string'?step:step.title||step.what||step.name).filter(Boolean),
-  why:p.why||card.why||card.taskTitle||task?.description||task?.title||'Not supplied'};
+ const clean=value=>typeof value==='string'&&!/^(?:\(?name not supplied\)?|not supplied)$/i.test(value.trim())?value.replace(/\b(run|read|write|check)\s+\1\b/gi,'$1').trim():'';
+ const project=clean(card.project||task?.project||p.project),classified=p.classified_action||p.classification||card.classified_action||card.classification||{};
+ const agent=(state.liveAgents||[]).find(a=>[a.agent,a.name,a.handle].some(id=>id&&[card.who,card.agent,card.asker?.session,task?.owner].includes(id)));
+ const cwd=card.cwd||p.cwd||p.context?.cwd||card.context?.cwd||card.asker?.cwd||task?.cwd||task?.declarations?.find(row=>row.cwd)?.cwd||agent?.cwd||'';
+ const key=value=>String(value||'').replaceAll('\\','/').replace(/\/+$/,'').toLowerCase();
+ const workspace=state.workspaces.find(w=>w.id===(task?.workspace||project))||state.workspaces.filter(w=>{const root=key(w.folder||w.path||w.root);return root&&(key(cwd)===root||key(cwd).startsWith(root+'/'));}).sort((a,b)=>key(b.folder||b.path||b.root).length-key(a.folder||a.path||a.root).length)[0];
+ const title=clean(card.taskTitle||task?.title),who=clean(card.who||card.agent||agent?.name||task?.owner);
+ const summary=api.approvalSummary(card),steps=p.steps||card.steps||classified.steps||task?.plan||task?.workflow||[];
+ const how=(Array.isArray(steps)?steps:[]).map(step=>clean(typeof step==='string'?step:step.title||step.what||step.name)).filter(Boolean);
+ return {project:clean(workspace?.label||workspace?.name)||project||'Not supplied',
+  requester:[who?api.agentName(who):'',title?api.taskTitle(title):''].filter(Boolean).join(' · ')||'Not supplied',
+  effect:[clean(p.effect||p.changeSummary||classified.effect||classified.summary||p.target||p.model_name||card.where)||summary,clean(p.undo)].filter(Boolean).join(' · '),
+  steps:how.length?how:summary!=='Run the requested action'?[summary]:[],
+  why:clean(p.why||card.why||task?.description||title)||'Not supplied'};
 };
 api.taskTitle=task=>{
  const text=typeof task==='string'?task:task?.sessionTitle||task?.title||'';

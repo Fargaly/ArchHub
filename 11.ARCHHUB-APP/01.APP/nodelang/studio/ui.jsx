@@ -1323,10 +1323,10 @@
       if (!frozen.length) return;
       const irreversible = frozen.filter(c => !api.approvalUndoable(c));
       u.confirm('Approve ' + frozen.length + ' requests?', async () => {
+        u.close?.();
         const result = await api.approveAll(frozen);
         u.setToast({text: result.message});
         setPicked(ids => ids.filter(id => !frozen.some(c => key(c) === id)));
-        return result;
       }, {detail: <div className="approval-confirm-detail"><p>{irreversible.length} of them can't be undone:</p>
         <ul>{irreversible.map(c => <li key={c.id} data-approval-irreversible="">{api.approvalSummary(c)}</li>)}</ul></div>, confirmLabel: 'Approve ' + frozen.length, confirmPrimary: true, detailOnly: true});
     };
@@ -1334,9 +1334,10 @@
       aria-label={'Select ' + api.approvalSummary(card)} disabled={Boolean((card.payload?.missing || card.missing) && !card.text)} checked={selected.some(c => c.id === card.id)}
       onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onChange={() => toggle(card)} /> : null;
     const buttons = (cards = pending, allProps = {}) => {
-      const chosen = cards.filter(c => selected.some(row => row.id === c.id));
+      const offered = window.structuredClone(api.pendingApprovals(cards));
+      const chosen = offered.filter(c => selected.some(row => row.id === c.id));
       return <>{chosen.length > 0 && <Btn sm data-approve-selected="" onClick={e => executeAction('ui.select', () => confirm(chosen), e)}>Approve selected ({chosen.length})</Btn>}
-        {cards.length > 0 && <Btn p sm data-approve-all="" {...allProps} onClick={e => executeAction('ui.select', () => confirm(cards), e)}>Approve all ({cards.length})</Btn>}</>;
+        {offered.length > 0 && <Btn p sm data-approve-all="" {...allProps} onClick={e => executeAction('ui.select', () => confirm(offered), e)}>Approve all ({offered.length})</Btn>}</>;
     };
     return {pending, selected, tick, buttons, confirm};
   };

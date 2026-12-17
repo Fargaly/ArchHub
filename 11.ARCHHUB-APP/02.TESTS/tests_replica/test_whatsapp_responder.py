@@ -199,60 +199,6 @@ def test_an_ask_is_answered_in_its_chat_and_closed(root):
     assert whatsapp_link.asks(root) == []
 
 
-class _Timed(_Broker):
-    """Each assistant answers from a list in turn (the real 13:04 ask: copilot refused, claude signed out, codex slow)."""
-    def chat(self, assistant, model, rows, timeout_seconds=None):
-        self.asked.append((assistant, timeout_seconds))
-        return self.answers[assistant].pop(0)
-
-
-def test_an_ask_tries_every_installed_agent_then_gives_a_slow_one_more_time(monkeypatch):
-    """2026-12-17 ask:3EB0EC246316BCAEF57D12 ended no_agent: copilot provider_failed, claude provider_failed, codex
-    provider_timeout at its 120 s budget. A slow agent is asked once more with a longer budget before giving up;
-    an installed assistant missing from his order is asked too; a file-reading one never sees other people's text."""
-    failed = {"ok": False, "error_code": "provider_failed"}
-    broker = _Timed({"copilot": [failed], "claude": [failed], "gemini": [{"ok": True, "text": "no"}],
-                     "codex": [{"ok": False, "error_code": "provider_timeout"}, {"ok": True, "text": "حاضر"}]})
-    monkeypatch.setattr(wr, "responder_routes", lambda: ["local-cli/copilot", "local-cli/claude", "local-cli/gemini"])
-    agent, text = wr.compose("ask", untrusted=True, broker=broker)
-    budget = wr._P["answer_budget"]
-    assert (agent, text) == ("local-cli/codex", "حاضر")
-    assert broker.asked == [("copilot", budget), ("claude", budget), ("codex", budget), ("codex", budget * 3)]
-
-
-def test_an_ask_nobody_can_answer_tells_him_in_one_plain_line(root, monkeypatch):
-    told = []
-    monkeypatch.setattr(whatsapp_link, "tell_founder", lambda text, root=None: told.append(text) or {"ok": True})
-    wr.tick({}, composer=lambda p, untrusted: ("a", "x"))
-    _say(root, "t2", "Revit 2025 add-in refused", chat=OTHER, from_me=0)
-    with sqlite3.connect(_store(root)) as db:
-        db.execute("INSERT INTO asks VALUES ('k2', ?, 't2', ?, 'open')", (OTHER, int(time.time())))
-    done = wr.tick({}, composer=lambda p, untrusted: ("", ""))
-    assert [d[1]["state"] for d in done] == ["no_agent"]
-    with sqlite3.connect(_store(root)) as db:
-        sent = db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0]
-    assert len(told) == 1 and told[0].startswith("🤖") and sent == 0  # nothing guessed into their chat
-
-
-def test_a_reply_quoting_an_older_message_is_answered_about_that_message(root, monkeypatch):
-    """2026-12-17 16:16: "هو انت شفت ده؟" quoted his 09:03 YouTube link; the 12 newest messages were approval cards,
-    so the reply took up the secrets-scan card. The quoted message comes first, and its video is watched."""
-    from nodelang import agent_parity_tools as senses
-    monkeypatch.setattr(whatsapp_link, "download_media", lambda mid, root=None: {"ok": False})
-    monkeypatch.setattr(senses, "watch_video", lambda src, *a, **k: {"summary": "AI news: one goal for a team of agents"}
-                        if "p_pHo5fP3_0" in src else {})
-    wr.tick({}, composer=lambda p, untrusted: ("a", "x"))  # first pass sets the cursor
-    _say(root, "v0", "https://youtu.be/p_pHo5fP3_0")
-    for n in range(14):
-        _say(root, "card%d" % n, "🤖 موافقة مطلوبة: secrets scan %d" % n)
-    wr.tick({}, composer=lambda p, untrusted: ("a", "x"))  # the link is answered on its own
-    prompts = []
-    _say(root, "q5", "هو انت شفت ده؟", quoted="v0")
-    wr.tick({}, composer=lambda p, untrusted: (prompts.append(p), ("a", "اه"))[1])
-    assert prompts[0].startswith("His last message replies to this earlier message")
-    assert "p_pHo5fP3_0" in prompts[0] and "one goal for a team of agents" in prompts[0]
-
-
 def test_no_agent_still_tells_him_in_his_channel(root):
     wr.tick({}, composer=lambda p, untrusted: ("a", "x"))
     _say(root, "m3", "فينك")

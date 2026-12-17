@@ -30,6 +30,74 @@ def test_group_note_omits_closed_members_without_renumbering():
     assert '\n1.' not in text and '\n2.' in text
 
 
+def test_context_held_encrypted_send_never_posts_ciphertext(root, monkeypatch):
+    from cryptography.fernet import Fernet
+    monkeypatch.setattr(wa, "_quiet", lambda now: False)
+    encrypted = Fernet(Fernet.generate_key()).encrypt(b"held outgoing message").decode()
+    card = {**CARD, "text": encrypted, "project": "Tower B", "taskTitle": "Weekly report",
+            "payload": {"what": "Send the weekly report", "to": "Client", "text": encrypted,
+                        "why": "Report progress", "undo": "A sent message stays sent"}}
+    assert wa.post_cards([card], lambda identity: True, base=root) == [card["id"]]
+    with _db(root) as db:
+        text, = db.execute("SELECT text FROM outbox").fetchone()
+    assert "gAAAAA" not in text and encrypted not in text
+    assert "المشروع: Tower B" in text and "مين طالب: Codex لـ Weekly report" in text
+    assert "المحتوى مخفي" in text and str(len(encrypted.encode("utf-8"))) in text
+    assert "بايت" in text and "نص مشفّر" in text and "Client" in text
+
+
+def test_context_revit_read_posts_recorded_project_effect_and_steps_without_code(root, monkeypatch):
+    monkeypatch.setattr(wa, "_quiet", lambda now: False)
+    code = "using Autodesk.Revit.DB; result = new FilteredElementCollector(Doc).ToElements();"
+    card = {**CARD, "project": "Tower B", "taskTitle": "Review rooms", "text": code,
+            "payload": {"host": "Revit", "model_name": "Tower B.rvt", "code": code,
+                        "what": "Read room areas", "effect": "Read rooms in Tower B.rvt",
+                        "undo": "Read only; nothing changes", "why": "Review room areas",
+                        "steps": ["Read rooms", {"title": "Measure areas"}, {"what": "Return the list"}]}}
+    assert wa.post_cards([card], lambda identity: True, base=root) == [card["id"]]
+    with _db(root) as db:
+        text, = db.execute("SELECT text FROM outbox").fetchone()
+    assert "المشروع: Tower B" in text
+    assert "هيعمل إيه: Read room areas" in text
+    assert "التأثير: Read rooms in Tower B.rvt" in text and "nothing changes" in text
+    assert "ليه: Review room areas" in text
+    assert "الخطوات: 1. Read rooms 2. Measure areas 3. Return the list" in text
+    assert code not in text and "FilteredElementCollector" not in text and "using Autodesk" not in text
+
+
+def test_context_missing_fields_are_explicit():
+    text = wa.card_text({})
+    for label in ("المشروع", "مين طالب", "هيعمل إيه", "التأثير", "ليه", "الخطوات"):
+        assert label + ": مش متاح" in text
+
+
+@pytest.mark.parametrize("unsafe", ["gAAAAA" + "x" * 100,
+                                  '{"code":"result = 1;"}',
+                                  "using Autodesk.Revit.DB; result = 1;"])
+def test_context_never_echoes_unsafe_description_fields(unsafe):
+    card = {"project": unsafe, "who": unsafe, "summary": unsafe, "taskTitle": unsafe,
+            "payload": {"what": unsafe, "effect": unsafe, "undo": unsafe,
+                        "why": unsafe, "steps": [unsafe]}}
+    text = wa.card_text(card)
+    assert unsafe not in text and "gAAAAA" not in text and "result =" not in text
+
+
+def test_context_code_description_uses_the_record_summary():
+    card = {"payload": {"what": "using Autodesk.Revit.DB; result = 1;",
+                        "summary": "Read room areas", "code": "result = 1;"}}
+    text = wa.card_text(card)
+    assert "هيعمل إيه: Read room areas" in text and "result =" not in text
+
+
+@pytest.mark.parametrize("flag", ["held", "encrypted"])
+def test_context_held_content_is_hidden_even_if_it_looks_readable(flag):
+    detail = "A held payload must stay with its owner"
+    card = {"payload": {flag: True, "text": detail, "content_type": "text/plain"}}
+    text = wa.card_text(card)
+    assert detail not in text and "المحتوى مخفي" in text
+    assert "text/plain" in text and str(len(detail.encode("utf-8"))) in text
+
+
 @pytest.mark.parametrize("decision,restart", [("deny", False), ("approve", False), ("approve", True)])
 def test_decided_revit_retry_never_notifies(root, monkeypatch, decision, restart):
     from nodelang import hook_decision as owner

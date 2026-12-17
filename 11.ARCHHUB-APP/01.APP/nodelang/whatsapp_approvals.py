@@ -68,22 +68,52 @@ def emoji_decision(emoji: str) -> Optional[str]:
 
 def _field(value) -> str:
     from .agent_work import redact
-    text = " ".join(str(redact(str(value or ""))).split())
+    # Descriptions are prose, never a second disclosure surface for executable/held bytes.
+    if not isinstance(value, str) or re.search(
+            r"gAAAAA|```|[{}]|^\s*\[|[A-Za-z0-9_+/=-]{80,}|"
+            r"\busing\s+[\w.]+\s*;|\b(?:result|var\s+\w+)\s*=|"
+            r"\bimport\s+[\w.]+|\bfrom\s+[\w.]+\s+import\b|\bdef\s+\w+\s*\(|"
+            r"\b(?:Doc|UIDoc|UIApp)\.|\b(?:print|console\.log)\s*\(|"
+            r"^\s*(?:curl|echo|powershell|pwsh|python|node)\s", value):
+        return "مش متاح"
+    text = " ".join(str(redact(value)).split()) or "مش متاح"
     return text if len(text) <= _P["field_limit"] else text[:_P["field_limit"] - 1] + "…"
 
 
 def card_text(card: dict) -> str:
-    """The note in his channel: what happens, the exact target, who asks and why, in plain words (no ids)."""
+    """Home/Workshop's recorded context, as short questions and answers; no payload execution or decryption."""
     payload = card.get("payload") if isinstance(card.get("payload"), dict) else {}
-    what = payload.get("what") or card.get("what") or card.get("summary") or card.get("title") or "Approval needed"
-    target = payload.get("target") or payload.get("to") or card.get("where") or ""
-    who = " · ".join(dict.fromkeys(str(x) for x in (card.get("who") or "ArchHub", card.get("session")) if x))
-    effect = card.get("summary") or card.get("description") or ""
-    detail = card.get("text") if not (payload.get("code") or payload.get("run")) and card.get("text") != effect else ""
-    return "\n".join(["🤖 موافقة مطلوبة: " + _field(what)] + (["فين: " + _field(target)] if target else []) + [
-        "مين بيطلب: " + _field(who)] + (["ليه: " + _field(effect)] if effect else []) + (
-        ["النص: " + _field(detail)] if detail else []) + [
-        "✅ أو ❌ على الرسالة دي، أو رد عليها بـ أيوة / لأ"])
+    what = next((value for value in (payload.get("what"), card.get("what"), payload.get("summary"),
+                                    card.get("summary"), card.get("description"), card.get("title"))
+                 if _field(value) != "مش متاح"), None)
+    asker = card.get("asker") if isinstance(card.get("asker"), dict) else {}
+    task = card.get("taskTitle") or asker.get("session") or card.get("session")
+    who = _field(card.get("who")) + (" لـ " + _field(task) if task else "")
+    # Same field precedence as studio/api.js approvalContext; no inferred project, effect or plan.
+    effect = payload.get("effect") or payload.get("changeSummary") or payload.get("target") or payload.get("model_name") or card.get("where")
+    steps = payload.get("steps") or card.get("steps") or []
+    steps = [step if isinstance(step, str) else next((step.get(key) for key in ("title", "what", "name") if step.get(key)), None)
+             if isinstance(step, dict) else None for step in steps] if isinstance(steps, list) else []
+    lines = ["🤖 موافقة مطلوبة" + (": " + _field(card["title"]) if card.get("title") else ""),
+             "المشروع: " + _field(card.get("project") or payload.get("project")),
+             "مين طالب: " + who, "هيعمل إيه: " + _field(what),
+             "التأثير: " + _field(effect) + (" · " + _field(payload["undo"]) if payload.get("undo") else ""),
+             "ليه: " + _field(payload.get("why") or card.get("why") or card.get("taskTitle")),
+             "الخطوات: " + (_field(" ".join("%d. %s" % (i, _field(step)) for i, step in enumerate(steps, 1))) if steps else "مش متاح")]
+    if payload.get("to"):
+        lines.append("هيوصل لمين: " + _field(payload["to"]))
+    detail = card.get("text") or payload.get("text")
+    if detail and not (payload.get("code") or payload.get("run")):
+        shown = _field(detail)
+        hidden = shown == "مش متاح" or payload.get("held") or payload.get("encrypted") or card.get("held") or card.get("encrypted")
+        if hidden:
+            size = len(detail.encode("utf-8")) if isinstance(detail, str) else len(json.dumps(detail, default=str).encode("utf-8"))
+            kind = "نص مشفّر" if isinstance(detail, str) and "gAAAAA" in detail else _field(
+                payload.get("content_type") or ("JSON" if isinstance(detail, (dict, list)) else "نص"))
+            lines.append("النص: المحتوى مخفي (%s، %d بايت محفوظ)" % (kind, size))
+        else:
+            lines.append("النص: " + shown)
+    return "\n".join(lines + ["✅ أو ❌ على الرسالة دي، أو رد عليها بـ أيوة / لأ"])
 
 
 def _quiet(moment: float) -> bool:

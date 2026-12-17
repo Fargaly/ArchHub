@@ -15229,6 +15229,13 @@
         "02.TESTS/tests_replica/test_recomp_revit_adapter.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "REVITREADS3": {
+      "source": "Founder builder request 2026-12-17: read-only Revit inspections c4c5f6a7 (view range against linked cylinders) and 2fbebb60 (finish tag owners) were held with transaction:false. Add ONLY GetViewRange GetLevelId GetOffset ProjectElevation Elevation GetTaggedLocalElementIds GetTaggedElementIds GetTaggedReferences to _HOST_QUERY_CALLS. Keep assignment and Add/Append guards unchanged; prove combined read never asks and added SetViewRange or SetOffset still asks in test_standing_approvals.py. Worktree 10.PRODUCT/_WIP/revit-reads-3 from fix/revit-reads-2 f1006ad7; apply_patch writes only, red/green through run-heavy BelowNormal, commit -F with process-local JSON intent. No Revit calls, replay or push.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_standing_approvals.py"
+      ]
     }
   }
 }

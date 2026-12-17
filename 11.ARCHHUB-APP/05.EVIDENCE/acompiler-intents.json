@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "PLANNEDSOCIAL": {
+      "source": "Founder planned queue 2026-12-17, task e08bd5e708894734a1293f014ffab248: pending social-card state must reject raw agent file changes through the existing protected-store rule, while read access remains allowed. Extend the current file-destination guard without probing user files. Isolated admission red/green tests through run-heavy BelowNormal; one task commit with process-local context and commit -F. No actual social state changes, host documents, synchronization, hook registration edits or external delivery.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests_replica/test_social_state_guard.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PLANNEDTIME": {
       "source": "Founder planned queue 2026-12-17, task 0073dce97855474da304ff973d0e6b09: freshness checks must refuse future timestamps. Extend existing card and WhatsApp time-window checks, preserving valid current timestamps. Isolated real approval owner and in-memory bridge protocol tests through run-heavy BelowNormal. One task commit with process-local context and commit -F. No live messages, held effects, host documents, sync, hook registration changes or external delivery.",
       "scope": [

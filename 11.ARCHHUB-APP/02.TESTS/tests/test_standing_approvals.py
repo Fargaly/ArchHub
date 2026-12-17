@@ -171,6 +171,35 @@ def test_typed_revit_reads_use_no_transaction_and_exact_session(project, monkeyp
     assert hooks.ask_reviews() == []
 
 
+def test_every_declared_revit_read_uses_read_transport_without_model_write_tokens(monkeypatch):
+    import re
+    from nodelang import clean_revit_adapter as adapter
+    from nodelang.native_host_tools import HOST_TOOLS
+    selected = {'port': 48891, 'pid': 2, 'document': 'Selected', 'revit_version': '2026'}
+    other = {**selected, 'port': 48884, 'pid': 1, 'document': 'Other'}
+    monkeypatch.setattr(adapter, 'live_sessions', lambda: [other, selected])
+    calls = []
+
+    def bridge(port, route, body=None, **kwargs):
+        assert port == selected['port'] and route == '/exec'
+        assert body['transaction'] is False
+        calls.append(body['code'])
+        return {'status': 'ok', 'result': []}
+
+    monkeypatch.setattr(adapter, '_call', bridge)
+    writes = re.compile(r'\b(?:Set|SetValueString|SetCellText|InsertRow|RemoveRow|Delete|Regenerate|Save|SaveAs|'
+                        r'SynchronizeWithCentral|Close|NewProjectDocument|NewFamilyDocument|OpenDocumentFile|'
+                        r'OpenAndActivateDocument|CreateFromIFC|Import|Export|Load|Unload|MoveElement|RotateElement)\s*\(')
+    for operation, script in adapter._READS.items():
+        spec = next(row for row in HOST_TOOLS if row.get('op') == operation)
+        assert spec['kind'] == 'read', operation
+        text = hooks._COMMENTS['csharp'].sub('', hooks._STRING_LITERAL.sub('""', script))
+        assert not writes.search(text), operation
+        answer = adapter.invoke(operation, {**spec['params'], 'instance': str(selected['port'])})
+        assert answer['port'] == selected['port']
+    assert len(calls) == len(adapter._READS)
+
+
 def test_native_revit_identity_and_sheet_inventory_is_read_only_without_project(project, tmp_path):
     project = (tmp_path / 'native-chat', project[1])
     code = ('var identity = new Guid("00000000-0000-0000-0000-000000000000"); '

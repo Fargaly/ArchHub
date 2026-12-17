@@ -66,7 +66,52 @@ def _dpapi(data: bytes, *, protect: bool) -> bytes:
     finally:
         kernel32.LocalFree(out.pbData)
 
+def _court_store():
+    if os_store_refused():
+        return 'memory'
+    if os.environ.get(TEST_STORE_ENV) != 'profile':
+        return None
+    state = os.environ.get('ARCHHUB_TEST_STATE_DIR', '')
+    if not state or not Path(state).is_absolute() or APP_DIR.resolve() != Path(state).resolve():
+        raise RuntimeError('profile credential store requires its isolated test state')
+    if os.name == 'nt':
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Volatile Environment') as key:
+            real = Path(winreg.QueryValueEx(key, 'LOCALAPPDATA')[0]) / 'ArchHub'
+        if Path(state).resolve().is_relative_to(real.resolve()):
+            raise RuntimeError('court credential store refuses the real profile')
+    return 'profile'
+
+
+class _CourtKeyring:
+    """Adapt the existing court memory/DPAPI file stores for direct backend callers."""
+
+    def __init__(self, mode):
+        self.mode = mode
+
+    def get_password(self, service, name):
+        if service != SERVICE:
+            raise ValueError('court credential service is not ArchHub')
+        return _MEMORY_KEYS.get(name) if self.mode == 'memory' else _file_load(name)
+
+    def set_password(self, service, name, value):
+        self.get_password(service, name)
+        if self.mode == 'memory':
+            _MEMORY_KEYS[name] = value
+        else:
+            _file_save(name, value)
+
+    def delete_password(self, service, name):
+        self.get_password(service, name)
+        if self.mode == 'memory':
+            _MEMORY_KEYS.pop(name, None)
+        else:
+            _file_delete(name)
+
+
 def _try_keyring():
+    if _court_store():
+        return None
     try:
         import keyring; return keyring
     except Exception:
@@ -262,6 +307,8 @@ def credential_names() -> list[str]:
 
 def credential_backend():
     """Accept only the app's Windows OS vault, never a plaintext keyring plugin."""
+    if mode := _court_store():
+        return _CourtKeyring(mode)
     kr = _try_keyring()
     if kr is not None:
         from keyring.backends.Windows import WinVaultKeyring
@@ -386,7 +433,8 @@ def mutate_credential(name, mutate, *, before_replace=None, unconfirmed="save_un
         if before_replace is not None:
             before_replace()
         archive_legacy_credentials()
-        raw, legacy = _read_file_state()
+        # A court backend already owns this same file; it has no second legacy store to drain.
+        raw, legacy = (None, {}) if isinstance(kr, _CourtKeyring) else _read_file_state()
         current = kr.get_password(SERVICE, name)
         previous = current if current is not None else legacy.get(name)
         entries = {} if previous is None else {name: previous}

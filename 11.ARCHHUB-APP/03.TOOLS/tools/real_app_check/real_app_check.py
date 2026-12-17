@@ -81,6 +81,7 @@ def isolated_env(base: dict, root: Path, *, cdp_port: int | None = None, lock_po
         env[name] = str(root / name)
     env.update(HOME=env["USERPROFILE"], TMP=env["TEMP"], CLAUDE_CONFIG_DIR=str(root / "claude-config"),
                ARCHHUB_TEST_STATE_DIR=str(root / "state"), ARCHHUB_VERIFY_NO_GPU="1",
+               ARCHHUB_TEST_SECRET_STORE="profile",
                PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
     if cdp_port is not None:
         env["QTWEBENGINE_REMOTE_DEBUGGING"] = "127.0.0.1:%d" % cdp_port

@@ -1096,6 +1096,11 @@ body{min-width:900px;overflow-x:auto}.app-window{min-width:900px}.app-window>div
 .shared-properties{container:inspector / inline-size;min-width:0}.v22g-thread{container:thread / inline-size}
 .dx-tasks-list,.shared-properties-task,.shared-properties-selection,.dx-work-scroll,.settings-sheet main,.docs-layout main{padding-bottom:112px}
 .v22g-strip{container:toolbar / inline-size}.v22g-tabs{overflow:visible;position:relative;align-items:center}.v22g-tab{width:150px;min-width:0;flex:none}.v22g-tab [role=tab]{min-width:0;flex:1}
+.v22g-tabs>[hidden]{display:none!important}
+.v48-canvas-title{flex-wrap:wrap}
+.v48-canvas-title>.v48-presence{position:static;flex:none;max-width:100%;height:auto;min-height:24px;white-space:normal}
+.v22g-views>[data-panel]{overflow:hidden;min-width:0;min-height:0}
+.v22g-views [id$="task-thread"]{position:relative;min-width:0;overflow:hidden}
 .v22g-tab-overflow{flex:none;font-size:12px}.v22g-tab-overflow>summary{cursor:pointer;padding:8px;white-space:nowrap}.v22g-tab-overflow>[role=menu]{position:absolute;top:38px;right:0;z-index:45;min-width:200px;max-width:100%;display:grid;background:var(--color-bg-panel);border:1px solid var(--color-line);padding:6px;box-shadow:0 8px 24px #0007}
 .v22g-tab-overflow button{padding:8px;text-align:left;border:0;background:none;color:var(--color-ink)}
 .v22g-views-frame{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}.v22g-canvas-switch{display:flex;gap:8px;padding:4px 8px}.v22g-canvas-switch button{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.v22g-views [data-panel]{min-width:0}.v22g-views .dx-main{min-width:0}.v22g-inspector-rail{width:48px;height:48px}

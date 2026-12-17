@@ -433,7 +433,7 @@
         }
         return result;
       } catch (e) {
-        setToast(e.message || 'Could not complete that action. Retry.');
+        setToast(e.details ? {text:e.message,details:e.details} : e.message || 'Could not complete that action. Retry.');
         return null;
       }
     };
@@ -628,18 +628,24 @@
     }, [toast]);
     // The toast sits above the visible bottom composer, measured after layout (a composer mounted with this render
     // counts) and again on resize; a composer in the upper half of the window (a docked thread's) is not under it.
-    const [toastBottom, setToastBottom] = React.useState(24);
+    const [toastBottom, setToastBottom] = React.useState(24), [toastArea,setToastArea]=React.useState(null);
     React.useLayoutEffect(() => {
       if (!toast && !s.canvasSaveConflict) return undefined;
       const measure = () => {
-        const tops = [...document.querySelectorAll('[data-design="composer.surface"]')].filter(e => e.offsetParent)
+        const canvas=document.querySelector('[data-design="canvas.stage"]')?.getBoundingClientRect();
+        const area=canvas?.width>24?{left:canvas.left+canvas.width/2,width:canvas.width-24}:null;
+        setToastArea(old=>old?.left===area?.left&&old?.width===area?.width?old:area);
+        const tops = [...document.querySelectorAll('[data-design="composer.surface"],.v22g-composer-dock,.global-composer')].filter(e => e.offsetParent)
           .map(e => e.getBoundingClientRect()).filter(r => r.top < window.innerHeight && r.bottom > window.innerHeight / 2).map(r => r.top);
         setToastBottom(tops.length ? Math.max(24, window.innerHeight - Math.min(...tops) + 8) : 24);
       };
       measure();
       const frame = requestAnimationFrame(measure);
+      const resize = new window.ResizeObserver(measure);
+      document.querySelectorAll('[data-design="composer.surface"],.v22g-composer-dock,.global-composer').forEach(element=>resize.observe(element));
+      window.addEventListener('pointermove',measure);
       window.addEventListener('resize', measure);
-      return () => { cancelAnimationFrame(frame); window.removeEventListener('resize', measure); };
+      return () => { cancelAnimationFrame(frame);resize.disconnect();window.removeEventListener('pointermove',measure);window.removeEventListener('resize', measure); };
     }, [toast, s.canvasSaveConflict, route, taskFace]);
     React.useEffect(() => {
       const duration = timing('toast_visible_ms');
@@ -806,7 +812,7 @@
             show
           }, event)}><span>{s.workspaces.find(w => w.id === s.activeWorkspace)?.name || s.workspaces.find(w => w.builtIn)?.name || 'Add workspace'}</span><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M3 4.5l3 3 3-3" /></svg></button><i className="header-divider" /><span className="muted">/</span>{/* Design crumb: inside a canvas "Home › name" with Home as the way up (Esc); elsewhere the page name, as plain text. */}{route === "task-file" || route === "canvas" ? <><button data-design="header.crumb-up" className="button-reset header-page" title="Up to Home (Esc)" onClick={event => executeAction("appShell.ArchHub.2", {
             go
-          }, event)}>{navLabel("Home")}</button><span className="muted">›</span><span data-design="header.crumb-here" className="header-page header-here" title="This session">{(route === "task-file" && s.tasks.find(t => t.id === task)?.title) || s.graph.name || navLabel("Canvas")}</span></> : <span data-design="header.crumb-here" className="header-page header-here">{navLabel((route.startsWith("settings/") ? "Settings" : routeNames[route]) || route.split('/').at(-1))}</span>}<span className="fill" /><div data-design="header.status" className="header-status" aria-label="Session status">{/* Design renderShell: one status on every route, Settings included. */}<>{s.connectionNotice && s.connectionNotice !== 'Checking for updates…' ? <button className="button-reset muted" onClick={event => executeAction("appShell.Receipts.16", {show}, event)}>1 notice · see Receipts</button> : s.connectionNotice ? <span>{s.connectionNotice}</span> : null}
+          }, event)}>{navLabel("Home")}</button><span className="muted">›</span><span data-design="header.crumb-here" className="header-page header-here" title="This session">{api.taskTitle((route === "task-file" && s.tasks.find(t => t.id === task)) || s.graph.name || navLabel("Canvas"))}</span></> : <span data-design="header.crumb-here" className="header-page header-here">{navLabel((route.startsWith("settings/") ? "Settings" : routeNames[route]) || route.split('/').at(-1))}</span>}<span className="fill" /><div data-design="header.status" className="header-status" aria-label="Session status">{/* Design renderShell: one status on every route, Settings included. */}<>{s.connectionNotice && s.connectionNotice !== 'Checking for updates…' ? <button className="button-reset muted" onClick={event => executeAction("appShell.Receipts.16", {show}, event)}>1 notice · see Receipts</button> : s.connectionNotice ? <span>{s.connectionNotice}</span> : null}
           {agentLoad.status === 'waiting' && <span role="status">Loading Workshop settings…</span>}
           {agentLoad.status === 'error' && <span role="alert" className="header-error"><span className="header-error-text" title={agentLoad.message}>{agentLoad.message}</span><Btn aria-label="Retry Workshop connection" onClick={event => executeAction("appShell.RetryWorkshop", {reloadWorkshop}, event)}>Retry</Btn></span>}
           {agentLoad.status === 'empty' && <span role="status">Select a workflow for Workshop settings.</span>}
@@ -911,10 +917,10 @@
     return window.ReactDOM.createPortal(<div role="alert" data-toast="" data-toast-tone={toastTone || 'info'} data-toast-paused={toastPaused ? 'true' : 'false'} className={'flex app-toast' + (toastTone ? ' tone-' + toastTone : '')} onMouseEnter={() => setToastPaused(true)} onMouseLeave={() => setToastPaused(false)} style={{
         position: 'fixed',
         bottom: toastBottom,
-        left: '50%',
+        left: toastArea?.left ?? '50%',
         transform: 'translateX(-50%)',
         boxSizing: 'border-box',
-        maxWidth: 'min(640px, calc(100vw - 32px))',
+        maxWidth: toastArea?Math.min(640,toastArea.width):'min(640px, calc(100vw - 32px))',
         width: 'max-content',
         pointerEvents: 'auto',
         border: '1px solid ' + borderCol,
@@ -933,7 +939,7 @@
           <Btn sm ghost disabled={s.canvasSaveResolving} onClick={event=>executeAction('ui.select',()=>api.resolveSaveConflict(false),event)}>Discard my changes and reload</Btn>
           <Btn sm ghost disabled={s.canvasSaveResolving} onClick={event=>executeAction('ui.select',()=>{api.dismissSaveConflict();setToast('');},event)}>Dismiss</Btn>
         </div>
-      </> : <><span>{offline ? 'Couldn\u2019t reach ArchHub\u2019s servers, trying again' : rawToast}</span>{offline && advanced && <code data-toast-detail="" style={{fontSize: 11, color: A.inkSoft, overflowWrap: 'anywhere'}}>{rawToast}</code>}{toastAction && <Btn sm onClick={event => executeAction('ui.select', () => { setToast(''); return toastAction(); }, event)}>{toast.label || 'Open'}</Btn>}<Btn sm ghost onClick={event => executeAction("appShell.Dismiss.17", {
+      </> : <><span>{offline ? 'Couldn\u2019t reach ArchHub\u2019s servers, trying again' : rawToast}</span>{offline && advanced && <code data-toast-detail="" style={{fontSize: 11, color: A.inkSoft, overflowWrap: 'anywhere'}}>{rawToast}</code>}{toast?.details && <details className="approval-details"><summary>Details</summary><p style={{whiteSpace:'pre-wrap'}}>{toast.details}</p></details>}{toastAction && <Btn sm onClick={event => executeAction('ui.select', () => { setToast(''); return toastAction(); }, event)}>{toast.label || 'Open'}</Btn>}<Btn sm ghost onClick={event => executeAction("appShell.Dismiss.17", {
           setToast
         }, event)}>Dismiss</Btn></>}</div>, document.body);
   })()}

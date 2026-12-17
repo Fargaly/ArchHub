@@ -191,14 +191,14 @@
       ini: String(id || '').trim().split(/[\s._-]+/).filter(Boolean).map(w => w[0].toUpperCase()).join('').slice(0, 2),  // initials of the display name
       col: A.userAv
     };
-    const name=String(p.name||id||'Agent').split(/\s+\/\s+/).at(-1).trim();
+    const name=api.agentName(p.name||id);
     const initials=name.split(/[\s._-]+/).filter(Boolean).map(word=>word[0].toUpperCase()).join('').slice(0,2)||'?';
     const hue=Array.from(String(p.name||id)).reduce((hash,char)=>(hash*31+char.charCodeAt(0))%360,0);
     const palette=[A.accent,A.blue,A.purple,A.ok,A.warn,A.cyan];
     const badge=<D.Avatar agent={{...p,name,ini:initials,col:palette[hue%6]||'#d97757'}} size={size}/>;
-    if (!menu) return <span className="agent-avatar" title={p.name||id}>{badge}</span>;
+    if (!menu) return <span className="agent-avatar" title={name}>{badge}</span>;
     return <span className="agent-avatar-wrap" onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }} style={{position:'relative',display:'inline-flex',alignItems:'center'}}>
-      <button type="button" className="button-reset agent-avatar" title={p.name||id} aria-label={(person ? 'Person ' : 'Agent ') + name} aria-haspopup="menu" aria-expanded={open} onClick={event => executeAction('sharedUI.AvatarToggle', {open, setOpen}, event)}>{badge}</button>
+      <button type="button" className="button-reset agent-avatar" title={name} aria-label={(person ? 'Person ' : 'Agent ') + name} aria-haspopup="menu" aria-expanded={open} onClick={event => executeAction('sharedUI.AvatarToggle', {open, setOpen}, event)}>{badge}</button>
       {open && <><div aria-hidden="true" onMouseDown={() => setOpen(false)} style={{position:'fixed',inset:0,zIndex:1099}} /><AvatarMenu id={id} person={person} selectionNodeId={selectionNodeId} onClose={() => setOpen(false)} /></>}
     </span>;
   };
@@ -1324,6 +1324,7 @@
       const irreversible = frozen.filter(c => !api.approvalUndoable(c));
       u.confirm('Approve ' + frozen.length + ' requests?', async () => {
         const result = await api.approveAll(frozen);
+        u.setToast({text: result.message});
         setPicked(ids => ids.filter(id => !frozen.some(c => key(c) === id)));
         return result;
       }, {detail: <div className="approval-confirm-detail"><p>{irreversible.length} of them can't be undone:</p>

@@ -1416,18 +1416,26 @@ api.approvalContext=card=>{
   steps:(Array.isArray(steps)?steps:[]).map(step=>typeof step==='string'?step:step.title||step.what||step.name).filter(Boolean),
   why:p.why||card.why||card.taskTitle||task?.description||task?.title||'Not supplied'};
 };
+api.taskTitle=task=>{
+ const text=typeof task==='string'?task:task?.sessionTitle||task?.title||'';
+ return String(text).split(/\r?\n/)[0].replace(/\[agent:session:[^\]]*\]?/gi,'').replace(/\bagent:session:[a-z0-9_-]+/gi,'').replace(/\bsession-[a-z0-9_-]+/gi,'').replace(/\b[0-9a-f]{8,}\b/gi,'').replace(/^\s*P\d+\s*:\s*/i,'').replace(/\s+/g,' ').replace(/^[\s·:/-]+|[\s·:/-]+$/g,'').trim()||'Untitled task';
+};
+api.agentName=value=>String(value||'Agent').replace(/\s*\[agent:session:[^\]]*\]?/gi,'').split(/\s+\/\s+/)[0].replace(/\bagent:session:[a-z0-9_-]+|\bsession-[a-z0-9_-]+/gi,'').trim()||'Agent';
 api.approveAll=async(pending=api.pendingApprovals())=>{
  if(!pending.length)throw Error('No requests are pending.');
- const failed=[];let approved=0;
+ const failed=[];let approved=0,closed=0;
  for(const card of pending){try{
   const current=state.approvals.find(row=>row.id===card.id);
-  if(!current||current.status!=='pending'||current.input_digest!==card.input_digest||((current.payload?.missing||current.missing)&&!current.text))throw Error('This request changed or is no longer pending.');
+  if(!current||current.status!=='pending'){closed++;continue;}
+  if(current.input_digest!==card.input_digest||((current.payload?.missing||current.missing)&&!current.text))throw Error('This request changed. Review it again before approving.');
   const result=await api.approve(card.id);
-  if(result?.ok===false||result?.status==='closed')throw Error(result?.error||result?.message||'This request was not approved.');
+  if(result?.status==='closed'){closed++;continue;}
+  if(result?.ok===false)throw Error(result?.error||result?.message||'This request was not approved.');
   approved++;
  }catch(error){failed.push((card.title||'Request')+': '+error.message);}}
- if(failed.length)throw Error(approved+' approved; '+failed.length+' failed. '+failed.join(' '));
- return {ok:true,approved};
+ const message=failed.length?(approved?approved+' requests approved; ':'')+failed.length+' requests need another review.':closed?(approved?approved+' requests approved; '+closed+' had already closed.':closed+' requests had already closed; nothing to approve.'):(approved===1?'Request approved.':approved+' requests approved.');
+ if(failed.length){const error=Error(message);error.details=failed.join('\n');throw error;}
+ return {ok:true,approved,closed,message};
 };
 api.setApprovals=(level,value)=>settingsAction('setApprovals',[level,value]);
 api.setStandingApproval=(level,owner,action,value)=>settingsAction('setStandingApproval',[level,owner,action,value]);

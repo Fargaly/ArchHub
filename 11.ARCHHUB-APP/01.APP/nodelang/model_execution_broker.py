@@ -535,13 +535,17 @@ _PROJECT_CONFIG = {
     "codex": (".codex/config.toml", ".codex/hooks.json"),
     "copilot": (".github/hooks", ".github/mcp.json", ".copilot"),
 }
+# The empty run folder's parents must carry no agent configuration or instructions at all.
+_ANY_PROJECT_CONFIG = tuple(name for names in _PROJECT_CONFIG.values() for name in names) + (
+    ".claude", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".gemini")
 
 
-def _check_session_directory(assistant: str, cwd: str) -> Path:
+def _check_session_directory(assistant: str, cwd: str, names: tuple = ()) -> Path:
     """The resolved session folder, or ValueError when it or a parent up to its project root
     (.git) holds project configuration the assistant would load. The person's own home config stays theirs."""
     if not cwd:
         raise ValueError("missing session directory")
+    names = names or _PROJECT_CONFIG.get(assistant, ())
     try:
         root = Path(cwd).resolve(strict=True)
         if not root.is_dir():
@@ -549,7 +553,7 @@ def _check_session_directory(assistant: str, cwd: str) -> Path:
         for folder in (root, *root.parents):
             if folder == Path.home() and folder != root:
                 break
-            for name in _PROJECT_CONFIG.get(assistant, ()):
+            for name in names:
                 try:
                     (folder / name).lstat()
                 except FileNotFoundError:
@@ -700,7 +704,13 @@ class ModelExecutionBroker:
         """Run a CLI in a fresh EMPTY folder, so no project hooks, MCP servers or settings load.
         A CLI (or a helper it started) can still hold the folder when the turn ends; the
         answer stands and the folder is left for the OS temp sweep."""
-        with tempfile.TemporaryDirectory(prefix="archhub-chat-", ignore_cleanup_errors=True) as empty:
+        # TEMP read now: tempfile caches its first folder for the life of the process.
+        with tempfile.TemporaryDirectory(prefix="archhub-chat-", dir=os.environ.get("TEMP") or None,
+                                         ignore_cleanup_errors=True) as empty:
+            try:
+                _check_session_directory("", empty, _ANY_PROJECT_CONFIG)
+            except ValueError:
+                return HostProcessResult(False, b"", "provider_binding_denied")
             return self._host.run_process(command, prompt=prompt, cwd=Path(empty), timeout_seconds=timeout_seconds)
 
     def chat(self, assistant: str, model: str, messages, *,

@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "PLANNEDSTALE": {
+      "source": "Founder planned queue 2026-12-17, task e7e3dbc7f4fa4b9283e8cc7d5379dd61: never auto-archive unfinished work or label it done. Exhausted resume attempts leave tasks open and reclaimable; a rightful builder can reclaim a released task. Adapt existing Workshop task owner and replace obsolete archive-expecting supervisor assertions with open/reclaimable/bounded-offer assertions. Preserve unknown-effect reconciliation. One commit per task, run-heavy BelowNormal red/green, no push/release, live host access, held-card replay or hook registration edits.",
+      "scope": [
+        "01.APP/nodelang/workshop_tasks.py",
+        "02.TESTS/tests_replica/test_session_supervisor.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PLANNEDVAULT": {
       "source": "Founder planned queue 2026-12-17, task 802816126d6c43a5b142d4a34b7e5544: tests, real_app_check and test_install_prune must never write live Credential Manager. Reuse memory or scoped encrypted file store, prove behavioral red/green through run-heavy BelowNormal, one task commit in planned-queue, no push/release, held-card replay, host access or hook registration edits.",
       "scope": [

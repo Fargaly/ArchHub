@@ -15094,6 +15094,17 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "HOOKLATENCY": {
+      "source": "Founder top-priority builder request 2026-12-17: measure real hook stages and runtime evidence for 20 s decision timeouts with 10-14 agents; fix the measured cause in existing owners only, no new service or second hook. Prove routine read p95 below 1 s with 12 parallel fake agents through the real decision path, audit Claude/Codex/Gemini Stop/AfterAgent persist_gate execution, report cause, before/after p95 and commit or hashes to Claude session-3333a03fcbb6. Product worktree 10.PRODUCT/_WIP/hook-latency from origin/main; separate first intent registration commit following fcd45547d, process-local ARCHHUB_INTENT_CONTEXT, commit -F, apply_patch writes only, heavy checks through run-heavy BelowNormal. Governance edits in place with dated prior versions under its _WIP. Never edit user hook registrations without reporting first. No push or release.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/baboom_reactions.py",
+        "02.TESTS/tests/test_hook_latency.py",
+        "02.TESTS/tests_replica/hook_latency_probe.py",
+        "05.EVIDENCE/acompiler-intents.json",
+        "05.EVIDENCE/hook-latency/report.md"
+      ]
+    },
     "APPROVEOPTIONC": {
       "source": "Founder option C 2026-12-16: select several cards and approve them at once; an in-app prompt lists which items cannot be undone. Every pending Home/Workshop approval gets selection; Approve selected (N) and always-visible Approve all (N) confirm a frozen selection and use the existing individual owner path. Plain-English summary and host/document/view/requester/age metadata; code collapsed. Propagate to archhub-directions design, WhatsApp summaries and approval docs. Repair scattered task canvas layout on screen without writing until Save. Worktree approveall-visible from origin/main, real Chromium red/green and Studio checks through run-heavy, compile Studio, commit -F with process-local intent; no push/release. Supersedes 83c79b8f6 undoable-only bulk restriction.",
       "scope": [

@@ -229,6 +229,8 @@ internal static class Program
             saves = model?.Saves, saves_as = model?.SavesAs, syncs = model?.Syncs, closes = model?.Closes,
             gone = model?.Gone.Count, modal_dialogs = app.Application.ModalDialogs, open_groups = app.Application.Documents.Sum(d => d.OpenGroups),
             other_gone = app.Application.Documents.Where(d => !ReferenceEquals(d, model)).Sum(d => d.Gone.Count),
+            created_open = app.Application.Documents.Count(d => d.Title == "Created"),
+            created_closes = Autodesk.Revit.ApplicationServices.Application.Closed.TryGetValue("Created", out var cc) ? cc : 0,
             opened_saves = (Autodesk.Revit.ApplicationServices.Application.Saved.TryGetValue("Opened", out var os) ? os : 0)
                 + (Autodesk.Revit.ApplicationServices.Application.Closed.TryGetValue("Opened", out var oc) ? oc : 0),
             saved_by_title = Autodesk.Revit.ApplicationServices.Application.Saved, late, first, third }));

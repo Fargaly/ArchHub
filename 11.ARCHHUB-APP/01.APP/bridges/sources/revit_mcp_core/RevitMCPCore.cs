@@ -447,6 +447,10 @@ namespace RevitMCPCore
             try
             {
                 using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
+                foreach (var flag in new[] { "preview", "dry_run", "dryRun" })
+                    if (doc.RootElement.TryGetProperty(flag, out var preview)
+                        && preview.ValueKind != JsonValueKind.False && preview.ValueKind != JsonValueKind.Null)
+                        return JsonError("A preview or dry run cannot execute in the live Revit host.");
                 code = doc.RootElement.TryGetProperty("code", out var c) ? c.GetString() : null;
                 txName = doc.RootElement.TryGetProperty("transaction_name", out var t)
                             ? t.GetString() : "MCP exec";
@@ -919,6 +923,7 @@ namespace RevitMCPCore
                     && (!VersionApi || SameVersion(b.Version, w.FirstVersion.TryGetValue(doc, out var v) ? v : null))
                     && b.Ids.Contains(id.ToString()));
             var groups = new List<KeyValuePair<Document, TransactionGroup>>();
+            var created = new HashSet<Document>();
             try
             {
                 // Fail closed: every open model gets its group, or nothing runs (a model without one keeps its deletes).
@@ -976,6 +981,13 @@ namespace RevitMCPCore
                         foreach (var id in e.GetDeletedElementIds())
                             w.Deleted.Add(new KeyValuePair<Document, ElementId>(e.GetDocument(), id));
                 };
+                EventHandler<Autodesk.Revit.DB.Events.DocumentCreatedEventArgs> documentCreated = (s, e) =>
+                {
+                    if (!w.Live || e.Document == null || e.Document.IsLinked) return;
+                    created.Add(e.Document);
+                    w.OpenedMidRun.Add(e.Document);
+                    w.Attempted.Add("create a model");
+                };
                 EventHandler<Autodesk.Revit.DB.Events.DocumentSavingEventArgs> saving = (s, e) => Stop("save", e, e.Document);
                 EventHandler<Autodesk.Revit.DB.Events.DocumentSavingAsEventArgs> savingAs = (s, e) => Stop("save-as", e, e.Document);
                 EventHandler<Autodesk.Revit.DB.Events.DocumentSynchronizingWithCentralEventArgs> syncing = (s, e) => Stop("sync", e, e.Document);
@@ -1022,6 +1034,7 @@ namespace RevitMCPCore
                     revit.DocumentSynchronizingWithCentral += syncing;
                     revit.DocumentClosing += closing;
                     revit.DocumentOpened += opened;
+                    revit.DocumentCreated += documentCreated;
                     revit.FailuresProcessing += failures;
                     app.DialogBoxShowing += dialog;
                     AppDomain.CurrentDomain.FirstChanceException += refused;
@@ -1036,6 +1049,7 @@ namespace RevitMCPCore
                     revit.DocumentSynchronizingWithCentral -= syncing;
                     revit.DocumentClosing -= closing;
                     revit.DocumentOpened -= opened;
+                    revit.DocumentCreated -= documentCreated;
                     revit.FailuresProcessing -= failures;
                     app.DialogBoxShowing -= dialog;
                     AppDomain.CurrentDomain.FirstChanceException -= refused;
@@ -1066,15 +1080,15 @@ namespace RevitMCPCore
                     if (undone != TransactionStatus.RolledBack)
                         return JsonError("The run was held and its rollback did not complete (" + undone + "); check the model.");
                 }
-                // A model the script opened mid-run has no group: if the run changed it, it is closed without saving,
-                // which discards those changes; if that fails, say so rather than claim it.
+                // New documents have no group and must be discarded even without a DocumentChanged signal.
+                // An existing model opened mid-run is closed only if the run changed it.
                 var closed = new HashSet<Document>();
-                foreach (var d in w.OpenedMidRun.Distinct().Where(d => w.ChangedDocs.Contains(d)))
+                foreach (var d in w.OpenedMidRun.Distinct().Where(d => created.Contains(d) || w.ChangedDocs.Contains(d)))
                 {
                     try { if (d.Close(false)) closed.Add(d); }
                     catch (Exception ex) { _log("Effect check: closing " + d.Title + " unsaved failed: " + ex.Message); }
                 }
-                w.NotUndone.AddRange(w.ChangedDocs.Where(d => !closed.Contains(d) && !groups.Any(g => ReferenceEquals(g.Key, d)))
+                w.NotUndone.AddRange(w.ChangedDocs.Concat(created).Where(d => !closed.Contains(d) && !groups.Any(g => ReferenceEquals(g.Key, d)))
                     .Select(d => d.Title).Distinct());
                 return HeldJson(active, w, codeSha, true);
             }

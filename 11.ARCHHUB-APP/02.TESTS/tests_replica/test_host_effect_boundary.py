@@ -203,7 +203,7 @@ def test_an_engine_that_holds_itself_becomes_the_same_card_with_its_counts(bound
             return {"ok": True}, "ran"
         return {"ok": False, "held": "risky-action", "deleted_count": 2, "categories": ["Walls"], "attempted": True}, ""
     monkeypatch.setitem(PIPELINE_ENGINES, "revit.execute_csharp", revit)
-    paused = _held_workflow(tmp_path, "revit.execute_csharp", {"code": 'p.Set("A");'})()
+    paused = _held_workflow(tmp_path, "revit.execute_csharp", {"code": 'result = Doc.Title;'})()
     assert paused["results"]["m"]["status"] == "Waiting for approval", paused["results"]["m"]
     card = next(c for c in ask_reviews() if c["id"] == paused["approvalId"])
     # The one summary every card path uses (native_host_tools.effect_summary): the count and the category.
@@ -456,7 +456,7 @@ def test_a_nested_held_canvas_answer_is_his_card(boundary, tmp_path, monkeypatch
             return {"out": {"ok": True}}, "ran"
         return {"out": {"ok": False, "held": "risky-action", "deleted_count": 1, "categories": ["Doors"]}}, ""
     monkeypatch.setitem(PIPELINE_ENGINES, "revit.execute_csharp", revit)
-    paused = _held_workflow(tmp_path, "revit.execute_csharp", {"code": 'p.Set("A");'})()
+    paused = _held_workflow(tmp_path, "revit.execute_csharp", {"code": 'result = Doc.Title;'})()
     assert paused["results"]["m"]["status"] == "Waiting for approval", paused["results"]["m"]
     _approve(paused["approvalId"])
     assert reached == ["revit.execute_csharp", "revit.execute_csharp"]

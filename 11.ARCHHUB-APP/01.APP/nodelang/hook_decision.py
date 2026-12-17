@@ -2130,8 +2130,6 @@ def host_engine_hold(name, params, environment=None) -> str:
     effect check. The engine's own program is the host: a 'host' parameter naming another one is refused. An Approve
     release, or a route the one decision already admitted (_RELEASING), passes. The engine keeps its own permission
     check (host_effects switch or his Allowed)."""
-    if _RELEASING.get(False):
-        return ""
     params = params if isinstance(params, dict) else {}
     engine = str(name or "")
     from .host_brokers import HOST_EFFECT_PROGRAMS  # noqa: PLC0415 - the effect boundary only
@@ -2141,6 +2139,11 @@ def host_engine_hold(name, params, environment=None) -> str:
     else:
         program = _program_key(engine.split(".")[0]) if "." in engine else ""
     if program not in HOST_EFFECT_PROGRAMS:
+        return ""
+    # A preview is never an execution, even inside a previously admitted effect.
+    if program == "revit" and any(params.get(key) for key in ("preview", "dry_run", "dryRun")):
+        return "refuse:live-host-preview"
+    if _RELEASING.get(False):
         return ""
     if params.get("host") and _program_key(params["host"]) != program:
         return "refuse:host-mismatch"
@@ -2167,7 +2170,14 @@ def host_effect_route(host, data, run_mode, language_engine: str = "") -> str:
     call) marked for Revit's effect check. A Revit script cards like every program (effects review 853be2354b30 #3,
     accepted for scripts only by the design owner). Run without asking skips it."""
     engine = str(data.get("engine") or "") if isinstance(data, dict) else ""
-    if run_mode_name(run_mode) == "Run without asking" or not _risky_host_write(
+    if run_mode_name(run_mode) == "Run without asking":
+        return ""
+    scripts = list(_code_items(data))
+    if _program_key(host) == "revit" and scripts:
+        # Judge the whole script before dispatch, not after a live rollback probe. New/open documents,
+        # imports and links change host state even without SaveAs or a transaction on the active document.
+        return "" if all(_read_only_host_code({"code": code}) for _key, code in scripts) else "risky-action"
+    if not _risky_host_write(
             data, _script_language(_program_key(host), engine or language_engine)):
         return ""
     return "effect_check" if _program_key(host) == "revit" and not any(_code_items(data)) else "risky-action"

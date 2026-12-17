@@ -245,6 +245,11 @@ namespace ArchHub.Shared
                 else open();
             }
             void Commit(Document doc) { if (!doc.IsModifiable) { var own = new Transaction(doc, "own"); own.Start(); own.Commit(); } }
+            if (userCode.StartsWith("create-new"))
+            {
+                var created = context.UIApp.Application.NewProjectDocument();
+                if (userCode.EndsWith("-changed")) Commit(created);
+            }
             if (userCode == "delete" || userCode == "delete-warning" || userCode == "delete-save")
             {   // Deletes two walls and a door; with transaction:false the script commits its own transaction.
                 var target = DeleteInOther ? context.UIApp.Application.Documents.First(d => !ReferenceEquals(d, context.Doc)) : context.Doc;
@@ -318,6 +323,7 @@ namespace Autodesk.Revit.DB.Events
         public void Cancel() { if (!Cancellable) throw new InvalidOperationException("not cancellable"); Cancelled = true; }
     }
     public class DocumentOpeningEventArgs : RevitAPIPreEventArgs { public string PathName; }
+    public class DocumentCreatedEventArgs : EventArgs { public Document Document; }
     public class DocumentSavingEventArgs : RevitAPIPreEventArgs { public Document Document; }
     public class DocumentSavingAsEventArgs : RevitAPIPreEventArgs { public Document Document; }
     public class DocumentSynchronizingWithCentralEventArgs : RevitAPIPreEventArgs { public Document Document; }
@@ -347,6 +353,7 @@ namespace Autodesk.Revit.ApplicationServices
         public List<Document> Documents = new List<Document>();
         public int ModalDialogs;
         public event EventHandler<DocumentOpeningEventArgs> DocumentOpening;
+        public event EventHandler<DocumentCreatedEventArgs> DocumentCreated;
         public event EventHandler<DocumentSavedEventArgs> DocumentSaved;
         public event EventHandler<DocumentSynchronizedWithCentralEventArgs> DocumentSynchronizedWithCentral;
         public event EventHandler<DocumentChangedEventArgs> DocumentChanged;
@@ -359,7 +366,8 @@ namespace Autodesk.Revit.ApplicationServices
         // Every effect handler still attached; the window guard must leave this at 0 after a run.
         public int EffectHandlers => (DocumentChanged?.GetInvocationList().Length ?? 0) + (DocumentSaving?.GetInvocationList().Length ?? 0)
             + (DocumentSavingAs?.GetInvocationList().Length ?? 0) + (DocumentSynchronizingWithCentral?.GetInvocationList().Length ?? 0)
-            + (DocumentClosing?.GetInvocationList().Length ?? 0) + (FailuresProcessing?.GetInvocationList().Length ?? 0);
+            + (DocumentClosing?.GetInvocationList().Length ?? 0) + (FailuresProcessing?.GetInvocationList().Length ?? 0)
+            + (DocumentCreated?.GetInvocationList().Length ?? 0);
         public int Opens;
         public void Opening(string path) {
             var args = new DocumentOpeningEventArgs { PathName = path };
@@ -369,6 +377,13 @@ namespace Autodesk.Revit.ApplicationServices
         public event EventHandler<DocumentOpenedEventArgs> DocumentOpened;
         public static string OpenedVersion = "v1";  // the version a model opened from disk has
         public static Dictionary<string, int> Saved = new Dictionary<string, int>(), Closed = new Dictionary<string, int>();
+        public Document NewProjectDocument()
+        {
+            var created = new Document { Title = "Created", App = this };
+            Documents.Add(created);
+            DocumentCreated?.Invoke(this, new DocumentCreatedEventArgs { Document = created });
+            return created;
+        }
         public Document OpenDocumentFile(string path)
         {
             var already = Documents.FirstOrDefault(d => d.PathName == path);

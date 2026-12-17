@@ -105,6 +105,11 @@ export const nextRow = (db) => db.prepare(
 // whatever happened after (Codex effects review c5b633f161a4), so a card or trigger is never freed by a later failure.
 const USED = "(COALESCE(state, '') != 'failed' OR message_id IS NOT NULL)";
 
+const withinWindow = (stamp, now, seconds) => {
+  const age = now - Number(stamp);
+  return Number.isFinite(age) && age >= 0 && age <= seconds;
+};
+
 export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS, followups = false,
   noticePerHour, noticeDedupeS, channelNow = channel, revoke = false }) {  // notice limits: Settings › WhatsApp; missing = refused
   // reads older messages from the phone and sends nothing; a card approves one plain text, never a history request
@@ -141,7 +146,7 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
     const hour = db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE trigger LIKE 'notice:%' AND seq != ? AND state IN ('sending', 'sent') AND created > ?")
       .get(row.seq, now - 3600).n;
     return Boolean(channel) && row.chat === channel && row.kind === 'text' && !row.ref && trigger === 'notice:' + text
-      && !repeat && hour < noticePerHour && now - Number(row.created) <= cardWindowS;
+      && !repeat && hour < noticePerHour && withinWindow(row.created, now, cardWindowS);
   }
   if (trigger.startsWith('approval:')) {
     const digest = trigger.split(':').pop();
@@ -149,7 +154,7 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
     const reused = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND " + USED)
       .get(trigger, row.seq);
     return Boolean(channel) && row.chat === channel && row.kind === 'text' && digest === text && !reused
-      && now - Number(row.created) <= cardWindowS;
+      && withinWindow(row.created, now, cardWindowS);
   }
   if (trigger.startsWith('card:') || trigger.startsWith('card2:')) {
     // a card approves one text reply; the digest covers agentText, so any other kind (a reaction sends raw text) refuses
@@ -166,16 +171,16 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
     const reused = db.prepare("SELECT trigger FROM outbox WHERE (trigger LIKE 'card:%' OR trigger LIKE 'card2:%') AND seq != ?"
       + ' AND ' + USED).all(row.seq)
       .some((r) => r.trigger === trigger || String(r.trigger).startsWith('card:' + id) || String(r.trigger).startsWith('card2:' + id));
-    return digest === text && !reused && now - Number(row.created) <= cardWindowS;
+    return digest === text && !reused && withinWindow(row.created, now, cardWindowS);
   }
   const ask = db.prepare('SELECT chat, ts FROM asks WHERE id = ?').get(trigger);
-  if (ask && ask.chat === row.chat && now - ask.ts <= triggerWindowS) return true;
+  if (ask && ask.chat === row.chat && withinWindow(ask.ts, now, triggerWindowS)) return true;
   const said = channelDb.prepare('SELECT chat, sender, from_me, ts FROM messages WHERE id = ?').get(trigger);
   if (said && channel && said.chat === channel && (said.from_me || founderIds.has(bare(said.sender)))
-    && now - said.ts <= triggerWindowS) return true;
+    && withinWindow(said.ts, now, triggerWindowS)) return true;
   if (!followups || row.kind !== 'text') return false;
   const reply = db.prepare('SELECT chat, sender, from_me, quoted, ts FROM messages WHERE id = ?').get(trigger);
-  if (!reply || !reply.quoted || reply.chat !== row.chat || now - reply.ts > triggerWindowS) return false;
+  if (!reply || !reply.quoted || reply.chat !== row.chat || !withinWindow(reply.ts, now, triggerWindowS)) return false;
   // Anyone else's reply: talk only (D-070), a text answer to that very reply; the owner composed it with no tools.
   if (!reply.from_me && !founderIds.has(bare(reply.sender)) && row.ref !== trigger) return false;
   // Only a text this bridge sent is "ours": history and read rows record someone else's message id as their anchor.

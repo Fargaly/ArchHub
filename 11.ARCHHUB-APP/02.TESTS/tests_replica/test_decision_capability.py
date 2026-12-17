@@ -66,6 +66,17 @@ def _hand_edit(hold, change):
     path.write_text(json.dumps(held), encoding='utf-8')
 
 
+@pytest.mark.parametrize('ahead', [60, 3600])
+def test_a_future_card_timestamp_never_opens_a_permit(ahead):
+    hold, digest, asker = _card()
+    _hand_edit(hold, lambda row: row.update(at=time.time() + ahead))
+    founder_decision.server_started()
+    with pytest.raises(ValueError, match='timestamp'):
+        founder_decision.ask_apply(hold, digest, 'approve')
+    assert _status(hold) == 'pending'
+    assert not hook_decision._take_permit(digest, os.environ, asker, card=hold)
+
+
 def test_a_hand_edited_approved_record_releases_nothing():
     """(2) Store integrity: a row marked approved by a hand edit (no seal from the running app) opens no permit and
     reads as unsealed to everything waiting on it; a sealed approval whose held call is then edited opens nothing."""

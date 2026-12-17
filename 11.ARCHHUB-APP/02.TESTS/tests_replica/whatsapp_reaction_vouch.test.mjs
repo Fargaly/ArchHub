@@ -175,6 +175,47 @@ const cardStore = () => {
   return { db, queueCard, authorized };
 };
 
+for (const kind of ['card2', 'approval', 'notice']) {
+  for (const [created, expected] of [[3, false], [2, true], [-58, true], [-59, false], [Infinity, false]]) {
+    test(`${kind} time window: created=${created}`, () => {
+      const { db, queueCard } = cardStore();
+      try {
+        queueCard();
+        const row = { ...db.prepare('SELECT * FROM outbox').get(), created };
+        if (kind === 'approval') row.trigger = 'approval:fixture:' + createHash('sha256').update(row.text).digest('hex');
+        if (kind === 'notice') row.trigger = 'notice:' + createHash('sha256').update(agentText(row.text)).digest('hex');
+        assert.equal(authorize({ db, channelDb: db, row, founderIds: new Set(), channel: G, now: 2,
+          triggerWindowS: 60, cardWindowS: 60, noticePerHour: 3, noticeDedupeS: 5 }), expected);
+      } finally { db.close(); }
+    });
+  }
+}
+
+for (const source of ['ask', 'founder', 'reply']) {
+  for (const [ts, expected] of [[3, false], [2, true], [-58, true], [-59, false]]) {
+    test(`${source} trigger window: timestamp=${ts}`, () => {
+      const { db, queueCard } = cardStore();
+      try {
+        db.exec('CREATE TABLE asks (id TEXT, chat TEXT, ts INTEGER)');
+        queueCard();
+        const row = { ...db.prepare('SELECT * FROM outbox').get(), trigger: 'time-fixture' };
+        if (source === 'ask') db.prepare('INSERT INTO asks VALUES (?, ?, ?)').run(row.trigger, G, ts);
+        if (source === 'founder') db.prepare('INSERT INTO messages (id, chat, sender, from_me, ts) VALUES (?, ?, ?, 1, ?)')
+          .run(row.trigger, G, 'owner@s.whatsapp.net', ts);
+        if (source === 'reply') {
+          row.ref = row.trigger;
+          db.prepare('INSERT INTO messages (id, chat, sender, from_me, ts, quoted) VALUES (?, ?, ?, 0, ?, ?)')
+            .run(row.trigger, G, 'peer@s.whatsapp.net', ts, 'agent-original');
+          db.prepare("INSERT INTO outbox (chat, text, state, message_id, kind, trigger) VALUES (?, 'previous', 'sent', 'agent-original', 'text', 'previous')")
+            .run(G);
+        }
+        assert.equal(authorize({ db, channelDb: db, row, founderIds: new Set(), channel: G, now: 2,
+          triggerWindowS: 60, cardWindowS: 60, followups: source === 'reply' }), expected);
+      } finally { db.close(); }
+    });
+  }
+}
+
 test('a signing failure after the send keeps the row sent with its id, and the card is never used again', async () => {
   const { db, queueCard, authorized } = cardStore();
   queueCard();

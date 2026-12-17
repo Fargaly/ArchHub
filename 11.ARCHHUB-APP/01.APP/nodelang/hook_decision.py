@@ -7296,11 +7296,14 @@ def ask_apply(root, digest, decision, environment=None, decided_by=None, receipt
         row = held["holds"].get(root)
         if row is None or row.get("input_digest") != digest:
             raise ValueError("Decide the exact approval shown.")
-        if (row.get('status') == 'pending'
-                and time.time() - float(row.get('at') or 0) >= APPROVAL_NODE['params']['expire_seconds']):
-            _stamp_decision(row, 'clock', 'expired')
-            row.update(status='expired', permit_open=False)
-            _write_holds(path, held)
+        if row.get('status') == 'pending':
+            age = time.time() - float(row.get('at') or 0)
+            if decision == 'approve' and not (0 <= age < float('inf')):
+                raise ValueError('The approval timestamp is invalid or in the future; nothing ran.')
+            if age >= APPROVAL_NODE['params']['expire_seconds']:
+                _stamp_decision(row, 'clock', 'expired')
+                row.update(status='expired', permit_open=False)
+                _write_holds(path, held)
         if row.get('status') == 'pending' and _recorded_decision(row):
             raise ValueError("This approval is closed.")
         if automatic and not _automatic_row(row, digest, decision, decided_by, environment):

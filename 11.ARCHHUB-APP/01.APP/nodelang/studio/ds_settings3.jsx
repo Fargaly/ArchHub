@@ -476,8 +476,8 @@
       firm:<ProfileField key={JSON.stringify([profile.id,profile.firm])} field="firm" label="Firm" value={profile.firm||''}/>,
       email:<input readOnly aria-label="Email" value={profile.email||''} placeholder="Add an email" title="Browser sign-in manages your email"/>,
       // One plan vocabulary: labels and options come from the account owner (settings_owner.PLAN_LABELS).
-      plan:<select aria-label="Plan" value={profile.plan||''} onChange={event=>u.act(()=>api.setAccountPlan(event.target.value))}>
-        {!profile.plan&&<option value="" disabled>Not reported</option>}{(s.billing?.planOptions||(profile.plan?[profile.plan]:[])).map(plan=><option key={plan}>{plan}</option>)}</select>,
+      plan:(s.billing?.planOptions||[]).length>1?<select aria-label="Plan" value={profile.plan||''} onChange={event=>u.act(()=>api.setAccountPlan(event.target.value))}>
+        {!profile.plan&&<option value="" disabled>Not reported</option>}{s.billing.planOptions.map(plan=><option key={plan}>{plan}</option>)}</select>:<span role="status">{profile.plan||'Not reported'}</span>,
       devices:<DeviceRows/>,
       memory:<MemoryRows/>
     };
@@ -624,6 +624,8 @@
     live.revitPaths=found('Revit');live.acadPaths=found('AutoCAD');
     const openrouter=s.router?.providers?.openrouter;
     live.openrouter=openrouter?<D.Toggle variant="settings" label="OpenRouter free models" checked={openrouter.enabled} onCheckedChange={value=>u.act(()=>api.setRouterSettings({providers:{openrouter:{...openrouter,enabled:value}}}))}/>:open('Read the model router',()=>u.act(()=>api.refreshRouter()));
+    const followups=s.settings.find(row=>row.id==='Connections.Answer replies to agent messages');
+    if(followups?.value===false)live.waFollowups=<><window.UI.Soon label="Answer replies to agent messages"><span>Off</span></window.UI.Soon><small>Enable by asking in your WhatsApp channel.</small></>;
     const socialProviders={LinkedIn:'linkedin',Instagram:'instagram',Facebook:'facebook',WhatsApp:'whatsapp',Telegram:'telegram',X:'x',TikTok:'tiktok',YouTube:'youtube'};
     function tiles(cardId,records,program) {
       const specs=areaCardSpecs.find(card=>card.id===cardId).rows;
@@ -839,6 +841,11 @@
   }
   // Agents on this PC: the runtime each gate row reports on (workshop_live.live_agents 'app').
   const GATE_APPS={'Claude Code':'claude',Codex:'codex',OpenCode:'opencode','Gemini CLI':'gemini',BABOOM:'baboom',Antigravity:'antigravity'};
+  function AgentSetupButton({name,gates=false}) {
+    const u=useApp(),id=GATE_APPS[name],label=gates?'Set up gates':'Connect';
+    if(!['claude','codex','opencode','gemini'].includes(id))return <window.UI.Soon label={name+' '+label}><span className="sheet-action secondary" aria-disabled="true">{label}</span></window.UI.Soon>;
+    return <Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.show('Agent channel',{id,name})},event)}>{label}</Btn>;
+  }
   // Settings > Updates: one choice over the two update owner values (application_update.default_update_policy).
   const UPDATE_MODES={'Install when idle':[true,true],'Ask me first':[false,true],'Install when I quit':[true,false]};
   function UpdateModeControl({label,options}) {
@@ -1003,7 +1010,7 @@
         if(agent?.gate==='live')return <Chip c={A.ok}>Gates on</Chip>;
         const live=(s.liveAgents||[]).find(a=>a.app===GATE_APPS[label]||a.name===label);
         if(!agent&&!live)return <Chip c={A.inkSoft}>Not running on this PC</Chip>;
-        return <><Chip c={A.warn}>{agent?.gate==='missing'?'Stop gate missing':'Gates '+(live?.governance||'not checked')}</Chip>{actButton('Install gates',()=>u.go('settings/Hooks'))}</>;
+        return <><Chip c={A.warn}>{agent?.gate==='missing'?'Stop gate missing':'Gates '+(live?.governance||'not checked')}</Chip><AgentSetupButton name={label} gates/></>;
       }
       if(APP_SETTING_ROWS[id])return <AppSettingControl id={id} label={label}/>;
       return <UpcomingControl spec={spec}/>;
@@ -1716,10 +1723,10 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
       <div className="sheet-design-body"><div className="sheet-design-cards"><div className={"sheet-columns"+(isPcDesign?" sheet-pc-columns":"")} hidden={!!needle || changedOnly}>
       {currentCategory==='Account'&&<AccountDesignCards focused={focused} checking={s.profile.checking&&!checkExpired}/>}
       {currentCategory==='Connections'&&<ConnectionDesignCards focused={focused} programNotice={sourceNotice('programs','Reading programs…')}/>}
-      {currentCategory==='Agents'&&<AreaDesignCards area="Agents" focused={focused} bodies={{approvals:<ApprovalsCard/>,agents:<><div className="sheet-agents" role="list"><p>One row per agent app. State and model are live; Connect opens Dependencies when an app is not running.</p>{agentNames.map(name=>{
+      {currentCategory==='Agents'&&<AreaDesignCards area="Agents" focused={focused} bodies={{approvals:<ApprovalsCard/>,agents:<><div className="sheet-agents" role="list"><p>One row per agent app. Connect opens its channel setup. A live reply verifies the connection.</p>{agentNames.map(name=>{
           const agent=reportedAgents.find(row=>row.name===name);
           const state=agent?.status_text||agent?.presence||'Status not reported';
-          return <div key={name} className="sheet-agent-tile" role="listitem"><span className="sheet-agent-mark" aria-hidden="true">{name.slice(0,1)}</span><div><b>{name}</b><small>{agent?.model||'Model not reported'}</small><small>{state}</small></div>{!agent||['stopped','missing'].includes(agent.presence)?<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>go('settings/Dependencies')},event)}>Connect</Btn>:<span>{state}</span>}</div>;
+          return <div key={name} className="sheet-agent-tile" role="listitem"><span className="sheet-agent-mark" aria-hidden="true">{name.slice(0,1)}</span><div><b>{name}</b><small>{agent?.model||'Model not reported'}</small><small>{state}</small></div>{!agent||['stopped','missing'].includes(agent.presence)?<AgentSetupButton name={name}/>:<span>{state}</span>}</div>;
         })}{sourceNotice('agents','Reading agents…')}{sources.agents?.ready&&!(s.agents||[]).some(agent=>agent.kind!=='observation')&&<p>No agents reported.</p>}</div><p className="sheet-session-summary" role="status">{s.agentSummary||status||'No agent sessions reported.'}</p><Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>act(api.listAgentsWorking)},event)}>{s.agentSummary==='Agent status is incomplete.'?'Check again':'Refresh'}</Btn></>,tools:<LibraryTools/>}} live={{
         model:router?<select aria-label="Default model" value={router.default_model} onChange={event=>act(()=>api.setRouterSettings({default_model:event.target.value})).then(result=>{if(result)setRouter(result);})}>{[...new Set([router.default_model,...router.models,...router.fallback_models])].map(model=><option key={model}>{model}</option>)}</select>:sourceNotice('models','Reading models…'),
         // Longest reply, Creativity and Sampling breadth: the model router's generation values (router.json).

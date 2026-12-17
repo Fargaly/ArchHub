@@ -1728,7 +1728,9 @@
         api,
         saved,
         text
-      }, event)}>Save skill</Btn></>;else if (k === 'Agent') {
+      }, event)}>Save skill</Btn></>;else if (k === 'Agent channel') {
+      body = <><h2>{m.name || m.id}</h2><window.UI.AgentChannel id={m.id}/></>;
+    } else if (k === 'Agent') {
       const p = (s.agents||[]).find(p => p.id === m.id) || s.providers.find(p => p.id === m.id);
       body = p?.runtime ? <div className="grid"><h2>{p.name}</h2><p>{p.status_text} · {p.task}</p><p className="muted">{p.title} · {p.model}</p>{p.detail&&<p>{p.detail}</p>}</div> : p ? <div className="grid"><window.UI.Providers /><window.UI.AgentProfile id={p.id} /><label className="grid">Model{api.supportsAction?.('setProviderModel') !== false && <select aria-label="Provider model" value={p.model} onChange={e => u.act(() => api.setProviderModel(p.id, e.target.value))}>{[...new Set([p.model, ...(p.models||[])])].map(x => <option key={x}>{x}</option>)}</select>}</label><Btn onClick={event => executeAction("appShell.AgentSettings.81", {
           u

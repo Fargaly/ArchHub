@@ -111,6 +111,7 @@
 
     </Card>;
   }
+  window.UI.AgentChannel = AgentChannel;
   function AgentProfile({
     id
   }) {

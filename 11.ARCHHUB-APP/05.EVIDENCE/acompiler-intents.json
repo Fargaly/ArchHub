@@ -15252,6 +15252,17 @@
         "02.TESTS/tests_replica/test_assistant_host_parity.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "CARDREFUSE": {
+      "source": "Founder REQ-899d22460c / REQ-a5e5a9cd25 2026-12-17: refuse incomplete approval requests back to every agent with exact missing project, why, steps and host target names before any card; action-specific effect; whatsapp_send requires an actual authorized trigger id; clean full-width Home card with one title and no code. Extend 638ff2375 in requested worktree card-refuse from origin/main. apply_patch only, RED/GREEN through run-heavy BelowNormal, commit -F with process-local context, no card decisions/replay, push or release; return SHA and before/after to Claude session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/studio/ui.jsx",
+        "01.APP/nodelang/studio/style.css",
+        "02.TESTS/tests/test_card_refuse.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

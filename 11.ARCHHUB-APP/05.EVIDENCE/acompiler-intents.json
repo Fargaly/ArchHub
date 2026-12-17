@@ -1,6 +1,15 @@
 {
   "schema_version": 1,
   "intents": {
+    "PLANNEDVAULT": {
+      "source": "Founder planned queue 2026-12-17, task 802816126d6c43a5b142d4a34b7e5544: tests, real_app_check and test_install_prune must never write live Credential Manager. Reuse memory or scoped encrypted file store, prove behavioral red/green through run-heavy BelowNormal, one task commit in planned-queue, no push/release, held-card replay, host access or hook registration edits.",
+      "scope": [
+        "01.APP/app/secrets_store.py",
+        "03.TOOLS/tools/real_app_check/real_app_check.py",
+        "02.TESTS/tests_replica/test_court_vault_isolation.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "RESPONDERLANGGRAPH": {
       "source": "Founder urgent builder request 2026-12-17: reply in the answered message language, English when unclear, Egyptian Arabic robot style only in founder channel; respect Account Agents reply in. Audit Messenger/Instagram/email and minimally repair Darwish language start with dc5bc991 coordination. Graph self-installs pinned Microsoft.Graph.Authentication 2.39.0 from PSGallery, hash/version checked and windowless, then rechecks; no sign-in or credentials. Fake message and PowerShell red/green tests through run-heavy BelowNormal, zero new failures against origin/main. Diagnose CLI provider_failed read-only. Isolated responder-lang-graph worktree, apply_patch only, commit -F with process-local intent; no real messages, push or release. Report to Claude session 3333a03fcbb6 within 45 minutes.",
       "scope": [

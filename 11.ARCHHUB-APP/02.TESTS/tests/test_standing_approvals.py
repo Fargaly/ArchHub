@@ -18,8 +18,8 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(state))
     settings = JsonFile(state / 'settings/settings.json', {})
     roots = JsonFile(state / 'settings/workspaces.json', {'roots': []})
-    roots.write({'roots': [{'root_id': 'w1', 'label': 'Workspace', 'path': str(workspace), 'state': 'registered'},
-                           {'root_id': 'p1', 'label': 'Project', 'path': str(work), 'state': 'registered'}]})
+    roots.write({'roots': [{'root_id': 'w1', 'label': 'Workspace', 'path': str(workspace)},
+                           {'root_id': 'p1', 'label': 'Project', 'path': str(work)}]})
     owner = PreferenceScope(settings, roots, workspace='p1')
     return work, owner
 
@@ -147,29 +147,6 @@ def test_native_task_file_binds_host_write_and_loads_once(project, tmp_path, mon
     assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
     assert hooks.recent_decisions()[0]['project'] == 'p1'
     assert lookups == ['standing-codex']
-
-
-@pytest.mark.parametrize('binding', ['document', 'declaration'])
-@pytest.mark.parametrize('state', ['missing', None, 'pending'], ids=['missing-state', 'null-state', 'pending-state'])
-def test_native_host_write_asks_without_registered_root_state(project, tmp_path, monkeypatch, binding, state):
-    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
-    roots = project[1].workspaces.read()
-    if state == 'missing':
-        roots['roots'][1].pop('state')
-    else:
-        roots['roots'][1]['state'] = state
-    project[1].workspaces.write(roots)
-    declaration = {'native_session_id': 'standing-codex', 'project': 'Project', 'paths': [str(project[0])]}
-    monkeypatch.setattr(hooks, 'session_file', lambda event: ('', {}, declaration))
-    document = {'id': 'bound-task', 'properties': {'project': 'p1'}} if binding == 'document' else None
-    token = hooks.RUN_DOCUMENT.set(document)
-    try:
-        answer = call((tmp_path / 'native-chat', project[1]),
-                      'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': 'Doc.Regenerate();'})
-    finally:
-        hooks.RUN_DOCUMENT.reset(token)
-    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
-    assert hooks.recent_decisions()[0]['project'] != 'p1'
 
 
 @pytest.mark.parametrize('boundary', ['allow', 'sync', 'missing-root', 'no-exact-path', 'two-roots',

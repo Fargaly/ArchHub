@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "PLANNEDREADKIND": {
+      "source": "Founder planned queue 2026-12-17, task 13e88093301b433992329140fdfc4d07: read-like tool names must not classify effectful calls as reads and skip scanning or admission. Remove blanket suffix-based read classification for unknown tools; reuse the existing explicit and connector read rules. Extend existing connector behavioral tests, preserving genuine read admission and proving effectful names still require a decision. BelowNormal run-heavy red/green, zero new failures, one source commit with process-local intent and commit -F. No real external calls, host documents, held effects, synchronization, hook registration changes, push or release.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_hook_connector_reads.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PLANNEDSCOPEPATH": {
       "source": "Founder planned queue 2026-12-17, task d867a1aa84c64e7f80219f33c7c3d52a: approval-scope lookup must be text-only, without resolving or probing caller-controlled mapped or UNC paths before admission. Reuse existing lexical normalization and containment, preserving deepest registered project selection and read-only policy. Isolated behavioral red/green through run-heavy BelowNormal; one source task commit, process-local intent context and commit -F. No network path access, live host documents, held-card replay, synchronization, hook registration edits, push or release.",
       "scope": [

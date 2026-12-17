@@ -6752,29 +6752,68 @@ class _AlreadyDecided(ValueError):
     """A terminal answer for every direct caller, never another waiting card."""
 
 
-def _replay_bound(row) -> bool:
+def _replay_bound(row, *, manual: bool = False) -> bool:
     """D-085 rev 2 (Codex review of d45f1036, finding 4): the row's input digest is recomputed from the call it
     recorded, and the held call must be that same call. A row whose replay was swapped (a dangerous digest kept,
     a harmless call put in) is not bound, so no automatic release opens it."""
     material = row.get("material")
     replay = row.get("replay") or {}
-    if type(material) is not dict or "action" not in material:
+    if type(material) is not dict or "action" not in material or type(replay) is not dict:
         return False
-    if replay.get("kind") == "permit":   # the folder too: a held call moved to another folder is not the same call
+    kind = replay.get("kind")
+    if kind == "permit":   # the folder too: a held call moved to another folder is not the same call
         tool, data, cwd = replay.get("tool"), replay.get("arguments"), replay.get("cwd")
-    elif replay.get("kind") == "connector":
+    elif kind == "connector":
         tool, cwd = replay.get("action"), material.get("cwd")
         data = {"connector": replay.get("connector"), "arguments": replay.get("arguments")}
+    elif manual and kind == "remote":
+        tool, data, cwd = replay.get("tool"), replay.get("arguments"), material.get("cwd")
+    elif manual and kind in ("host", "canvas"):
+        payload = replay.get("payload") or {}
+        node = payload.get("node") if isinstance(payload, dict) else None
+        params = replay.get("params") if kind == "host" else (node or {}).get("params") if isinstance(node, dict) else None
+        if not isinstance(params, dict):
+            return False
+        tool, cwd = "write", material.get("cwd")
+        data = {"code": params.get("code"), "host": params.get("host"), "path": params.get("document"),
+                "transaction_name": params.get("transaction_name")}
     else:
         return False
     # the digest is recomputed from the held call itself (no copy of the call is kept): content is never stored twice
-    event = {"vendor": material.get("vendor"), "session": material.get("session"), "tool": tool, "input": data,
-             "cwd": cwd}
-    if "standing_revision" in material:
-        event["_standing_revision"] = material["standing_revision"]
+    events = [(tool, data)]
+    if manual and kind == "canvas":
+        events.append(("canvas.run", payload))
     try:
-        return _call_digest(event, material["action"], row.get("rule"),
-                            replay=replay if material.get("replay_in_digest") else None) == row.get("input_digest")
+        for tool, data in events:
+            event = {"vendor": material.get("vendor"), "session": material.get("session"), "tool": tool,
+                     "input": data, "cwd": cwd}
+            if "standing_revision" in material:
+                event["_standing_revision"] = material["standing_revision"]
+            if _call_digest(event, material["action"], row.get("rule"),
+                            replay=replay if material.get("replay_in_digest") else None) == row.get("input_digest"):
+                if not manual or material.get("replay_in_digest"):
+                    return True
+                # A digest without replay bytes still requires its canonical dispatch kind and fields.
+                actual = dict(replay)
+                if kind == "permit":
+                    actual["cwd"] = str(actual.get("cwd") or "")
+                return actual == _ask_replay(event, material["action"])
+        if not manual:
+            return False
+        # Native commands and workflow cards already have content digests of their own. Preserve those formats.
+        if (kind == "connector" and material.get("vendor") == "archhub" and material.get("session") == "commands"
+                and set(replay) <= {"kind", "connector", "action", "arguments", "effects"}):
+            value = {"tool": replay.get("action"), "input": {"connector": replay.get("connector"),
+                     "arguments": replay.get("arguments")}, "vendor": "archhub", "session": "commands"}
+            if "effects" in replay:
+                value["effects"] = replay["effects"]
+        elif (kind == "canvas" and isinstance(payload.get("feeds"), dict)
+              and set(replay) <= {"kind", "payload", "effects"}):
+            value = {"payload": payload, "effects": replay["effects"]} if "effects" in replay else payload
+        else:
+            return False
+        return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                         default=str).encode()).hexdigest() == row.get("input_digest")
     except (TypeError, KeyError, ValueError):
         return False
 
@@ -7272,6 +7311,8 @@ def ask_apply(root, digest, decision, environment=None, decided_by=None, receipt
             return None
         if row.get("status") != "pending":
             raise ValueError("This approval is closed.")
+        if decision == "approve" and not _replay_bound(row, manual=True):
+            raise ValueError("The held payload changed. Run the request again to review its exact inputs.")
         if decision == "approve" and _triage(row)["kind"] == "question":
             raise ValueError("This is a question, not an approval: reply with your answer.")
         if receipt:

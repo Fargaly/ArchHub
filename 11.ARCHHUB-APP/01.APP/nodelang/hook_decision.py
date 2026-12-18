@@ -2848,8 +2848,9 @@ def _new_project_image(data, event, project, environment, *, read_only=False):
         remaining_initializer = re.sub(r'\b(?:' + fields + r')\s*=\s*' + value + r'\s*(?:,|$)', '', initializer).strip()
         remaining = re.sub(r'\b' + name + r'\.(?:' + fields + r')\s*=\s*' + value + r'\s*;', '', body)
         remaining = re.sub(r'\bExportImage\s*\(\s*' + name + r'\s*\)', '', remaining)
+        # Remove only the options method wrapper: argument expressions still execute and must pass the query guard.
         remaining = re.sub(r'\b' + name + r'\.SetViewsAndSheets\s*\(([^;]*)\)\s*;',
-                           lambda m: m[0] if re.search(r'\b' + name + r'\b', _STRING_LITERAL.sub('""', m[1])) else '', remaining)
+                           lambda m: m[0] if re.search(r'\b' + name + r'\b', _STRING_LITERAL.sub('""', m[1])) else m[1] + ';', remaining)
         website = initializer + ';' + re.sub(r'\b' + name + r'\.', '', body)
         if (len(paths) != 1 or remaining_initializer
                 or re.search(r'\b' + name + r'\b', _STRING_LITERAL.sub('""', remaining))
@@ -2931,12 +2932,12 @@ def standing_verdict(event, action, permissions, scope, environment):
     if action == "delete" and kind == "delete" and event.get("_founder_ask") is False:
         # Existing proven empty-folder/agent-owned scratch cleanup removes no founder data.
         kind = "local write"
+    if event.get("vendor") not in VENDORS:
+        return False, None
     # A local, verified host query does not cross an approval edge. Some native callers have no project field.
     if kind == "host-model read":
         scope.update(standingClass=kind, standingLevel="General", allowedBy="standing:host-model read")
         return True, None
-    if event.get("vendor") not in VENDORS:
-        return False, None
     data = _call_parts(event['input'])[-1]
     scopes, project = _standing_context(event, scope, environment)
     raw_boundary = (kind in ('host-model write', 'delete')

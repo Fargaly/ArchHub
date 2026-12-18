@@ -49,6 +49,18 @@ def test_read_only_revit_clearance_never_cards_and_is_audited(project, vendor):
     assert log[0]['class'] == 'host-model read' and log[0]['vendor'] == vendor
 
 
+@pytest.mark.parametrize('tool,arguments', [
+    ('mcp__archhub__revit_info', {}),
+    ('mcp__archhub__revit_execute_csharp', {'code': 'result = Doc.GetElement(id);', 'transaction': False}),
+])
+def test_unknown_vendor_host_read_has_no_standing_allowance(project, tool, arguments):
+    event = {'vendor': 'unknown-vendor', 'tool': tool, 'input': arguments,
+             'cwd': str(project[0]), 'session': 'unknown-read'}
+    scope = {}
+    assert hooks.standing_verdict(event, 'read', {}, scope, dict(os.environ)) == (False, None)
+    assert not scope.get('allowedBy'), scope
+
+
 @pytest.fixture
 def schedule_read_code():
     return '''var schedule = Doc.GetElement(new ElementId(1)) as ViewSchedule;
@@ -1002,3 +1014,44 @@ def test_image_only_export_obeys_local_write_policy(project, local, model, mixed
         assert hooks.recent_decisions()[0]['class'] == 'local write'
     else:
         assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+
+
+@pytest.mark.parametrize('argument', [
+    'new List<ElementId>{ Doc.Delete(x).First() }',
+    'new List<ElementId>(Doc.Delete(x))',
+    'new List<ElementId>{ element.ChangeTypeId(typeId) }',
+    'new List<ElementId>{ Doc.GetElement(element.ChangeTypeId(typeId)).Id }',
+])
+def test_image_options_arguments_cannot_hide_model_mutation(project, argument):
+    policy(project, 'Project', 'p1', 'local write', 'Allow')
+    policy(project, 'Project', 'p1', 'host-model write', 'Ask')
+    code = ('var options = new ImageExportOptions { FilePath = '
+            + json.dumps((project[0] / 'new-image').as_posix())
+            + ', ExportRange = ExportRange.SetOfViews }; '
+            + 'options.SetViewsAndSheets(' + argument + '); Doc.ExportImage(options);')
+    assert not hooks._new_project_image({'code': code}, {'cwd': str(project[0])}, 'p1',
+                                        dict(os.environ), read_only=True)
+    event = {'vendor': 'codex', 'tool': 'mcp__archhub_agent_coordination__revit_execute_csharp',
+             'input': {'code': code, 'transaction': False, 'why': 'Verify nested mutation approval',
+                       'steps': ['Configure image export', 'Evaluate the view selection', 'Export the image'],
+                       'model_name': 'Test model', 'view_name': 'Test view'},
+             'cwd': str(project[0]), 'session': 'standing-codex'}
+    applies, decision = hooks.standing_verdict(event, 'other', hooks.read_permissions(),
+                                              {'project': 'p1'}, dict(os.environ))
+    assert applies and decision and decision[0] == 'ask', decision
+    if 'ChangeTypeId' in argument:
+        answer = call(project, event['tool'], event['input'])
+        assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+
+
+def test_image_options_read_only_arguments_still_use_local_write_policy(project):
+    policy(project, 'Project', 'p1', 'local write', 'Allow')
+    policy(project, 'Project', 'p1', 'host-model write', 'Ask')
+    code = ('var options = new ImageExportOptions { FilePath = '
+            + json.dumps((project[0] / 'new-image').as_posix())
+            + ', ExportRange = ExportRange.SetOfViews }; '
+            'options.SetViewsAndSheets(new List<ElementId>{ Doc.GetElement(id).Id }); Doc.ExportImage(options);')
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': code, 'transaction': False})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.recent_decisions()[0]['class'] == 'local write'

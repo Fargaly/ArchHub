@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "REFLECTIONDENY": {
+      "source": "Founder urgent builder request 2026-12-18: fix the broker review refusal of origin/main 96e9c940d. Reflection via typeof/GetType with GetMethod(s), GetProperty/GetProperties, GetField(s), GetMember(s), GetValue, SetValue, GetConstructor or InvokeMember is not read-only. PropertyInfo/FieldInfo-shaped value access always asks. Preserve Revit ScheduleDefinition.GetField(int) and ScheduleField getters as reads. Add RED/GREEN regressions, keep test_standing_approvals.py green through run-heavy.ps1 BelowNormal. Worktree 10.PRODUCT/_WIP/reflection-deny from origin/main; apply_patch file writes only; separate intent registration following fcd45547d; git commit -F and process-local JSON ARCHHUB_INTENT_CONTEXT. No push. Final SHA within 25 minutes.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "REVIEWFIX": {
       "source": "Founder urgent builder request 2026-12-18: repair release broker refusal of origin/main 8d49a457. Image-only export reclassification must retain every SetViewsAndSheets/options-call argument for _read_only_host_code validation so nested mutations keep approval. Check event vendor against VENDORS before allowing host-model reads; unknown vendors receive no standing allowance, known reads remain card-free. Add RED/GREEN regressions in test_standing_approvals.py, run through run-heavy.ps1 BelowNormal. Worktree 10.PRODUCT/_WIP/review-fix from origin/main; apply_patch file writes only; separate intent registration following fcd45547d; git commit -F with process-local JSON ARCHHUB_INTENT_CONTEXT; no push; final SHA within 30 minutes.",
       "scope": [

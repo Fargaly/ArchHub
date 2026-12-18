@@ -900,6 +900,27 @@ def test_stop_refresh_preserves_parent_and_subtask_claims_and_title(tmp_path, mo
             assert row["status"] == "claimed" and not row["lease_expired"], (tid, row)
 
 
+@pytest.mark.parametrize("kind", ["alias", "refresh"])
+def test_resume_or_reconnect_keeps_the_declared_project_binding(tmp_path, monkeypatch, kind):
+    """Founder SS02 (2026-12-17): on heartbeat resume or reconnect the native thread re-declares its startup alias
+    ("Starting; task details pending", its cwd) and the BAGC_H&G declaration fell back to Starting with no project."""
+    from nodelang import workspace_roots_catalogue
+    from nodelang.workshop_mailbox import call
+
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path))
+    bagc = tmp_path / "bagc"
+    (bagc / "models").mkdir(parents=True)
+    monkeypatch.setattr(workspace_roots_catalogue, "read_registered_roots",
+                        lambda *a, **k: ({"r1": {"root_id": "r1", "path": str(bagc), "label": "BAGC_H&G"}}, None))
+    ctx = {"claude/sessionID": "ss02-" + kind}
+    first = call("declare", {"task": "BAGC H&G Revit sheets", "paths": [str(bagc / "models")], "status": "working",
+                             "request_id": "unassigned"}, ctx)["declaration"]
+    assert first["project"] == "BAGC_H&G"
+    again = call("declare", {"task": "Starting; task details pending", "paths": [str(tmp_path / "elsewhere")],
+                             "status": "working", "request_id": "unassigned", "kind": kind}, ctx)["declaration"]
+    assert (again["task"], again["paths"], again["project"]) == ("BAGC H&G Revit sheets", first["paths"], "BAGC_H&G")
+
+
 def test_subtask_reclaim_after_manual_release_or_clean_lapse_while_dirty_blocks_replay(tmp_path, monkeypatch):
     monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path))
     with application_history() as history:

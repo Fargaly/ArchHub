@@ -2076,7 +2076,9 @@ def _declare(history, body, context, identity, runtime, peer, native_session):
     from .workshop_tasks import _request_of
     placeholder_tasks = ("", "Session start", "Starting; task details pending")
     incoming_task, incoming_request = task.strip(), request.strip()
-    is_stop_refresh = kind == "refresh" and incoming_task in placeholder_tasks and not _request_of(incoming_request)
+    # A heartbeat resume or a reconnect of the same native session re-declares the startup alias: like a refresh it keeps
+    # the session's real task, request, paths and project (founder SS02: the BAGC_H&G binding was reset to Starting).
+    is_stop_refresh = kind in ("refresh", "alias") and incoming_task in placeholder_tasks and not _request_of(incoming_request)
     with history._transaction(write=True):
         history._db.execute("CREATE TABLE IF NOT EXISTS workshop_declarations("
                             "root TEXT PRIMARY KEY,record TEXT NOT NULL CHECK(json_valid(record))) STRICT")
@@ -2096,6 +2098,7 @@ def _declare(history, body, context, identity, runtime, peer, native_session):
             if old.get("paths") and (old.get("task") not in (None, *placeholder_tasks)
                                      or _request_of(old.get("request_id"))):
                 row["paths"] = paths = old["paths"]   # the session's cwd never replaces its declared paths
+                row["project"] = old.get("project") or row["project"]   # nor the project those paths bound
         changed = old is None or any(old.get(key) != value for key, value in row.items())
         row.update(version=(old["version"] if old else 0) + int(changed),
                    updated_at=datetime.now(timezone.utc).isoformat())

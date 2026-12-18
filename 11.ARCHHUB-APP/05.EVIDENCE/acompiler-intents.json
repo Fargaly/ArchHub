@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "DECLAREPERSIST": {
+      "source": "Founder SS02 2026-12-17, coordinator Workshop 1264d4c1aa7b43cbab5dd0515fb8d844: the native thread's Workshop declaration (project BAGC_H&G and its paths) resets to Starting with no project on heartbeat resume or reconnect, which drops the BAGC binding of fix/bagc-binding. Keep the declaration across resume and reconnect for the same native session id, with a test; built on fix/bagc-binding, run-heavy, commit only.",
+      "scope": [
+        "01.APP/nodelang/workshop_mailbox.py",
+        "02.TESTS/tests_replica/test_workshop_tasks.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "RESPONDERFALLBACK": {
       "source": "Founder 2026-12-17: \"الموديل بتاع الواتساب مبيردش عليا ليه؟\" (why doesn't the WhatsApp model answer me?). Coordinator Workshop 786471756d40418585bf534c122ffe01: in whatsapp_responder, an ask that ends no_agent retries with the next installed agent and never drops, with one plain line after the last fallback; a reply answers his newest message with its quoted context first. Real cases ask:3EB0EC246316BCAEF57D12 (copilot policy-refused, claude sign-in expired, codex timed out) and the 16:16 quoted link answered with an older topic. Worktree from origin/main 0bf85a011, run-heavy, commit only.",
       "scope": [

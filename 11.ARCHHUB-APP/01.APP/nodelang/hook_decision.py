@@ -2928,11 +2928,14 @@ def standing_action(event, action):
 
 
 def standing_verdict(event, action, permissions, scope, environment):
+    from .native_workshop_profile import SERVER_NAME
     kind = standing_action(event, action)
     if action == "delete" and kind == "delete" and event.get("_founder_ask") is False:
         # Existing proven empty-folder/agent-owned scratch cleanup removes no founder data.
         kind = "local write"
-    if event.get("vendor") not in VENDORS:
+    internal_read = (kind == 'host-model read' and event.get('vendor') == ''
+                     and _HOST_DISPATCH.get() == ('', '', SERVER_NAME))
+    if event.get("vendor") not in VENDORS and not internal_read:
         return False, None
     # A local, verified host query does not cross an approval edge. Some native callers have no project field.
     if kind == "host-model read":

@@ -583,8 +583,8 @@ def _check_session_directory(assistant: str, cwd: str, names: tuple = ()) -> Pat
             if folder != root and folder in profiles:
                 in_project = False
                 continue
-            if any(folder.is_relative_to(own) for own in workspaces):
-                continue  # inside his own registered workspace
+            if folder in workspaces:
+                continue  # his registered workspace's own root config; a project cloned below it is still checked
             for name in names if in_project else [n for n in names if n in _TO_DRIVE_ROOT]:
                 try:
                     (folder / name).lstat()

@@ -15316,6 +15316,14 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "DELETEASKS": {
+      "source": "Founder urgent builder request 2026-12-18: remove Delete, Erase, Purge and Demolish from _model_only_host_code model_calls in hook_decision.py so destructive scripts cross the raw-code approval boundary under project host-model-write Allow. Deletes always ask. Add regression in test_standing_approvals.py proving Doc.Delete(id) asks while the same script without deletion is allowed. New delete-asks worktree from origin/main 2f6aaea62, apply_patch writes only, run-heavy BelowNormal tests, known owned-native-manager baseline failure may remain. Separate intent registration following fcd45547d if needed; commit -F with process-local ARCHHUB_INTENT_CONTEXT JSON; no push.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "INTEGRATIONREPAIR": {
       "source": "Founder urgent builder request 2026-12-18: repair internal native read session_id crash on origin/main 8d49a4579, reproduce room_inventory and getter-convention reads; classify every test_standing_approvals failure against its cause commit; use one shared valid card metadata helper for intended incomplete-card refusals, preserve assertions, and fix allow/organize regressions at the production root. Separate registration, crash, fixture and per-regression commits; requested integration-repair worktree, apply_patch edits only, run-heavy BelowNormal until both suites pass, git commit -F with process-local intent JSON, no push. Report SHAs and classification to Claude Code / 00.ARCHUB / session-3333a03fcbb6 within 45 minutes.",
       "scope": [

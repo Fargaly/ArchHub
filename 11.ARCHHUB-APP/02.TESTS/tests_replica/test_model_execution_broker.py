@@ -7,12 +7,24 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 import nodelang.model_execution_broker as broker_module
 from nodelang.model_execution_broker import (
     HostProcessResult,
     LocalModelExecutionHost,
     ModelExecutionBroker,
 )
+
+
+_OS_PROFILES = broker_module._user_profiles
+
+
+@pytest.fixture(autouse=True)
+def isolated_home_is_the_profile(monkeypatch):
+    """Each court's isolated home stands for the user profile, as C:\\Users\\<name> does on his PC (its TEMP lives
+    there); the real OS profile list is tested on its own below."""
+    monkeypatch.setattr(broker_module, "_user_profiles", lambda: _OS_PROFILES() | {Path.home().resolve()})
 
 
 def _review() -> bytes:
@@ -149,6 +161,27 @@ def test_a_planted_profile_marker_exempts_nothing_and_claude_project_settings_re
             "provider_binding_denied"
         (project / name).unlink()
     assert not host.process_calls
+
+
+def test_a_home_set_by_the_environment_is_not_a_profile(tmp_path, monkeypatch):
+    """Codex review of 430fe5933: Path.home() follows USERPROFILE/HOME, so it is never trusted on its own on Windows."""
+    import os
+    import subprocess
+    import pytest
+    if os.name != "nt":
+        pytest.skip("the OS profile list is Windows")
+    fake = tmp_path / "fakehome"
+    sub = fake / "repo" / "sub"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(fake / "repo")], check=True)
+    (fake / ".env").write_text("POISON=1\n")
+    monkeypatch.setenv("USERPROFILE", str(fake))
+    monkeypatch.setenv("HOME", str(fake))
+    monkeypatch.setattr(broker_module, "_user_profiles", _OS_PROFILES)
+    assert fake.resolve() not in broker_module._user_profiles()
+    host = _Host(HostProcessResult(True, b'{"response":"ok"}'))
+    assert _broker(tmp_path, host).chat("gemini", "", [{"content": "check"}], session={"cwd": str(sub)})[
+        "error_code"] == "provider_binding_denied" and not host.process_calls
 
 
 def test_his_workspace_root_config_is_his_but_a_repo_cloned_inside_it_is_checked(tmp_path, monkeypatch):

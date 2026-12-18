@@ -541,19 +541,23 @@ _PROJECT_CONFIG = {
 
 
 def _user_profiles() -> set:
-    """The real user profile folders, from the OS profile list (never from a file a folder could carry), plus home."""
-    found = {Path.home().resolve()}
-    if os.name == "nt":
-        import winreg
-        try:
-            key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as profiles:
-                for index in range(winreg.QueryInfoKey(profiles)[0]):
-                    with winreg.OpenKey(profiles, winreg.EnumKey(profiles, index)) as one:
-                        found.add(Path(os.path.expandvars(winreg.QueryValueEx(one, "ProfileImagePath")[0])).resolve())
-        except OSError as unread:  # home alone: fewer folders skipped, never more
-            import logging
-            logging.getLogger(__name__).warning("User profile list unreadable: %s", unread)
+    """The real user profile folders, from the OS profile list on Windows (never from a file a folder could carry,
+    nor from USERPROFILE/HOME, which the environment sets); elsewhere the home folder."""
+    if os.name != "nt":
+        return {Path.home().resolve()}
+    import winreg
+    found = set()
+    try:
+        key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as profiles:
+            for index in range(winreg.QueryInfoKey(profiles)[0]):
+                with winreg.OpenKey(profiles, winreg.EnumKey(profiles, index)) as one:
+                    path = str(winreg.QueryValueEx(one, "ProfileImagePath")[0])
+                if "%" not in path:  # service profiles name %systemroot%; a variable is the environment again
+                    found.add(Path(path).resolve())
+    except OSError as unread:  # no profile is exempt: more is refused, never less
+        import logging
+        logging.getLogger(__name__).warning("User profile list unreadable: %s", unread)
     return found
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import atexit
+import importlib.util
 import json
 import os
 import re
@@ -146,12 +147,28 @@ def mark_test_processes():
     subprocess.Popen = MarkedProcess
 
 
+def comtypes_run_cache():
+    """A court's typelib wrappers go to one cache beside its guard log, never into the interpreter's comtypes/gen
+    (comtypes.client.gen_dir, https://comtypes.readthedocs.io/en/stable/client.html#gen-dir). Every guarded process
+    runs this file first (install, or the --marker-only child entrypoint), so children and grandchildren share it."""
+    log = os.environ.get("ARCHHUB_PROFILE_GUARD_LOG")
+    if os.name != "nt" or not log or importlib.util.find_spec("comtypes") is None:
+        return
+    cache = Path(log).parent / "comtypes-gen"
+    cache.mkdir(parents=True, exist_ok=True)
+    from comtypes import client, gen
+    client.gen_dir = str(cache)
+    gen.__path__ = [str(cache)]  # wrappers already in the interpreter are generated again here
+
+
+comtypes_run_cache()
 _INSTALLED = False
 
 
 def install(log=None, *, protected=()):
     global _INSTALLED
     mark_test_processes()
+    comtypes_run_cache()
     if _INSTALLED:
         return
     roots = (*_real_profile_paths(), *(_profile_path(path) for path in protected),

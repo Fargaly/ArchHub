@@ -77,14 +77,6 @@ def main(argv=None) -> int:
     if (suite, step) == ("desktop", "wheelhouse"):
         (wheels / "wheelhouse.sha256").write_text("".join(
             f"{hashlib.sha256(w.read_bytes()).hexdigest()}  {w.name}\n" for w in sorted(wheels.glob("*.whl"))), encoding="utf-8")
-    if (suite, step) == ("desktop", "venv"):
-        # comtypes writes its generated wrappers into its own package the first time a UI-automation court runs, which
-        # changed the venv after its manifest; generate them now (UIAutomationClient, stdole and their typelib modules)
-        code = subprocess.run([str(venv / "Scripts" / "python.exe"), "-I", "-c",
-                               "import comtypes.client as c; c.GetModule('UIAutomationCore.dll'); c.GetModule('stdole2.tlb')"]
-                              ).returncode
-        if code:
-            return code
     if step == "venv":
         (root / "manifest.json").write_text(json.dumps({
             "lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest(), "files": venv_manifest(venv)}, indent=1),

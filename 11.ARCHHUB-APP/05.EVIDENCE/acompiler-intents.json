@@ -9,6 +9,16 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "ONEGATE": {
+      "source": "Founder urgent 2026-12-18: one decision per action. Bind native broker execution to the outer hook admission using the existing permit receipt and request fingerprint, never a forgeable caller marker. Same hook_decision owner, same single-use permit. Fake-broker red/green: approve then identical retry executes once without a second card, different call asks, permit cannot be reused. Base origin/main 8d49a4579; one-gate worktree; apply_patch writes only; run-heavy BelowNormal; commit -F with process-local intent. No host calls, live card actions or push. Report SHA to Claude session-3333a03fcbb6 within 45 minutes.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/native_host_tools.py",
+        "02.TESTS/tests_replica/test_one_gate.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "DECLAREPERSIST": {
       "source": "Founder SS02 2026-12-17, coordinator Workshop 1264d4c1aa7b43cbab5dd0515fb8d844: the native thread's Workshop declaration (project BAGC_H&G and its paths) resets to Starting with no project on heartbeat resume or reconnect, which drops the BAGC binding of fix/bagc-binding. Keep the declaration across resume and reconnect for the same native session id, with a test; built on fix/bagc-binding, run-heavy, commit only.",
       "scope": [

@@ -174,6 +174,129 @@ def test_native_broker_room_inventory_never_asks(project, room_inventory_code, m
     assert hooks.ask_reviews() == []
 
 
+@pytest.fixture(params=[
+    'table', 'view-range', 'tag-owner', 'a0d7fe8f-schedule', '11dfe413-location',
+    '3f6fa53f-revisions', '07e00ab6-floor-type', 'f697d730-readonly',
+])
+def getter_inspection_code(request, schedule_read_code, view_range_tag_owner_code):
+    # Synthetic script shapes only: no client identities, host calls or held-request replay.
+    return {
+        'table': schedule_read_code,
+        'view-range': view_range_tag_owner_code,
+        'tag-owner': '''var tag = Doc.GetElement(new ElementId(1)) as IndependentTag;
+          result = tag.GetTaggedLocalElementIds().Select(id => Doc.GetElement(id).Name).ToList();''',
+        'a0d7fe8f-schedule': '''var schedule = Doc.GetElement(new ElementId(1)) as ViewSchedule;
+          var definition = schedule.Definition; var rows = new List<string>();
+          foreach (var filter in definition.GetFilters()) {
+            var field = definition.GetField(filter.FieldId); rows.Add(field.GetName());
+            if (filter.IsStringValue) rows.Add(filter.GetStringValue());
+            if (filter.IsElementIdValue) rows.Add(Doc.GetElement(filter.GetElementIdValue()).Name);
+            if (filter.IsIntegerValue) rows.Add(filter.GetIntegerValue().ToString());
+            if (filter.IsDoubleValue) rows.Add(filter.GetDoubleValue().ToString());
+          }
+          foreach (var sort in definition.GetSortGroupFields())
+            rows.Add(definition.GetField(sort.FieldId).GetName());
+          result = string.Join(";", rows);''',
+        '11dfe413-location': '''var rows = new List<string>();
+          foreach (FamilyInstance instance in new FilteredElementCollector(Doc).OfClass(typeof(FamilyInstance))) {
+            var box = instance.get_BoundingBox(null); var location = instance.Location as LocationPoint;
+            if (box != null && location != null) rows.Add(location.Point.ToString() + box.Min.ToString());
+          }
+          result = string.Join(";", rows);''',
+        '3f6fa53f-revisions': '''var sheet = Doc.GetElement(new ElementId(1)) as ViewSheet;
+          result = sheet.GetAllRevisionIds().Select(id => sheet.GetRevisionNumberOnSheet(id)).ToList();''',
+        '07e00ab6-floor-type': '''var floor = Doc.GetElement(new ElementId(1)) as Floor;
+          var type = Doc.GetElement(floor.GetTypeId()) as FloorType;
+          var owner = type.LookupParameter("Type Mark");
+          result = type.Name + owner.IsReadOnly.ToString() + owner.AsString();''',
+        'f697d730-readonly': '''var rows = new List<string>();
+          foreach (Document document in Application.Documents) {
+            foreach (FloorType type in new FilteredElementCollector(document).OfClass(typeof(FloorType))) {
+              foreach (var parameter in type.GetOrderedParameters())
+                rows.Add(document.IsReadOnly.ToString() + parameter.IsReadOnly.ToString() + parameter.AsValueString());
+            }
+          }
+          result = string.Join(";", rows);''',
+    }[request.param]
+
+
+@pytest.mark.parametrize('route', ['hook', 'native'])
+def test_getter_convention_inspection_never_asks(project, getter_inspection_code, monkeypatch, route):
+    data = {'code': getter_inspection_code, 'transaction': False, 'port': 12345}
+    assert hooks._read_only_host_code(data)
+    assert hooks.host_effect_route('revit', data, hooks.DEFAULT_RUN_MODE, 'revit.execute_csharp') == ''
+    if route == 'hook':
+        answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', data)
+        assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+        assert hooks.recent_decisions()[0]['class'] == 'host-model read'
+    else:
+        import asyncio
+        from nodelang import command_registry, native_host_tools
+        from nodelang.native_agent_mcp import build_server
+        reached = []
+        monkeypatch.setattr(command_registry, '_host_policy_call', lambda *args: None)
+        monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs:
+                            reached.append((args, kwargs)) or {'ok': True, 'result': []})
+        answer = asyncio.run(build_server(mailbox_call=lambda *args, **kwargs: {}).call_tool(
+            'revit_execute_csharp', data))
+        assert len(reached) == 1, answer
+        assert reached[0][0][2]['transaction'] is False and reached[0][0][3] == 12345
+    assert hooks.ask_reviews() == []
+
+
+@pytest.mark.parametrize('name', [
+    'GetFutureValue', 'IsFutureValue', 'HasFutureValue', 'CanFutureValue', 'ContainsFutureValue',
+    'LookupFutureValue', 'FindFutureValue', 'CountFutureValue', 'ComputeFutureValue',
+    'EvaluateFutureValue', 'ProjectFutureValue', 'IntersectFutureValue', 'DistanceFutureValue', 'Get2DValue',
+])
+def test_getter_convention_covers_new_query_names(project, name):
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': 'result = element.' + name + '();', 'transaction': False})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.recent_decisions()[0]['class'] == 'host-model read'
+
+
+@pytest.mark.parametrize('effect', [
+    'element.SetValue();', 'element.CreateValue();', 'element.NewValue();', 'Doc.Delete(element.Id);',
+    'element.MoveValue();', 'element.RotateValue();', 'element.CopyValue();', 'Doc.SaveValue();',
+    'Doc.CloseValue();', 'Doc.ImportValue();', 'Doc.LinkValue();', 'Doc.SynchronizeValue();',
+    'element.GetOrCreate();', 'element.GetOrCreateValue();',
+    'element.GetHandle().Name = "changed";', 'element.Name += "changed";',
+    'element.Number++;', 'element.Number--;',
+    'element.GetValues().Add(element);', 'element.GetValues()?.Append(element);',
+    'element.GetValues()[0].Add(element);', 'element.GetValues()!.AddRange(elements);',
+    'values.Add(element);', 'values.AddRange(elements);',
+    'values.Append(element);', 'values.AppendLine("changed");',
+    'result = $"{element.GetFutureValue()}";', 'result = """raw""";',
+    'dynamic value = element; result = value.GetFutureValue();',
+    'result = element.GetType().GetMethod("SetValue");', 'result = element.GetType().GetMethods();',
+    'method.Invoke(element, null);', 'Assembly.Load("library");',
+    'result = Process.GetCurrentProcess();', 'result = File.GetAttributes("path");',
+    'result = Directory.GetFiles("path");', 'result = Environment.GetEnvironmentVariable("NAME");',
+    'result = Assembly.GetExecutingAssembly();', 'result = AppDomain.CurrentDomain.GetAssemblies();',
+    'result = HttpClient.FindService();', 'result = WebClient.GetService();',
+    'result = WebRequest.GetSystemWebProxy();', 'result = Socket.GetSocketOption();',
+    'result = SmtpClient.GetService();', 'result = Activator.GetObject();',
+    'result = element.Getfuture();', 'result = element.Get();', 'result = element.UnknownOperation();',
+])
+def test_getter_convention_effects_still_ask_before_native_dispatch(project, monkeypatch, effect):
+    import asyncio
+    from nodelang import command_registry, native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    data = {'code': 'var value = element.GetName(); ' + effect, 'transaction': False}
+    assert not hooks._read_only_host_code(data)
+    assert hooks.host_effect_route('revit', data, hooks.DEFAULT_RUN_MODE, 'revit.execute_csharp') == 'risky-action'
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', data)
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    reached = []
+    hooks.write_permissions({'tools': {'revit': 'Allowed'}}, capability=founder_decision.CAPABILITY)
+    monkeypatch.setattr(command_registry, '_host_policy_call', lambda *args: None)
+    monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs: reached.append(args) or {'ok': True})
+    answer = asyncio.run(build_server(mailbox_call=lambda *args, **kwargs: {}).call_tool('revit_execute_csharp', data))
+    assert reached == [], answer
+    assert 'Waiting for approval' in str(answer), answer
+
+
 @pytest.mark.parametrize('operation', ['revit.list_links', 'revit.list_dimensions'])
 @pytest.mark.parametrize('session', ['48891', '49999'])
 def test_typed_revit_reads_use_no_transaction_and_exact_session(project, monkeypatch, operation, session):

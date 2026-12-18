@@ -2741,6 +2741,13 @@ _HOST_QUERY_CALLS = frozenset((
     "StringBuilder Serialize SerializeObject typeof if for foreach while switch catch using"
 ).split())
 _HOST_DYNAMIC_STRINGS = re.compile(r'(?:\$@?|@\$)"|"{3}')
+_HOST_QUERY_NAME = re.compile(
+    r'(?:Get|Is|Has|Can|Contains|Lookup|Find|Count|Compute|Evaluate|Project|Intersect|Distance)[A-Z0-9]\w*')
+_HOST_QUERY_DENY = re.compile(
+    r'\b(?:GetOrCreate\w*|File|Directory|Process|HttpClient|WebClient|WebRequest|Socket|SmtpClient|'
+    r'Reflection|Activator|AppDomain|Assembly|Environment|GetMethods|GetConstructors?|GetMembers?|'
+    r'GetProperties|GetFields|GetEvents?|GetInterfaces?|GetTypeInfo|GetTypeFrom\w*)\b|'
+    r'[)\]!?]\s*\.\s*(?:Add|AddRange|Append|AppendLine)\s*\(')
 
 
 def _read_only_host_code(data):
@@ -2759,7 +2766,9 @@ def _read_only_host_code(data):
         if match[1] not in locals_only:
             return False
     calls = re.findall(r"\b([A-Za-z_]\w*)\s*(?:<[^;(){}]*>)?\s*\(", text)
-    return all(name in _HOST_QUERY_CALLS for name in calls)
+    # Getter conventions extend queries, never process/reflection escapes or the structural guards above.
+    return not _HOST_QUERY_DENY.search(text) and all(
+        name in _HOST_QUERY_CALLS or _HOST_QUERY_NAME.fullmatch(name) for name in calls)
 
 
 def _model_only_host_code(data):

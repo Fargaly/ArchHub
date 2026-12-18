@@ -528,7 +528,36 @@ _PROJECT_CONFIG = {
     "opencode": ("opencode.json", "opencode.jsonc", ".opencode"),
     "codex": (".codex/config.toml", ".codex/hooks.json"),
     "copilot": (".github/hooks", ".github/mcp.json", ".copilot"),
+    # Claude also launches with --setting-sources "" --strict-mcp-config; refusing first means no launch switch is
+    # the only guard (Codex review of c45954f9c).
+    "claude": (".claude/settings.json", ".claude/settings.local.json", ".mcp.json"),
 }
+
+
+def _user_profiles() -> set:
+    """The real user profile folders, from the OS profile list (never from a file a folder could carry), plus home."""
+    found = {Path.home().resolve()}
+    if os.name == "nt":
+        import winreg
+        try:
+            key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as profiles:
+                for index in range(winreg.QueryInfoKey(profiles)[0]):
+                    with winreg.OpenKey(profiles, winreg.EnumKey(profiles, index)) as one:
+                        found.add(Path(os.path.expandvars(winreg.QueryValueEx(one, "ProfileImagePath")[0])).resolve())
+        except OSError as unread:  # home alone: fewer folders skipped, never more
+            import logging
+            logging.getLogger(__name__).warning("User profile list unreadable: %s", unread)
+    return found
+
+
+def _his_workspaces() -> tuple:
+    """His registered workspaces (SPEC §9.6: open to his own agents): their own agent config is his, not a project's."""
+    try:
+        from .workspace_roots_catalogue import read_registered_roots
+        return tuple(Path(row["path"]).resolve() for row in read_registered_roots()[0].values())
+    except Exception:  # noqa: BLE001 - unreadable catalogue: nothing is trusted, so more is refused, never less
+        return ()
 # The empty run folder's parents must carry no agent configuration or instructions at all.
 _ANY_PROJECT_CONFIG = tuple(name for names in _PROJECT_CONFIG.values() for name in names) + (
     ".claude", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".gemini")
@@ -540,7 +569,7 @@ _TO_DRIVE_ROOT = (".gemini/.env", ".env")
 def _check_session_directory(assistant: str, cwd: str, names: tuple = ()) -> Path:
     """The resolved session folder, or ValueError when it or a parent up to its project root
     (.git) holds project configuration the assistant would load; env files up to the drive root.
-    The person's own home folder config stays theirs."""
+    A real user profile folder (the OS profile list) and his registered workspaces hold his own config."""
     if not cwd:
         raise ValueError("missing session directory")
     names = names or _PROJECT_CONFIG.get(assistant, ())
@@ -548,13 +577,14 @@ def _check_session_directory(assistant: str, cwd: str, names: tuple = ()) -> Pat
         root = Path(cwd).resolve(strict=True)
         if not root.is_dir():
             raise ValueError("invalid session directory")
-        home = Path.home().resolve()
+        profiles, workspaces = _user_profiles(), _his_workspaces()
         in_project = True
         for folder in (root, *root.parents):
-            # A user profile folder (home, or any Windows profile root) holds that person's own config.
-            if folder != root and (folder == home or (folder / "NTUSER.DAT").exists()):
+            if folder != root and folder in profiles:
                 in_project = False
                 continue
+            if any(folder.is_relative_to(own) for own in workspaces):
+                continue  # inside his own registered workspace
             for name in names if in_project else [n for n in names if n in _TO_DRIVE_ROOT]:
                 try:
                     (folder / name).lstat()

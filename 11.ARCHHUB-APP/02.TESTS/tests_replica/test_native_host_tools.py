@@ -47,7 +47,12 @@ MAX = {"port": 48886, "pid": 3, "revit_version": None, "service_version": "0.2.0
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
     from nodelang import host_brokers
+    from nodelang import hook_decision
     from nodelang.user_paths import state_directory
+    from test_standing_approvals import card_input
+    ask_payload = hook_decision.ask_payload
+    monkeypatch.setattr(hook_decision, 'ask_payload',
+                        lambda event, action, data, **kwargs: ask_payload(event, action, card_input(data), **kwargs))
     calls = []
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path / "ArchHub"))
@@ -187,9 +192,9 @@ def test_native_revit_phases_keeps_signed_result_or_refusal(rig, signed_reply, m
     assert [route for route, _ in calls] == ["/exec"]
 
 
-@pytest.mark.parametrize("name,args", [("revit_execute_csharp", {"code": "result=1;"}),
+@pytest.mark.parametrize("name,args", [("revit_execute_csharp", {"code": "Doc.Regenerate();"}),
     ("revit_screenshot", {}), ("revit_open_document", {"path": "fixture.rvt"}),
-    ("acad_execute_csharp", {"code": "result=1;"}), ("max_execute_python", {"code": "1"}),
+    ("acad_execute_csharp", {"code": "Doc.Editor.Regen();"}), ("max_execute_python", {"code": "1"}),
     ("max_execute_maxscript", {"script": "1"}), ("rhino_execute_python", {"code": "1"}),
     ("blender_execute_python", {"code": "1"})])
 def test_effects_refuse_before_dispatch_without_local_permission(rig, name, args):
@@ -217,7 +222,7 @@ def test_timeout_is_uncertain_never_retried(rig, monkeypatch):
         rig.calls.append("sent")
         raise TimeoutError("timeout")
     monkeypatch.setattr(clean_revit_adapter, "_call", silent)
-    result = approved(rig, monkeypatch, "revit_execute_csharp", {"code": "result=1;"})
+    result = approved(rig, monkeypatch, "revit_execute_csharp", {"code": "Doc.Regenerate();"})
     assert result["confirmed"] is False and "Do not run it again" in result["unconfirmed"]
     assert rig.calls == ["sent"]
 
@@ -233,11 +238,11 @@ def test_ambiguity_and_wrong_host_refuse(rig):
 
 
 def test_existing_payloads_timeouts_and_screenshot_default(rig, monkeypatch):
-    approved(rig, monkeypatch, "revit_execute_csharp", {"code": "open", "transaction": False})
+    approved(rig, monkeypatch, "revit_execute_csharp", {"code": "Doc.Regenerate();", "transaction": False})
     approved(rig, monkeypatch, "revit_screenshot")
     tool(rig, "revit_info")
     tool(rig, "acad_info")
-    assert rig.calls[0] == ("broker", 48884, "/exec", {"code": "open", "transaction_name": "ArchHub", "transaction": False}, 240.0)
+    assert rig.calls[0] == ("broker", 48884, "/exec", {"code": "Doc.Regenerate();", "transaction_name": "ArchHub", "transaction": False}, 240.0)
     assert rig.calls[1] == ("broker", 48884, "/screenshot", {"output_path": r"C:\temp\revit_view.png", "width_px":1920},240.0)
     assert [row[-1] for row in rig.calls[2:]] == [1.5, 1.5]
 
@@ -363,7 +368,9 @@ def test_mcp_server_spec_writes_only_the_shipped_server_and_asks_before_brain(in
         assert set(spec["remove"]) == set(FOUNDER_LEGACY)
         assert set(spec["ask"]) == {"brain"}
     assert mcp_server_spec("codex", environment={})["add"][SERVER_NAME]["env_vars"] == ["CODEX_THREAD_ID"]
-    opencode = mcp_server_spec("opencode", environment={})["add"][SERVER_NAME]
+    spec = mcp_server_spec("opencode", environment={})
+    assert spec["server_name"] == "archhub-agent" and set(spec["add"]) == {"archhub-agent"}
+    opencode = spec["add"]["archhub-agent"]
     assert opencode["type"] == "local" and opencode["command"][-1] == str(install)
     assert opencode["environment"]["ARCHHUB_COORDINATION_VENDOR"] == "opencode"
     with pytest.raises(ValueError):

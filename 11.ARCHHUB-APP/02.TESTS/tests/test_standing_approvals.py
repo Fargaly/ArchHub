@@ -29,8 +29,16 @@ def project(tmp_path, monkeypatch):
     return work, owner
 
 
+def card_input(arguments):
+    """Supply a complete request while leaving each test's policy and operation intact."""
+    defaults = {'project': 'Standing policy fixture', 'why': 'Verify the requested standing policy boundary',
+                'steps': ['Run the operation described by this test'],
+                'model_name': 'Fixture model', 'view_name': 'Fixture view'}
+    return {**arguments, **{key: arguments.get(key) or value for key, value in defaults.items()}}
+
+
 def call(project, tool, arguments, vendor='codex'):
-    return hooks.decide({'tool_name': tool, 'tool_input': arguments, 'cwd': str(project[0]),
+    return hooks.decide({'tool_name': tool, 'tool_input': card_input(arguments), 'cwd': str(project[0]),
                          'session_id': 'standing-' + vendor, 'hook_event_name': 'PreToolUse'},
                         vendor, environment=dict(os.environ))
 
@@ -295,7 +303,7 @@ def test_getter_convention_effects_still_ask_before_native_dispatch(project, mon
     import asyncio
     from nodelang import command_registry, native_host_tools
     from nodelang.native_agent_mcp import build_server
-    data = {'code': 'var value = element.GetName(); ' + effect, 'transaction': False}
+    data = card_input({'code': 'var value = element.GetName(); ' + effect, 'transaction': False})
     assert not hooks._read_only_host_code(data)
     assert hooks.host_effect_route('revit', data, hooks.DEFAULT_RUN_MODE, 'revit.execute_csharp') == 'risky-action'
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', data)
@@ -840,7 +848,7 @@ def test_real_native_write_uses_one_card_then_the_project_policy(project, monkey
     monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs:
                         calls.append(args) or {'ok': True, 'result': []})
     server = build_server(mailbox_call=lambda *args, **kwargs: {})
-    args = {'code': 'Doc.Regenerate();', 'transaction': True}
+    args = card_input({'code': 'Doc.Regenerate();', 'transaction': True})
     answer = asyncio.run(server.call_tool('revit_execute_csharp', args))
     assert 'approvalId' in json.dumps(answer, default=str) and not calls
     assert len(hooks.ask_reviews()) == 1
@@ -985,7 +993,7 @@ def test_owned_native_manager_binds_outside_cwd_and_clears_private_dispatch(proj
         return original(event, environment)
     monkeypatch.setattr(hooks, '_native_host_dispatch_matches', dispatch_matches)
     server = build_server(mailbox_call=lambda *args, **kwargs: {})
-    arguments = {'code': 'view.HideElements(ids); Doc.Regenerate();', 'transaction': True}
+    arguments = card_input({'code': 'view.HideElements(ids); Doc.Regenerate();', 'transaction': True})
     first = asyncio.run(server.call_tool('revit_execute_csharp', arguments))
     assert 'approvalId' in json.dumps(first, default=str) and reached == []
     assert hooks._HOST_DISPATCH.get() is None

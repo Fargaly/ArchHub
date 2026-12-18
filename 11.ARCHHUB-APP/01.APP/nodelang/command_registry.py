@@ -169,6 +169,7 @@ def _guard_agent_effects(server, commands):
 
     async def call_tool(name, arguments, context=None, convert_result=False):
         import os
+        native_request = (name, arguments or {})  # original MCP bytes' values, before defaults and folded verbs
         command = commands.get(name)
         spec = specs.get(name)
         # R192: a write verb reached through <program>_run is held exactly as its own tool was.
@@ -224,15 +225,17 @@ def _guard_agent_effects(server, commands):
                     # This manager belongs to ArchHub's own MCP server. Identity comes from its native attachment.
                     dispatch = _HOST_DISPATCH.set((caller[1], caller[0]['session_id'], SERVER_NAME))
                     try:
-                        admission = decide(caller[0], caller[1])
+                        admission = decide(caller[0], caller[1], _native_request=native_request)
                     finally:
                         _HOST_DISPATCH.reset(dispatch)
                     if admission['verdict'] == 'refuse':
                         raise ToolError('Refused: ' + '; '.join(admission['notes'] or admission['rules']))
-                    if admission.get('standingPolicy'):
-                        if admission['verdict'] == 'ask':
-                            answer = {'ok': True, 'status': 'Waiting for approval', 'approvalId': admission.get('hold')}
-                            return tool.fn_metadata.convert_result(answer) if convert_result else answer
+                    if admission['verdict'] == 'ask':
+                        if not admission.get('hold'):
+                            raise ToolError('Refused: ' + '; '.join(admission['notes'] or admission['rules']))
+                        answer = {'ok': True, 'status': 'Waiting for approval', 'approvalId': admission['hold']}
+                        return tool.fn_metadata.convert_result(answer) if convert_result else answer
+                    if admission.get('standingPolicy') or admission.get('permitAdmission'):
                         # The common policy has admitted this exact call, including harm/Off/Plan-only checks.
                         # Use the existing admitted execution context so a downstream adapter adds no second card.
                         tokens = (_RELEASING.set(True), SETTING_ALLOWS.set(True), EFFECT_CHECK.set(False))

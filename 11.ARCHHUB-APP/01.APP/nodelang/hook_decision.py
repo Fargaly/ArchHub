@@ -5078,10 +5078,12 @@ def _close_ran_cards(payload: dict, vendor: str, environment) -> dict:
             "findings": [], "scanners": {}, "closed": closed}
 
 
-def decide(payload: dict, vendor: str = "", *, environment=None, replay=None, _read_broker=False):
+def decide(payload: dict, vendor: str = "", *, environment=None, replay=None, _read_broker=False,
+           _native_request=None):
     """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
     environment = os.environ if environment is None else environment
-    result = _decide(payload, vendor, environment=environment, replay=replay, _read_broker=_read_broker)
+    result = _decide(payload, vendor, environment=environment, replay=replay, _read_broker=_read_broker,
+                     _native_request=_native_request)
     if result.get("_cold_required"):
         return result
     scope = result.pop("_decision_scope", None)
@@ -5113,7 +5115,8 @@ def harm_refusal(payload: dict, environment=None) -> dict:
     return _decide(payload, "", environment=environment, harm_only=True)
 
 
-def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, harm_only=False, _read_broker=False):
+def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, harm_only=False, _read_broker=False,
+            _native_request=None):
     """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
     environment = os.environ if environment is None else environment
     if "approval" in payload:  # an Approve click answers at once: the reclassification runs on agents' calls
@@ -5246,10 +5249,19 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
     mode = None if rules else mode_verdict(event, action, permissions, environment, scope)  # a forbid wins
     hold_id = ""
     if mode and mode[0] == "ask" and secret:
-        # A held call is saved with its arguments for his card: one carrying a secret is refused instead, so no
-        # plaintext copy is written (Codex release review ff021c2bd9a2).
+        # Never save a secret on a card, or admit it through a previously issued native receipt.
         mode = ("refuse", "secret-in-held-call")
         notes.append("A secret is in this call; it was not held for approval (that would save it). Remove the secret.")
+    # Only the native manager supplies the original request, before schema defaults/folded dispatch. Refusals
+    # above still win; an admission is claimed from the same owner that consumed the outer hook's permit.
+    permit_admission = False
+    if (mode and mode[0] == "ask" and _native_request is not None and _HOST_DISPATCH.get() is not None
+            and _native_host_dispatch_matches(event, environment)):
+        request = {key: event[key] for key in ("vendor", "session", "cwd")}
+        request.update(tool=_native_request[0], input=_native_request[1])
+        permit_admission = _take_native_admission(request, _asker(event, scope), environment)
+        if permit_admission:
+            mode = None
     if mode and mode[0] == "ask":
         if _read_broker:
             # Even a read can consume a one-shot permit. Keep every Ask on the original path, so a native
@@ -5275,6 +5287,7 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
             digest = _call_digest(event, action, mode[1], replay=replay)
             taken = _take_permit(digest, environment, _asker(event, scope))
             if taken:
+                permit_admission = True
                 mode = None
             elif taken is None:   # no running ArchHub answered: nothing can approve it now, so nothing is held
                 mode = ("refuse", "app-not-running")
@@ -5309,6 +5322,8 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
                 "mode": (scope or {}).get("mode") or permissions["runMode"], "level": (scope or {}).get("level") or "Everywhere"}
     if hold_id:
         decision["hold"] = hold_id
+    if permit_admission:
+        decision["permitAdmission"] = True
     if verdict in ("allow", "organize") and event.get("_effect_check"):
         decision["route"] = "effect_check"  # B11's Revit bridge runs the effect check on this typed verb
     # a call carrying a secret never has its paths copied into the decision or its log (Codex 6b3fa1d1f22e)
@@ -5480,6 +5495,7 @@ _CLAIMED_ASK = contextvars.ContextVar("archhub_claimed_ask", default=None)
 # A restart forgets open permits: they are closed by settle_unsealed_approvals into one Home notice.
 _DECIDED = {}       # hold id -> input digest this process decided: the in-memory decision log a release re-checks
 _PERMITS = {}       # hold id -> {"digest", "asker", "at"}: permits Approve opened, in the server's memory only
+_NATIVE_ADMISSIONS = {}  # consumed permits awaiting their one native dispatch; never restored from disk
 _PERMITS_LOCK = threading.Lock()
 _SEAL_KEY = secrets.token_bytes(32)   # this process only; a seal made by any other process never verifies here
 # Automatic releases with their fixed labels: allowed without the capability only for a card the rule itself releases.
@@ -5548,11 +5564,14 @@ def _sealed(row, environment=None) -> bool:
         return False
 
 
-def _open_permit(row) -> None:
+def _open_permit(row, environment=None) -> None:
+    environment = os.environ if environment is None else environment
     with _PERMITS_LOCK:
         # The card's own time, as at build-20261207-1836-0b5c1c3: approving never resets or extends a permit's age.
         _PERMITS[row["id"]] = {"digest": row["input_digest"], "asker": row.get("asker"),
-                               "at": float(row.get("at") or 0), "snapshot": row.get("permit_snapshot")}
+                               "at": float(row.get("at") or 0), "snapshot": row.get("permit_snapshot"),
+                               "row": row, "revision": _tools_version_floor(_settings_dir(environment)),
+                               "state": canonical_path(state_directory(environment))}
 
 
 def _listed_in_group(environment, hold_id, digest, snapshot) -> bool:
@@ -5581,8 +5600,45 @@ def _take_permit_here(digest, asker, card=None, environment=None) -> bool:
             if (permit["digest"] == digest and permit["asker"] == asker and permit["at"] > expires_before
                     and _listed_in_group(environment, hold_id, digest, permit.get("snapshot"))):
                 _PERMITS.pop(hold_id)
+                if (permit.get("row", {}).get("replay") or {}).get("kind") == "permit":
+                    _NATIVE_ADMISSIONS[hold_id] = permit
                 return True
     return False
+
+
+def _take_native_admission_here(event, asker, environment) -> bool:
+    """Consume the outer permit's execution receipt once, matching its original fingerprint and scope."""
+    from .native_workshop_profile import SERVER_NAME
+    if not isinstance(event, dict) or not isinstance(asker, dict) or not asker.get("session"):
+        return False
+    # Only this server's namespace is equivalent to the native tool it actually dispatches.
+    outer = {**event, "tool": "mcp__" + SERVER_NAME + "__" + str(event.get("tool") or "")}
+    revision = _tools_version_floor(_settings_dir(environment))
+    expires_before = time.time() - APPROVAL_NODE["params"]["expire_seconds"]
+    with _PERMITS_LOCK:
+        for hold_id, permit in list(_NATIVE_ADMISSIONS.items()):
+            if permit["at"] <= expires_before or permit["revision"] != revision:
+                _NATIVE_ADMISSIONS.pop(hold_id)
+                continue
+            row = permit["row"]
+            material = row.get("material") or {}
+            candidate = dict(outer)
+            if "standing_revision" in material:
+                candidate["_standing_revision"] = material["standing_revision"]
+            if (permit["state"] == canonical_path(state_directory(environment))
+                    and permit["asker"] == asker and _replay_bound(row)
+                    and _call_digest(candidate, material["action"], row["rule"]) == permit["digest"]
+                    and _listed_in_group(environment, hold_id, permit["digest"], permit.get("snapshot"))):
+                _NATIVE_ADMISSIONS.pop(hold_id)
+                return True
+    return False
+
+
+def _take_native_admission(event, asker, environment) -> bool:
+    if _is_broker(environment):
+        return _take_native_admission_here(event, asker, environment)
+    reply = _broker_call(environment, {"op": "take_native_admission", "event": event, "asker": asker})
+    return bool(reply and reply.get("taken") is True)
 
 
 # ---- the broker pipe: held calls only (plain allow/refuse never leave the hook) -----------------------------------
@@ -5733,6 +5789,8 @@ def serve_decisions(environment=None, capability=None) -> str:
                                                environment)
             if reply["taken"]:
                 _permit_used(environment, request.get("card"), request["digest"], request.get("asker"))
+        elif type(request) is dict and request.get("op") == "take_native_admission":
+            reply["taken"] = _take_native_admission_here(request.get("event"), request.get("asker"), environment)
         elif type(request) is dict and request.get("op") == "decide_tool":
             reply = _broker_read_decision(request, environment)
         started, _ = win32file.WriteFile(handle, json.dumps(reply).encode("utf-8"), overlapped)
@@ -7694,7 +7752,7 @@ def ask_apply(root, digest, decision, environment=None, decided_by=None, receipt
         if claimed["row"] is not None and claimed["card"].get("status") == "declined":
             _hold_node_status(claimed["row"], "declined")
         if claimed.get("permitted"):
-            _open_permit(claimed["permitted"])   # the permit itself: server memory only (D-085 rev 2)
+            _open_permit(claimed["permitted"], environment)   # server memory only (D-085 rev 2)
             _hold_node_status(claimed["permitted"], "approved")
         answered = claimed.get('permitted') or claimed.get('row')
         if not automatic and answered and (answered.get('replay') or {}).get('kind') == 'permit':
@@ -7754,7 +7812,7 @@ def ask_apply(root, digest, decision, environment=None, decided_by=None, receipt
         _write_holds(path, held)
         claimed["card"] = _ask_card(row)
         if row["permit_open"]:
-            _open_permit(row)
+            _open_permit(row, environment)
         return None
 
     for attempt in range(3):   # the action has run once: its outcome is written, never run again, never left `releasing`

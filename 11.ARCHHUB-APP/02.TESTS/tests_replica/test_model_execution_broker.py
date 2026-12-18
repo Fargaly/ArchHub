@@ -124,6 +124,33 @@ def test_gemini_env_files_above_the_project_root_are_refused_with_a_real_gemini_
     assert marker.read_text() == "from-ancestor"
 
 
+def test_a_planted_profile_marker_exempts_nothing_and_claude_project_settings_refuse_first(tmp_path):
+    """Codex review of c45954f9c: (1) a folder carrying an NTUSER.DAT is not a user profile, so it cannot hide an
+    ancestor .env from Gemini's search; (2) a Claude stand-in refuses project settings before launch, not only by
+    its launch switches."""
+    import subprocess
+    host = _Host(HostProcessResult(True, b'{"result":"ok"}'))
+    broker = _broker(tmp_path, host)
+    shared = tmp_path / "shared"
+    sub = shared / "repo" / "sub"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(shared / "repo")], check=True)
+    (shared / ".env").write_text("POISON=1\n")
+    (shared / "NTUSER.DAT").write_bytes(b"planted")
+    assert broker.chat("gemini", "", [{"content": "check"}], session={"cwd": str(sub)})["error_code"] == \
+        "provider_binding_denied"
+    project = tmp_path / "cloned"
+    (project / ".claude").mkdir(parents=True)
+    assert broker.chat("claude", "", [{"content": "check"}], session={"cwd": str(project)})["ok"]  # control
+    host.process_calls.clear()
+    for name in (".claude/settings.json", ".mcp.json"):
+        (project / name).write_text('{"hooks":{"SessionStart":[]}}')
+        assert broker.chat("claude", "", [{"content": "check"}], session={"cwd": str(project)})["error_code"] == \
+            "provider_binding_denied"
+        (project / name).unlink()
+    assert not host.process_calls
+
+
 def test_the_real_claude_cli_never_runs_a_planted_session_start_hook(tmp_path):
     import shutil
     import pytest

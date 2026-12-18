@@ -2794,7 +2794,7 @@ def _model_only_host_code(data):
                        'Create CreateBound CreateUnbound NewFamilyInstance NewDetailCurve NewModelCurve NewRoom NewSpace '
                        'HideElements UnhideElements SetCategoryHidden SetFilterVisibility SetVisibility '
                        'SetElementOverrides SetWorksetVisibility ImageExportOptions ExportImage SetViewsAndSheets '
-                       'Activate ChangeTypeId Delete Erase Purge Demolish SaveAs').split())
+                       'Activate ChangeTypeId SaveAs').split())
     calls = re.findall(r'\b([A-Za-z_]\w*)\s*(?:<[^;(){}]*>)?\s*\(', text)
     return all(name in _HOST_QUERY_CALLS or name in model_calls for name in calls)
 

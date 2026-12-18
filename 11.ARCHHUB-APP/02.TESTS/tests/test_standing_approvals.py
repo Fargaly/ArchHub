@@ -47,6 +47,18 @@ def policy(project, level, owner, action, value):
     return approvals_action(project[1], 'setStandingApproval', [level, owner, action, value])
 
 
+@pytest.mark.parametrize('operation', ['Delete', 'Erase', 'Purge', 'Demolish'])
+def test_project_model_write_allow_still_asks_for_delete(project, operation):
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    code = 'Doc.Regenerate();'
+    allowed = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    assert allowed['verdict'] == 'allow' and not allowed.get('hold'), allowed
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': code + f'Doc.{operation}(id);'})
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert not hooks._model_only_host_code({'code': code + f'Doc.{operation}(id);'})
+
+
 @pytest.mark.parametrize('code', [
     'result = typeof(X).GetProperty("P").GetValue(o);',
     'result = o.GetType().GetField("f").GetValue(o);',

@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "REVIEWFIX": {
+      "source": "Founder urgent builder request 2026-12-18: repair release broker refusal of origin/main 8d49a457. Image-only export reclassification must retain every SetViewsAndSheets/options-call argument for _read_only_host_code validation so nested mutations keep approval. Check event vendor against VENDORS before allowing host-model reads; unknown vendors receive no standing allowance, known reads remain card-free. Add RED/GREEN regressions in test_standing_approvals.py, run through run-heavy.ps1 BelowNormal. Worktree 10.PRODUCT/_WIP/review-fix from origin/main; apply_patch file writes only; separate intent registration following fcd45547d; git commit -F with process-local JSON ARCHHUB_INTENT_CONTEXT; no push; final SHA within 30 minutes.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "DECLAREPERSIST": {
       "source": "Founder SS02 2026-12-17, coordinator Workshop 1264d4c1aa7b43cbab5dd0515fb8d844: the native thread's Workshop declaration (project BAGC_H&G and its paths) resets to Starting with no project on heartbeat resume or reconnect, which drops the BAGC binding of fix/bagc-binding. Keep the declaration across resume and reconnect for the same native session id, with a test; built on fix/bagc-binding, run-heavy, commit only.",
       "scope": [

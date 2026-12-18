@@ -47,6 +47,53 @@ def policy(project, level, owner, action, value):
     return approvals_action(project[1], 'setStandingApproval', [level, owner, action, value])
 
 
+@pytest.mark.parametrize('code', [
+    'result = typeof(X).GetProperty("P").GetValue(o);',
+    'result = o.GetType().GetField("f").GetValue(o);',
+    'result = typeof(X).GetMethod("M");',
+    'result = type.GetProperty("P").GetValue(o);',
+    'result = type.GetField("f").GetValue(o);',
+    'result = type.GetField(name).GetValue(o);',
+    'result = type.GetProperty(GetName()).GetValue(o);',
+    'result = type.GetField("f")?.GetValue(o);',
+    'PropertyInfo property = info; result = property.GetValue(o);',
+    'FieldInfo field = info; result = field.GetValue(o);',
+    'type.GetProperty("P").SetValue(o, value);',
+    'type.GetField("f").SetValue(o, value);',
+])
+def test_reflection_member_access_always_asks(project, code):
+    assert not hooks._read_only_host_code({'code': code})
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': code, 'transaction': False})
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert hooks.recent_decisions()[0]['class'] == 'host-model write'
+
+
+@pytest.mark.parametrize('type_expression', ['typeof(X)', 'o.GetType()'])
+@pytest.mark.parametrize('member', [
+    'GetMethod', 'GetMethods', 'GetProperty', 'GetProperties', 'GetField', 'GetFields',
+    'GetMember', 'GetMembers', 'GetValue', 'SetValue', 'GetConstructor', 'InvokeMember',
+])
+def test_type_inspection_with_reflection_member_is_not_read_only(type_expression, member):
+    code = f'var type = {type_expression}; result = type.{member}(name);'
+    assert not hooks._read_only_host_code({'code': code})
+
+
+@pytest.mark.parametrize('code', [
+    'result = schedule.Definition.GetField(i).GetName();',
+    'var field = schedule.Definition.GetField(0); result = field.GetName();',
+    'result = schedule.Definition.GetField(i).GetSpecTypeId();',
+    'result = o.GetType().ToString();',
+])
+def test_schedule_field_and_plain_type_getters_stay_reads(project, code):
+    assert hooks._read_only_host_code({'code': code})
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': code, 'transaction': False})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.ask_reviews() == []
+    assert hooks.recent_decisions()[0]['class'] == 'host-model read'
+
+
 @pytest.mark.parametrize('vendor', ['claude-code', 'codex', 'opencode', 'gemini-cli', 'goose'])
 def test_read_only_revit_clearance_never_cards_and_is_audited(project, vendor):
     result = call(project, 'mcp__archhub__revit_execute_csharp',

@@ -2745,8 +2745,10 @@ _HOST_QUERY_NAME = re.compile(
     r'(?:Get|Is|Has|Can|Contains|Lookup|Find|Count|Compute|Evaluate|Project|Intersect|Distance)[A-Z0-9]\w*')
 _HOST_QUERY_DENY = re.compile(
     r'\b(?:GetOrCreate\w*|File|Directory|Process|HttpClient|WebClient|WebRequest|Socket|SmtpClient|'
-    r'Reflection|Activator|AppDomain|Assembly|Environment|GetMethods|GetConstructors?|GetMembers?|'
-    r'GetProperties|GetFields|GetEvents?|GetInterfaces?|GetTypeInfo|GetTypeFrom\w*)\b|'
+    r'Reflection|PropertyInfo|FieldInfo|Activator|AppDomain|Assembly|Environment|GetMethods?|GetConstructors?|GetMembers?|'
+    r'GetPropert(?:y|ies)|GetFields|GetEvents?|GetInterfaces?|GetTypeInfo|GetTypeFrom\w*)\b|'
+    r'\.\s*GetField\s*\(\s*"|'
+    r'\.\s*GetField\s*\([^;{}]*\)\s*[!?]?\s*\.\s*(?:GetValue|SetValue)\s*\(|'
     r'[)\]!?]\s*\.\s*(?:Add|AddRange|Append|AppendLine)\s*\(')
 
 
@@ -2755,6 +2757,12 @@ def _read_only_host_code(data):
     if not code.strip() or _HOST_DYNAMIC_STRINGS.search(code):
         return False
     text = _COMMENTS["csharp"].sub("", _STRING_LITERAL.sub('""', code))
+    # Type inspection plus member access is reflection, even across separate statements.
+    # GetField(int) is also a Revit schedule getter, so its name alone cannot deny a read.
+    if (re.search(r'\btypeof\s*\(|\.\s*GetType\s*\(', text)
+            and re.search(r'\b(?:GetMethods?|GetPropert(?:y|ies)|GetFields?|GetMembers?|'
+                          r'GetValue|SetValue|GetConstructors?|InvokeMember)\s*\(', text)):
+        return False
     if (re.search(r"\b(?:dynamic|unsafe|DllImport|delegate|Reflection|Activator|GetMethod|Invoke|Load|eval|exec)\b", text)
             or re.search(r"\.\s*\w+\s*(?:=(?!=)|\+=|-=|\+\+|--)", text)
             or re.search(r"\)\s*\{", text) and re.search(r"\b(?:public|private|void)\b", text)):

@@ -223,7 +223,7 @@ def _guard_agent_effects(server, commands):
                     from .hook_decision import _HOST_DISPATCH
                     from .native_workshop_profile import SERVER_NAME
                     # This manager belongs to ArchHub's own MCP server. Identity comes from its native attachment.
-                    dispatch = _HOST_DISPATCH.set((caller[1], caller[0]['session_id'], SERVER_NAME))
+                    dispatch = _HOST_DISPATCH.set((caller[1], caller[0].get('session_id', ''), SERVER_NAME))
                     try:
                         admission = decide(caller[0], caller[1], _native_request=native_request)
                     finally:

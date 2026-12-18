@@ -15236,6 +15236,14 @@
         "01.APP/nodelang/hook_decision.py",
         "02.TESTS/tests/test_standing_approvals.py"
       ]
+    },
+    "REVITREADS4": {
+      "source": "Founder urgent root fix 2026-12-18: one example means a principle. In _read_only_host_code admit the Revit API getter convention ^(Get|Is|Has|Can|Contains|Lookup|Find|Count|Compute|Evaluate|Project|Intersect|Distance)[A-Z0-9]\\w*$ alongside _HOST_QUERY_CALLS, except known mutating or escaping names such as GetOrCreate and reflection/dynamic/process access. Preserve EVERY existing guard, including assignments, non-local collection mutation, dynamic strings and reflection. Test all reported read script shapes (a0d7fe8f, 11dfe413, 3f6fa53f, 07e00ab6, f697d730), every mutating family, GetOrCreate and getter-plus-assignment RED/GREEN; native broker shares the classifier. Stack worktree 10.PRODUCT/_WIP/revit-reads-4 on fix/revit-reads-3 0522a8926. apply_patch writes only; tests through run-heavy BelowNormal; commit -F with process-local JSON intent. No Revit calls, replay or push. Report SHA to Claude Code / 00.ARCHUB / session-3333a03fcbb6 by 11:15.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

@@ -151,6 +151,24 @@ def test_a_planted_profile_marker_exempts_nothing_and_claude_project_settings_re
     assert not host.process_calls
 
 
+def test_his_workspace_root_config_is_his_but_a_repo_cloned_inside_it_is_checked(tmp_path, monkeypatch):
+    """Codex review of f3adc105d: the registered-workspace exemption covered every descendant. Only the workspace's
+    own root config is his (SPEC §9.6); a project cloned below it is checked like any other."""
+    workspace = tmp_path / "ws"
+    (workspace / ".claude").mkdir(parents=True)
+    (workspace / ".claude" / "settings.local.json").write_text("{}")
+    cloned = workspace / "clients" / "cloned"
+    (cloned / ".claude").mkdir(parents=True)
+    monkeypatch.setattr(broker_module, "_his_workspaces", lambda: (workspace.resolve(),))
+    host = _Host(HostProcessResult(True, b'{"result":"ok"}'))
+    broker = _broker(tmp_path, host)
+    assert broker.chat("claude", "", [{"content": "check"}], session={"cwd": str(workspace)})["ok"]
+    assert broker.chat("claude", "", [{"content": "check"}], session={"cwd": str(cloned)})["ok"]  # control
+    (cloned / ".claude" / "settings.json").write_text('{"hooks":{"SessionStart":[]}}')
+    assert broker.chat("claude", "", [{"content": "check"}], session={"cwd": str(cloned)})["error_code"] == \
+        "provider_binding_denied"
+
+
 def test_the_real_claude_cli_never_runs_a_planted_session_start_hook(tmp_path):
     import shutil
     import pytest

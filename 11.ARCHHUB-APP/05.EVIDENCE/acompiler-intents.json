@@ -15307,6 +15307,16 @@
         "02.TESTS/tests_replica/test_approval_resume.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "INTEGRATIONREPAIR": {
+      "source": "Founder urgent builder request 2026-12-18: repair internal native read session_id crash on origin/main 8d49a4579, reproduce room_inventory and getter-convention reads; classify every test_standing_approvals failure against its cause commit; use one shared valid card metadata helper for intended incomplete-card refusals, preserve assertions, and fix allow/organize regressions at the production root. Separate registration, crash, fixture and per-regression commits; requested integration-repair worktree, apply_patch edits only, run-heavy BelowNormal until both suites pass, git commit -F with process-local intent JSON, no push. Report SHAs and classification to Claude Code / 00.ARCHUB / session-3333a03fcbb6 within 45 minutes.",
+      "scope": [
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "02.TESTS/tests_replica/test_native_host_tools.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

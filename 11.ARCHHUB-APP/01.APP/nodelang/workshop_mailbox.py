@@ -2502,6 +2502,35 @@ def _receipt(database, result, body, state, reason, waited=0):
     return [{"agent": body["to"], "state": state, "reason": reason}]
 
 
+def approval_decision(asker, title, decision, card_id):
+    """A founder's card answer goes to its exact native asker through the existing addressed delivery.
+
+    The stored addressed receipt also reaches an offline session on its next pending read. No call is executed.
+    """
+    runtime = str(asker.get('vendor') or '').casefold()
+    runtime = {'claude-code': 'claude', 'gemini-cli': 'gemini'}.get(runtime, runtime)
+    native = str(asker.get('session') or '')
+    if not native or runtime not in ('claude', 'codex', 'opencode', 'gemini', 'cursor', 'goose'):
+        return None
+    if decision not in ('approve', 'deny'):
+        raise ValueError('Only an explicit Approve or Deny resumes an agent.')
+    text = ('Approved: %s. Run the same call again now; the one-time permit is ready.' if decision == 'approve'
+            else 'Denied: %s. Do not retry; continue without it.') % title
+    identity = {'sender_key': 'workshop:approvals', 'sender_label': 'ArchHub', 'sender': 'ArchHub'}
+    with application_history() as history:
+        matches = [row for row in read_declarations(history._db, include_archived=True)
+                   if row.get('runtime') == runtime and row.get('native_session_id') == native]
+        declared = max(matches, key=lambda row: (bool(row.get('current')), row.get('updated_at') or ''), default={})
+        recipient = {'session': declared.get('session') or 'native:' + runtime + ':' + native,
+                     'agent': declared.get('agent') or runtime + ' / ' + native,
+                     'runtime': runtime, 'native_session_id': native}
+        sent = _send(history, {'to': recipient['agent'], 'text': text,
+                              'idempotency_key': 'approval:' + card_id + ':' + decision}, identity,
+                     explicit=[recipient])
+        from .workshop_live import deliver
+        return deliver(history, sent['message_id'], [recipient], 'ArchHub', text, permission_mode='bypass')
+
+
 def _deliver_now(database, result, body, identity):
     from .workshop_live import deliver
     with application_history(database=database) as selected:

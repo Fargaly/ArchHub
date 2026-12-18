@@ -5803,6 +5803,7 @@ def _permit_used(environment, card, digest, asker) -> None:
             if (card is None or row.get("id") == card) and row.get("input_digest") == digest \
                     and row.get("asker") == asker and row.get("permit_open") is True:
                 row["permit_open"] = False
+                row["permit_consumed"] = True  # a completed one-time retry may ask for a new approval
                 _write_holds(file_path, held)
                 return
     try:
@@ -6508,6 +6509,8 @@ def _approval_record(row):
 
 def _recorded_decision(row):
     """Durable notification suppression only; this never opens an execution permit."""
+    if row.get('permit_consumed') is True and (row.get('replay') or {}).get('kind') == 'permit':
+        return False  # retain the decision history; a subsequent call needs its own new card
     return ((_approval_record(row).get("decided") or {}).get("outcome") in ("approved", "denied")
             and _decision_time(row) >= time.time() - 7 * 86400)
 
@@ -7692,6 +7695,13 @@ def ask_apply(root, digest, decision, environment=None, decided_by=None, receipt
         if claimed.get("permitted"):
             _open_permit(claimed["permitted"])   # the permit itself: server memory only (D-085 rev 2)
             _hold_node_status(claimed["permitted"], "approved")
+        answered = claimed.get('permitted') or claimed.get('row')
+        if not automatic and answered and (answered.get('replay') or {}).get('kind') == 'permit':
+            try:
+                from .workshop_mailbox import approval_decision
+                approval_decision(answered.get('asker') or {}, answered.get('title') or 'Run', decision, root)
+            except Exception as missed:  # the decision stands; never replay the call or mint another permit
+                logging.getLogger(__name__).warning('Approval %s: agent notification deferred: %s', root, missed)
         if claimed['card'].get('approvalKind') == 'canvas' and claimed['card'].get('status') == 'declined':
             from .agent_work import decline_canvas
             decline_canvas((claimed['row'].get('replay') or {})['payload'])

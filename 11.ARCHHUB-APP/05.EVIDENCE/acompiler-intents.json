@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "READSALLOW": {
+      "source": "Founder builder request 2026-12-20: read-only Revit reads must never make cards; reads free, anything else asks once. Fix all seven independent broker review blockers on origin/main 0a1de6d55 by bounding PascalCase static receivers to explicit safe Revit API and BCL allowlists, denying network/filesystem/registry/interop/reflection discovery names, removing Can from getter prefixes, and permitting typeof only for allowlisted Revit OfClass/OfType arguments. Preserve instance getters and ImageType Name.Contains/Source/Status collector reads. Worktree 10.PRODUCT/_WIP/reads-allowlist, RED/GREEN existing tests through run-heavy BelowNormal, git commit -F with process-local ARCHHUB_INTENT_CONTEXT JSON. No push, install, Revit or card actions; report commit SHA and pytest summary to Claude Code session-3333a03fcbb6 in the Workshop.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "REFLECTIONDENY": {
       "source": "Founder urgent builder request 2026-12-18: fix the broker review refusal of origin/main 96e9c940d. Reflection via typeof/GetType with GetMethod(s), GetProperty/GetProperties, GetField(s), GetMember(s), GetValue, SetValue, GetConstructor or InvokeMember is not read-only. PropertyInfo/FieldInfo-shaped value access always asks. Preserve Revit ScheduleDefinition.GetField(int) and ScheduleField getters as reads. Add RED/GREEN regressions, keep test_standing_approvals.py green through run-heavy.ps1 BelowNormal. Worktree 10.PRODUCT/_WIP/reflection-deny from origin/main; apply_patch file writes only; separate intent registration following fcd45547d; git commit -F and process-local JSON ARCHHUB_INTENT_CONTEXT. No push. Final SHA within 25 minutes.",
       "scope": [

@@ -2810,7 +2810,8 @@ def _read_only_host_code(data):
         r'\b(?:var|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:<[^;{}()=]+>)?(?:\[\])?)'
         r'\s+([A-Za-z_]\w*)\s*(?:=|in\b)', text))
     instances.update(re.findall(r'\b([A-Za-z_]\w*)\s*=>', text))
-    for match in re.finditer(r'\b((?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*)\s*\.\s*'
+    for match in re.finditer(r'\b((?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*'
+                             r'(?:<[^;(){}]*>)?)\s*\.\s*'
                              r'[A-Za-z_]\w*\s*(?:<[^;(){}]*>)?\s*\(', text):
         receiver = re.sub(r'\s+', '', match[1])
         root = receiver.split('.')[0]

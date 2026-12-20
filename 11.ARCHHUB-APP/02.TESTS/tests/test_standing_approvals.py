@@ -67,6 +67,7 @@ def policy(project, level, owner, action, value):
     'Marshal.GetFunctionPointerForDelegate(callback)', 'elem.CanModify()', 'element.CanFutureValue()',
     'Registry.GetValue("key", "name", null)', 'RegistryKey.GetValue("name")',
     'FuturePlatformType.GetName()', 'FuturePlatformType.FindValue()',
+    'FuturePlatformType<Element>.GetName()', 'System.FuturePlatformType<Element>.FindValue()',
     'System.Net.Dns.GetHostAddresses("host")',
     'System.IO.Path.GetTempFileName()', 'Microsoft.Win32.Registry.GetValue("k", "n", null)',
     'System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(callback)',

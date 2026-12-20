@@ -43,6 +43,17 @@ def test_reviewfix10_editor_prompts_are_not_reads(method, receiver):
                                   'input': data}, '') == 'host-model write'
 
 
+@pytest.mark.parametrize('code', [
+    'var ed = Ed; ed.GetString("x");',
+    'Editor e = Ed; e.GetPoint("p");',
+])
+def test_reviewfix10_editor_aliases_are_not_reads(code):
+    data = {'code': code, 'transaction': False}
+    assert not hooks._read_only_host_code(data)
+    assert hooks._host_call_kind({'tool': 'mcp__archhub_agent_coordination__acad_execute_csharp',
+                                  'input': data}, '') == 'host-model write'
+
+
 @pytest.mark.parametrize('expression', [
     'UIDoc.Selection.PickObject(ObjectType.Element)',
     'UIDoc.Selection.PickObjects(ObjectType.Element)',

@@ -47,6 +47,66 @@ def policy(project, level, owner, action, value):
     return approvals_action(project[1], 'setStandingApproval', [level, owner, action, value])
 
 
+@pytest.mark.parametrize('expression', [
+    'Dns.GetHostAddresses("host")', 'Dns.GetHostEntry("host")',
+    'Dns.GetHostByName("host")', 'Dns.GetHostByAddress("host")',
+    'NetworkInterface.GetAllNetworkInterfaces()', 'IPGlobalProperties.GetIPGlobalProperties()',
+    'HttpWebRequest.GetSystemWebProxy()', 'FtpWebRequest.GetSystemWebProxy()',
+    'Path.GetTempFileName()', 'FileVersionInfo.GetVersionInfo("file")',
+    'IsolatedStorageFile.GetUserStoreForAssembly()', 'IsolatedStorageFile.GetUserStoreForDomain()',
+    'GetType().GetRuntimeField("x").GetValue(o)',
+    'GetType().GetRuntimeProperty("x").GetValue(o)',
+    'type.GetNestedType("X")', 'type.GetNestedTypes()',
+    'type.GetCustomAttributes()', 'type.GetCustomAttributesData()',
+    'type.GetGenericArguments()', 'type.GetRuntimeMethod("X")', 'type.GetRuntimeMethods()',
+    'type.GetRuntimeField("X")', 'type.GetRuntimeFields()',
+    'type.GetRuntimeProperty("X")', 'type.GetRuntimeProperties()',
+    'type.GetEnumName(value)', 'type.GetEnumNames()', 'type.GetInterfaceMap(other)',
+    'type.FindMembers(flags)', 'type.FindInterfaces(filter, null)',
+    'Marshal.GetDelegateForFunctionPointer(pointer, type)',
+    'Marshal.GetFunctionPointerForDelegate(callback)', 'elem.CanModify()', 'element.CanFutureValue()',
+    'Registry.GetValue("key", "name", null)', 'RegistryKey.GetValue("name")',
+    'FuturePlatformType.GetName()', 'FuturePlatformType.FindValue()',
+    'System.Net.Dns.GetHostAddresses("host")',
+    'System.IO.Path.GetTempFileName()', 'Microsoft.Win32.Registry.GetValue("k", "n", null)',
+    'System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(callback)',
+    'Other.Namespace.Math.GetValue()',
+    'typeof(ImageType)', 'typeof(Environment)',
+    'new FilteredElementCollector(Doc).OfClass(typeof(Environment))',
+])
+def test_readsallow_escapes_are_not_reads(project, expression):
+    data = {'code': 'result = ' + expression + ';', 'transaction': False}
+    assert not hooks._read_only_host_code(data), expression
+    assert hooks.host_effect_route('revit', data, hooks.DEFAULT_RUN_MODE, 'revit.execute_csharp') == 'risky-action'
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', data)
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+
+
+@pytest.mark.parametrize('code', [
+    '''result = new FilteredElementCollector(Doc).OfClass(typeof(ImageType))
+       .Where(image => image.Name.Contains("logo"))
+       .Select(image => new { image.Name, image.Source, image.Status }).ToList();''',
+    'var Elem = Doc.GetElement(id); result = Elem.LookupParameter("Mark").AsString();',
+    'foreach (Element Elem in elements) result = Elem.GetTypeId();',
+    'result = elements.Select(Elem => Elem.GetTypeId()).ToList();',
+    'result = Math.Abs(-2) + System.Math.Sqrt(4);',
+    'result = Enumerable.Count(elements);',
+    'result = String.IsNullOrEmpty(Doc.Title) || string.IsNullOrWhiteSpace(Doc.Title);',
+    'result = Convert.ToString(id);',
+    'result = UnitUtils.ConvertFromInternalUnits(value, unit);',
+    'result = Autodesk.Revit.DB.UnitUtils.ConvertToInternalUnits(value, unit);',
+    'result = elements.OfType(typeof(ImageType)).ToList();',
+    'result = new FilteredElementCollector(Doc).OfClass(typeof(Autodesk.Revit.DB.ImageType)).ToList();',
+])
+def test_readsallow_revit_and_safe_static_reads_never_card(project, code):
+    data = {'code': code, 'transaction': False}
+    assert hooks._read_only_host_code(data), code
+    assert hooks.host_effect_route('revit', data, hooks.DEFAULT_RUN_MODE, 'revit.execute_csharp') == ''
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', data)
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.ask_reviews() == []
+
+
 @pytest.mark.parametrize('operation', ['Delete', 'Erase', 'Purge', 'Demolish'])
 def test_project_model_write_allow_still_asks_for_delete(project, operation):
     policy(project, 'Project', 'p1', 'host-model write', 'Allow')
@@ -324,7 +384,7 @@ def test_getter_convention_inspection_never_asks(project, getter_inspection_code
 
 
 @pytest.mark.parametrize('name', [
-    'GetFutureValue', 'IsFutureValue', 'HasFutureValue', 'CanFutureValue', 'ContainsFutureValue',
+    'GetFutureValue', 'IsFutureValue', 'HasFutureValue', 'ContainsFutureValue',
     'LookupFutureValue', 'FindFutureValue', 'CountFutureValue', 'ComputeFutureValue',
     'EvaluateFutureValue', 'ProjectFutureValue', 'IntersectFutureValue', 'DistanceFutureValue', 'Get2DValue',
 ])

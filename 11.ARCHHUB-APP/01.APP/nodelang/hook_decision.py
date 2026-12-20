@@ -2742,11 +2742,33 @@ _HOST_QUERY_CALLS = frozenset((
 ).split())
 _HOST_DYNAMIC_STRINGS = re.compile(r'(?:\$@?|@\$)"|"{3}')
 _HOST_QUERY_NAME = re.compile(
-    r'(?:Get|Is|Has|Can|Contains|Lookup|Find|Count|Compute|Evaluate|Project|Intersect|Distance)[A-Z0-9]\w*')
+    r'(?:Get|Is|Has|Contains|Lookup|Find|Count|Compute|Evaluate|Project|Intersect|Distance)[A-Z0-9]\w*')
+# Getter names describe Revit instances, not arbitrary .NET services. Keep static type
+# admission explicit so a new platform Get*/Find* API cannot silently become a read.
+_HOST_REVIT_QUERY_TYPES = frozenset((
+    'Element ElementType Family FamilyInstance FamilySymbol Wall WallType Floor FloorType Ceiling CeilingType '
+    'RoofBase RoofType Level Grid ReferencePlane Room Space Area View View3D ViewPlan ViewSection ViewSheet '
+    'ViewSchedule ScheduleSheetInstance Dimension IndependentTag TextNote RevitLinkInstance RevitLinkType '
+    'ImageType ImageInstance ImportInstance DirectShape CurveElement ModelCurve DetailCurve FilledRegion '
+    'Material Parameter ParameterElement SharedParameterElement GlobalParameter FilterElement SelectionFilterElement '
+    'Workset WorksetTable WorksharingUtils Category UnitUtils UnitFormatUtils LabelUtils ParameterUtils SpecUtils '
+    'ElementId XYZ UV Transform Line Arc Plane CurveLoop SolidUtils BooleanOperationsUtils '
+    'FilteredElementCollector'
+).split())
+_HOST_QUERY_STATIC_TYPES = frozenset(
+    prefix + name for name in _HOST_REVIT_QUERY_TYPES for prefix in ('', 'Autodesk.Revit.DB.')
+) | frozenset((
+    'Math System.Math Enumerable System.Linq.Enumerable String System.String Convert System.Convert '
+    'StringComparison System.StringComparison Guid System.Guid Regex System.Text.RegularExpressions.Regex '
+    'JsonSerializer System.Text.Json.JsonSerializer JsonConvert Newtonsoft.Json.JsonConvert'
+).split())
 _HOST_QUERY_DENY = re.compile(
-    r'\b(?:GetOrCreate\w*|File|Directory|Process|HttpClient|WebClient|WebRequest|Socket|SmtpClient|'
+    r'\b(?:GetOrCreate\w*|File|Directory|Process|HttpClient|WebClient|\w*WebRequest|Socket|SmtpClient|'
+    r'Dns|NetworkInterface|IPGlobalProperties|Path|FileVersionInfo|IsolatedStorageFile|Marshal|Registry|RegistryKey|'
     r'Reflection|PropertyInfo|FieldInfo|Activator|AppDomain|Assembly|Environment|GetMethods?|GetConstructors?|GetMembers?|'
-    r'GetPropert(?:y|ies)|GetFields|GetEvents?|GetInterfaces?|GetTypeInfo|GetTypeFrom\w*)\b|'
+    r'GetPropert(?:y|ies)|GetFields|GetEvents?|GetInterfaces?|GetTypeInfo|GetTypeFrom\w*|'
+    r'GetNestedTypes?|GetCustomAttributes?(?:Data)?|GetGenericArguments|GetRuntime\w*|'
+    r'GetEnumNames?|GetInterfaceMap|FindMembers?|FindInterfaces?)\b|'
     r'\.\s*GetField\s*\(\s*"|'
     r'\.\s*GetField\s*\([^;{}]*\)\s*[!?]?\s*\.\s*(?:GetValue|SetValue)\s*\(|'
     r'[)\]!?]\s*\.\s*(?:Add|AddRange|Append|AppendLine)\s*\(')
@@ -2757,9 +2779,17 @@ def _read_only_host_code(data):
     if not code.strip() or _HOST_DYNAMIC_STRINGS.search(code):
         return False
     text = _COMMENTS["csharp"].sub("", _STRING_LITERAL.sub('""', code))
+    # A type literal is only data in a bounded collector/type filter, never a
+    # general reflection entry point. Leave unsupported typeof expressions denied.
+    text = re.sub(r'\b(OfClass|OfType)\s*\(\s*typeof\s*\(\s*'
+                  r'((?:Autodesk\s*\.\s*Revit\s*\.\s*DB\s*\.\s*)?\w+)\s*\)\s*\)',
+                  lambda m: m[1] + '()' if re.sub(r'\s+', '', m[2]).removeprefix('Autodesk.Revit.DB.')
+                  in _HOST_REVIT_QUERY_TYPES else m[0], text)
+    if re.search(r'\btypeof\s*\(', text):
+        return False
     # Type inspection plus member access is reflection, even across separate statements.
     # GetField(int) is also a Revit schedule getter, so its name alone cannot deny a read.
-    if (re.search(r'\btypeof\s*\(|\.\s*GetType\s*\(', text)
+    if (re.search(r'\bGetType\s*\(', text)
             and re.search(r'\b(?:GetMethods?|GetPropert(?:y|ies)|GetFields?|GetMembers?|'
                           r'GetValue|SetValue|GetConstructors?|InvokeMember)\s*\(', text)):
         return False
@@ -2772,6 +2802,19 @@ def _read_only_host_code(data):
     # These names also exist on model/document collections. Only newly-created local collections may mutate.
     for match in re.finditer(r"\b(\w+)\s*\.\s*(?:Add|AddRange|Append|AppendLine)\s*\(", text):
         if match[1] not in locals_only:
+            return False
+    # PascalCase locals and broker globals are instances; qualified platform
+    # type receivers must match a complete allowlisted name, not just its suffix.
+    instances = {'Doc', 'UIDoc', 'UiDoc', 'App', 'UIApp', 'UiApp', 'Application', 'Db', 'Ed'}
+    instances.update(re.findall(
+        r'\b(?:var|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:<[^;{}()=]+>)?(?:\[\])?)'
+        r'\s+([A-Za-z_]\w*)\s*(?:=|in\b)', text))
+    instances.update(re.findall(r'\b([A-Za-z_]\w*)\s*=>', text))
+    for match in re.finditer(r'\b((?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*)\s*\.\s*'
+                             r'[A-Za-z_]\w*\s*(?:<[^;(){}]*>)?\s*\(', text):
+        receiver = re.sub(r'\s+', '', match[1])
+        root = receiver.split('.')[0]
+        if root[0].isupper() and root not in instances and receiver not in _HOST_QUERY_STATIC_TYPES:
             return False
     calls = re.findall(r"\b([A-Za-z_]\w*)\s*(?:<[^;(){}]*>)?\s*\(", text)
     # Getter conventions extend queries, never process/reflection escapes or the structural guards above.

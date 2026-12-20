@@ -15332,6 +15332,16 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "REVIEWFIX10": {
+      "source": "Founder builder request 2026-12-20: repair independent broker review refusal of 94732bbd3. Any Ed Get* or Select* call is interactive, never read-only; Revit selection PickObject/PickObjects/PickPoint/PickElementsByRectangle and TaskDialog.Show stay non-read-only; Doc/Db getters remain reads. Restore both collapsed Show code disclosures removed by 683863ca9, showing exact host C# or commands before approval and retaining every other change. RED/GREEN classifier and rendered disclosure tests in one BelowNormal batch. Worktree reads-allowlist, branch fix/reads-allowlist; register intent, git commit -F with process-local ARCHHUB_INTENT_CONTEXT. No push, install, Revit, AutoCAD or card actions. Report SHA and pytest summary to Claude Code / 00.ARCHUB / session-3333a03fcbb6 in Workshop.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/studio/ui.jsx",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "02.TESTS/tests/test_card_refuse.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "INTEGRATIONREPAIR": {
       "source": "Founder urgent builder request 2026-12-18: repair internal native read session_id crash on origin/main 8d49a4579, reproduce room_inventory and getter-convention reads; classify every test_standing_approvals failure against its cause commit; use one shared valid card metadata helper for intended incomplete-card refusals, preserve assertions, and fix allow/organize regressions at the production root. Separate registration, crash, fixture and per-regression commits; requested integration-repair worktree, apply_patch edits only, run-heavy BelowNormal until both suites pass, git commit -F with process-local intent JSON, no push. Report SHAs and classification to Claude Code / 00.ARCHUB / session-3333a03fcbb6 within 45 minutes.",
       "scope": [

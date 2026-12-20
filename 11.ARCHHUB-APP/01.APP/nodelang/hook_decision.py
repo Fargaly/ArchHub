@@ -2779,6 +2779,9 @@ def _read_only_host_code(data):
     if not code.strip() or _HOST_DYNAMIC_STRINGS.search(code):
         return False
     text = _COMMENTS["csharp"].sub("", _STRING_LITERAL.sub('""', code))
+    # AutoCAD Editor Get*/Select* calls prompt the user; their getter names are not reads.
+    if re.search(r'\bEd\s*\??\.\s*(?:Get|Select)\w*\s*(?:<[^;(){}]*>)?\s*\(', text):
+        return False
     # A type literal is only data in a bounded collector/type filter, never a
     # general reflection entry point. Leave unsupported typeof expressions denied.
     text = re.sub(r'\b(OfClass|OfType)\s*\(\s*typeof\s*\(\s*'

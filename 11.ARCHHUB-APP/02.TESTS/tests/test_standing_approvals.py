@@ -29,6 +29,46 @@ def project(tmp_path, monkeypatch):
     return work, owner
 
 
+@pytest.mark.parametrize('method', [
+    'GetFileNameForOpen', 'GetFileNameForSave', 'GetString', 'GetPoint', 'GetEntity',
+    'GetSelection', 'GetKeywords', 'GetInteger', 'GetDouble', 'GetDistance',
+    'GetAngle', 'GetCorner', 'GetNestedEntity', 'SelectAll', 'SelectWindow',
+    'SelectCrossingWindow', 'GetFuturePrompt', 'SelectFuturePrompt', 'Get', 'Select',
+])
+@pytest.mark.parametrize('receiver', ['Ed.', 'Ed /* editor */ . ', 'Ed?.'])
+def test_reviewfix10_editor_prompts_are_not_reads(method, receiver):
+    data = {'code': 'result = ' + receiver + method + '();', 'transaction': False}
+    assert not hooks._read_only_host_code(data)
+    assert hooks._host_call_kind({'tool': 'mcp__archhub_agent_coordination__acad_execute_csharp',
+                                  'input': data}, '') == 'host-model write'
+
+
+@pytest.mark.parametrize('expression', [
+    'UIDoc.Selection.PickObject(ObjectType.Element)',
+    'UIDoc.Selection.PickObjects(ObjectType.Element)',
+    'UIDoc.Selection.PickPoint()', 'UIDoc.Selection.PickElementsByRectangle()',
+    'TaskDialog.Show("Title", "Question")',
+    'Autodesk.Revit.UI.TaskDialog.Show("Title", "Question")',
+])
+def test_reviewfix10_revit_prompts_are_not_reads(expression):
+    data = {'code': 'result = ' + expression + ';', 'transaction': False}
+    assert not hooks._read_only_host_code(data)
+    assert hooks.host_effect_route('revit', data, hooks.DEFAULT_RUN_MODE,
+                                   'revit.execute_csharp') == 'risky-action'
+
+
+@pytest.mark.parametrize('code', [
+    'result = Doc.GetElement(id);', 'result = Doc.GetWarnings();',
+    'result = Db.GetObjectId(false, handle, 0);', 'result = Db.GetFingerprintGuid();',
+    'result = Doc.Title; var id = Db.CurrentSpaceId;',
+    'result = UIDoc.Selection.GetElementIds();',
+    'result = "Ed.GetPoint(); UIDoc.Selection.PickPoint(); TaskDialog.Show()";',
+    '// Ed.SelectWindow();\nresult = Doc.GetElement(id);',
+])
+def test_reviewfix10_document_database_getters_stay_reads(code):
+    assert hooks._read_only_host_code({'code': code})
+
+
 def card_input(arguments):
     """Supply a complete request while leaving each test's policy and operation intact."""
     defaults = {'project': 'Standing policy fixture', 'why': 'Verify the requested standing policy boundary',

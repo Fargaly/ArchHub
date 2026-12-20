@@ -164,7 +164,12 @@ def test_real_whatsapp_trigger_keeps_existing_send_path(monkeypatch):
     send.assert_called_once_with('fixture@chat', 'Hello', ref='', trigger='stored-message-id')
 
 
-def test_home_card_is_full_width_and_contains_no_code():
+@pytest.mark.parametrize('component', ['ApprovalDescription', 'ApprovalCard'])
+@pytest.mark.parametrize('payload_key,code', [
+    ('code', 'Doc.ExportImage(options);\n// exact <C#> & whitespace  '),
+    ('run', 'echo "exact <command> & text"\n  echo second'),
+])
+def test_home_card_is_full_width_and_shows_exact_code_on_expand(tmp_path, component, payload_key, code):
     from playwright.sync_api import sync_playwright
     studio = Path(__file__).resolve().parents[2] / '01.APP/nodelang/studio'
     baseline = os.environ.get('CARD_REFUSE_BASELINE') == '1'
@@ -173,8 +178,9 @@ def test_home_card_is_full_width_and_contains_no_code():
             return subprocess.check_output(['git', 'show', '1ec22ce5f:11.ARCHHUB-APP/01.APP/nodelang/studio/' + name],
                                            cwd=studio, text=True, encoding='utf-8')
         return (studio / name).read_text(encoding='utf-8')
-    card = {'title': 'Export Lower Ground view', 'payload': {'what': 'Export Lower Ground view',
-            'code': 'Doc.ExportImage(options);'}, 'approvalContext': {
+    card = {'id': 'fixture', 'approvalKind': 'ask', 'status': 'pending',
+            'title': 'Export Lower Ground view', 'summary': 'Export Lower Ground view',
+            'payload': {'what': 'Export Lower Ground view', payload_key: code}, 'approvalContext': {
             'project': 'Sample project', 'requester': 'Codex', 'effect': 'Export a PNG of Lower Ground.',
             'why': 'Compare visibility before the correction', 'steps': ['Export the named view as a PNG']}}
     with sync_playwright() as pw:
@@ -186,26 +192,43 @@ def test_home_card_is_full_width_and_contains_no_code():
             page.add_style_tag(content=source('style.css'))
             for name in ('react.js', 'react-dom.js', 'babel.js'):
                 page.add_script_tag(path=str(studio / 'vendor' / name))
-            page.evaluate('''() => {window.AH={};window.AH_DS={};window.registerActions=()=>{};window.ArchHubAPI={
+            page.evaluate('''() => {window.AH={};window.AH_DS={
+                Card:({children,variant,...props})=>React.createElement('div',props,children),
+                Btn:({children,primary,sm,variant,kind,...props})=>React.createElement('button',props,children)};
+                window.AHIcon=()=>null;window.registerActions=()=>{};window.ArchHubAPI={
                 approvalContext:c=>c.approvalContext,approvalSummary:c=>c.payload.what,
-                approvalMeta:()=> 'Revit · Sample model · Lower Ground · now',approvalCode:c=>c.payload.code};}''')
+                approvalMeta:()=> 'Revit · Sample model · Lower Ground · now',
+                approvalCode:c=>c.payload.code||c.payload.run};}''')
             page.evaluate('source => (0,eval)(Babel.transform(source,{presets:["react"]}).code)', source('ui.jsx'))
-            page.evaluate('''card => {window.root=ReactDOM.createRoot(document.getElementById('root'));
+            page.evaluate('''({card,component}) => {
+                const snapshot={approvals:[card],tasks:[]};window.ArchHubAPI.getSnapshot=()=>snapshot;
+                window.root=ReactDOM.createRoot(document.getElementById('root'));
                 ReactDOM.flushSync(()=>root.render(React.createElement('div',{className:'hbrow s-need',style:{width:900}},
                 React.createElement('span',null,'C'),React.createElement('div',{className:'hbrx'},
                 React.createElement('div',{className:'hbr2'},'Codex asks to run 1 of 1 items'),
                 React.createElement('div',{className:'hbr4','data-hbgroupitem':'fixture'},
                 React.createElement('input',{type:'checkbox',className:'approval-tick'}),
-                React.createElement(UI.ApprovalDescription,{card}),React.createElement('span',{className:'fill'}),
+                React.createElement(UI.Ctx.Provider,{value:{}},React.createElement(UI[component],{card,id:card.id})),
+                React.createElement('span',{className:'fill'}),
                 React.createElement('span',{className:'hbacts'},React.createElement('button',null,'Approve'),
-                React.createElement('button',null,'Reject')))))));}''', card)
-            proof = studio.parents[2] / '.cache'
+                React.createElement('button',null,'Reject')))))));}''', {'card': card, 'component': component})
+            proof = tmp_path
             page.screenshot(path=str(proof / ('card-refuse-before.png' if baseline else 'card-refuse-after.png')))
             body = page.locator('#root').inner_text()
-            assert 'Show code' not in body and 'Doc.ExportImage' not in body
+            disclosure = page.locator('details.approval-details').filter(has_text='Show code')
+            assert disclosure.count() == 1
+            assert disclosure.get_attribute('open') is None
+            assert not disclosure.locator('pre').is_visible()
+            assert code not in body
             assert body.count('Export Lower Ground view') == 1
-            width = page.locator('.approval-description').bounding_box()['width']
-            available = page.locator('[data-hbgroupitem]').bounding_box()['width']
-            assert width >= available - 45, (width, available)
+            if component == 'ApprovalDescription':
+                width = page.locator('.approval-description').bounding_box()['width']
+                available = page.locator('[data-hbgroupitem]').bounding_box()['width']
+                assert width >= available - 45, (width, available)
+            disclosure.locator('summary').click()
+            assert disclosure.locator('pre').is_visible()
+            assert disclosure.locator('pre').text_content() == code
+            disclosure.locator('summary').click()
+            assert not disclosure.locator('pre').is_visible()
         finally:
             browser.close()

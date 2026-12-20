@@ -7,6 +7,7 @@
         "01.APP/nodelang/hook_decision.py",
         "01.APP/nodelang/assistant_registration.py",
         "01.APP/nodelang/native_host_tools.py",
+        "../15.RELEASES/installer/build_release.ps1",
         "01.APP/nodelang/data/revit_read_members.txt",
         "03.TOOLS/tools/generate_revit_read_members.py",
         "02.TESTS/tests/test_standing_approvals.py",

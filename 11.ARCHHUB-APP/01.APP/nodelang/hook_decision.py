@@ -2805,7 +2805,7 @@ def _read_only_host_code(data):
             return False
     # PascalCase locals and broker globals are instances; qualified platform
     # type receivers must match a complete allowlisted name, not just its suffix.
-    instances = {'Doc', 'UIDoc', 'UiDoc', 'App', 'UIApp', 'UiApp', 'Application', 'Db', 'Ed'}
+    instances = {'Doc', 'UIDoc', 'App', 'UIApp', 'Db', 'Ed'}
     instances.update(re.findall(
         r'\b(?:var|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:<[^;{}()=]+>)?(?:\[\])?)'
         r'\s+([A-Za-z_]\w*)\s*(?:=|in\b)', text))

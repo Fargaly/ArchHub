@@ -88,6 +88,138 @@ def card_input(arguments):
     return {**arguments, **{key: arguments.get(key) or value for key, value in defaults.items()}}
 
 
+@pytest.mark.parametrize('member', ['GetFutureValue', 'IsFutureValue', 'HasFutureValue',
+                                  'FindFutureValue', 'ComputeFutureValue', 'GetOrCreateWidget'])
+def test_reviewfix11_item1_closed_members(project, member):
+    code = 'var element = Doc.GetElement(id); result = element.' + member + '();'
+    assert not hooks._read_only_host_code({'code': code})
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+
+
+@pytest.mark.parametrize('member', ['PickObject', 'PickObjects', 'PickPoint',
+                                  'PickElementsByRectangle', 'PickBox', 'GetWarnings', 'GetType', 'Contains'])
+@pytest.mark.parametrize('receiver', ['UIDoc.Selection.', 'UIDoc /* x */ ?. Selection . '])
+def test_reviewfix11_item2_selection(project, member, receiver):
+    code = 'result = ' + receiver + member + '();'
+    assert not hooks._read_only_host_code({'code': code})
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+
+
+@pytest.mark.parametrize('local', [None, 'Ask', 'Allow'])
+@pytest.mark.parametrize('inside', [True, False])
+def test_reviewfix11_item3_export_requires_explicit_local_allow(project, local, inside):
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    if local:
+        policy(project, 'Project', 'p1', 'local write', local)
+    target = (project[0] if inside else project[0].parent) / 'reviewfix11-image'
+    code = ('var options = new ImageExportOptions { FilePath = ' + json.dumps(target.as_posix())
+            + ' }; Doc.ExportImage(options);')
+    assert not hooks._model_only_host_code({'code': code})
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    allowed = local == 'Allow' and inside
+    assert (answer['verdict'] in ('allow', 'organize') and not answer.get('hold')) == allowed, answer
+
+
+@pytest.mark.parametrize('vendor,receipt,allowed', [('', False, False), ('unknown', False, False),
+                                                 ('', True, True), ('codex', False, True)])
+def test_reviewfix11_item4_read_identity(project, vendor, receipt, allowed):
+    from nodelang.native_workshop_profile import SERVER_NAME
+    token = hooks._HOST_DISPATCH.set(('', '', SERVER_NAME) if receipt else None)
+    try:
+        event = {'vendor': vendor, 'session': '', 'cwd': str(project[0]),
+                 'tool': 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                 'input': {'code': 'result = Doc.GetElement(id);'}}
+        applies, decision = hooks.standing_verdict(event, 'read', hooks.read_permissions(),
+                                                  {}, dict(os.environ))
+        if allowed:
+            assert applies and decision is None, (applies, decision)
+        else:
+            assert (applies, decision) == (False, None)  # no standing allowance for an unidentified caller
+            answer = call(project, event['tool'], event['input'], vendor=vendor)
+            assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    finally:
+        hooks._HOST_DISPATCH.reset(token)
+
+
+@pytest.mark.parametrize('binding', ['declaration', 'document'])
+@pytest.mark.parametrize('host_path', ['inside', 'outside', 'missing', 'relative'])
+def test_reviewfix11_item5_open_document_binding(project, tmp_path, monkeypatch, binding, host_path):
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    declaration = {'native_session_id': 'standing-codex', 'project': 'Project', 'paths': [str(project[0])]}
+    document = {'id': 'bound-task', 'properties': {'project': 'p1'}} if binding == 'document' else None
+    monkeypatch.setattr(hooks, 'session_file', lambda event: ('bound.archhub' if document else '', {}, declaration))
+    monkeypatch.setattr(hooks, 'session_document', lambda event: (document, ''))
+    args = {'code': 'Doc.Regenerate();'}
+    if host_path != 'missing':
+        value = str((project[0] if host_path == 'inside' else tmp_path) / 'open.rvt')
+        value = 'open.rvt' if host_path == 'relative' else value
+        if document:
+            document['properties']['host_document_path'] = value
+        else:
+            args['document_path'] = value
+    event = {'vendor': 'codex', 'session': 'standing-codex', 'cwd': str(tmp_path / 'native-chat'),
+             'tool': 'mcp__archhub_agent_coordination__revit_execute_csharp', 'input': args,
+             '_session_file': ('', {}, declaration)}
+    scopes, bound = hooks._standing_context(event, {'project': 'p1'}, dict(os.environ))
+    assert bool(scopes and bound == 'p1') == (host_path == 'inside'), (scopes, bound)
+
+
+@pytest.mark.parametrize('code', [
+    'result = new FilteredElementCollector(Doc).OfClass(typeof(ImageType)).Where(i => i.Name.Contains("logo")).Select(i => new { i.Name, i.Source, i.Status }).ToList();',
+    'var schedule = Doc.GetElement(id) as ViewSchedule; result = schedule.Definition.GetField(0);',
+    'var schedule = Doc.GetElement(id) as ViewSchedule; result = schedule.Definition.GetFilters();',
+    'var schedule = Doc.GetElement(id) as ViewSchedule; result = schedule.Definition.GetSortGroupFields();',
+    'var tag = Doc.GetElement(id) as IndependentTag; result = tag.GetTaggedLocalElementIds();',
+    'var tag = Doc.GetElement(id) as IndependentTag; result = tag.GetTaggedElementIds();',
+    'result = Doc.GetElement(id).LookupParameter("Mark").AsString();',
+    'result = UIDoc.Selection.GetElementIds();',
+])
+def test_reviewfix11_founder_read_shapes(project, code):
+    assert hooks._read_only_host_code({'code': code})
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.ask_reviews() == []
+
+
+def test_reviewfix11_frozen_sdk_snapshot_and_generator(tmp_path):
+    from tools.generate_revit_read_members import DEFAULT_OUTPUT, DEFAULT_SOURCES, FORBIDDEN, generate
+    snapshot = DEFAULT_OUTPUT.read_text(encoding='utf-8')
+    assert {'GetField', 'GetFilters', 'GetSortGroupFields', 'get_Name', 'get_Source', 'get_Status'} <= hooks._HOST_REVIT_READ_MEMBERS
+    assert not any(FORBIDDEN.search(name) for name in hooks._HOST_REVIT_READ_MEMBERS)
+    # Exact regeneration from the requested local SDKs where present; CI still checks the generator below.
+    if all(path.is_file() for path in DEFAULT_SOURCES):
+        assert generate(DEFAULT_SOURCES) == snapshot
+    xml = tmp_path / 'RevitAPI.xml'
+    xml.write_text('<doc><members><member name="M:T.GetKnown"/><member name="P:T.Name"/>'
+                   '<member name="M:T.GetOrCreate"/><member name="M:T.GetOpenDocument"/>'
+                   '<member name="M:T.PickObject"/><member name="P:T.TransactionStatus"/>'
+                   '</members></doc>', encoding='utf-8')
+    names = {line for line in generate([xml]).splitlines() if not line.startswith('#')}
+    assert names == {'GetKnown', 'Name', 'get_Name'}
+
+
+def test_reviewfix11_frozen_members_are_in_release_payload(tmp_path):
+    from pathlib import Path
+    import shutil
+    import subprocess
+    build = Path(__file__).resolve().parents[2] / '../15.RELEASES/installer/build_release.ps1'
+    script = tmp_path / 'payload.ps1'
+    script.write_text('''param([string]$Build)
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Build, [ref]$null, [ref]$null)
+$fn = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-CandidateInput'}, $true)
+. ([scriptblock]::Create($fn.Extent.Text))
+$acompilerInputs = @()
+Test-CandidateInput 'selected' 'nodelang/data/revit_read_members.txt'
+Test-CandidateInput 'selected' 'nodelang/data/unreviewed.txt'
+''', encoding='utf-8')
+    answer = subprocess.run([shutil.which('powershell') or shutil.which('pwsh'), '-NoProfile',
+                             '-NonInteractive', '-File', str(script), str(build)],
+                            capture_output=True, text=True, timeout=30, check=True)
+    assert answer.stdout.split() == ['True', 'False']
+
+
 def call(project, tool, arguments, vendor='codex'):
     return hooks.decide({'tool_name': tool, 'tool_input': card_input(arguments), 'cwd': str(project[0]),
                          'session_id': 'standing-' + vendor, 'hook_event_name': 'PreToolUse'},
@@ -441,11 +573,11 @@ def test_getter_convention_inspection_never_asks(project, getter_inspection_code
     'LookupFutureValue', 'FindFutureValue', 'CountFutureValue', 'ComputeFutureValue',
     'EvaluateFutureValue', 'ProjectFutureValue', 'IntersectFutureValue', 'DistanceFutureValue', 'Get2DValue',
 ])
-def test_getter_convention_covers_new_query_names(project, name):
+def test_unlisted_getter_names_require_approval(project, name):
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
                   {'code': 'result = element.' + name + '();', 'transaction': False})
-    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
-    assert hooks.recent_decisions()[0]['class'] == 'host-model read'
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert hooks.recent_decisions()[0]['class'] == 'host-model write'
 
 
 @pytest.mark.parametrize('effect', [
@@ -469,7 +601,7 @@ def test_getter_convention_covers_new_query_names(project, name):
     'result = HttpClient.FindService();', 'result = WebClient.GetService();',
     'result = WebRequest.GetSystemWebProxy();', 'result = Socket.GetSocketOption();',
     'result = SmtpClient.GetService();', 'result = Activator.GetObject();',
-    'result = element.Getfuture();', 'result = element.Get();', 'result = element.UnknownOperation();',
+    'result = element.Getfuture();', 'result = element.GetUnlistedFutureValue();', 'result = element.UnknownOperation();',
 ])
 def test_getter_convention_effects_still_ask_before_native_dispatch(project, monkeypatch, effect):
     import asyncio
@@ -583,7 +715,8 @@ def test_inventory_read_extensions_do_not_admit_effects_without_project(project,
 @pytest.mark.parametrize('sync', [False, True])
 def test_native_host_task_project_without_registered_cwd(project, tmp_path, sync):
     policy(project, 'Project', 'p1', 'host-model write', 'Allow')
-    token = hooks.RUN_DOCUMENT.set({'id': 'bound-task', 'properties': {'project': 'p1'}})
+    token = hooks.RUN_DOCUMENT.set({'id': 'bound-task', 'properties': {
+        'project': 'p1', 'host_document_path': str(project[0] / 'open.rvt')}})
     try:
         code = ('Doc.SynchronizeWithCentral(new TransactWithCentralOptions(), new SynchronizeWithCentralOptions());'
                 if sync else 'Doc.Regenerate();')
@@ -602,6 +735,7 @@ def test_native_task_file_binds_host_write_and_loads_once(project, tmp_path, mon
     from nodelang.session_files import new_document, write_document
     document = new_document('Anonymous native task')
     document['properties']['project'] = 'p1'
+    document['properties']['host_document_path'] = str(project[0] / 'open.rvt')
     path = tmp_path / 'native-task.archhub'
     write_document(path, document)
     lookups = []
@@ -648,7 +782,8 @@ def test_native_declaration_root_binds_only_its_host_write(project, tmp_path, mo
     declaration = {'native_session_id': 'standing-codex', 'project': 'Project',
                    'paths': [str(project[0]), str(project[0] / 'notes.txt')]}
     path, cwd = '', tmp_path / 'native-chat'
-    tool, data = 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': 'Doc.Regenerate();'}
+    tool, data = 'mcp__archhub_agent_coordination__revit_execute_csharp', {
+        'code': 'Doc.Regenerate();', 'document_path': str(project[0] / 'open.rvt')}
     if boundary == 'sync':
         data['code'] = 'Doc.SynchronizeWithCentral(new TransactWithCentralOptions(), new SynchronizeWithCentralOptions());'
     elif boundary == 'missing-root':
@@ -1153,6 +1288,8 @@ def test_owned_native_manager_binds_outside_cwd_and_clears_private_dispatch(proj
     from nodelang.native_agent_mcp import build_server
     declaration = {'native_session_id': 'native-bound', 'project': 'Project', 'paths': [str(project[0])]}
     monkeypatch.setattr(hooks, 'session_file', lambda event: ('', {}, declaration))
+    document = {'properties': {'project': 'p1', 'host_document_path': str(project[0] / 'open.rvt')}}
+    monkeypatch.setattr(hooks, 'session_document', lambda event: (document, ''))
     monkeypatch.setattr(command_registry, '_host_policy_call', lambda name, params, context:
                         ({'tool_name': name, 'tool_input': params, 'cwd': str(tmp_path / 'native-chat'),
                           'session_id': 'native-bound'}, 'codex'))

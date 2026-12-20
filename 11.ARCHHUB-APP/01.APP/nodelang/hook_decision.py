@@ -2711,6 +2711,23 @@ def _standing_context(event, scope, environment):
                 or any(part.get(key) for part in _call_parts(event["input"]) for key in targets)):
             return [], ""
         project = matches[0]
+        # A Workshop project is intent, not the identity of the model currently open.
+        # Outside-cwd standing authority also needs a known project-local host document.
+        host_paths = []
+        for part in [*_call_parts(event['input']), properties if isinstance(properties, dict) else {}]:
+            for key in ('host_document_path', 'document_path', 'model_path', 'document', 'host_document'):
+                raw = part.get(key)
+                if isinstance(raw, dict):
+                    raw = raw.get('path') or raw.get('PathName')
+                if raw:
+                    if not isinstance(raw, str) or not Path(raw).is_absolute():
+                        return [], ''
+                    try:
+                        host_paths.append(Path(raw).resolve())
+                    except (OSError, ValueError):
+                        return [], ''
+        if not host_paths or any(not _under(path, Path(project['path'])) for path in host_paths):
+            return [], ''
     parents = [row for row in roots if isinstance(row, dict) and row.get("path")
                and _under(Path(project["path"]), Path(row["path"]))]
     parents.sort(key=lambda row: len(str(row["path"])))
@@ -2723,6 +2740,7 @@ _HOST_QUERY_CALLS = frozenset((
     "FilteredElementCollector OfClass OfCategory WhereElementIsNotElementType WhereElementIsElementType "
     "ToElements ToElementIds ToList ToArray ToDictionary ToHashSet GetElement GetTypeId GetTypeIds "
     "GetParameters get_Parameter LookupParameter GetOrderedParameters AsString AsValueString AsDouble AsInteger AsElementId "
+    "GetObjectId GetFingerprintGuid GetElementIds "
     "get_BoundingBox get_Geometry GetBoundingBox GetTransform GetTotalTransform GetInstanceGeometry GetSymbolGeometry "
     "GetEndPoint GetLength GetEdgesAsCurveLoops GetCurve GetFace GetSurface GetType GetHashCode ToString "
     "GetCloudModelPath GetModelGUID GetProjectGUID GetLinkDocument GetAllPlacedViews Guid IsMatch Substring "
@@ -2741,10 +2759,14 @@ _HOST_QUERY_CALLS = frozenset((
     "StringBuilder Serialize SerializeObject typeof if for foreach while switch catch using"
 ).split())
 _HOST_DYNAMIC_STRINGS = re.compile(r'(?:\$@?|@\$)"|"{3}')
-_HOST_QUERY_NAME = re.compile(
-    r'(?:Get|Is|Has|Contains|Lookup|Find|Count|Compute|Evaluate|Project|Intersect|Distance)[A-Z0-9]\w*')
-# Getter names describe Revit instances, not arbitrary .NET services. Keep static type
-# admission explicit so a new platform Get*/Find* API cannot silently become a read.
+try:
+    _HOST_REVIT_READ_MEMBERS = frozenset(
+        name for name in (Path(__file__).parent / 'data/revit_read_members.txt').read_text(encoding='utf-8').splitlines()
+        if name and not name.startswith('#'))
+except OSError:
+    _HOST_REVIT_READ_MEMBERS = frozenset()  # a missing SDK snapshot never expands authority
+# The frozen names describe Revit instances, not arbitrary .NET services. Keep static type
+# admission explicit so a new platform API cannot silently become a read.
 _HOST_REVIT_QUERY_TYPES = frozenset((
     'Element ElementType Family FamilyInstance FamilySymbol Wall WallType Floor FloorType Ceiling CeilingType '
     'RoofBase RoofType Level Grid ReferencePlane Room Space Area View View3D ViewPlan ViewSection ViewSheet '
@@ -2779,6 +2801,10 @@ def _read_only_host_code(data):
     if not code.strip() or _HOST_DYNAMIC_STRINGS.search(code):
         return False
     text = _COMMENTS["csharp"].sub("", _STRING_LITERAL.sub('""', code))
+    # Reading the current selection is safe; every other Selection member can
+    # interact with the UI. Reject escaping the Selection object into an alias too.
+    if re.search(r'\bSelection\b(?!\s*\??\.\s*GetElementIds\s*\()', text):
+        return False
     # AutoCAD Editor prompts and escaped Editor references are not reads.
     if (re.search(r'\bEd\s*\??\.\s*(?:Get|Select)\w*\s*(?:<[^;(){}]*>)?\s*\(', text)
             or re.search(r'(?:=|\(|,|=>)\s*Ed\b|\bEditor\b', text)):
@@ -2822,9 +2848,9 @@ def _read_only_host_code(data):
         if root[0].isupper() and root not in instances and receiver not in _HOST_QUERY_STATIC_TYPES:
             return False
     calls = re.findall(r"\b([A-Za-z_]\w*)\s*(?:<[^;(){}]*>)?\s*\(", text)
-    # Getter conventions extend queries, never process/reflection escapes or the structural guards above.
+    # SDK updates require an explicit regenerated snapshot, never a naming convention.
     return not _HOST_QUERY_DENY.search(text) and all(
-        name in _HOST_QUERY_CALLS or _HOST_QUERY_NAME.fullmatch(name) for name in calls)
+        name in _HOST_QUERY_CALLS or name in _HOST_REVIT_READ_MEMBERS for name in calls)
 
 
 def _model_only_host_code(data):
@@ -2835,13 +2861,13 @@ def _model_only_host_code(data):
     if _HOST_DYNAMIC_STRINGS.search(code):
         return False  # interpolated/raw strings need structural review; their expressions are executable
     text = _COMMENTS['csharp'].sub('', _STRING_LITERAL.sub('""', code))
-    if re.search(r'\b(?:File|Directory|Process|HttpClient|WebClient|WebRequest|Socket|SmtpClient|Reflection|Activator|dynamic|unsafe|DllImport|delegate|GetMethod|Invoke|Load)\b', text):
+    if re.search(r'\b(?:ExportImage|File|Directory|Process|HttpClient|WebClient|WebRequest|Socket|SmtpClient|Reflection|Activator|dynamic|unsafe|DllImport|delegate|GetMethod|Invoke|Load)\b', text):
         return False
     model_calls = set(('Transaction TransactionGroup SubTransaction SaveAsOptions Start Commit RollBack Dispose Set SetValueString '
                        'Regenerate MoveElement MoveElements RotateElement RotateElements CopyElement CopyElements '
                        'Create CreateBound CreateUnbound NewFamilyInstance NewDetailCurve NewModelCurve NewRoom NewSpace '
                        'HideElements UnhideElements SetCategoryHidden SetFilterVisibility SetVisibility '
-                       'SetElementOverrides SetWorksetVisibility ImageExportOptions ExportImage SetViewsAndSheets '
+                       'SetElementOverrides SetWorksetVisibility '
                        'Activate ChangeTypeId SaveAs').split())
     calls = re.findall(r'\b([A-Za-z_]\w*)\s*(?:<[^;(){}]*>)?\s*\(', text)
     return all(name in _HOST_QUERY_CALLS or name in model_calls for name in calls)
@@ -2882,7 +2908,7 @@ def _new_project_image(data, event, project, environment, *, read_only=False):
         return not read_only
     calls = re.findall(r'\bExportImage\s*\(\s*(\w+)\s*\)', text)
     row = _project_row(_json_object(_settings_dir(environment) / 'workspaces.json').get('roots') or [], project)
-    if len(calls) != count or not row or not row.get('path'):
+    if len(calls) != count or not row or not row.get('path') or row.get('state') != 'registered':
         return False
     for options in calls:
         name = re.escape(options)
@@ -2983,14 +3009,18 @@ def standing_action(event, action):
     return "read" if action == "read" else "local write"
 
 
-def standing_verdict(event, action, permissions, scope, environment):
+def _known_host_reader(event):
     from .native_workshop_profile import SERVER_NAME
+    return (event.get('vendor') in VENDORS or event.get('vendor') == ''
+            and _HOST_DISPATCH.get() == ('', '', SERVER_NAME))
+
+
+def standing_verdict(event, action, permissions, scope, environment):
     kind = standing_action(event, action)
     if action == "delete" and kind == "delete" and event.get("_founder_ask") is False:
         # Existing proven empty-folder/agent-owned scratch cleanup removes no founder data.
         kind = "local write"
-    internal_read = (kind == 'host-model read' and event.get('vendor') == ''
-                     and _HOST_DISPATCH.get() == ('', '', SERVER_NAME))
+    internal_read = kind == 'host-model read' and _known_host_reader(event)
     if event.get("vendor") not in VENDORS and not internal_read:
         return False, None
     # A local, verified host query does not cross an approval edge. Some native callers have no project field.
@@ -2999,12 +3029,21 @@ def standing_verdict(event, action, permissions, scope, environment):
         return True, None
     data = _call_parts(event['input'])[-1]
     scopes, project = _standing_context(event, scope, environment)
+    policy = permissions.get("standing") or {}
+    code = _COMMENTS['csharp'].sub('', _STRING_LITERAL.sub('""', str(data.get('code') or data.get('script') or '')))
+    exporting = bool(re.search(r'\bExportImage\s*\(', code))
+    if exporting:
+        # Model-write permission and the default local-write policy cannot grant a file export.
+        # The exception is the founder's explicit Allow for this registered project's local writes.
+        if (not scopes or policy.get('Project', {}).get(project, {}).get('local write') != 'Allow'
+                or not _new_project_image(data, event, project, environment, read_only=True)):
+            scope.update(standingClass='local write', standingLevel='File export boundary', rememberForbidden=True)
+            return True, ('ask', 'host-effect-approval')
+        scope.update(standingClass='local write', standingLevel='Project', project=project,
+                     allowedBy='standing:Project:local write')
+        return True, None
     raw_boundary = (kind in ('host-model write', 'delete')
                     and (not _model_only_host_code(data) or not _new_project_save(data, event, project, environment)))
-    if (kind == 'host-model write' and not raw_boundary
-            and _new_project_image(data, event, project, environment, read_only=True)):
-        kind = 'local write'  # image-only scripts affect files; mixed model writes keep their existing class
-    policy = permissions.get("standing") or {}
     if not scopes and kind not in policy.get("General", {}):
         if kind == "host-model write":
             scope.update(standingClass=kind, standingLevel="Unregistered host", project="")
@@ -4522,6 +4561,8 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         return "refuse", "tool-off"
     if protected[0]:
         return protected  # a security configuration change waits for his Approve in every run mode
+    if _host_call_kind(event, action) == 'host-model read' and not _known_host_reader(event):
+        return 'ask', 'host-effect-approval'
     if not permissions.get("runModeLocked") or _host_call_kind(event, action) == "host-model read":
         applies, decision = standing_verdict(event, action, permissions, scope, environment)
         if applies:

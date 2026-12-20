@@ -7,6 +7,22 @@ from nodelang import assistant_registration as registration
 from nodelang.native_workshop_profile import SERVER_NAME
 
 
+def test_reviewfix11_item6_copilot_tools_match_exposed_server(tmp_path, monkeypatch):
+    import asyncio
+    from nodelang.native_agent_mcp import build_server
+    root, home, state, env = rig(tmp_path)
+    monkeypatch.setattr(registration, 'install_roots', lambda environment=None: (root, state))
+    entry = registration.mcp_server_spec('copilot', environment=env)['add'][SERVER_NAME]
+    server = build_server(mailbox_call=lambda *args, **kwargs: {})
+    names = sorted(tool.name for tool in asyncio.run(server.list_tools()))
+    assert entry['tools'] == names and '*' not in entry['tools']
+    monkeypatch.setattr(registration, '_HOOK_FOLDERS', {})
+    (home / '.copilot').mkdir(parents=True)
+    registration.connect_hooks_on_setup(consent=True, environment=env)
+    saved = json.loads((home / '.copilot/mcp-config.json').read_text())
+    assert saved['mcpServers'][SERVER_NAME]['tools'] == names
+
+
 def rig(tmp_path):
     root, home, state = (tmp_path / name for name in ('install', 'home', 'state'))
     for relative in ('.venv/Scripts/python.exe', 'nodelang/native_agent_mcp.py',

@@ -101,7 +101,8 @@ def _native_entry(client, root, state):
         elif client in {"antigravity", "antigravity-ide", "gemini-cli", "cursor"}:
             entry.pop("type", None)
         elif client == "copilot":
-            entry.update(type="local", tools=["*"])
+            from .command_registry import agent_commands
+            entry.update(type="local", tools=sorted(row['action']['tool'] for row in agent_commands()))
         elif client == "goose":
             entry = {"type":"stdio", "enabled":True, "name":SERVER_NAME,
                 "cmd":entry["command"], "args":entry["args"], "envs":entry["env"]}

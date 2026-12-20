@@ -505,13 +505,21 @@ def _run_engine(name, params):
 def _dispatch_broker(spec, arguments, read, effect):
     """Every restored broker call is admitted by the one decision before a host is touched."""
     import os
-    from .hook_decision import decide
+    from .hook_decision import _HOST_DISPATCH, decide
+    from .native_workshop_profile import SERVER_NAME
     provided = {key: value for key, value in arguments.items() if key != "ctx"}
-    decision = decide({
-        "tool_name": spec["id"],
-        "tool_input": provided,
-        "cwd": os.getcwd(),
-    })
+    # This private broker dispatch, not a model-visible vendor hint, proves an
+    # internal typed read. Keep the receipt scoped to this one admission.
+    receipt = _HOST_DISPATCH.set(('', '', SERVER_NAME)) if spec.get('kind') == 'read' else None
+    try:
+        decision = decide({
+            "tool_name": spec["id"],
+            "tool_input": provided,
+            "cwd": os.getcwd(),
+        })
+    finally:
+        if receipt is not None:
+            _HOST_DISPATCH.reset(receipt)
     if decision["verdict"] not in ("allow", "organize"):
         return {"ok": False, "gated": True, "verdict": decision["verdict"],
                 "action": decision["action"], "out": [],

@@ -242,6 +242,7 @@ function Test-CandidateInput([string]$Source, [string]$Path) {
             'nodelang/workshop/agent-skill.md',
             'nodelang/assets/LUCIDE-1.25.0-LICENSE.txt',
             'nodelang/assets/lucide-icons-1.25.0.json', 'nodelang/data/public_runtime_map.json',
+            'nodelang/data/revit_read_members.txt',
             'nodelang/data/baboom/persona.json',
             'nodelang/samples/sample-plan.dxf'
         )) { return $true }

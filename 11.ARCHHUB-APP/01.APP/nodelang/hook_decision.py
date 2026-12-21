@@ -2668,8 +2668,35 @@ def _native_host_dispatch_matches(event, environment):
     return bool(server and len(pieces) == 3 and pieces[0] == 'mcp' and pieces[1] == server)
 
 
+def _cloud_document_matches(project, path, metadata):
+    """Explicit workspace bindings only; a cloud path alone never grants standing context."""
+    from uuid import UUID
+    path = path.replace('\\', '/').casefold()
+    if any(part in ('.', '..') for part in path.split('/')):
+        return False
+    for prefix in project.get('cloud_paths') or []:
+        if (isinstance(prefix, str) and prefix.casefold().startswith(('autodesk docs://', 'bim 360://'))
+                and prefix.split('://', 1)[1].strip('/\\ ')
+                and path.startswith(prefix.replace('\\', '/').casefold())):
+            return True
+    try:
+        model = UUID(metadata.get('host_document_model_guid', ''))
+        project_guid = metadata.get('host_document_project_guid')
+        project_guid = UUID(project_guid) if project_guid else None
+        if not model.int:
+            return False
+        for row in project.get('cloud_models') or []:
+            if (isinstance(row, dict) and UUID(row.get('model_guid', '')) == model
+                    and (not project_guid or not row.get('project_guid') or UUID(row['project_guid']) == project_guid)):
+                return True
+    except (ValueError, AttributeError, TypeError):
+        return False
+    return False
+
+
 def _standing_context(event, scope, environment):
-    roots = _json_object(_settings_dir(environment) / "workspaces.json").get("roots") or []
+    from .settings_owner import read_workspace_roots
+    roots = read_workspace_roots(_settings_dir(environment))
     path = _call_path(event)
     project = _project_row(roots, scope.get("project"), path)
     if not project or not project.get("path") or not _under(path, Path(project["path"])):
@@ -2714,12 +2741,18 @@ def _standing_context(event, scope, environment):
         # A Workshop project is intent, not the identity of the model currently open.
         # Outside-cwd standing authority also needs a known project-local host document.
         host_paths = []
+        session_metadata = properties if isinstance(properties, dict) else {}
         for part in [*_call_parts(event['input']), properties if isinstance(properties, dict) else {}]:
             for key in ('host_document_path', 'document_path', 'model_path', 'document', 'host_document'):
                 raw = part.get(key)
                 if isinstance(raw, dict):
                     raw = raw.get('path') or raw.get('PathName')
                 if raw:
+                    if isinstance(raw, str) and raw.casefold().startswith(('autodesk docs://', 'bim 360://')):
+                        if not _cloud_document_matches(project, raw, {**session_metadata, **part}):
+                            return [], ''
+                        host_paths.append(Path(project['path']).resolve())
+                        continue
                     if not isinstance(raw, str) or not Path(raw).is_absolute():
                         return [], ''
                     try:

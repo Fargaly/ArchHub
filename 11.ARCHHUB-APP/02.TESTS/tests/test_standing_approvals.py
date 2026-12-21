@@ -230,6 +230,68 @@ def policy(project, level, owner, action, value):
     return approvals_action(project[1], 'setStandingApproval', [level, owner, action, value])
 
 
+@pytest.mark.parametrize('source', ['call', 'session'])
+@pytest.mark.parametrize('scheme', ['Autodesk Docs://', 'BIM 360://'])
+@pytest.mark.parametrize('binding', ['path', 'guid', 'miss', 'unseeded', 'local', 'traversal', 'wrong_project'])
+def test_cloudbind_open_model(project, tmp_path, monkeypatch, source, scheme, binding):
+    roots = project[1].workspaces
+    held = roots.read()
+    model = '11111111-2222-4333-8444-555555555555'
+    if binding != 'unseeded':
+        held['roots'][1].update(cloud_paths=[scheme + 'Example/Models/'],
+                                cloud_models=[{'project_guid': 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+                                               'model_guid': model}])
+    roots.write(held)
+    metadata = {'host_document_path': scheme + ('Example/Models/open.rvt' if binding == 'path' else 'Other/open.rvt')}
+    if binding == 'guid':
+        metadata['host_document_model_guid'] = '{' + model.upper() + '}'
+    if binding in ('local', 'traversal', 'wrong_project'):
+        metadata['host_document_model_guid'] = model
+        if binding == 'local':
+            metadata['host_document_path'] = str(tmp_path / 'outside.rvt')
+        elif binding == 'traversal':
+            metadata['host_document_path'] = scheme + 'Example/Models/../Other/open.rvt'
+        else:
+            metadata['host_document_project_guid'] = '99999999-2222-4333-8444-555555555555'
+    document = {'id': 'bound-task', 'properties': {'project': 'p1', **(metadata if source == 'session' else {})}}
+    monkeypatch.setattr(hooks, 'session_file', lambda event: ('bound.archhub', {}, {}))
+    monkeypatch.setattr(hooks, 'session_document', lambda event: (document, ''))
+    args = {'code': 'Doc.Regenerate();', **(metadata if source == 'call' else {})}
+    event = {'vendor': 'codex', 'session': 'standing-codex', 'cwd': str(tmp_path / 'native-chat'),
+             'tool': 'mcp__archhub_agent_coordination__revit_execute_csharp', 'input': args}
+    scopes, bound = hooks._standing_context(event, {'project': 'p1'}, dict(os.environ))
+    expected = binding in ('path', 'guid')
+    assert bool(scopes and bound == 'p1') == expected, (scopes, bound)
+    applies, decision = hooks.standing_verdict(event, 'host-model write', hooks.read_permissions(),
+                                              {'project': 'p1'}, dict(os.environ))
+    assert (applies and decision is None) == expected, (applies, decision)
+    assert hooks.ask_reviews() == []
+
+
+def test_cloudbind_settings_route(project):
+    from types import SimpleNamespace
+    from nodelang.nograph_server import r_settings_action
+    owner = project[1]
+    server = SimpleNamespace(files={'companion': None, 'settings': owner.settings, 'workspaces': owner.workspaces})
+    def action(function, args):
+        return r_settings_action(server, SimpleNamespace(body={'function': function, 'args': args}))['result']
+    assert action('readWorkspaceCloudBindings', [])['workspaceCloudBindings']['p1'] == {'cloud_paths': [], 'cloud_models': []}
+    values = {'cloud_paths': ['Autodesk Docs://Example/Models/'],
+              'cloud_models': [{'model_guid': '11111111-2222-4333-8444-555555555555'}]}
+    result = action('setWorkspaceCloudBindings', ['p1', values])
+    assert result['workspaceCloudBindings']['p1'] == values
+    assert {key: owner.workspaces.read()['roots'][1][key] for key in values} == values
+    action('setWorkspaceCloudBindings', ['p1', {'cloud_paths': []}])
+    assert action('readWorkspaceCloudBindings', [])['workspaceCloudBindings']['p1']['cloud_models'] == values['cloud_models']
+    for bad in [{'cloud_paths': ['C:/local']}, {'cloud_paths': 'Autodesk Docs://Example'},
+                {'cloud_paths': ['Autodesk Docs://']}, {'cloud_models': [{'model_guid': 'bad'}]},
+                {'cloud_models': [{'project_guid': '11111111-2222-4333-8444-555555555555'}]},
+                {'cloud_models': [{'model_guid': values['cloud_models'][0]['model_guid'], 'extra': True}]}]:
+        from nodelang.nograph_server import Refused
+        with pytest.raises(Refused):
+            action('setWorkspaceCloudBindings', ['p1', bad])
+
+
 @pytest.mark.parametrize('code', [
     'File.WriteAllText("local.txt", "x");',
     'Process.Start("program");', 'Registry.GetValue("key", "value", null);',

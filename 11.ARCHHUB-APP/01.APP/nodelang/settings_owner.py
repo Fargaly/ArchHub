@@ -1999,9 +1999,52 @@ def read_only_workspace_roots(settings_dir) -> list:
     return [Path(row['path']) for row in rows if isinstance(row, dict) and row.get('readOnly') is True and row.get('path')]
 
 
+def read_workspace_roots(settings_dir):
+    """Read registered workspace metadata for hooks through the Settings owner."""
+    try:
+        held = json.loads((Path(settings_dir) / 'workspaces.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    rows = held.get('roots') if isinstance(held, dict) else None
+    return rows if isinstance(rows, list) else []
+
+
 def workspace_access(function, args, workspaces):
     """Settings > This PC > Read-only for agents: one switch per registered workspace, in its workspaces.json row."""
-    if function == 'setWorkspaceReadOnly':
+    if function == 'setWorkspaceCloudBindings':
+        from uuid import UUID
+        from .canvas_documents import locked
+        if (len(args) != 2 or type(args[0]) is not str or type(args[1]) is not dict
+                or not args[1] or set(args[1]) - {'cloud_paths', 'cloud_models'}):
+            raise ValueError('Choose a registered workspace and cloud paths or model GUIDs.')
+        values = args[1]
+        for key, items in values.items():
+            if type(items) is not list or len(items) > 100:
+                raise ValueError('Use a list of at most 100 cloud paths or models.')
+            for item in items:
+                if key == 'cloud_paths':
+                    if (type(item) is not str or len(item) > 2048 or item != item.strip()
+                            or not re.fullmatch(r'(?:Autodesk Docs|BIM 360)://[^\s/\\][^\r\n]*', item, re.I)
+                            or any(part in ('.', '..') for part in item.replace('\\', '/').split('/'))):
+                        raise ValueError('Use Autodesk Docs:// or BIM 360:// path prefixes including the project name.')
+                else:
+                    if (type(item) is not dict or not item.get('model_guid')
+                            or set(item) - {'project_guid', 'model_guid'}):
+                        raise ValueError('Each cloud model needs a model_guid and optional project_guid.')
+                    try:
+                        if any(type(value) is not str or not UUID(value).int for value in item.values()):
+                            raise ValueError()
+                    except (ValueError, AttributeError):
+                        raise ValueError('Use valid, non-empty cloud model and project GUIDs.') from None
+        with workspaces.lock, locked(workspaces.path):
+            held = workspaces.read()
+            matches = [r for r in held.get('roots', []) if args[0] == r.get('root_id', r.get('id'))
+                       and r.get('state') == 'registered']
+            if len(matches) != 1:
+                raise ValueError('Choose one registered workspace. Refresh Settings.')
+            matches[0].update(values)
+            workspaces.write(held)
+    elif function == 'setWorkspaceReadOnly':
         if len(args) != 2 or type(args[0]) is not str or type(args[1]) is not bool:
             raise ValueError('Choose a registered workspace and on or off.')
         with workspaces.lock:
@@ -2015,9 +2058,13 @@ def workspace_access(function, args, workspaces):
                 row.pop('readOnly', None)
             workspaces.write(held)
         follow_settings_files()
-    elif function != 'readWorkspaceAccess':
+    elif function not in ('readWorkspaceAccess', 'readWorkspaceCloudBindings'):
         raise ValueError('Use a declared workspace access action.')
     rows = workspaces.read().get('roots', [])
+    if function in ('readWorkspaceCloudBindings', 'setWorkspaceCloudBindings'):
+        return {'workspaceCloudBindings': {r.get('root_id', r.get('id')):
+                {'cloud_paths': r.get('cloud_paths', []), 'cloud_models': r.get('cloud_models', [])}
+                for r in rows if r.get('state') == 'registered'}}
     return {'readOnlyWorkspaces': [r.get('root_id', r.get('id')) for r in rows if r.get('readOnly') is True]}
 
 

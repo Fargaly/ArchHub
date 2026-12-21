@@ -770,6 +770,7 @@
       ["wsPrivacy", "Workspace privacy", "Confidential and Secret never leave this PC; Secret also keeps learning private", "seg", ["Internal", "Confidential", "Secret"]],
       ["wsReadOnly", "Read-only for agents", "Agents read this workspace but never write to it", "bool", ""],
       ["wsRules", "Workspace rules", "Every agent in this workspace reads them; new Workshop nodes start from them", "text", ""],
+      ["wsCloudPaths", "Cloud model paths", "Autodesk Docs:// or BIM 360:// prefixes for this workspace, one per line", "text", ""],
       ["canvasWs", "Workspaces a canvas can use", "Folders an agent on any canvas may open", "list", "Add workspace"],
       ["wsShareLearn", "Share what agents learn with the team", "Off when the workspace is Secret", "bool", ""],
       ["settingsScope", "Settings apply to", "Just you, or everyone who works in this workspace", "seg", ["User", "Workspace"]],
@@ -867,6 +868,21 @@
     if(load.status==='error')return <ReadRefused load={load} retry={retry}/>;
     if(load.status==='empty')return <span role="status">The app reported no value. <Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:retry},event)}>Retry</Btn></span>;
     return <>{load.status==='loaded'&&<span className="visually-hidden" role="status">Read from the app</span>}{note&&<small className="muted">{note}</small>}<D.Toggle variant="settings" label={label} disabled={disabled} checked={load.value} onCheckedChange={value=>u.act(()=>write(value)).then(saved=>{if(typeof saved==='boolean')setLoad({status:'loaded',value:saved});})}/></>;
+  }
+  function WorkspaceCloudPaths({id,label}) {
+    const u=useApp();
+    const read=()=>id?api.readWorkspaceCloudBindings():Promise.resolve({workspaceCloudBindings:{}});
+    const [load,setLoad,retry]=useOwnerRead('Cloud model paths',read,result=>({status:'loaded',paths:result.workspaceCloudBindings?.[id]?.cloud_paths||[]}),{paths:[]},null);
+    if(load.status==='waiting')return <span role="status">Reading…</span>;
+    if(load.status==='error')return <ReadRefused load={load} retry={retry}/>;
+    const value=load.paths.join('\n');
+    return <textarea key={JSON.stringify([id,load.paths])} aria-label={label} disabled={!id} rows={3} maxLength={16000}
+      defaultValue={value} onBlur={event=>{
+        const paths=event.target.value.split(/\r?\n/).map(path=>path.trim()).filter(Boolean);
+        if(JSON.stringify(paths)!==JSON.stringify(load.paths))u.act(()=>api.setWorkspaceCloudBindings(id,{cloud_paths:paths})).then(result=>{
+          if(result)setLoad({status:'loaded',paths:result.workspaceCloudBindings[id].cloud_paths});
+        });
+      }}/>;
   }
   // Conversation retention: days before an inactive transcript moves to the archive (still readable; nothing deleted).
   const RETENTION_DAYS={'20 days':20,'30 days':30,'90 days':90,Keep:0};
@@ -974,6 +990,7 @@
         case 'shortcuts': return actButton('Show all',()=>u.show('Keyboard shortcuts'));
         case 'sessions': return actButton(shortPath(s.sessionsFolder||'Choose a folder'),()=>u.act(api.chooseDefaultSessionsFolder),s.sessionsFolder);
         case 'ws': return actButton(shortPath(workspace?.path||workspace?.folder||'Choose a folder'),()=>u.act(api.addWorkspace),workspace?.path||workspace?.folder);
+        case 'wsCloudPaths': return <WorkspaceCloudPaths key={workspace?.id||''} id={workspace&&!workspace.builtIn?workspace.id:''} label={label}/>;
         case 'wsPrivacy': case 'wsRules': case 'wsShareLearn': {
           const key={wsPrivacy:'privacy',wsRules:'rules',wsShareLearn:'shareLearning'}[id];
           const save=value=>u.act(()=>api.setWorkspaceRules(workspace.id,{[key]:value}));

@@ -2934,7 +2934,8 @@ def r_settings_action(s, req):
         defaults = {key: (bool if editor == 'boolean' else int)(application_defaults._application_setting_default(key))
                     for key, (editor, _bounds) in application_defaults._APPLICATION_SETTING_SPECS.items()}
         return {'ok': True, 'result': {**saved_application_settings(s.state_dir), '_defaults': defaults}}
-    if function in ('readWorkspaceAccess', 'setWorkspaceReadOnly'):
+    if function in ('readWorkspaceAccess', 'setWorkspaceReadOnly',
+                    'readWorkspaceCloudBindings', 'setWorkspaceCloudBindings'):
         from .settings_owner import workspace_access
         try:
             return {'ok': True, 'result': workspace_access(function, list(args or []), s.files.get('workspaces')

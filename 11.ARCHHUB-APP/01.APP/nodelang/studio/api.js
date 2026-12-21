@@ -1579,7 +1579,7 @@ for(const functionName of ['updateProfile','invitePerson','selectFirm','setTeamA
 api.setWorkspaceRules=async(id,values)=>{const result=await settingsAction('setWorkspaceRules',[id,values]);await api.listWorkspaces();return result;};
 api.refreshSettingsOperations=()=>settingsAction('readOperations',[state.graph.id]);
 // Settings › This PC › The app: backup place and folder, Back up now, Export diagnostics (settings_owner.maintenance_settings).
-for(const functionName of ['readMaintenance','setMaintenance','exportDiagnostics','readWorkspaceAccess','setWorkspaceReadOnly'])api[functionName]=(...args)=>settingsAction(functionName,args);
+for(const functionName of ['readMaintenance','setMaintenance','exportDiagnostics','readWorkspaceAccess','setWorkspaceReadOnly','readWorkspaceCloudBindings','setWorkspaceCloudBindings'])api[functionName]=(...args)=>settingsAction(functionName,args);
 api.readDevices=()=>settingsAction('readDevices');
 api.signOutDevice=id=>settingsAction('signOutDevice',[id]);
 api.setGraphWorkspaces=ids=>settingsAction('setGraphWorkspaces',[state.graph.id,ids]);

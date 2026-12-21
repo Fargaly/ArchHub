@@ -432,9 +432,15 @@ namespace RevitMCPCore
             {
                 UIDocument opened = null;
                 var app = (UIApplication)a;
-                EventHandler<Autodesk.Revit.UI.Events.DialogBoxShowingEventArgs> dialog = (sender, e) =>
-                    e.OverrideResult(cloud && keepUnsubmitted && e.DialogId == "TaskDialog_Unsubmitted_Changes" ? 1001 : 2);
-                app.DialogBoxShowing += dialog;
+                EventHandler<Autodesk.Revit.UI.Events.DialogBoxShowingEventArgs> dialog = null;
+                if (cloud && keepUnsubmitted)
+                {
+                    dialog = (sender, e) =>
+                    {
+                        if (e.DialogId == "TaskDialog_Unsubmitted_Changes") e.OverrideResult(1001);
+                    };
+                    app.DialogBoxShowing += dialog;
+                }
                 try
                 {
                     ModelPath modelPath;

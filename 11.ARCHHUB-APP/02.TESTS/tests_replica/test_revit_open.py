@@ -94,8 +94,9 @@ def test_older_revit_refuses_cloud_open_but_keeps_visible_paths(legacy_fixture_e
 
 @pytest.mark.parametrize("keep,dialog,answer", [
     (True, "TaskDialog_Unsubmitted_Changes", 1001),
-    (False, "TaskDialog_Unsubmitted_Changes", 2),
-    (True, "TaskDialog_Other", 2),
+    (False, "TaskDialog_Unsubmitted_Changes", None),
+    (False, "TaskDialog_Other", None),
+    (True, "TaskDialog_Other", None),
 ])
 def test_cloud_unsubmitted_dialog_is_explicit_scoped_and_data_preserving(fixture_exe, keep, dialog, answer):
     body = {**CLOUD, **({"unsubmitted_changes": "keep"} if keep else {})}
@@ -103,7 +104,16 @@ def test_cloud_unsubmitted_dialog_is_explicit_scoped_and_data_preserving(fixture
     assert result["open_dialog_answer"] == answer, result
     assert result["answer"]["status"] == ("ok" if answer == 1001 else "error")
     assert result["Opens"] == (1 if answer == 1001 else 0)
-    assert result["modal_dialogs"] == result["effect_handlers"] == 0
+    assert result["modal_dialogs"] == (0 if answer == 1001 else 1)
+    assert result["effect_handlers"] == 0
+
+
+@pytest.mark.parametrize("dialog", ["TaskDialog_Unsubmitted_Changes", "TaskDialog_Other"])
+def test_local_open_leaves_dialogs_untouched(fixture_exe, dialog):
+    result = run(fixture_exe, open_dialog=dialog)
+    assert result["open_dialog_answer"] is None, result
+    assert result["modal_dialogs"] == 1
+    assert result["effect_handlers"] == 0
 
 
 @pytest.mark.parametrize("body", [{**CLOUD, "unsubmitted_changes": "discard"},

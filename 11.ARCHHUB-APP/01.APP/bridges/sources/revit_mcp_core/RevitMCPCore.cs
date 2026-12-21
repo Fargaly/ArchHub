@@ -860,15 +860,14 @@ namespace RevitMCPCore
             return receipt;
         }
 
-        // The receipt covers this exact script on this exact model (path, title and, where Revit has one, version).
-        // The receipt covers this exact script on this exact open model: the same model object (incarnation) and, where
-        // Revit reports one, the same version (GUID + saves). A Revit with no version API relies on the incarnation.
+        // The receipt covers this exact script on this exact open model: path, title, incarnation and version
+        // (GUID + saves). Without a version API the bridge cannot bind an approved run and refuses it.
         private static bool Covers(EffectReceipt receipt, string codeSha, Document doc)
         {
             if (receipt == null || receipt.CodeSha256 != codeSha || receipt.DocumentPath != (doc.PathName ?? "")
                 || receipt.DocumentTitle != doc.Title || receipt.DocumentIncarnation == null
                 || receipt.DocumentIncarnation != Incarnation(doc)) return false;
-            return !VersionApi || SameVersion(receipt.DocumentVersion, DocumentVersion(doc));
+            return VersionApi && SameVersion(receipt.DocumentVersion, DocumentVersion(doc));
         }
 
         public const string ReplayRefused = "ArchHub does not repeat a held run in Revit; do it in Revit yourself or split the script";
@@ -880,9 +879,6 @@ namespace RevitMCPCore
             if (active == null) return RunCSharpScript(app, code, txName, transaction);  // refuses: no model open
             if (_effectRun != null)
                 return JsonError("Another agent run is still active in Revit; this one was not run.");
-            // Ruled revert (broker 6b62f088e): as in the installed build, ArchHub never replays a held run after his card.
-            // A model's version (GUID + NumberOfSaves) cannot prove it is unchanged since the card, so nothing is run.
-            if (receipt != null) return JsonError(ReplayRefused);
             // A receipt is good for one run: it needs its approval id, and an id already honoured is no approval.
             bool reused = receipt != null && (string.IsNullOrEmpty(receipt.ApprovalId) || _usedApprovals.Contains(receipt.ApprovalId));
             bool approved = !reused && Covers(receipt, codeSha, active);

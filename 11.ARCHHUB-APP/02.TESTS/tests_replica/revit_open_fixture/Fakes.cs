@@ -34,9 +34,11 @@ namespace Autodesk.Revit.DB
         public int NumberOfSaves;
         public bool RefuseGroup;
         public static bool ThrowVersion;
+#if !REVIT_NO_VERSION_API
         public static DocumentVersion GetDocumentVersion(Document d) => ThrowVersion
             ? throw new InvalidOperationException("fixture: the version could not be read")
             : new DocumentVersion { VersionGUID = d.Version, NumberOfSaves = d.NumberOfSaves };
+#endif
         public Element GetElement(ElementId id) => Gone.Contains(id.Value) || !Categories.ContainsKey(id.Value) ? null
             : new Element { Category = new Category { Name = Categories[id.Value] } };
         // Revit refuses a save, sync or close while a transaction group is open on the model (no event is raised);

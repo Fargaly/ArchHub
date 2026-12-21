@@ -125,7 +125,9 @@ def _agent_run(app):
     done, order = app['dir'] / 'agent-done.json', app['dir'] / 'agent.json'
     _wait(app['dir'] / 'agent-alive', server=app['server'], what='the agent stand-in never ran')
     done.unlink(missing_ok=True)
-    order.with_suffix('.tmp').write_text(json.dumps({'code': SCRIPT}))
+    order.with_suffix('.tmp').write_text(json.dumps({'code': SCRIPT, 'project': 'BRIDGEONCE fixture',
+        'why': 'Verify one approved receipt resumes the exact held script', 'steps': ['Run the held fixture script'],
+        'model_name': 'Fixture', 'view_name': 'Default'}))
     os.replace(order.with_suffix('.tmp'), order)   # whole or absent: the stand-in never reads half an order
     return _wait(done, server=app['server'], what='the agent stand-in did not answer')
 
@@ -161,9 +163,7 @@ def _held_card(app):
     return card
 
 
-# Ruled revert broker 6b62f088e (installed-build behaviour): Approve never makes ArchHub save or re-run the held script;
-# the bridge refuses the replay with one fixed reason, and a retry by the agent is held again on a new card.
-REPLAY_REFUSED = 'ArchHub does not repeat a held run in Revit; do it in Revit yourself or split the script'
+# BRIDGEONCE: Approve resumes the exact script once; DoApproved's direct-save delegation is unchanged.
 
 
 def _studio_card(app, card):
@@ -177,37 +177,42 @@ def _studio_card(app, card):
     return shown
 
 
-def _assert_refused_in_studio(app, card, answer):
-    """Studio tells the truth after his Approve: refused with the fixed reason, never Approved, and nothing ran."""
-    assert answer == {'ok': True, 'result': {'ok': False, 'error': REPLAY_REFUSED}}, answer  # his click's answer
+def _assert_approved_in_studio(app, card, answer):
+    """His approval reaches the real bridge and the same card completes."""
+    assert answer['ok'] and answer['result']['status'] == 'approved', answer
     shown = _studio_card(app, card)
-    assert shown['status'] == 'failed' and shown['error'] == REPLAY_REFUSED, shown          # the card on Home
-    assert shown['summary'] == 'Nothing ran. ' + REPLAY_REFUSED, shown
+    assert shown['status'] == 'approved' and not shown.get('error'), shown
+    assert shown['id'] == card['id'] and not shown['summary'].startswith('Nothing ran.'), shown
 
 
-def test_studio_approve_never_saves_the_model_and_a_retry_is_held_again(app):
+def test_studio_approve_resumes_once_and_a_repeat_request_is_refused(app):
     card = _held_card(app)
-    _assert_refused_in_studio(app, card, _approve_in_studio(app, card))
+    _assert_approved_in_studio(app, card, _approve_in_studio(app, card))
     model = _model(app)
-    assert model['saved_by_title'] == {} and model['active_saves'] == 0, model  # ArchHub saved nothing
-    assert _pending(app) == []                                                 # no new card from the refused replay
-    retry = _agent_run(app)                                                     # held again
-    assert retry.get('status') == 'Waiting for approval' and retry.get('approvalId') not in (None, card['id']), retry
-    assert _model(app)['saved_by_title'] == {} and len(_pending(app)) == 1
+    assert model['Calls'] == 2 and model['saved_by_title'] == {} and model['active_saves'] == 0, model
+    assert _pending(app) == []
+    _assert_approved_in_studio(app, card, _approve_in_studio(app, card))  # the click cannot re-run the script
+    assert _model(app)['Calls'] == 2
+    retry = _agent_run(app)
+    assert 'already decided' in retry['error'] and 'nothing ran' in retry['error'], retry
+    # A fresh agent call probes once without a receipt; its save is held before duplicate-card refusal.
+    assert _model(app)['saved_by_title'] == {} and _model(app)['Calls'] == 3 and _pending(app) == []
 
 
-def test_studio_shows_the_refusal_reason_after_approve(app):
+def test_studio_shows_the_completed_approval_after_its_script_runs(app):
     card = _held_card(app)
     result = _approve_in_studio(app, card)['result']
-    assert result.get('status') != 'approved' and result['ok'] is False and result['error'] == REPLAY_REFUSED, result
-    assert _studio_card(app, card)['summary'] == 'Nothing ran. ' + REPLAY_REFUSED
-    assert _model(app)['saved_by_title'] == {}
+    assert result['status'] == 'approved' and result['id'] == card['id'], result
+    assert _studio_card(app, card)['status'] == 'approved'
+    assert _model(app)['saved_by_title'] == {} and _model(app)['Calls'] == 2
 
 
 def test_a_reload_between_card_and_approve_saves_nothing(app):
     card = _held_card(app)
     (app['dir'] / 'revit-state.json.reload').write_text('reload')  # the models changed on disk since the card
-    _assert_refused_in_studio(app, card, _approve_in_studio(app, card))
+    answer = _approve_in_studio(app, card)
+    assert answer['ok'], answer
     model = _model(app)
-    assert model['saved_by_title'] == {} and model['active_saves'] == 0, model
-    assert _pending(app) == []
+    assert model['Calls'] == 1 and model['saved_by_title'] == {} and model['active_saves'] == 0, model
+    [replacement] = _pending(app)
+    assert replacement['id'] != card['id']

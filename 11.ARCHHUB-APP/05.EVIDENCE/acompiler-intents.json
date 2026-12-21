@@ -1,6 +1,26 @@
 {
   "schema_version": 1,
   "intents": {
+    "BABOOMCORE": {
+      "source": "Founder 2026-12-18 REQ-b96e304c9e: \"عاوز بابوم ده يبقى افشخ ايجنت في الدنيا\" (I want BABOOM to be the best agent in the world), BABOOM owner made this lane; then \"Start M1\" (2026-12-20). Book ch.5: \"One core. BABOOM, the composer and the router are one agent (R62) ... built from the Goose source and fitted: our router, our Approve card\" (R59). BABOOM's Goose loop reaches every model route through ArchHub's router door (/v1/chat/completions, loopback, per-boot token) with the whole archhub-agent connector; the agent.universal node runs on BABOOM; the second loop native_agentic_loop.py is deleted. BABOOM website chat (same owner): the public chat package imports baboom_persona without the Settings owner (deploy guest failed 2026-12-21: No module named 'nodelang.settings_owner').",
+      "scope": [
+        "01.APP/nodelang/agent_parity_tools.py",
+        "01.APP/nodelang/baboom_nograph.py",
+        "01.APP/nodelang/baboom_persona.py",
+        "01.APP/nodelang/computer_tools.py",
+        "01.APP/nodelang/goose_adapter.py",
+        "01.APP/nodelang/goose_runtime.py",
+        "01.APP/nodelang/native_agentic_loop.py",
+        "01.APP/nodelang/nograph_server.py",
+        "02.TESTS/tests/test_agent_parity_tools.py",
+        "02.TESTS/tests_replica/test_agent_capabilities.py",
+        "02.TESTS/tests_replica/test_baboom_nograph.py",
+        "02.TESTS/tests_replica/test_baboom_site_fit.py",
+        "02.TESTS/tests_replica/test_flow_import.py",
+        "02.TESTS/tests_replica/test_goose_auth_and_workshop.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "CARDDERIVE": {
       "source": "Founder builder request 2026-12-21: missing card fields must never stop agents. Derive project, why, steps and model/view from bound project, task, tool, code and available session/host context; omit unknown fields instead of Not supplied. Preserve exact Show code and secret/redaction rules. Minimal native revit_open_document path and revit_execute_csharp code must create cards. Focused RED/GREEN via run-heavy BelowNormal; commit only, no push/install/host/card actions. Report SHA and tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
       "scope": [

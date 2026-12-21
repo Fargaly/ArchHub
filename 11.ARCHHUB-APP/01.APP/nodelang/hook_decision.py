@@ -5558,9 +5558,6 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
                 except _AlreadyDecided:
                     mode = ("refuse", "already-decided")
                     notes.append(DECIDED_REFUSAL)
-                except _CardRefused as incomplete:
-                    mode = ("refuse", "incomplete-card")
-                    notes.append(str(incomplete))
     if mode:
         rules = [mode[1]]
     # The version line records which scanner ran. It is not a reason to hold the call.
@@ -6513,6 +6510,27 @@ def ask_payload(event, action, data, *, git=True) -> dict:
     def pick(keys):
         return next((src[k] for src in sources for k in keys if src.get(k) not in (None, "", [], {})), None)
 
+    tool = str(event.get('tool') or '').split('__')[-1]
+    document = (event.get('_session_document') or (None, ''))[0] or {}
+    properties = document.get('properties') or {}
+    from .host_brokers import _LAST_DOCUMENT
+    host = 'revit' if 'revit' in str(event.get('tool') or '').casefold() else str(pick(('host', 'application')) or '').casefold()
+    port = pick(('port', 'host_port'))
+    reported = [title for (service, number, _pid), title in list(_LAST_DOCUMENT.items())
+                if service.casefold() == host and (port is None or str(number) == str(port)) and title]
+    # Display facts only: no host probes, and no guess between several open hosts.
+    host_title = reported[0] if len(set(reported)) == 1 else ''
+    context_sources = [*sources, properties]
+    def name(keys):
+        return next((_card_value(src.get(key)) for src in context_sources for key in keys if _card_value(src.get(key))), '')
+    model = name(('model_name', 'model', 'document_name', 'document', 'host_document',
+                  'host_document_title', 'host_document_path', 'document_path', 'model_path')
+                 + (('path', 'file_path') if 'open_document' in tool else ()))
+    if model and re.search(r'[\\/]', model):
+        model = re.split(r'[\\/]', model)[-1]
+    model = model or _card_value(host_title)
+    view = name(('view_name', 'view', 'active_view_name'))
+
     for key, aliases in (("project", ("project_name", "project")), ("why", ("why", "intent", "purpose")),
                          ("steps", ("steps", "how")), ("effect", ("effect",))):
         value = pick(aliases)
@@ -6568,12 +6586,8 @@ def ask_payload(event, action, data, *, git=True) -> dict:
         change = str(change).splitlines()[0][:180] if change else 'Apply the requested model changes'
         revit = ('revit' in str(event.get('tool') or '').lower()
                  or str(pick(('host', 'application')) or '').casefold() == 'revit')
-        model = pick(('model_name', 'model', 'document_name', 'document')) or (
-            'current Revit model (name not supplied)' if revit else 'current model (name not supplied)')
-        view = pick(('view_name', 'view')) or ('current view (name not supplied)' if revit else None)
         payload.update(code=code, host='Revit' if revit else pick(('host', 'application')) or '',
-                       model_name=str(model), view_name=str(view or ''),
-                       what=change + ' in ' + str(model) + (' / ' + str(view) if view else ''))
+                       what=change + (' in ' + model if model else '') + (' / ' + view if view else ''))
         host = payload['host'] or 'the host program'
         exporting = bool(re.search(r'\bExportImage\s*\(', code)) and revit
         payload['effect'] = ('Export an image from ' if exporting else 'Change ') + str(model) + (
@@ -6582,10 +6596,21 @@ def ask_payload(event, action, data, *, git=True) -> dict:
                            'Use ' + host + "'s own undo or recovery, where available.")
         payload.pop('run', None)
     elif re.search(r'(?i)revit.*(?:screenshot|export)', str(event.get('tool') or '')):
-        payload.update(host='Revit', model_name=str(pick(('model_name', 'document_name')) or ''),
-                       view_name=str(pick(('view_name', 'view')) or ''),
+        payload.update(host='Revit',
                        effect='Export an image from the named Revit view.',
                        undo='Remove the exported image file if it is no longer needed.')
+    for key, value in (('model_name', model), ('view_name', view)):
+        if value:
+            payload[key] = value
+    if not _card_value(payload.get('why')):
+        session = event.get('_session_file') or ('', {}, {})
+        payload['why'] = (_card_value(session[1].get('title')) or name(('summary', 'intent', 'description', 'transaction_name'))
+                          or _card_value(tool.replace('_', ' ')))
+    if not payload.get('steps'):
+        steps = _command_steps(code or payload.get('run') or '')
+        if code and not steps:
+            steps = ['Run ' + name for name in dict.fromkeys(re.findall(r'\.([A-Za-z_]\w*)\s*\(', code))][:5]
+        payload['steps'] = steps or [tool.replace('_', ' ') + (': ' + str(target) if target else '')]
     if not payload.get("what"):  # the one plain line of what it does
         verb = {"send": "Send", "publish": "Post", "write": "Edit", "delete": "Delete"}.get(action, "Run")
         where = payload.get("to") or (Path(payload["target"]).name if payload.get("target") else "")
@@ -6599,6 +6624,13 @@ def ask_payload(event, action, data, *, git=True) -> dict:
                        "Not from here: only the file's own history (git, a backup) brings it back." if action == "write" else
                        "Only if the program you run can undo it.")
     payload = redact(payload)
+    for key in ('project', 'why', 'model_name', 'view_name'):
+        value = _card_value(payload.get(key))
+        if value:
+            payload[key] = value
+        else:
+            payload.pop(key, None)
+    payload['steps'] = [value for step in payload.get('steps', []) if (value := _card_value(step))] if isinstance(payload.get('steps'), list) else payload.get('steps')
     for key in ("text", "run", "change"):
         if isinstance(payload.get(key), str) and len(payload[key]) > 4000:
             payload[key] = payload[key][:4000] + "\n…"
@@ -6986,19 +7018,8 @@ def approval_context(card: dict) -> dict:
 
 
 def require_approval_context(card: dict) -> dict:
-    """All card owners use the same refusal before storing a pending request."""
-    context = approval_context(card)
-    payload = card.get('payload') or {}
-    missing = [field for field in ('project', 'why', 'steps') if not context.get(field)]
-    if payload.get('code'):
-        missing.extend(field for field in ('model_name', 'view_name')
-                       if (field == 'model_name' or payload.get('host') == 'Revit')
-                       and not _card_value(payload.get(field)))
-    elif payload.get('host') == 'Revit':
-        missing.extend(field for field in ('model_name', 'view_name') if not _card_value(payload.get(field)))
-    if missing:
-        raise _CardRefused('Card refused: give ' + ', '.join(missing) + '; resend. Nothing was sent for approval.')
-    return context
+    """Missing display facts never prevent an otherwise valid approval request."""
+    return approval_context(card)
 
 
 def _ask_card(row: dict) -> dict:
@@ -7032,7 +7053,7 @@ def _ask_card(row: dict) -> dict:
     # their frozen arguments, without reading a host or changing the request.
     code_payload = ask_payload({'tool': str(replay.get('tool') or replay.get('action') or '')}, 'write', replay.get('arguments'), git=False)
     if code_payload.get('code'):
-        card['payload'] = {**(card.get('payload') or {}), **code_payload}
+        card['payload'] = {**code_payload, **(card.get('payload') or {})}
         card['text'] = ''
     canvas = row.get('canvas') or {}
     if canvas.get('path') and canvas.get('nodeId'):
@@ -7420,10 +7441,6 @@ class _TooManyWaiting(Exception):
     """A restart's replacement card past the per-asker cap (checked inside the store's lock)."""
 
 
-class _CardRefused(ValueError):
-    """The caller must complete the request before it can ask the user."""
-
-
 class _AlreadyDecided(ValueError):
     """A terminal answer for every direct caller, never another waiting card."""
 
@@ -7473,11 +7490,17 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
     if isinstance(preview.get('node'), dict) and from_server:
         card_input = {**preview, 'params': preview['node'].get('params') or {},
                       'input': preview.get('feeds') or {}}
+    session_document(event)  # reuse the hook's bound session, without querying a host
     payload = ask_payload(event, action, card_input)
     if payload and text and payload.pop("missing", None):
         payload.update(text=text, textLabel=label)
     # Who exactly asks, and for which task: the agent's own declaration and its task, never only its vendor.
     session = event["_session_file"] if "_session_file" in event else session_file(event)
+    project = (_card_value((scope or {}).get('projectName')) or _card_value(payload.get('project'))
+               or _card_value(payload.get('model_name')) or _card_value(session[2].get('project'))
+               or _card_value(session[1].get('project')))
+    if project:
+        payload['project'] = project
     named = str(session[2].get("display_name") or session[2].get("agent") or "")
     candidate = {'payload': payload, 'taskTitle': str(session[1].get('title') or ''),
                  'project': str(session[1].get('project') or ''), 'scope': scope or {},

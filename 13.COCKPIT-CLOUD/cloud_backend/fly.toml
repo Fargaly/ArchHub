@@ -9,7 +9,7 @@ primary_region = 'ord'
 [build]
 
 [env]
-  ARCHHUB_VERSION = "20261221-1004-cf795f0"
+  ARCHHUB_VERSION = "20261221-1159-2e60dd4"
   # ENV not set here. config.py._req() raises on missing required keys
   # when ENV=production; we leave it unset so healthz returns 200 even
   # before STRIPE_/ANTHROPIC_API_KEY etc. are added. Promote later via

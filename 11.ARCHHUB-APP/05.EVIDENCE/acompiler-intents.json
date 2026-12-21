@@ -15415,6 +15415,14 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "TYPEDOPEN": {
+      "source": "Founder builder request 2026-12-21: expose region, project_guid, model_guid and unsubmitted_changes as optional typed Revit open tool and node parameters; omit unset fields and empty path for cloud opens, preserve path-only body and effect/_at policy with cloud identity context. Extend existing catalogue. Separate registration commit then fix commit using exact git add and git commit -F with ARCHHUB_INTENT_CONTEXT JSON. Focused RED/GREEN only through run-heavy.ps1 BelowNormal. Worktree fix/typed-open from origin/main. No push, install, host or card actions; no edits under 01.APP/bridges. Report SHA/tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/nodelang/native_host_tools.py",
+        "02.TESTS/tests_replica/test_native_host_tools.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "BRIDGEOPEN": {
       "source": "Founder builder request 2026-12-21, independent coordinator-authorized BRIDGEONCE follow-up: approved direct Save/SaveAs/SynchronizeWithCentral/Close executes once after protection groups finish, preserving authenticated receipt, one-use approval id, exact code sha, document path/title/incarnation/version via VersionApi and SameVersion, FirstVersion binding, and explicit sync kind. Never persist a model changed since the card. Cloud /open accepts project_guid/model_guid/region alongside existing path, converts cloud GUIDs and uses four-argument OpenAndActivateDocument with callback KeepLocalChanges only for OutOfDate, Cancel otherwise, never DefaultOpenFromCloudCallback; compile-time 2022+ only, older clear refusal. RED/GREEN in existing real-core harness, approved save once/reuse/version mismatch and cloud callback behavior; build all Revit years from committed snapshot using existing build_host_bridges.ps1. All tests/build via run-heavy BelowNormal 1536MB. Separate plain git add and git commit commands with ARCHHUB_INTENT_CONTEXT JSON. No push, install, live host or card actions. Report SHA/tests/build to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
       "scope": [

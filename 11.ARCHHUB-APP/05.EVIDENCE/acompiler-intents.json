@@ -15454,6 +15454,20 @@
         "02.TESTS/tests_replica/revit_open_fixture/Program.cs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "VOICEFIX": {
+      "scope": [
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/whatsapp_responder.py",
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/bridges/whatsapp/voice.mjs",
+        "01.APP/bridges/whatsapp/authorize.mjs",
+        "02.TESTS/tests_replica/test_whatsapp_responder.py",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "02.TESTS/tests_replica/whatsapp_voice_retry.test.mjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ],
+      "source": "Founder builder task VOICEFIX 2026-12-21: retry untranscribed WhatsApp voice media by message id with whisper-cli and one memory-failure retry; never ask contacts to send text or say voice could not be heard; on failure send nothing to contact and notify founder once with cause; persist incoming messages before answering and repair delayed voice persistence and missing ask targets. Synthetic RED then GREEN through run-heavy BelowNormal. Separate registration commit, then fix commit; no push, install or WhatsApp sends. Report SHA/tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6."
     }
   }
 }

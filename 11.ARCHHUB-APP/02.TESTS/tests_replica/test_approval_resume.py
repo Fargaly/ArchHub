@@ -101,3 +101,18 @@ def test_automatic_approval_never_resumes(tmp_path, monkeypatch, pushes):
     monkeypatch.setattr(hooks, '_automatic_row', lambda *a: True)
     hooks.ask_apply(row['id'], row['input_digest'], 'approve', decided_by='standing rule')
     assert pushes == []
+
+
+@pytest.mark.parametrize('decision', ['approve', 'deny'])
+def test_nogate2_resume_names_card_and_exact_call(tmp_path, monkeypatch, decision):
+    sent = []
+    monkeypatch.setattr(workshop_live, 'deliver', lambda history, message_id, recipients, sender, text, **kw:
+                        sent.append(text))
+    target = {'tool': 'mcp__archhub_agent_coordination__revit_run',
+              'arguments': {'tool': 'revit_execute_csharp', 'arguments': {'code': 'Doc.Save();'}}}
+    mailbox.approval_decision({'vendor': 'codex', 'session': 'resume-origin'}, 'Run',
+                             decision, 'app:ask:exact-card', target=target)
+    assert len(sent) == 1
+    assert 'app:ask:exact-card' in sent[0]
+    assert target['tool'] in sent[0]
+    assert 'revit_execute_csharp' in sent[0] and 'Doc.Save();' in sent[0]

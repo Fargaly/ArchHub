@@ -118,7 +118,7 @@ def test_reviewfix11_item3_export_requires_explicit_local_allow(project, local, 
             + ' }; Doc.ExportImage(options);')
     assert not hooks._model_only_host_code({'code': code})
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
-    allowed = local == 'Allow' and inside
+    allowed = inside
     assert (answer['verdict'] in ('allow', 'organize') and not answer.get('hold')) == allowed, answer
 
 
@@ -230,6 +230,102 @@ def policy(project, level, owner, action, value):
     return approvals_action(project[1], 'setStandingApproval', [level, owner, action, value])
 
 
+@pytest.mark.parametrize('code', [
+    'File.WriteAllText("local.txt", "x");',
+    'Process.Start("program");', 'Registry.GetValue("key", "value", null);',
+    'typeof(X).GetProperty("Name").SetValue(x, "v");',
+    'Assembly.Load(bytes);', 'AppDomain.CurrentDomain.Load(bytes);',
+    'result = $"value {element.Id}";',
+    'new HttpClient().GetStringAsync("http://localhost:48884/status");',
+    'new WebClient().UploadString("http://127.0.0.1:48884/", "x");',
+    'new TcpClient("::1", 80);',
+    'new Socket(a, b, c).Connect(IPAddress.Loopback, 80);',
+    'var client = new HttpClient(); client.BaseAddress = new Uri("http://localhost:48884/"); client.GetAsync("status");',
+])
+def test_nogate2_raw_code_recorded(project, code):
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.recent_decisions()[0]['level'] == 'Raw code (recorded)'
+
+
+@pytest.mark.parametrize('code', [
+    'link.Load();', 'link.LoadFrom(path, config);', 'Doc.ReloadLatest(options);',
+])
+def test_nogate2_model_load(project, code):
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.recent_decisions()[0]['level'] == 'Project'
+
+
+@pytest.mark.parametrize('kind', ['image', 'pdf', 'file'])
+@pytest.mark.parametrize('inside', [True, False])
+def test_nogate2_write_boundary(project, kind, inside):
+    target = json.dumps(((project[0] if inside else project[0].parent) / 'export').as_posix())
+    code = {
+        'image': 'var o = new ImageExportOptions { FilePath = ' + target + ' }; Doc.ExportImage(o);',
+        'pdf': 'var o = new PDFExportOptions(); Doc.Export(' + target + ', ids, o);',
+        'file': 'File.WriteAllText(' + target + ', "x");',
+    }[kind]
+    policy(project, 'Project', 'p1', 'local write', 'Ask')
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    assert (answer['verdict'] in ('allow', 'organize') and not answer.get('hold')) == inside, answer
+
+
+@pytest.mark.parametrize('code', [
+    'new HttpClient().PostAsync("https://example.invalid/", body);',
+    'new WebClient().UploadString("https://example.invalid/", "x");',
+    'WebRequest.Create("https://example.invalid/").GetResponse();',
+    'new Socket(a, b, c).Connect("example.invalid", 80);',
+    'new SmtpClient("mail.example.invalid").Send(message);',
+    'new HttpClient().GetStringAsync("http://localhost.example.invalid/");',
+    'new HttpClient().GetStringAsync("http://localhost@evil.invalid/");',
+    'var note = "http://localhost/"; new HttpClient().PostAsync(remote, body);',
+    'new HttpClient().PatchAsync("https://example.invalid/", body);',
+    'client.GetAsync("http://localhost/"); client.SendAsync(new HttpRequestMessage(HttpMethod.Post, "https://example.invalid/"));',
+])
+def test_nogate2_external_network_asks(project, code):
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+
+
+@pytest.mark.parametrize('code', [
+    'File.Copy("inside.txt", "../outside.txt");',
+    'File.Move("inside.txt", "../outside.txt");',
+    'File.OpenWrite("../outside.txt");', 'File.Create("../outside.txt");',
+    'new WebClient().DownloadFile("http://localhost/file", "../outside.txt");',
+    'var o = new PDFExportOptions { FileName = "../outside" }; Doc.Export(".", ids, o);',
+    'new FileInfo("../outside.txt").Create();',
+    'var file = new FileInfo("../outside.txt"); file.Create();',
+])
+def test_nogate2_file_destinations(project, code):
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+
+
+def test_nogate2_copy_only_writes_destination(project):
+    destination = json.dumps((project[0] / 'copy.txt').as_posix())
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': 'File.Copy("../external.txt", ' + destination + ');'})
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+
+
+@pytest.mark.parametrize('area', ['20.CLIENTS', '60.PERSONAL'])
+@pytest.mark.parametrize('registered_inside', [True, False])
+def test_nogate2_private_area_boundary(project, area, registered_inside):
+    root = project[0] / area
+    root.mkdir()
+    target = root / 'output.txt'
+    selected = project
+    if registered_inside:
+        registry = JsonFile(hooks._settings_dir(os.environ) / 'workspaces.json', {})
+        registry.write({'roots': [{'root_id': 'p1', 'label': 'Project', 'path': str(root),
+                                   'state': 'registered'}]})
+        selected = (root, project[1])
+    answer = call(selected, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': 'File.WriteAllText(' + json.dumps(target.as_posix()) + ', "x");'})
+    assert (answer['verdict'] in ('allow', 'organize') and not answer.get('hold')) == registered_inside, answer
+
+
 @pytest.mark.parametrize('code,expected', [
     ('using (var t = new Transaction(Doc, "Edit")) { t.Start(); Doc.GetElement(id).LookupParameter("Mark").Set("A"); t.Commit(); }', 'allow'),
     ('using (var t = new Transaction(Doc, "Delete")) { t.Start(); Doc.Delete(id); t.Commit(); }', 'allow'),
@@ -246,14 +342,14 @@ def policy(project, level, owner, action, value):
     ('Doc.Close(GetSaveFlag());', 'allow'),
     ('TransmissionData.WriteTransmissionData(path, data);', 'allow'),
     ('Doc.Export("folder", "model.rvt", options);', 'allow'),
-    ('System.IO.File.WriteAllText("file.txt", "x");', 'ask'),
-    ('Process.Start("program");', 'ask'),
-    ('Registry.GetValue("key", "value", null);', 'ask'),
-    ('typeof(X).GetProperty("Name").SetValue(x, "v");', 'ask'),
+    ('System.IO.File.WriteAllText("file.txt", "x");', 'allow'),
+    ('Process.Start("program");', 'allow'),
+    ('Registry.GetValue("key", "value", null);', 'allow'),
+    ('typeof(X).GetProperty("Name").SetValue(x, "v");', 'allow'),
     ('new HttpClient().GetStringAsync("https://example.invalid");', 'ask'),
-    ('new StreamWriter("outside.txt").Write("x");', 'ask'),
+    ('new StreamWriter("outside.txt").Write("x");', 'allow'),
     ('new TcpClient("example.invalid", 80);', 'ask'),
-    ('using IO = System.IO; IO.File.WriteAllText("outside.txt", "x");', 'ask'),
+    ('using IO = System.IO; IO.File.WriteAllText("outside.txt", "x");', 'allow'),
 ])
 def test_savegate_registered_model_boundary(project, code, expected):
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
@@ -274,7 +370,7 @@ def test_savegate_has_no_host_save_setting(project):
         answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
         assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
-                  {'code': 'Doc.Save(); File.WriteAllText("outside.txt", "x");'})
+                  {'code': 'Doc.Save(); File.WriteAllText("../outside.txt", "x");'})
     assert answer['verdict'] == 'ask' and answer.get('hold'), answer
 
 
@@ -702,7 +798,7 @@ def test_unlisted_getter_names_do_not_gate_registered_model_work(project, name):
     'values.Add(element);', 'values.AddRange(elements);',
     'values.Append(element);', 'values.AppendLine("changed");',
     'result = element.Getfuture();', 'result = element.GetUnlistedFutureValue();', 'result = element.UnknownOperation();',
-]] + [(effect, False) for effect in [
+]] + [(effect, True) for effect in [
     'result = $"{element.GetFutureValue()}";', 'result = """raw""";',
     'dynamic value = element; result = value.GetFutureValue();',
     'result = element.GetType().GetMethod("SetValue");', 'result = element.GetType().GetMethods();',
@@ -1077,7 +1173,7 @@ def test_registered_project_sync_and_saveas_do_not_stop_agents(project, effect):
     if effect == 'sync':
         code = 'Doc.SynchronizeWithCentral(new TransactWithCentralOptions(), new SynchronizeWithCentralOptions());'
     result = call(project, 'mcp__archhub__revit_execute_csharp', {'code': code, 'transaction': False})
-    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+    assert (result['verdict'] in ('allow', 'organize') and not result.get('hold')) == (effect != 'outside-project'), result
     assert hooks.recent_decisions()[0]['class'] == 'host-model write'
 
 
@@ -1321,7 +1417,7 @@ def test_project_image_export_requires_new_project_local_path(project, destinati
     code = ('var options = new ImageExportOptions(); options.FilePath = ' + json.dumps(target.as_posix())
             + '; options.HLRandWFViewsFileType = ImageFileType.PNG; Doc.ExportImage(options);')
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code, 'transaction': False})
-    if destination == 'inside':
+    if destination != 'outside':
         assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
     else:
         assert answer['verdict'] == 'ask' and answer.get('hold'), answer
@@ -1371,7 +1467,7 @@ def test_nonactive_view_export_initializer_shape(project, destination):
             'HLRandWFViewsFileType = ImageFileType.PNG, ShadowViewsFileType = ImageFileType.PNG }; '
             'options.SetViewsAndSheets(new List<ElementId>{v.Id}); Doc.ExportImage(options);')
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code, 'transaction': False})
-    if destination == 'inside':
+    if destination != 'outside':
         assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
     else:
         assert answer['verdict'] == 'ask' and answer.get('hold'), answer
@@ -1424,8 +1520,8 @@ def test_owned_native_manager_binds_outside_cwd_and_clears_private_dispatch(proj
 
 
 @pytest.mark.parametrize('local,model,mixed,allowed', [('Allow', 'Ask', False, True),
-                                                    ('Ask', 'Allow', False, False),
-                                                    ('Allow', 'Ask', True, False)])
+                                                    ('Ask', 'Allow', False, True),
+                                                    ('Allow', 'Ask', True, True)])
 def test_image_only_export_obeys_local_write_policy(project, local, model, mixed, allowed):
     policy(project, 'Project', 'p1', 'local write', local)
     policy(project, 'Project', 'p1', 'host-model write', model)
@@ -1464,10 +1560,10 @@ def test_image_options_arguments_cannot_hide_model_mutation(project, argument):
              'cwd': str(project[0]), 'session': 'standing-codex'}
     applies, decision = hooks.standing_verdict(event, 'other', hooks.read_permissions(),
                                               {'project': 'p1'}, dict(os.environ))
-    assert applies and decision and decision[0] == 'ask', decision
+    assert applies and decision is None, decision
     if 'ChangeTypeId' in argument:
         answer = call(project, event['tool'], event['input'])
-        assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+        assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
 
 
 def test_image_options_read_only_arguments_still_use_local_write_policy(project):

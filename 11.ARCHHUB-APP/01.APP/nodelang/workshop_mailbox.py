@@ -2502,7 +2502,7 @@ def _receipt(database, result, body, state, reason, waited=0):
     return [{"agent": body["to"], "state": state, "reason": reason}]
 
 
-def approval_decision(asker, title, decision, card_id):
+def approval_decision(asker, title, decision, card_id, *, target=None):
     """A founder's card answer goes to its exact native asker through the existing addressed delivery.
 
     The stored addressed receipt also reaches an offline session on its next pending read. No call is executed.
@@ -2516,6 +2516,10 @@ def approval_decision(asker, title, decision, card_id):
         raise ValueError('Only an explicit Approve or Deny resumes an agent.')
     text = ('Approved: %s. Run the same call again now; the one-time permit is ready.' if decision == 'approve'
             else 'Denied: %s. Do not retry; continue without it.') % title
+    target = target or {}
+    text += '\nCard: ' + card_id + '\nTool call: ' + str(target.get('tool') or title)
+    if target.get('arguments') is not None:
+        text += '\nArguments: ' + json.dumps(target['arguments'], ensure_ascii=False, sort_keys=True)
     identity = {'sender_key': 'workshop:approvals', 'sender_label': 'ArchHub', 'sender': 'ArchHub'}
     with application_history() as history:
         matches = [row for row in read_declarations(history._db, include_archived=True)

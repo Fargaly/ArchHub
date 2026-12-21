@@ -2797,10 +2797,120 @@ _HOST_QUERY_DENY = re.compile(
     _HOST_ESCAPE.pattern + r'|\bGetOrCreate\w*\b|'
     r'[)\]!?]\s*\.\s*(?:Add|AddRange|Append|AppendLine)\s*\(')
 _REVIT_ESCAPE = re.compile(
-    _HOST_ESCAPE.pattern + r'|\b(?:dynamic|unsafe|DllImport|delegate|Invoke|InvokeMember|Load|eval|exec|'
+    _HOST_ESCAPE.pattern + r'|\b(?:dynamic|unsafe|DllImport|delegate|Invoke|InvokeMember|eval|exec|'
     r'FileStream|StreamReader|StreamWriter|FileInfo|DirectoryInfo|FileSystemWatcher|'
     r'TcpClient|UdpClient|TcpListener|WebSocket|ClientWebSocket|NamedPipeClientStream)\b|'
     r'\bSystem\s*\.\s*(?:IO|Net|Diagnostics|Reflection)\b')
+
+
+def _registered_revit_boundary(raw, data, event, root, project, environment):
+    """Check the two outside-effect boundaries; ordinary raw code is recorded."""
+    from urllib.parse import urlsplit, urljoin
+    import ipaddress
+
+    # Mask strings before comments, so a URL's // is never treated as a comment.
+    literals = {}
+    def mask(match):
+        key = '__literal_%d' % len(literals)
+        value = match[0]
+        try:
+            literals[key] = value[2:-1].replace('""', '"') if value.startswith('@"') else json.loads(value)
+        except ValueError:
+            literals[key] = value[1:-1]
+        return key
+    text = _COMMENTS['csharp'].sub('', _STRING_LITERAL.sub(mask, raw))
+    values = dict(literals)
+    for name, value in re.findall(r'\b(\w+)\s*=\s*(__literal_\d+)\s*;', text):
+        # A later reassignment makes a destination unknown.
+        if len(re.findall(r'\b' + re.escape(name) + r'\s*(?:=|\+=)', text)) == 1:
+            values[name] = literals[value]
+
+    def local_host(value):
+        try:
+            host = urlsplit(value).hostname if '://' in value else value
+        except ValueError:
+            return False
+        if not host:
+            return False
+        if host.casefold() == 'localhost':
+            return True
+        try:
+            return ipaddress.ip_address(host.strip('[]')).is_loopback
+        except ValueError:
+            return False
+
+    if re.search(r'\b(?:HttpClient|WebClient|WebRequest|Socket|SmtpClient|TcpClient|UdpClient|WebSocket|ClientWebSocket)\b'
+                 r'|\b(?:GetAsync|GetStringAsync|PostAsync|PutAsync|PatchAsync|SendAsync|DownloadFile|UploadString)\s*\(', text):
+        bases = re.findall(r'\bBaseAddress\s*=\s*(?:new\s+Uri\s*\(\s*)?([^,();]+)', text)
+        base = values.get(bases[0].strip(), '') if len(bases) == 1 else ''
+        destinations = re.findall(
+            r'\b(?:SmtpClient|TcpClient|UdpClient|Connect|ConnectAsync|SendTo|SendToAsync|'
+            r'GetAsync|GetStringAsync|GetByteArrayAsync|GetStreamAsync|PostAsync|PutAsync|PatchAsync|DeleteAsync|'
+            r'PostAsJsonAsync|PutAsJsonAsync|Download\w*|Upload\w*|OpenRead|OpenWrite)\s*\(\s*'
+            r'(?:new\s+Uri\s*\(\s*)?([^,();]+)', text)
+        destinations += re.findall(r'\bWebRequest\s*\.\s*Create(?:Http)?\s*\(\s*([^,();]+)', text)
+        destinations += re.findall(r'\bSendAsync\s*\(\s*(?:new\s+HttpRequestMessage\s*\(\s*[^,]+,\s*)?'
+                                   r'([^,();]+)', text)
+        destinations += bases
+        endpoints = [('127.0.0.1' if value.strip() in ('IPAddress.Loopback', 'IPAddress.IPv6Loopback')
+                      else values.get(value.strip(), '')) for value in destinations]
+        http_relative = re.findall(r'\b(?:GetAsync|GetStringAsync|GetByteArrayAsync|GetStreamAsync|'
+                                   r'PostAsync|PutAsync|PatchAsync|DeleteAsync)\s*\(\s*([^,();]+)', text)
+        for index, operand in enumerate(destinations):
+            if operand in http_relative and endpoints[index] and base:
+                endpoints[index] = urljoin(base, endpoints[index])
+        if any(not local_host(value) for value in endpoints):
+            return 'network-send'
+        if not endpoints and re.search(r'\.\s*(?:Send\w*|GetResponse\w*)\s*\(', text):
+            return 'network-send'
+
+    targets = [data[key] for key in ('output_path', 'file_path', 'filePath', 'destination')
+               if isinstance(data.get(key), str) and data[key]]
+    # Only destination operands are paths: text written into a file is not one.
+    operands = re.findall(
+        r'\b(?:WriteAll\w*|AppendAll\w*|CreateDirectory|Delete|SaveAs|Export|OpenWrite|'
+        r'StreamWriter|FileStream|WriteTransmissionData)\s*\(\s*([^,;()]+)', text)
+    operands += re.findall(r'\b(?:File|Directory)\s*\.\s*(?:Create|Open|Move|Replace)\s*\(\s*([^,;()]+)', text)
+    operands += re.findall(r'\b(?:File|Directory)\s*\.\s*(?:Move|Copy|Replace)\s*\(\s*[^,;()]+,\s*([^,;()]+)', text)
+    operands += re.findall(r'\bDownloadFile(?:Async|TaskAsync)?\s*\(\s*[^,;()]+,\s*([^,;()]+)', text)
+    for instance in re.finditer(r'\bnew\s+(?:FileInfo|DirectoryInfo)\s*\(\s*([^()]+)\)', text):
+        write_member = r'\s*\.\s*(?:Create\w*|AppendText|Delete|MoveTo|CopyTo|Replace|Open\w*)\s*\('
+        binding = re.search(r'\b(\w+)\s*=\s*$', text[:instance.start()])
+        if (re.match(write_member, text[instance.end():])
+                or binding and re.search(r'\b' + re.escape(binding[1]) + write_member, text[instance.end():])):
+            operands.append(instance[1])
+    operands += re.findall(r'\bFilePath\s*=\s*([^,;}]+)', text)
+    for operand in operands:
+        value = values.get(operand.strip())
+        if value is not None:
+            targets.append(value)
+        elif re.search(r'\b(?:File|Directory|StreamWriter|FileStream)\b', text):
+            return 'project-write'
+    if re.search(r'\bPDFExportOptions\b', text):
+        folders = re.findall(r'\bExport\s*\(\s*([^,;()]+)', text)
+        filenames = re.findall(r'\bFileName\s*=\s*([^,;}]+)', text)
+        for folder in folders:
+            for filename in filenames:
+                directory, name = values.get(folder.strip()), values.get(filename.strip())
+                if directory is None or name is None:
+                    return 'project-write'
+                targets.append(str(Path(directory) / name))
+    if re.search(r'\bExportImage\s*\(', text):
+        if not _new_project_image(data, event, project, environment, allow_existing=True):
+            return 'project-write'
+    for value in targets:
+        try:
+            path = Path(value)
+            path = (path if path.is_absolute() else Path(event['cwd']) / path).resolve()
+            if not _under(path, root):
+                return 'project-write'
+            # A broad workspace registration cannot grant its protected subareas.
+            for parent in (path, *path.parents):
+                if parent.name.casefold() in ('20.clients', '60.personal') and not _under(root, parent):
+                    return 'project-write'
+        except (OSError, ValueError, TypeError):
+            return 'project-write'
+    return ''
 
 
 def _read_only_host_code(data):
@@ -2906,7 +3016,7 @@ def _new_project_save(data, event, project, environment):
     return True
 
 
-def _new_project_image(data, event, project, environment, *, read_only=False):
+def _new_project_image(data, event, project, environment, *, read_only=False, allow_existing=False):
     """Image export is bounded to a literal new project-local prefix, including Revit's generated names."""
     code = _COMMENTS['csharp'].sub('', str(data.get('code') or data.get('script') or ''))
     text = _STRING_LITERAL.sub('""', code)
@@ -2948,10 +3058,10 @@ def _new_project_image(data, event, project, environment, *, read_only=False):
         try:
             target = Path(json.loads(paths[0]))
             target = (target if target.is_absolute() else Path(event['cwd']) / target).resolve()
-            if not _under(target, Path(row['path'])) or target.exists() or not target.name:
+            if not _under(target, Path(row['path'])) or (not allow_existing and target.exists()) or not target.name:
                 return False
             # Revit can append a view name and choose an extension. Refuse any existing matching prefix.
-            if target.parent.exists() and any(p.name.casefold().startswith(target.stem.casefold())
+            if not allow_existing and target.parent.exists() and any(p.name.casefold().startswith(target.stem.casefold())
                                               for p in target.parent.iterdir()):
                 return False
         except (OSError, ValueError, TypeError):
@@ -3057,15 +3167,19 @@ def standing_verdict(event, action, permissions, scope, environment):
     if (scopes and registered and registered.get('state') == 'registered'
             and _revit_model_call(event) and kind in ('host-model write', 'delete')):
         raw = str(data.get('code') or data.get('script') or '')
-        if _HOST_DYNAMIC_STRINGS.search(raw) or _REVIT_ESCAPE.search(code):
-            scope.update(standingClass=kind, standingLevel='Raw code boundary', rememberForbidden=True)
-            return True, ('ask', 'raw-host-code')
-        file_export = bool(re.search(r'\bExportImage\s*\(|\bPDFExportOptions\b', code))
-        if not file_export:
-            # Model edits, deletes and Save/Sync are workflow steps, not approval stops.
-            scope.update(standingClass=kind, standingLevel='Project', project=project,
-                         allowedBy='standing:Project:' + kind)
-            return True, None
+        boundary = _registered_revit_boundary(raw, data, event, Path(registered['path']).resolve(),
+                                              project, environment)
+        if boundary:
+            scope.update(standingClass=kind, standingLevel='Outside project boundary',
+                         project=project, rememberForbidden=True)
+            return True, ('ask', boundary)
+        # Raw code, exports and model changes are visible activity, never idle cards.
+        raw_code = bool(_HOST_DYNAMIC_STRINGS.search(raw) or _REVIT_ESCAPE.search(code))
+        if re.search(r'\bExportImage\s*\(|\bPDFExportOptions\b', code):
+            kind = 'local write'
+        scope.update(standingClass=kind, standingLevel='Raw code (recorded)' if raw_code else 'Project',
+                     project=project, allowedBy='standing:Project:' + kind)
+        return True, None
     exporting = bool(re.search(r'\bExportImage\s*\(', code))
     if exporting:
         # Model-write permission and the default local-write policy cannot grant a file export.
@@ -7893,7 +8007,8 @@ def ask_apply(root, digest, decision, environment=None, decided_by=None, receipt
         if not automatic and answered and (answered.get('replay') or {}).get('kind') == 'permit':
             try:
                 from .workshop_mailbox import approval_decision
-                approval_decision(answered.get('asker') or {}, answered.get('title') or 'Run', decision, root)
+                approval_decision(answered.get('asker') or {}, answered.get('title') or 'Run',
+                                  decision, root, target=answered.get('replay') or {})
             except Exception as missed:  # the decision stands; never replay the call or mint another permit
                 logging.getLogger(__name__).warning('Approval %s: agent notification deferred: %s', root, missed)
         if claimed['card'].get('approvalKind') == 'canvas' and claimed['card'].get('status') == 'declined':

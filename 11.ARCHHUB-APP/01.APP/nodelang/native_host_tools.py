@@ -247,11 +247,19 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
         return read(lambda: _broker("revit", "/info", port=port))
 
     @server.tool(name="revit_open_document")
-    def revit_open_document(path: str, activate: bool = True, view: str | None = None,
-                            port: int | None = None) -> dict:
-        """Open and activate a model (UNC supported), optionally a named view. Works at Home; no model write."""
-        return effect("revit", _at(lambda: _broker("revit", "/open", {"path": path, "activate": activate, "view": view},
-                                    port, EXEC_WAIT_LIMIT), "revit.open_document", {"path": path, "view": view}))
+    def revit_open_document(path: str = "", activate: bool = True, view: str | None = None,
+                            port: int | None = None, region: str = "", project_guid: str = "",
+                            model_guid: str = "", unsubmitted_changes: str = "") -> dict:
+        """Open path, or region+project_guid+model_guid for a cloud model; unsubmitted_changes='keep' keeps local changes."""
+        cloud = {key: value for key, value in {"region": region, "project_guid": project_guid,
+                                              "model_guid": model_guid}.items() if value}
+        body = {"activate": activate, "view": view, **cloud}
+        if path or not cloud:
+            body["path"] = path
+        if unsubmitted_changes:
+            body["unsubmitted_changes"] = unsubmitted_changes
+        return effect("revit", _at(lambda: _broker("revit", "/open", body,
+                                    port, EXEC_WAIT_LIMIT), "revit.open_document", {"path": path, "view": view, **cloud}))
 
     @server.tool(name="revit_execute_csharp")
     def revit_execute_csharp(code: str, transaction_name: str = "ArchHub",
@@ -369,6 +377,12 @@ def _revit_open_document(params, feeds=None):
     _allow_effect("revit")
     body = {"path": params.get("path") or "", "activate": bool(params.get("activate", True)),
             "view": params.get("view") or None}
+    cloud = {key: params[key] for key in ("region", "project_guid", "model_guid") if params.get(key)}
+    body.update(cloud)
+    if cloud and not body["path"]:
+        del body["path"]
+    if params.get("unsubmitted_changes"):
+        body["unsubmitted_changes"] = params["unsubmitted_changes"]
     return {"out": _broker("revit", "/open", body, params.get("port"), EXEC_WAIT_LIMIT)}, "revit open"
 
 
@@ -434,8 +448,10 @@ HOST_TOOLS = (
      "params": {"port": None}, "types": {"port": "integer"}},
     {"id": "revit_open_document", "kind": "write", "title": "Open Revit document", "engine": "revit.open_document",
      "sub": "Open a model in Revit",
-     "params": {"path": "", "activate": True, "view": "", "port": None},
-     "types": {"path": "text", "activate": "bool", "view": "text", "port": "integer"}},
+     "params": {"path": "", "activate": True, "view": "", "port": None,
+                "region": "", "project_guid": "", "model_guid": "", "unsubmitted_changes": ""},
+     "types": {"path": "text", "activate": "bool", "view": "text", "port": "integer",
+               "region": "text", "project_guid": "text", "model_guid": "text", "unsubmitted_changes": "text"}},
     {"id": "revit_execute_csharp", "kind": "write", "title": "Revit C#", "engine": "revit.execute_csharp",
      "sub": "Run C# in the open Revit",
      "params": {"code": "", "transaction_name": "ArchHub", "port": None, "transaction": True,

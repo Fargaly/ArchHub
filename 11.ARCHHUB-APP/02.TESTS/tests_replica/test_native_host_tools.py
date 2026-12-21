@@ -29,6 +29,56 @@ ARCHHUB_HOSTS_TOOLS = {
 REVIT = {"port": 48884, "pid": 1, "revit_version": "2025", "service_version": "1", "document": "A.rvt"}
 
 
+@pytest.mark.parametrize("entry", ["tool", "node"])
+@pytest.mark.parametrize("cloud,keep", [(False, False), (True, False), (True, True)])
+def test_typed_open_body(monkeypatch, entry, cloud, keep):
+    from nodelang import enforce, native_host_tools as hosts
+
+    identity = {"region": "EMEA", "project_guid": "11111111-1111-1111-1111-111111111111",
+                "model_guid": "22222222-2222-2222-2222-222222222222"} if cloud else {}
+    arguments = dict(identity) if cloud else {"path": "C:/Models/Example.rvt"}
+    if keep:
+        arguments["unsubmitted_changes"] = "keep"
+    expected = {**arguments, "activate": True, "view": None}
+    calls, policies, permissions = [], [], []
+
+    def broker(service, route, body, port=None, wait=None):
+        calls.append((service, route, body, port, wait))
+        return {"ok": True}
+
+    def guard(engine, run, params, feeds):
+        policies.append((engine, params))
+        return run(params, feeds)
+
+    monkeypatch.setattr(hosts, "_broker", broker)
+    monkeypatch.setattr(hosts, "_allow_effect", permissions.append)
+    monkeypatch.setattr(enforce, "guard_effect", guard)
+    if entry == "tool":
+        from mcp.server.fastmcp import FastMCP
+        server = FastMCP("typed-open")
+        hosts.register_host_tools(server)
+        assert payload(tool(SimpleNamespace(server=server), "revit_open_document", arguments))["ok"]
+        assert policies == [("revit.open_document", {"path": arguments.get("path", ""),
+                                                    "view": None, **identity})]
+        assert permissions == ["revit", "revit"]
+    else:
+        # Canvas nodes supply catalogue defaults as well as the parameters the user filled.
+        row = next(row for row in hosts.HOST_TOOLS if row["id"] == "revit_open_document")
+        result, _ = hosts.TOOL_ENGINES["revit.open_document"]({**row["params"], **arguments}, {})
+        assert result["out"]["ok"]
+        assert permissions == ["revit"]
+    assert calls == [("revit", "/open", expected, None, hosts.EXEC_WAIT_LIMIT)]
+
+
+def test_typed_open_catalogue_parameters():
+    from nodelang.native_host_tools import HOST_TOOLS
+
+    row = next(row for row in HOST_TOOLS if row["id"] == "revit_open_document")
+    for name in ("region", "project_guid", "model_guid", "unsubmitted_changes"):
+        assert row["params"][name] == ""
+        assert row["types"][name] == "text"
+
+
 def test_office_name_reaches_existing_broker_engine(monkeypatch):
     from nodelang import native_host_tools as hosts
     received = []

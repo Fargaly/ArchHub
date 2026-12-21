@@ -1,6 +1,16 @@
 {
   "schema_version": 1,
   "intents": {
+    "SAVEGATE": {
+      "source": "Founder builder request 2026-12-21: reads and writes too; the problem is a save that breaks the work; terrible over-complication. In a registered project, known vendors' Revit reads and unsaved model edits run without cards through the existing standing context and open-document binding. Guard Save, SaveAs, SynchronizeWithCentral, SaveAsCentral, Close with save, TransmissionData writes and RVT export once unless Project host save is Allow. Keep process/network/filesystem/reflection/registry escape guards and project-local image/PDF export rules; retain legacy classification for unregistered projects and other hosts. Add host save to existing Settings owner default Ask. RED/GREEN via run-heavy BelowNormal, separate exact git add and git commit -F commands with ARCHHUB_INTENT_CONTEXT; no push, install, host/card actions or bridge edits. Report SHA and test summary to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "REVIEWFIX11": {
       "source": "Founder builder request 2026-12-20: fix all six independent broker review refusals at 139bc67ef. Replace open getter admission with a committed frozen Revit 2025/2023 XML read-member list and generator; reject interactive Selection members except GetElementIds; ExportImage requires explicit project Local write Allow and a project-local path; unknown vendors require the private internal dispatch receipt for free reads; outside-cwd standing binding requires an open host document under the registered project; Copilot setup uses the exposed explicit ArchHub tool list, never wildcard. Preserve founder read shapes. Per-item RED/GREEN only through run-heavy BelowNormal, git commit -F with ARCHHUB_INTENT_CONTEXT REVIEWFIX11; report SHA and tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6 via Workshop. No push, install, host or card actions.",
       "scope": [

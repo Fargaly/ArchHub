@@ -15454,6 +15454,19 @@
         "02.TESTS/tests_replica/revit_open_fixture/Program.cs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "CLOUDBIND": {
+      "source": "Founder builder request 2026-12-21: bind registered cloud Revit documents through explicit cloud_paths or cloud_models workspace row values, from call or session document. Expose cloud paths in the existing Settings workspace editor and agent-callable settings owner route. Seed nothing. Preserve nonmatching document boundaries. RED/GREEN via run-heavy BelowNormal only; commit without push/install/host/card actions; report SHA and tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "02.TESTS/tests/test_standing_approvals.py",
+        "02.TESTS/tests_js/cloud_bind_settings.test.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

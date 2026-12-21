@@ -15394,6 +15394,16 @@
         "02.TESTS/tests_replica/test_native_host_tools.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "BRIDGEONCE": {
+      "source": "Founder builder request 2026-12-21: once approved, the agent continues without me; nothing should stop the agent. Remove the unconditional receipt refusal in RevitMCPCore.RunHeld so the existing one-time approval path runs. Preserve receipt authentication, one use per approval id, exact code hash, document path/title/incarnation/version, exact approved delete ids, and new holds for unapproved effects. Refuse receipts without VersionApi. RED/GREEN using the existing real-core bridge fixture; rebuild via the existing bridge build script. Tests/build only through run-heavy.ps1 BelowNormal in focused batches. Worktree bridge-approve-once branch fix/bridge-approve-once from 2e60dd40a. Separate exact git add and git commit -F commands with ARCHHUB_INTENT_CONTEXT JSON. No push, install, host or card actions. Report SHA/build/tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/bridges/sources/revit_mcp_core/RevitMCPCore.cs",
+        "02.TESTS/tests_replica/test_revit_open.py",
+        "02.TESTS/tests_replica/test_approval_end_to_end_revit.py",
+        "02.TESTS/tests_replica/revit_open_fixture/Fakes.cs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

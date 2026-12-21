@@ -133,6 +133,7 @@ internal static class Program
         if (input.TryGetProperty("modifiable", out var modifiable) && app.ActiveUIDocument != null)
             app.ActiveUIDocument.Document.IsModifiable = modifiable.GetBoolean();
         app.FailOpen = input.TryGetProperty("fail_open", out var fail) && fail.GetBoolean();
+        app.OpenDialog = input.TryGetProperty("open_dialog", out var openDialog) ? openDialog.GetString() : null;
         Transaction.RefuseStart = input.TryGetProperty("fail_start", out var start) && start.GetBoolean();
         Transaction.StartResult = input.TryGetProperty("start_status", out var ss) ? Enum.Parse<TransactionStatus>(ss.GetString()) : TransactionStatus.Started;
         Transaction.CommitResult = input.TryGetProperty("commit_status", out var cs) ? Enum.Parse<TransactionStatus>(cs.GetString()) : TransactionStatus.Committed;
@@ -185,6 +186,7 @@ internal static class Program
                     else if (step == "b_no_group") opened.RefuseGroup = true;        // B takes no group: its pre-event names it
                     else if (step == "reopen_b") docs.Remove(opened);                // B closed; the approved run reopens it
                     else if (step == "version_error") Document.ThrowVersion = true;  // Revit's version lookup fails
+                    else if (step == "change_on_assimilate") TransactionGroup.ChangeVersionOnAssimilate = true;
                     else if (step == "other_ids") ScriptCompiler.DeleteIds = new long[] { 11, 12, 13 };  // a different element
                     else if (step == "other_model") ScriptCompiler.DeleteInOther = true;  // the same ids, in another model
                 }
@@ -222,6 +224,8 @@ internal static class Program
                 else if (kind == "sync") model.SynchronizeWithCentral(); else model.Close();
             }
         Console.WriteLine(JsonSerializer.Serialize(new { answer, app.Opens, ModelPathUtils.LastPath,
+            cloud_path = ModelPathUtils.CloudPath, cloud_answers = app.CloudAnswers, cloud_opens = app.CloudOpens,
+            open_dialog_answer = app.OpenDialogAnswer,
             Transaction.Starts, Transaction.Commits, Transaction.Rollbacks, ScriptCompiler.Calls,
             opening_handlers = app.Application.OpeningHandlers, file_opens = app.Application.Opens,
             group_starts = TransactionGroup.Starts, group_assimilates = TransactionGroup.Assimilates,

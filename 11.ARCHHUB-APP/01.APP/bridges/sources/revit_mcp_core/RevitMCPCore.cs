@@ -392,13 +392,37 @@ namespace RevitMCPCore
         // or a transaction. Pass the user-visible path unchanged (especially UNC).
         private async Task<string> OpenAsync(string body)
         {
-            string path, view = null;
+            string path = null, view = null, region = null;
+            Guid projectGuid = Guid.Empty, modelGuid = Guid.Empty;
+            bool cloud = false, keepUnsubmitted = false;
             try
             {
                 using var json = JsonDocument.Parse(body);
-                path = json.RootElement.GetProperty("path").GetString();
-                if (string.IsNullOrWhiteSpace(path)) return OpenResult(null, "Missing 'path'.");
-                if (IsTemplatePath(path)) return OpenResult(null, "Opening Revit templates (.rte/.rft) is refused.");
+                var root = json.RootElement;
+                cloud = root.TryGetProperty("project_guid", out _) || root.TryGetProperty("model_guid", out _) || root.TryGetProperty("region", out _);
+                if (cloud)
+                {
+                    if (root.TryGetProperty("path", out _)) return OpenResult(null, "Supply 'path' or cloud GUIDs, not both.");
+                    if (!root.TryGetProperty("project_guid", out var p) || !Guid.TryParse(p.GetString(), out projectGuid) || projectGuid == Guid.Empty
+                        || !root.TryGetProperty("model_guid", out var m) || !Guid.TryParse(m.GetString(), out modelGuid) || modelGuid == Guid.Empty
+                        || !root.TryGetProperty("region", out var r) || string.IsNullOrWhiteSpace(region = r.GetString()))
+                        return OpenResult(null, "Cloud open requires valid 'project_guid', 'model_guid' and 'region'.");
+#if !REVIT2022_OR_GREATER
+                    return OpenResult(null, "Cloud /open requires Revit 2022 or later.");
+#endif
+                }
+                else
+                {
+                    path = root.GetProperty("path").GetString();
+                    if (string.IsNullOrWhiteSpace(path)) return OpenResult(null, "Missing 'path'.");
+                    if (IsTemplatePath(path)) return OpenResult(null, "Opening Revit templates (.rte/.rft) is refused.");
+                }
+                if (root.TryGetProperty("unsubmitted_changes", out var unsubmitted))
+                {
+                    if (!cloud || unsubmitted.ValueKind != JsonValueKind.String || unsubmitted.GetString() != "keep")
+                        return OpenResult(null, "Only cloud /open accepts unsubmitted_changes:'keep'.");
+                    keepUnsubmitted = true;
+                }
                 if (json.RootElement.TryGetProperty("activate", out var activate) && !activate.GetBoolean())
                     return OpenResult(null, "/open requires activate:true.");
                 if (json.RootElement.TryGetProperty("view", out var v)) view = v.GetString();
@@ -407,12 +431,29 @@ namespace RevitMCPCore
             return await _submit(a =>
             {
                 UIDocument opened = null;
+                var app = (UIApplication)a;
+                EventHandler<Autodesk.Revit.UI.Events.DialogBoxShowingEventArgs> dialog = (sender, e) =>
+                    e.OverrideResult(cloud && keepUnsubmitted && e.DialogId == "TaskDialog_Unsubmitted_Changes" ? 1001 : 2);
+                app.DialogBoxShowing += dialog;
                 try
                 {
-                    var app = (UIApplication)a;
-                    using (var modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(path))
+                    ModelPath modelPath;
+#if REVIT2022_OR_GREATER
+                    modelPath = cloud ? ModelPathUtils.ConvertCloudGUIDsToCloudPath(region, projectGuid, modelGuid)
+                        : ModelPathUtils.ConvertUserVisiblePathToModelPath(path);
+#else
+                    modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(path);
+#endif
+                    using (modelPath)
                     using (var options = new OpenOptions())
+                    {
+#if REVIT2022_OR_GREATER
+                        if (cloud) opened = app.OpenAndActivateDocument(modelPath, options, false, new CloudOpenCallback());
+                        else opened = app.OpenAndActivateDocument(modelPath, options, false);
+#else
                         opened = app.OpenAndActivateDocument(modelPath, options, false);
+#endif
+                    }
                     if (!string.IsNullOrEmpty(view))
                     {
                         var matches = new FilteredElementCollector(opened.Document).OfClass(typeof(View))
@@ -424,8 +465,17 @@ namespace RevitMCPCore
                     return OpenResult(opened, null);
                 }
                 catch (Exception ex) { return OpenResult(opened, ex.GetType().Name + ": " + ex.Message); }
+                finally { app.DialogBoxShowing -= dialog; }
             }).ConfigureAwait(false);
         }
+
+#if REVIT2022_OR_GREATER
+        private sealed class CloudOpenCallback : IOpenFromCloudCallback
+        {
+            public OpenConflictResult OnOpenConflict(OpenConflictScenario scenario) =>
+                scenario == OpenConflictScenario.OutOfDate ? OpenConflictResult.KeepLocalChanges : OpenConflictResult.Cancel;
+        }
+#endif
 
         private static bool IsTemplatePath(string path) =>
             string.Equals(Path.GetExtension(path), ".rte", StringComparison.OrdinalIgnoreCase) ||
@@ -1068,7 +1118,7 @@ namespace RevitMCPCore
                             return JsonError("Revit did not keep the run (" + kept + "); its outcome is unresolved.");
                     }
                     return approvedTargets.Count == 0 ? answer
-                        : DoApproved(app.Application, approvedTargets, receipt.Targets, answer);
+                        : DoApproved(app.Application, approvedTargets, receipt.Targets, w.FirstVersion, answer);
                 }
                 foreach (var g in groups)
                 {
@@ -1099,17 +1149,17 @@ namespace RevitMCPCore
             }
         }
 
-        // Nothing is saved by ArchHub (ruled revert broker 6b62f088e, the installed build's behaviour): an approved save is
-        // left to him, like a sync, save-as or close, each with its reason. A model's version (GUID + NumberOfSaves) cannot
-        // prove the model is unchanged since the card, so a save by ArchHub could persist edits he never approved.
+        // Called only after every protection group committed. The one-use authenticated receipt has already been
+        // consumed by RunHeld. Plain Save and explicitly approved Sync need no destination. SaveAs and Close
+        // stay manual (coordinator 39def846); never guess their arguments or rewrite the script.
         private static string DoApproved(Autodesk.Revit.ApplicationServices.Application app, List<SaveTarget> targets,
-                                         List<SaveTarget> approvedTargets, string answer)
+                                         List<SaveTarget> approvedTargets, Dictionary<Document, string> firstVersion, string answer)
         {
             var done = new List<object>();
             var leftToYou = new List<object>();
             var open = new List<Document>();
             foreach (Document d in app.Documents) open.Add(d);
-            foreach (var t in targets.GroupBy(t => t.Kind + "|" + t.Path + "|" + t.Title).Select(g => g.First()))
+            foreach (var t in targets.GroupBy(t => new { t.Kind, t.Path, t.Title }).Select(g => g.First()))
             {
                 var approvedOne = approvedTargets.FirstOrDefault(t.Same);
                 string reason =
@@ -1120,9 +1170,23 @@ namespace RevitMCPCore
                         ? "the model was closed and opened again since you were asked; nothing was saved"
                     : !VersionApi ? "this Revit cannot confirm the model is unchanged; nothing was saved"
                     : approvedOne.Version == null || t.Version == null ? "ArchHub could not read the model's version; nothing was saved"
-                    : approvedOne.Version != t.Version ? "the model changed since you were asked; nothing was saved"
-                    : "ArchHub does not repeat a " + t.Kind + "; do it yourself";
-                leftToYou.Add(new { kind = t.Kind, title = t.Title, reason });
+                    : !SameVersion(approvedOne.Version, t.Version)
+                        || !SameVersion(t.Version, firstVersion.TryGetValue(t.Doc, out var first) ? first : null)
+                        || !SameVersion(t.Version, DocumentVersion(t.Doc)) ? "the model changed since you were asked; nothing was saved"
+                    : t.Path != (t.Doc.PathName ?? "") || t.Title != t.Doc.Title || t.Incarnation != Incarnation(t.Doc)
+                        ? "this is not the model you approved; nothing was saved"
+                    : t.Kind != "save" && t.Kind != "sync" ? "ArchHub does not repeat a " + t.Kind + "; do it yourself" : null;
+                if (reason == null)
+                {
+                    try
+                    {
+                        if (t.Kind == "save") t.Doc.Save();
+                        else t.Doc.SynchronizeWithCentral(new TransactWithCentralOptions(), new SynchronizeWithCentralOptions());
+                        done.Add(new { kind = t.Kind, title = t.Title });
+                    }
+                    catch (Exception ex) { reason = ex.GetType().Name + ": " + ex.Message; }
+                }
+                if (reason != null) leftToYou.Add(new { kind = t.Kind, title = t.Title, reason });
             }
             // The script's own status stays as it was (a script that did not catch the refused save reports that error).
             using (var parsed = JsonDocument.Parse(answer))

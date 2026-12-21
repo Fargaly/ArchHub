@@ -163,7 +163,7 @@ def _held_card(app):
     return card
 
 
-# BRIDGEONCE: Approve resumes the exact script once; DoApproved's direct-save delegation is unchanged.
+# BRIDGEOPEN: Approve resumes the exact script once and performs its bound plain Save after groups finish.
 
 
 def _studio_card(app, card):
@@ -189,14 +189,16 @@ def test_studio_approve_resumes_once_and_a_repeat_request_is_refused(app):
     card = _held_card(app)
     _assert_approved_in_studio(app, card, _approve_in_studio(app, card))
     model = _model(app)
-    assert model['Calls'] == 2 and model['saved_by_title'] == {} and model['active_saves'] == 0, model
+    assert model['Calls'] == 2 and model['saved_by_title'] == {'Fixture': 1} and model['active_saves'] == 1, model
     assert _pending(app) == []
     _assert_approved_in_studio(app, card, _approve_in_studio(app, card))  # the click cannot re-run the script
     assert _model(app)['Calls'] == 2
     retry = _agent_run(app)
-    assert 'already decided' in retry['error'] and 'nothing ran' in retry['error'], retry
-    # A fresh agent call probes once without a receipt; its save is held before duplicate-card refusal.
-    assert _model(app)['saved_by_title'] == {} and _model(app)['Calls'] == 3 and _pending(app) == []
+    # Save changed NumberOfSaves: a fresh request needs a new card, never the already consumed receipt.
+    assert retry['status'] == 'Waiting for approval' and retry['approvalId'] != card['id'], retry
+    [fresh] = _pending(app)
+    assert fresh['id'] == retry['approvalId'] and fresh['replay']['effects']['document']['version'] == 'v1#1'
+    assert _model(app)['saved_by_title'] == {'Fixture': 1} and _model(app)['Calls'] == 3
 
 
 def test_studio_shows_the_completed_approval_after_its_script_runs(app):
@@ -204,7 +206,7 @@ def test_studio_shows_the_completed_approval_after_its_script_runs(app):
     result = _approve_in_studio(app, card)['result']
     assert result['status'] == 'approved' and result['id'] == card['id'], result
     assert _studio_card(app, card)['status'] == 'approved'
-    assert _model(app)['saved_by_title'] == {} and _model(app)['Calls'] == 2
+    assert _model(app)['saved_by_title'] == {'Fixture': 1} and _model(app)['active_saves'] == 1 and _model(app)['Calls'] == 2
 
 
 def test_a_reload_between_card_and_approve_saves_nothing(app):

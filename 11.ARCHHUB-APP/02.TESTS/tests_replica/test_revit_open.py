@@ -16,7 +16,7 @@ UNC = r"\\fixture-server\models\A project\model.rvt"
 _FIXTURE_CALL = adapter._call
 
 
-def _build_fixture(tmp_path_factory, no_version=False):
+def _build_fixture(tmp_path_factory, no_version=False, legacy=False):
     output = tmp_path_factory.mktemp("revit-open-build")
     dotnet = Path(shutil.which("dotnet"))
     installed = subprocess.run([str(dotnet), "--list-sdks"], capture_output=True, text=True, check=True)
@@ -33,6 +33,8 @@ def _build_fixture(tmp_path_factory, no_version=False):
                "/langversion:latest", "/out:" + str(assembly)]
     if no_version:
         command += ["/define:REVIT_NO_VERSION_API"]
+    if not legacy:
+        command += ["/define:REVIT2022_OR_GREATER"]
     command += ["/r:" + str(path) for path in references]
     command += [str(core), str(ROOT / "01.APP/bridges/sources/revit_mcp/RevitEventHandler.cs"),
                 str(ROOT / "01.APP/bridges/sources/shared/BridgeAuth.cs"), str(ROOT / "01.APP/bridges/sources/shared/ReviewedCore.cs")]
@@ -57,6 +59,58 @@ def fixture_exe(tmp_path_factory):
 @pytest.fixture(scope="module")
 def no_version_fixture_exe(tmp_path_factory):
     return _build_fixture(tmp_path_factory, no_version=True)
+
+
+@pytest.fixture(scope="module")
+def legacy_fixture_exe(tmp_path_factory):
+    return _build_fixture(tmp_path_factory, legacy=True)
+
+
+CLOUD = {"project_guid": "11111111-2222-3333-4444-555555555555",
+         "model_guid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "region": "EMEA"}
+
+
+def test_cloud_open_uses_guid_model_path_and_explicit_conflict_callback(fixture_exe):
+    result = run(fixture_exe, body=CLOUD)
+    assert result["answer"]["status"] == "ok", result
+    assert result["cloud_path"] == CLOUD
+    assert result["cloud_answers"] == ["KeepLocalChanges", "Cancel", "Cancel", "Cancel", "Cancel"]
+    assert result["cloud_opens"] == result["Opens"] == 1 and result["Starts"] == 0
+
+
+@pytest.mark.parametrize("body", [{**CLOUD, "model_guid": "bad"}, {**CLOUD, "region": ""},
+    {"project_guid": CLOUD["project_guid"]}, {**CLOUD, "path": UNC}])
+def test_invalid_or_ambiguous_cloud_open_never_calls_revit(fixture_exe, body):
+    result = run(fixture_exe, body=body)
+    assert result["answer"]["status"] == "error" and result["Opens"] == 0
+
+
+def test_older_revit_refuses_cloud_open_but_keeps_visible_paths(legacy_fixture_exe):
+    result = run(legacy_fixture_exe, body=CLOUD)
+    assert result["answer"]["status"] == "error" and "2022" in result["answer"]["error"]
+    assert result["Opens"] == 0
+    assert run(legacy_fixture_exe)["answer"]["status"] == "ok"
+
+
+@pytest.mark.parametrize("keep,dialog,answer", [
+    (True, "TaskDialog_Unsubmitted_Changes", 1001),
+    (False, "TaskDialog_Unsubmitted_Changes", 2),
+    (True, "TaskDialog_Other", 2),
+])
+def test_cloud_unsubmitted_dialog_is_explicit_scoped_and_data_preserving(fixture_exe, keep, dialog, answer):
+    body = {**CLOUD, **({"unsubmitted_changes": "keep"} if keep else {})}
+    result = run(fixture_exe, body=body, open_dialog=dialog)
+    assert result["open_dialog_answer"] == answer, result
+    assert result["answer"]["status"] == ("ok" if answer == 1001 else "error")
+    assert result["Opens"] == (1 if answer == 1001 else 0)
+    assert result["modal_dialogs"] == result["effect_handlers"] == 0
+
+
+@pytest.mark.parametrize("body", [{**CLOUD, "unsubmitted_changes": "discard"},
+    {"path": UNC, "unsubmitted_changes": "keep"}])
+def test_cloud_keep_option_cannot_discard_or_apply_to_path_open(fixture_exe, body):
+    result = run(fixture_exe, body=body)
+    assert result["answer"]["status"] == "error" and result["Opens"] == 0
 
 
 def run(fixture_exe, route="/open", body=None, **state):
@@ -463,6 +517,30 @@ def test_unapproved_save_makes_a_new_hold(fixture_exe):
     assert result["Calls"] == 2 and result["answer"]["attempted"] == ["save"]
 
 
+@pytest.mark.parametrize("code,field", [("save-catch", "saves"), ("sync-catch", "syncs")])
+def test_approved_direct_persistence_runs_once_after_groups_end(fixture_exe, code, field):
+    result = approved(fixture_exe, code, again=True)
+    assert result["answer"]["status"] == "ok", result
+    assert result[field] == 1, result
+    assert len(result["answer"]["approved_done"]) == 1 and result["answer"]["approved_left_to_you"] == []
+    assert result["third"]["status"] == "held" and "already used" in result["third"]["reason"]
+    assert result["Calls"] == 2 and result["open_groups"] == result["effect_handlers"] == 0
+
+
+@pytest.mark.parametrize("code", ["save", "save-as-catch", "sync", "close"])
+@pytest.mark.parametrize("between", [["reload"], ["saves_a"], ["version_error"]])
+def test_changed_model_never_runs_approved_direct_persistence(fixture_exe, code, between):
+    result = approved(fixture_exe, code, between=between)
+    assert_nothing_kept(result)
+    assert result["Calls"] == 1
+
+
+def test_sync_needs_its_kind_on_the_approved_card(fixture_exe):
+    result = approved(fixture_exe, "sync-catch", receipt={"attempted": ["save"]})
+    assert_nothing_kept(result)
+    assert result["answer"]["attempted"] == ["sync"]
+
+
 def test_unapproved_deferred_effect_is_held_before_execution(fixture_exe):
     result = approved(fixture_exe, "ctx.UIApp.PostCommand(command);", transaction=False,
                       receipt={"attempted": []})
@@ -477,7 +555,8 @@ def test_the_held_run_still_names_the_model_his_card_shows(fixture_exe):
     assert (target["kind"], target["path"], target["title"], target["version"]) == ("save", "", "Fixture", "v1#0")
     assert target["incarnation"]
     assert result["answer"]["status"] == "ok" and result["Calls"] == 2
-    assert result["saves"] == 0 and result["answer"]["approved_left_to_you"]
+    assert result["saves"] == 1 and result["answer"]["approved_left_to_you"] == []
+    assert result["answer"]["approved_done"] == [{"kind": "save", "title": "Fixture"}]
 
 
 def test_a_delete_in_a_model_the_script_opened_is_undone_by_closing_it_unsaved(fixture_exe):
@@ -526,13 +605,31 @@ def test_a_save_revit_did_not_name_the_model_of_is_never_guessed(fixture_exe):
 
 
 @pytest.mark.parametrize("code", ["sync", "sync-catch", "save", "save-catch", "save-as-catch", "delete-save"])
-def test_approved_script_runs_but_existing_manual_save_boundary_remains(fixture_exe, code):
+def test_approved_save_and_sync_run_but_save_as_stays_manual(fixture_exe, code):
     result = approved(fixture_exe, code)
     assert result["Calls"] == 2 and result["group_assimilates"] == 1
     assert result["answer"]["status"] == ("error" if code in ("save", "sync") else "ok")
     assert result["gone"] == (3 if code == "delete-save" else 0)
-    assert result["saves"] == result["saves_as"] == result["syncs"] == 0
-    assert result["answer"]["approved_left_to_you"]
+    assert result["saves"] == (1 if code in ("save", "save-catch", "delete-save") else 0)
+    assert result["syncs"] == (1 if code.startswith("sync") else 0)
+    assert result["saves_as"] == result["closes"] == 0
+    assert bool(result["answer"]["approved_left_to_you"]) == (code == "save-as-catch")
+    assert len(result["answer"]["approved_done"]) == (0 if code == "save-as-catch" else 1)
+
+
+def test_approved_close_stays_manual_per_coordinator_scope(fixture_exe):
+    result = approved(fixture_exe, "close-catch", again=True)
+    assert result["closes"] == result["saves"] == 0
+    assert result["answer"]["approved_done"] == [] and result["answer"]["approved_left_to_you"]
+    assert result["third"]["status"] == "held" and "already used" in result["third"]["reason"]
+
+
+@pytest.mark.parametrize("code", ["save-catch", "sync-catch"])
+def test_a_version_change_as_groups_end_refuses_persistence(fixture_exe, code):
+    result = approved(fixture_exe, code, between=["change_on_assimilate"])
+    assert result["saves"] == result["syncs"] == 0
+    assert result["answer"]["approved_done"] == []
+    assert "changed" in result["answer"]["approved_left_to_you"][0]["reason"]
 
 
 @pytest.mark.parametrize("code,between", [("save-new", []), ("save-new", ["change_b"]),

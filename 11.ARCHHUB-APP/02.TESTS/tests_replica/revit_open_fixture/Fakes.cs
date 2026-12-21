@@ -70,6 +70,7 @@ namespace Autodesk.Revit.DB
     public class TransactionGroup : IDisposable
     {
         public static int Starts, Assimilates, Rollbacks;
+        public static bool ChangeVersionOnAssimilate;
         private Document doc; private bool started; private HashSet<long> before;
         public TransactionGroup(Document d, string name) { doc = d; }
         public TransactionStatus Start()
@@ -78,7 +79,7 @@ namespace Autodesk.Revit.DB
             Starts++; started = true; doc.OpenGroups++; before = new HashSet<long>(doc.Gone); return TransactionStatus.Started;
         }
         public TransactionStatus GetStatus() => started ? TransactionStatus.Started : TransactionStatus.Committed;
-        public TransactionStatus Assimilate() { Assimilates++; End(); return TransactionStatus.Committed; }
+        public TransactionStatus Assimilate() { Assimilates++; End(); if (ChangeVersionOnAssimilate) doc.Version = "v2"; return TransactionStatus.Committed; }
         // Rolling the group back undoes only what was committed inside it: those elements exist again.
         public TransactionStatus RollBack() { Rollbacks++; End(); doc.Gone.IntersectWith(before ?? new HashSet<long>()); return TransactionStatus.RolledBack; }
         private void End() { if (started) doc.OpenGroups--; started = false; }
@@ -88,10 +89,19 @@ namespace Autodesk.Revit.DB
     public static class ModelPathUtils
     {
         public static string LastPath;
+        public static object CloudPath;
+        public static ModelPath ConvertCloudGUIDsToCloudPath(string region, Guid project, Guid model)
+        {
+            CloudPath = new { region, project_guid = project.ToString(), model_guid = model.ToString() };
+            return new ModelPath { Path = "cloud://" + region + "/" + project + "/" + model };
+        }
         public static ModelPath ConvertUserVisiblePathToModelPath(string path)
         { LastPath = path; return new ModelPath { Path = path }; }
     }
     public class OpenOptions : IDisposable { public void Dispose() { } }
+    public enum OpenConflictScenario { OutOfDate, VersionArchived, Relinquished, Rollback }
+    public enum OpenConflictResult { KeepLocalChanges, Cancel }
+    public interface IOpenFromCloudCallback { OpenConflictResult OnOpenConflict(OpenConflictScenario scenario); }
     public class FilteredElementCollector : IEnumerable<View>
     {
         private Document doc;
@@ -180,7 +190,18 @@ namespace Autodesk.Revit.UI
     {
         public static bool InExternalEvent;
         public UIDocument ActiveUIDocument; public Autodesk.Revit.ApplicationServices.Application Application = new Autodesk.Revit.ApplicationServices.Application();
-        public int Opens; public bool FailOpen;
+        public int Opens, CloudOpens; public bool FailOpen;
+        public string[] CloudAnswers;
+        public string OpenDialog;
+        public int? OpenDialogAnswer;
+        public UIDocument OpenAndActivateDocument(ModelPath path, OpenOptions options, bool detachAndPrompt, IOpenFromCloudCallback callback)
+        {
+            CloudAnswers = new[] { OpenConflictScenario.OutOfDate, OpenConflictScenario.VersionArchived,
+                OpenConflictScenario.Relinquished, OpenConflictScenario.Rollback, (OpenConflictScenario)999 }
+                .Select(s => callback.OnOpenConflict(s).ToString()).ToArray();
+            CloudOpens++;
+            return OpenAndActivateDocument(path, options, detachAndPrompt);
+        }
         public event EventHandler<Autodesk.Revit.UI.Events.DialogBoxShowingEventArgs> DialogBoxShowing;
         public int DialogHandlers => DialogBoxShowing?.GetInvocationList().Length ?? 0;
         // A dialog Revit raises; an unanswered one stays open on his screen (counted as modal).
@@ -197,6 +218,11 @@ namespace Autodesk.Revit.UI
             if (ActiveUIDocument?.Document.IsModifiable == true) throw new Exception("modifiable active document");
             if (FailOpen) throw new Exception("fixture open refused");
             if (detachAndPrompt) throw new Exception("user prompt forbidden");
+            if (OpenDialog != null)
+            {
+                OpenDialogAnswer = ShowDialog(OpenDialog);
+                if (OpenDialogAnswer != 1001) throw new OperationCanceledException("cloud open cancelled");
+            }
             Application.Opening(path.Path);
             Opens++; ActiveUIDocument = new UIDocument { Document = new Document { PathName = path.Path, App = Application } };
             Application.Documents.Add(ActiveUIDocument.Document);

@@ -33,6 +33,7 @@
   <PropertyGroup>
     <RevitInstallDir Condition="'$(RevitInstallDir)' == ''">C:\Program Files\Autodesk\Revit 2025</RevitInstallDir>
     <RevitYear Condition="'$(RevitYear)' == ''">2025</RevitYear>
+    <DefineConstants Condition="$(RevitYear) &gt;= 2022">$(DefineConstants);REVIT2022_OR_GREATER</DefineConstants>
     <UseLocalRevitApi Condition="Exists('$(RevitInstallDir)\RevitAPI.dll')">true</UseLocalRevitApi>
     <UseLocalRevitApi Condition="'$(UseLocalRevitApi)' == ''">false</UseLocalRevitApi>
     <!-- RevitIds: ElementId.Value / new ElementId(long) from 2024 on. -->

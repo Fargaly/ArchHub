@@ -94,7 +94,7 @@ def test_reviewfix11_item1_closed_members(project, member):
     code = 'var element = Doc.GetElement(id); result = element.' + member + '();'
     assert not hooks._read_only_host_code({'code': code})
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
-    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
 
 
 @pytest.mark.parametrize('member', ['PickObject', 'PickObjects', 'PickPoint',
@@ -104,7 +104,7 @@ def test_reviewfix11_item2_selection(project, member, receiver):
     code = 'result = ' + receiver + member + '();'
     assert not hooks._read_only_host_code({'code': code})
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
-    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
 
 
 @pytest.mark.parametrize('local', [None, 'Ask', 'Allow'])
@@ -230,6 +230,116 @@ def policy(project, level, owner, action, value):
     return approvals_action(project[1], 'setStandingApproval', [level, owner, action, value])
 
 
+@pytest.mark.parametrize('code,expected', [
+    ('using (var t = new Transaction(Doc, "Edit")) { t.Start(); Doc.GetElement(id).LookupParameter("Mark").Set("A"); t.Commit(); }', 'allow'),
+    ('using (var t = new Transaction(Doc, "Delete")) { t.Start(); Doc.Delete(id); t.Commit(); }', 'allow'),
+    ('Doc.GetFutureValue();', 'allow'),
+    ('Doc.Close(false);', 'allow'),
+    ('Doc.Save();', 'allow'),
+    ('var url = "https://example.invalid"; Doc.Save();', 'allow'),
+    ('Doc.SaveAs("model.rvt");', 'allow'),
+    ('Doc.SynchronizeWithCentral(options);', 'allow'),
+    ('options.SaveAsCentral = true;', 'allow'),
+    ('Doc.Close(true);', 'allow'),
+    ('Doc.Close(saveModified: true);', 'allow'),
+    ('Doc.Close(saveModified);', 'allow'),
+    ('Doc.Close(GetSaveFlag());', 'allow'),
+    ('TransmissionData.WriteTransmissionData(path, data);', 'allow'),
+    ('Doc.Export("folder", "model.rvt", options);', 'allow'),
+    ('System.IO.File.WriteAllText("file.txt", "x");', 'ask'),
+    ('Process.Start("program");', 'ask'),
+    ('Registry.GetValue("key", "value", null);', 'ask'),
+    ('typeof(X).GetProperty("Name").SetValue(x, "v");', 'ask'),
+    ('new HttpClient().GetStringAsync("https://example.invalid");', 'ask'),
+    ('new StreamWriter("outside.txt").Write("x");', 'ask'),
+    ('new TcpClient("example.invalid", 80);', 'ask'),
+    ('using IO = System.IO; IO.File.WriteAllText("outside.txt", "x");', 'ask'),
+])
+def test_savegate_registered_model_boundary(project, code, expected):
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    assert answer['verdict'] in (('allow', 'organize') if expected == 'allow' else ('ask',)), answer
+    assert bool(answer.get('hold')) == (expected == 'ask'), answer
+    recorded = hooks.recent_decisions()[0]
+    assert recorded['tool'] == 'mcp__archhub_agent_coordination__revit_execute_csharp'
+    assert recorded['verdict'] == answer['verdict']
+    assert recorded['project'] == 'p1'
+
+
+def test_savegate_has_no_host_save_setting(project):
+    settings = approvals_action(project[1], 'readApprovals', [])
+    assert 'host save' not in settings['actionClasses']
+    with pytest.raises(ValueError):
+        policy(project, 'Project', 'p1', 'host save', 'Ask')
+    for code in ('Doc.Save();', 'Doc.SynchronizeWithCentral(options);'):
+        answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+        assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': 'Doc.Save(); File.WriteAllText("outside.txt", "x");'})
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+
+
+@pytest.mark.parametrize('vendor', ['claude-code', 'codex', 'opencode', 'gemini-cli', 'goose'])
+def test_savegate_known_vendors_edit_without_card(project, vendor):
+    answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
+                  {'code': 'using(var t = new Transaction(Doc, "Edit")) { t.Start(); p.Set("A"); t.Commit(); }'}, vendor)
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+
+
+def test_savegate_registered_policy_does_not_stop_model_work(project):
+    policy(project, 'Project', 'p1', 'host-model write', 'Ask')
+    policy(project, 'Project', 'p1', 'delete', 'Ask')
+    for code in ('Doc.Save();', 'Doc.SynchronizeWithCentral(options);', 'Doc.Delete(id);'):
+        answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+        assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+        assert hooks.recent_decisions()[0]['project'] == 'p1'
+
+
+@pytest.mark.parametrize('tool', ['acad_execute_csharp', 'rhino_execute_python'])
+def test_savegate_other_hosts_keep_their_boundary(project, tool):
+    answer = call(project, 'mcp__archhub_agent_coordination__' + tool, {'code': 'Doc.Save();'})
+    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+
+
+@pytest.mark.parametrize('tool,args', [
+    ('host.exec', {'engine': 'revit.execute_csharp', 'code': 'Doc.Save();'}),
+    ('connector.call', {'name': 'revit.execute_csharp', 'code': 'Doc.Save();'}),
+    ('mcp__archhub_agent_coordination__revit_run',
+     {'tool': 'revit_execute_csharp', 'arguments': {'code': 'Doc.Save();'}}),
+])
+def test_savegate_declared_routes_share_registered_admission(project, tool, args):
+    answer = call(project, tool, args)
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.recent_decisions()[0]['project'] == 'p1'
+
+
+@pytest.mark.parametrize('code', ['Doc.Save();', 'Doc.Delete(id);', 'Doc.GetFutureValue();',
+                                  'using (var t = new Transaction(Doc, "Edit")) { t.Start(); p.Set("A"); t.Commit(); }'])
+def test_savegate_unregistered_keeps_legacy_boundary(project, tmp_path, code):
+    answer = call((tmp_path / 'unregistered', project[1]),
+                  'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    expected = 'allow' if code == 'Doc.Delete(id);' else 'ask'
+    assert answer['verdict'] == expected, answer
+    assert bool(answer.get('hold')) == (expected == 'ask'), answer
+
+
+@pytest.mark.parametrize('host_path', ['inside', 'outside', 'missing'])
+@pytest.mark.parametrize('code,expected', [('Doc.Delete(id);', 'allow'), ('Doc.GetFutureValue();', 'allow'),
+                                           ('Doc.Save();', 'allow')])
+def test_savegate_preserves_open_document_binding(project, tmp_path, host_path, code, expected):
+    properties = {'project': 'p1'}
+    if host_path != 'missing':
+        properties['host_document_path'] = str((project[0] if host_path == 'inside' else tmp_path) / 'open.rvt')
+    token = hooks.RUN_DOCUMENT.set({'id': 'savegate-bound', 'properties': properties})
+    try:
+        answer = call((tmp_path / 'native-chat', project[1]),
+                      'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
+    finally:
+        hooks.RUN_DOCUMENT.reset(token)
+    allowed = (host_path == 'inside' and expected == 'allow') or code == 'Doc.Delete(id);'
+    assert answer['verdict'] in (('allow', 'organize') if allowed else ('ask',)), answer
+    assert bool(answer.get('hold')) != allowed, answer
+
+
 @pytest.mark.parametrize('expression', [
     'Dns.GetHostAddresses("host")', 'Dns.GetHostEntry("host")',
     'Dns.GetHostByName("host")', 'Dns.GetHostByAddress("host")',
@@ -293,14 +403,14 @@ def test_readsallow_revit_and_safe_static_reads_never_card(project, code):
 
 
 @pytest.mark.parametrize('operation', ['Delete', 'Erase', 'Purge', 'Demolish'])
-def test_project_model_write_allow_still_asks_for_delete(project, operation):
+def test_project_model_write_allow_includes_unsaved_delete(project, operation):
     policy(project, 'Project', 'p1', 'host-model write', 'Allow')
     code = 'Doc.Regenerate();'
     allowed = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
     assert allowed['verdict'] == 'allow' and not allowed.get('hold'), allowed
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
                   {'code': code + f'Doc.{operation}(id);'})
-    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
     assert not hooks._model_only_host_code({'code': code + f'Doc.{operation}(id);'})
 
 
@@ -419,10 +529,10 @@ def test_revit_view_range_and_tag_owners_never_ask(project, view_range_tag_owner
 
 @pytest.mark.parametrize('mutation', ['view.SetViewRange(range);',
                                     'range.SetOffset(PlanViewPlane.CutPlane, 1.0);'])
-def test_revit_view_range_and_tag_owner_mutations_still_ask(project, view_range_tag_owner_code, mutation):
+def test_revit_view_range_and_tag_owner_mutations_stay_unsaved(project, view_range_tag_owner_code, mutation):
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
                   {'code': view_range_tag_owner_code + mutation, 'transaction': False})
-    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
     assert hooks.recent_decisions()[0]['class'] == 'host-model write'
 
 
@@ -441,10 +551,10 @@ def test_revit_schedule_getters_and_link_names_never_ask(project, tmp_path, sche
     'section.InsertRow(0);',
     'section.RemoveRow(0);',
 ])
-def test_revit_schedule_mutations_still_ask(project, schedule_read_code, mutation):
+def test_revit_schedule_mutations_stay_unsaved(project, schedule_read_code, mutation):
     result = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
                   {'code': schedule_read_code + mutation, 'transaction': False})
-    assert result['verdict'] == 'ask' and result.get('hold'), result
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
     assert hooks.recent_decisions()[0]['class'] == 'host-model write'
 
 
@@ -476,10 +586,10 @@ def test_revit_room_visibility_dimension_inventory_never_asks(project, room_inve
 
 @pytest.mark.parametrize('mutation', ['section.SetCellText(0, 0, "changed");',
                                     'section.InsertRow(0);', 'section.RemoveRow(0);'])
-def test_revit_room_inventory_mutations_still_ask(project, room_inventory_code, mutation):
+def test_revit_room_inventory_mutations_stay_unsaved(project, room_inventory_code, mutation):
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
                   {'code': room_inventory_code + mutation, 'transaction': False, 'port': 48891})
-    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
 
 
 def test_native_broker_room_inventory_never_asks(project, room_inventory_code, monkeypatch):
@@ -573,14 +683,14 @@ def test_getter_convention_inspection_never_asks(project, getter_inspection_code
     'LookupFutureValue', 'FindFutureValue', 'CountFutureValue', 'ComputeFutureValue',
     'EvaluateFutureValue', 'ProjectFutureValue', 'IntersectFutureValue', 'DistanceFutureValue', 'Get2DValue',
 ])
-def test_unlisted_getter_names_require_approval(project, name):
+def test_unlisted_getter_names_do_not_gate_registered_model_work(project, name):
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
                   {'code': 'result = element.' + name + '();', 'transaction': False})
-    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
     assert hooks.recent_decisions()[0]['class'] == 'host-model write'
 
 
-@pytest.mark.parametrize('effect', [
+@pytest.mark.parametrize('effect,allowed', [(effect, True) for effect in [
     'element.SetValue();', 'element.CreateValue();', 'element.NewValue();', 'Doc.Delete(element.Id);',
     'element.MoveValue();', 'element.RotateValue();', 'element.CopyValue();', 'Doc.SaveValue();',
     'Doc.CloseValue();', 'Doc.ImportValue();', 'Doc.LinkValue();', 'Doc.SynchronizeValue();',
@@ -591,6 +701,8 @@ def test_unlisted_getter_names_require_approval(project, name):
     'element.GetValues()[0].Add(element);', 'element.GetValues()!.AddRange(elements);',
     'values.Add(element);', 'values.AddRange(elements);',
     'values.Append(element);', 'values.AppendLine("changed");',
+    'result = element.Getfuture();', 'result = element.GetUnlistedFutureValue();', 'result = element.UnknownOperation();',
+]] + [(effect, False) for effect in [
     'result = $"{element.GetFutureValue()}";', 'result = """raw""";',
     'dynamic value = element; result = value.GetFutureValue();',
     'result = element.GetType().GetMethod("SetValue");', 'result = element.GetType().GetMethods();',
@@ -601,9 +713,8 @@ def test_unlisted_getter_names_require_approval(project, name):
     'result = HttpClient.FindService();', 'result = WebClient.GetService();',
     'result = WebRequest.GetSystemWebProxy();', 'result = Socket.GetSocketOption();',
     'result = SmtpClient.GetService();', 'result = Activator.GetObject();',
-    'result = element.Getfuture();', 'result = element.GetUnlistedFutureValue();', 'result = element.UnknownOperation();',
-])
-def test_getter_convention_effects_still_ask_before_native_dispatch(project, monkeypatch, effect):
+]])
+def test_getter_convention_model_work_runs_but_escapes_ask(project, monkeypatch, effect, allowed):
     import asyncio
     from nodelang import command_registry, native_host_tools
     from nodelang.native_agent_mcp import build_server
@@ -611,14 +722,17 @@ def test_getter_convention_effects_still_ask_before_native_dispatch(project, mon
     assert not hooks._read_only_host_code(data)
     assert hooks.host_effect_route('revit', data, hooks.DEFAULT_RUN_MODE, 'revit.execute_csharp') == 'risky-action'
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp', data)
-    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert answer['verdict'] in (('allow', 'organize') if allowed else ('ask',)), answer
+    assert bool(answer.get('hold')) != allowed, answer
     reached = []
     hooks.write_permissions({'tools': {'revit': 'Allowed'}}, capability=founder_decision.CAPABILITY)
-    monkeypatch.setattr(command_registry, '_host_policy_call', lambda *args: None)
+    monkeypatch.setattr(command_registry, '_host_policy_call', lambda name, params, ctx:
+                        ({'tool_name': name, 'tool_input': params, 'cwd': str(project[0]),
+                          'session_id': 'native-effect'}, 'codex'))
     monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs: reached.append(args) or {'ok': True})
     answer = asyncio.run(build_server(mailbox_call=lambda *args, **kwargs: {}).call_tool('revit_execute_csharp', data))
-    assert reached == [], answer
-    assert 'Waiting for approval' in str(answer), answer
+    assert len(reached) == int(allowed), answer
+    assert ('Waiting for approval' in str(answer)) != allowed, answer
 
 
 @pytest.mark.parametrize('operation', ['revit.list_links', 'revit.list_dimensions'])
@@ -724,11 +838,8 @@ def test_native_host_task_project_without_registered_cwd(project, tmp_path, sync
                       'mcp__archhub_agent_coordination__revit_execute_csharp', {'code': code})
     finally:
         hooks.RUN_DOCUMENT.reset(token)
-    if sync:
-        assert answer['verdict'] == 'ask' and answer.get('hold'), answer
-    else:
-        assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
-        assert hooks.recent_decisions()[0]['project'] == 'p1'
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+    assert hooks.recent_decisions()[0]['project'] == 'p1'
 
 
 def test_native_task_file_binds_host_write_and_loads_once(project, tmp_path, monkeypatch):
@@ -822,9 +933,13 @@ def test_native_declaration_root_binds_only_its_host_write(project, tmp_path, mo
         return path, {}, declaration
     monkeypatch.setattr(hooks, 'session_file', native_file)
     answer = call((cwd, project[1]), tool, data)
-    if boundary == 'allow':
+    if boundary in ('allow', 'sync'):
         assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
         assert hooks.recent_decisions()[0]['project'] == 'p1'
+    elif boundary == 'other-workspace':
+        # This cwd belongs to registered w1; p1's declaration must not supply its authority.
+        assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
+        assert hooks.recent_decisions()[0]['project'] == 'w1'
     else:
         assert answer['verdict'] in ('ask', 'refuse'), answer
     assert lookups == ['standing-codex']
@@ -874,7 +989,7 @@ def test_native_host_task_project_fallback_keeps_boundaries(project, tmp_path, b
 
 
 def test_host_write_asks_until_project_explicitly_allows_it(project):
-    tool, args = 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();', 'transaction': True}
+    tool, args = 'mcp__archhub__acad_execute_csharp', {'code': 'Doc.Regenerate();', 'transaction': True}
     result = call(project, tool, args)
     assert result['verdict'] == 'ask' and result.get('hold'), result
     policy(project, 'Project', 'p1', 'host-model write', 'Allow')
@@ -888,7 +1003,7 @@ def test_send_to_other_person_still_asks(project):
 
 
 def test_project_remember_uses_same_standing_policy_and_stops_next_card(project):
-    tool, args = 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();', 'transaction': True}
+    tool, args = 'mcp__archhub__acad_execute_csharp', {'code': 'Doc.Regenerate();', 'transaction': True}
     first = call(project, tool, args)
     card = next(row for row in hooks.ask_reviews(os.environ) if row['id'] == first['hold'])
     assert 'Project' in card['remember'], card
@@ -902,7 +1017,7 @@ def test_project_remember_uses_same_standing_policy_and_stops_next_card(project)
 
 
 def test_scope_precedence_and_workspace_containment(project):
-    tool, args = 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();', 'transaction': True}
+    tool, args = 'mcp__archhub__acad_execute_csharp', {'code': 'Doc.Regenerate();', 'transaction': True}
     policy(project, 'General', '', 'host-model write', 'Allow')
     policy(project, 'Workspace', 'w1', 'host-model write', 'Ask')
     assert call(project, tool, args)['verdict'] == 'ask'
@@ -937,20 +1052,18 @@ def test_reader_chain_cannot_hide_a_hook_write(project, suffix):
     assert result['verdict'] in ('ask', 'refuse'), result
 
 
-def test_new_wip_saveas_is_a_model_write_until_project_allows_it(project):
+def test_new_wip_saveas_runs_without_a_card(project):
     target = (project[0] / '_WIP/reference-cache.rvt').as_posix()
     code = ('var options = new SaveAsOptions(); options.OverwriteExistingFile = false; '
             'Doc.SaveAs(' + json.dumps(target) + ', options);')
     args = {'code': code, 'transaction': False, 'port': 12345}
     first = call(project, 'mcp__archhub__revit_execute_csharp', args)
-    assert first['verdict'] == 'ask' and first.get('hold'), first
-    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
-    result = call(project, 'mcp__archhub__revit_execute_csharp', args)
-    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+    assert first['verdict'] in ('allow', 'organize') and not first.get('hold'), first
+    assert hooks.recent_decisions()[0]['class'] == 'host-model write'
 
 
 @pytest.mark.parametrize('effect', ['sync', 'overwrite', 'existing-file', 'outside-project'])
-def test_project_write_allow_does_not_imply_sync_or_model_overwrite(project, effect):
+def test_registered_project_sync_and_saveas_do_not_stop_agents(project, effect):
     policy(project, 'Project', 'p1', 'host-model write', 'Allow')
     target = project[0] / '_WIP/reference-cache.rvt'
     if effect == 'existing-file':
@@ -964,9 +1077,8 @@ def test_project_write_allow_does_not_imply_sync_or_model_overwrite(project, eff
     if effect == 'sync':
         code = 'Doc.SynchronizeWithCentral(new TransactWithCentralOptions(), new SynchronizeWithCentralOptions());'
     result = call(project, 'mcp__archhub__revit_execute_csharp', {'code': code, 'transaction': False})
-    assert result['verdict'] == 'ask' and result.get('hold'), result
-    card = next(row for row in hooks.ask_reviews() if row['id'] == result['hold'])
-    assert 'Project' not in card['remember']
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
+    assert hooks.recent_decisions()[0]['class'] == 'host-model write'
 
 
 def test_client_public_edge_cannot_be_opened_by_standing_allow(project):
@@ -1069,9 +1181,9 @@ def test_installed_risky_action_read_regressions(project, vendor, code):
 
 @pytest.mark.parametrize('code', ['Doc.Delete(new ElementId(1));', 'Doc.Regenerate();',
                                  'using(var tx = new Transaction(Doc, "test")) { tx.Start(); }'])
-def test_transaction_false_cannot_disguise_a_model_write(project, code):
+def test_registered_model_write_does_not_depend_on_transaction_flag(project, code):
     result = call(project, 'mcp__archhub__revit_execute_csharp', {'code': code, 'transaction': False})
-    assert result['verdict'] == 'ask' and result.get('hold'), result
+    assert result['verdict'] in ('allow', 'organize') and not result.get('hold'), result
 
 
 def test_interpolated_expressions_are_not_mistaken_for_literal_text(project):
@@ -1107,7 +1219,7 @@ def test_other_peoples_data_still_asks_or_refuses(project):
 
 def test_model_write_allow_does_not_cover_unclassified_script_effects(project):
     policy(project, 'Project', 'p1', 'host-model write', 'Allow')
-    result = call(project, 'mcp__archhub__revit_execute_csharp', {'code': 'UnclassifiedOperation();'})
+    result = call(project, 'mcp__archhub__acad_execute_csharp', {'code': 'UnclassifiedOperation();'})
     assert result['verdict'] == 'ask' and result.get('hold'), result
     card = next(row for row in hooks.ask_reviews() if row['id'] == result['hold'])
     assert 'Project' not in card['remember']
@@ -1117,7 +1229,7 @@ def test_signed_standing_cannot_be_forged_or_set_by_an_agent(project):
     from nodelang.user_paths import state_directory
     path = state_directory() / 'settings' / hooks._PERMISSIONS_STORE
     path.write_text(json.dumps({'standing': {'General': {'host-model write': 'Allow'}}}), encoding='utf-8')
-    result = call(project, 'mcp__archhub__revit_execute_csharp', {'code': 'Doc.Regenerate();'})
+    result = call(project, 'mcp__archhub__acad_execute_csharp', {'code': 'Doc.Regenerate();'})
     assert result['verdict'] == 'ask' and result.get('hold'), result
     with pytest.raises(ValueError):
         hooks.write_permissions({'standing': {'General': {'host-model write': 'Allow'}}})
@@ -1144,7 +1256,7 @@ def test_real_native_command_manager_does_not_card_an_admitted_read(project, mon
     assert hooks.ask_reviews() == []
 
 
-def test_real_native_write_uses_one_card_then_the_project_policy(project, monkeypatch):
+def test_real_native_registered_save_dispatches_without_a_card(project, monkeypatch):
     import asyncio
     from nodelang import command_registry, native_host_tools
     from nodelang.native_agent_mcp import build_server
@@ -1155,13 +1267,11 @@ def test_real_native_write_uses_one_card_then_the_project_policy(project, monkey
     monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs:
                         calls.append(args) or {'ok': True, 'result': []})
     server = build_server(mailbox_call=lambda *args, **kwargs: {})
-    args = card_input({'code': 'Doc.Regenerate();', 'transaction': True})
-    answer = asyncio.run(server.call_tool('revit_execute_csharp', args))
-    assert 'approvalId' in json.dumps(answer, default=str) and not calls
-    assert len(hooks.ask_reviews()) == 1
-    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    args = card_input({'code': 'Doc.Save();', 'transaction': False})
     answer = asyncio.run(server.call_tool('revit_execute_csharp', args))
     assert 'approvalId' not in json.dumps(answer, default=str) and len(calls) == 1
+    assert hooks.ask_reviews() == []
+    assert hooks.recent_decisions()[0]['class'] == 'host-model write'
 
 
 @pytest.mark.parametrize('server', ['foreign', ''])
@@ -1187,8 +1297,8 @@ def test_project_visibility_transaction_allowed(project, verb):
     assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
 
 
-@pytest.mark.parametrize('effect', ['SaveAs', 'Close', 'Delete', 'SynchronizeWithCentral'])
-def test_visibility_cannot_hide_destructive_effect(project, effect):
+@pytest.mark.parametrize('effect', ['SaveAs', 'Close', 'Save', 'SynchronizeWithCentral'])
+def test_registered_visibility_and_save_share_no_card_workflow(project, effect):
     policy(project, 'Project', 'p1', 'host-model write', 'Allow')
     existing = project[0] / 'existing.rvt'
     existing.write_text('sentinel', encoding='utf-8')
@@ -1196,7 +1306,7 @@ def test_visibility_cannot_hide_destructive_effect(project, effect):
             if effect == 'SaveAs' else 'Doc.' + effect + '(options);')
     answer = call(project, 'mcp__archhub_agent_coordination__revit_execute_csharp',
                   {'code': 'view.HideElements(ids); Doc.Regenerate(); ' + tail})
-    assert answer['verdict'] == 'ask' and answer.get('hold'), answer
+    assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
     assert existing.read_text(encoding='utf-8') == 'sentinel'
 
 
@@ -1302,13 +1412,12 @@ def test_owned_native_manager_binds_outside_cwd_and_clears_private_dispatch(proj
         return original(event, environment)
     monkeypatch.setattr(hooks, '_native_host_dispatch_matches', dispatch_matches)
     server = build_server(mailbox_call=lambda *args, **kwargs: {})
-    arguments = card_input({'code': 'view.HideElements(ids); Doc.Regenerate();', 'transaction': True})
+    arguments = card_input({'code': 'view.HideElements(ids); Doc.Save();', 'transaction': False})
     first = asyncio.run(server.call_tool('revit_execute_csharp', arguments))
-    assert 'approvalId' in json.dumps(first, default=str) and reached == []
+    assert 'approvalId' not in json.dumps(first, default=str) and len(reached) == 1
     assert hooks._HOST_DISPATCH.get() is None
-    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
     second = asyncio.run(server.call_tool('revit_execute_csharp', arguments))
-    assert 'approvalId' not in json.dumps(second, default=str) and len(reached) == 1
+    assert 'approvalId' not in json.dumps(second, default=str) and len(reached) == 2
     assert dispatches == [('codex', 'native-bound', 'archhub_agent_coordination')] * 2
     assert hooks._HOST_DISPATCH.get() is None
     assert hooks.recent_decisions()[0]['project'] == 'p1'

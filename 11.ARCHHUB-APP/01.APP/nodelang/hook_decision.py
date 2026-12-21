@@ -2706,7 +2706,7 @@ def _standing_context(event, scope, environment):
                 or matches[0].get("state") != "registered"
                 or not _native_host_dispatch_matches(event, environment)
                 or not declared_host
-                or _host_call_kind(event, "") != "host-model write"
+                or (_host_call_kind(event, "") != "host-model write" and not _revit_model_call(event))
                 or _project_row(roots, path=Path(event["cwd"]).resolve())
                 or any(part.get(key) for part in _call_parts(event["input"]) for key in targets)):
             return [], ""
@@ -2784,16 +2784,23 @@ _HOST_QUERY_STATIC_TYPES = frozenset(
     'StringComparison System.StringComparison Guid System.Guid Regex System.Text.RegularExpressions.Regex '
     'JsonSerializer System.Text.Json.JsonSerializer JsonConvert Newtonsoft.Json.JsonConvert'
 ).split())
-_HOST_QUERY_DENY = re.compile(
-    r'\b(?:GetOrCreate\w*|File|Directory|Process|HttpClient|WebClient|\w*WebRequest|Socket|SmtpClient|'
+_HOST_ESCAPE = re.compile(
+    r'\b(?:File|Directory|Process|HttpClient|WebClient|\w*WebRequest|Socket|SmtpClient|'
     r'Dns|NetworkInterface|IPGlobalProperties|Path|FileVersionInfo|IsolatedStorageFile|Marshal|Registry|RegistryKey|'
     r'Reflection|PropertyInfo|FieldInfo|Activator|AppDomain|Assembly|Environment|GetMethods?|GetConstructors?|GetMembers?|'
     r'GetPropert(?:y|ies)|GetFields|GetEvents?|GetInterfaces?|GetTypeInfo|GetTypeFrom\w*|'
     r'GetNestedTypes?|GetCustomAttributes?(?:Data)?|GetGenericArguments|GetRuntime\w*|'
     r'GetEnumNames?|GetInterfaceMap|FindMembers?|FindInterfaces?)\b|'
     r'\.\s*GetField\s*\(\s*"|'
-    r'\.\s*GetField\s*\([^;{}]*\)\s*[!?]?\s*\.\s*(?:GetValue|SetValue)\s*\(|'
+    r'\.\s*GetField\s*\([^;{}]*\)\s*[!?]?\s*\.\s*(?:GetValue|SetValue)\s*\(')
+_HOST_QUERY_DENY = re.compile(
+    _HOST_ESCAPE.pattern + r'|\bGetOrCreate\w*\b|'
     r'[)\]!?]\s*\.\s*(?:Add|AddRange|Append|AppendLine)\s*\(')
+_REVIT_ESCAPE = re.compile(
+    _HOST_ESCAPE.pattern + r'|\b(?:dynamic|unsafe|DllImport|delegate|Invoke|InvokeMember|Load|eval|exec|'
+    r'FileStream|StreamReader|StreamWriter|FileInfo|DirectoryInfo|FileSystemWatcher|'
+    r'TcpClient|UdpClient|TcpListener|WebSocket|ClientWebSocket|NamedPipeClientStream)\b|'
+    r'\bSystem\s*\.\s*(?:IO|Net|Diagnostics|Reflection)\b')
 
 
 def _read_only_host_code(data):
@@ -3015,6 +3022,21 @@ def _known_host_reader(event):
             and _HOST_DISPATCH.get() == ('', '', SERVER_NAME))
 
 
+def _revit_model_call(event):
+    """Only the existing declared Revit routes use registered-project admission."""
+    from .native_host_tools import HOST_TOOLS
+    tool, outer = event['tool'].casefold(), event['input']
+    server, _names = _dispatched(tool, outer)
+    if server not in ('', 'archhub', 'archhub-agent', 'archhub_agent_coordination'):
+        return False
+    leaf = tool.split('__')[-1]
+    if leaf == 'revit_run':
+        leaf = str(outer.get('tool') or '')
+    if tool in ('host.exec', 'connector.call'):
+        return str(outer.get('engine') or outer.get('name') or '') == 'revit.execute_csharp'
+    return any(row['id'] == leaf and row['engine'] == 'revit.execute_csharp' for row in HOST_TOOLS)
+
+
 def standing_verdict(event, action, permissions, scope, environment):
     kind = standing_action(event, action)
     if action == "delete" and kind == "delete" and event.get("_founder_ask") is False:
@@ -3031,6 +3053,19 @@ def standing_verdict(event, action, permissions, scope, environment):
     scopes, project = _standing_context(event, scope, environment)
     policy = permissions.get("standing") or {}
     code = _COMMENTS['csharp'].sub('', _STRING_LITERAL.sub('""', str(data.get('code') or data.get('script') or '')))
+    registered = _project_row(_json_object(_settings_dir(environment) / 'workspaces.json').get('roots') or [], project)
+    if (scopes and registered and registered.get('state') == 'registered'
+            and _revit_model_call(event) and kind in ('host-model write', 'delete')):
+        raw = str(data.get('code') or data.get('script') or '')
+        if _HOST_DYNAMIC_STRINGS.search(raw) or _REVIT_ESCAPE.search(code):
+            scope.update(standingClass=kind, standingLevel='Raw code boundary', rememberForbidden=True)
+            return True, ('ask', 'raw-host-code')
+        file_export = bool(re.search(r'\bExportImage\s*\(|\bPDFExportOptions\b', code))
+        if not file_export:
+            # Model edits, deletes and Save/Sync are workflow steps, not approval stops.
+            scope.update(standingClass=kind, standingLevel='Project', project=project,
+                         allowedBy='standing:Project:' + kind)
+            return True, None
     exporting = bool(re.search(r'\bExportImage\s*\(', code))
     if exporting:
         # Model-write permission and the default local-write policy cannot grant a file export.

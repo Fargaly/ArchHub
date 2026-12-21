@@ -1,6 +1,15 @@
 {
   "schema_version": 1,
   "intents": {
+    "CARDDERIVE": {
+      "source": "Founder builder request 2026-12-21: missing card fields must never stop agents. Derive project, why, steps and model/view from bound project, task, tool, code and available session/host context; omit unknown fields instead of Not supplied. Preserve exact Show code and secret/redaction rules. Minimal native revit_open_document path and revit_execute_csharp code must create cards. Focused RED/GREEN via run-heavy BelowNormal; commit only, no push/install/host/card actions. Report SHA and tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "02.TESTS/tests/test_card_refuse.py",
+        "02.TESTS/tests/test_card_fields.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "NOGATE2": {
       "source": "Founder builder request 2026-12-21: registered projects' declared Revit raw code runs recorded without cards, except writes outside the registered root or into other 20.CLIENTS/60.PERSONAL roots, and non-local network sends. Assembly/AppDomain Load are raw code; Revit link Load/LoadFrom and document reload are model steps. Project-local image/PDF exports need no separate Allow. Approval resume names card id and exact tool call target. Preserve unregistered projects and other hosts. RED/GREEN via focused run-heavy BelowNormal batches, commit only, no push/install/host/card actions. Report SHA and tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
       "scope": [

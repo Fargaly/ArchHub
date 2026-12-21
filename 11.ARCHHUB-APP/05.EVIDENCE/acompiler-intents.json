@@ -15405,6 +15405,16 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "BRIDGEDIALOG": {
+      "source": "Founder builder request 2026-12-21: broker review refused the /open handler answering every dialog. Register DialogBoxShowing only when cloud && keepUnsubmitted; call OverrideResult(1001) only for TaskDialog_Unsubmitted_Changes and leave every other dialog untouched. Local /open and cloud /open without keep register no handler. Keep finally unregister and update old-behaviour tests. Separate registration and fix commits with exact git add and git commit -F, ARCHHUB_INTENT_CONTEXT JSON. Tests only through run-heavy.ps1 BelowNormal. No push, install, host or card actions. Report SHA to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/bridges/sources/revit_mcp_core/RevitMCPCore.cs",
+        "02.TESTS/tests_replica/test_revit_open.py",
+        "02.TESTS/tests_replica/revit_open_fixture/Fakes.cs",
+        "02.TESTS/tests_replica/revit_open_fixture/Program.cs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "BRIDGEOPEN": {
       "source": "Founder builder request 2026-12-21, independent coordinator-authorized BRIDGEONCE follow-up: approved direct Save/SaveAs/SynchronizeWithCentral/Close executes once after protection groups finish, preserving authenticated receipt, one-use approval id, exact code sha, document path/title/incarnation/version via VersionApi and SameVersion, FirstVersion binding, and explicit sync kind. Never persist a model changed since the card. Cloud /open accepts project_guid/model_guid/region alongside existing path, converts cloud GUIDs and uses four-argument OpenAndActivateDocument with callback KeepLocalChanges only for OutOfDate, Cancel otherwise, never DefaultOpenFromCloudCallback; compile-time 2022+ only, older clear refusal. RED/GREEN in existing real-core harness, approved save once/reuse/version mismatch and cloud callback behavior; build all Revit years from committed snapshot using existing build_host_bridges.ps1. All tests/build via run-heavy BelowNormal 1536MB. Separate plain git add and git commit commands with ARCHHUB_INTENT_CONTEXT JSON. No push, install, live host or card actions. Report SHA/tests/build to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
       "scope": [

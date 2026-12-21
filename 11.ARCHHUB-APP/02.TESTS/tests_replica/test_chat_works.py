@@ -72,7 +72,7 @@ def no_brain(monkeypatch):
     """BABOOM's brain failed to start; the generic model would answer if anything fell through to it."""
     from nodelang import baboom_nograph, model_router
     monkeypatch.setitem(baboom_nograph._STATE, 'brain', None)
-    monkeypatch.setitem(baboom_nograph._STATE, 'error', 'BABOOM brain unavailable (Goose): goose.exe was not found')
+    monkeypatch.setitem(baboom_nograph._STATE, 'error', 'BABOOM could not join the Workshop: credential store unavailable')
     fallback = []
     monkeypatch.setattr(model_router, 'composer_chat', lambda body, on_delta=None: fallback.append(body) or {
         'ok': True, 'answer': 'generic answer', 'provider': 'Fake', 'model': 'fake-model'})
@@ -95,7 +95,7 @@ def test_baboom_without_its_brain_says_why_and_never_falls_through(no_brain, thr
     task = _task('Sheets') if thread == 'task' else None
     body = {'prompt': 'how many sheets?', 'agent': 'BABOOM', **({'task': task} if task else {})}
     refusal = _refusal(body)
-    assert refusal.status == 400 and 'Goose' in str(refusal) and 'goose.exe was not found' in str(refusal)
+    assert refusal.status == 400 and 'credential store unavailable' in str(refusal)
     assert no_brain == []                                   # the generic model was never asked
     assert body['prompt'] == 'how many sheets?'             # the draft goes back unchanged
     if task:
@@ -157,7 +157,7 @@ def test_home_start_sends_before_it_opens_so_a_refusal_keeps_the_draft_on_home(t
 @pytest.mark.parametrize('question', ['Who are you?', 'Are you a human?'])
 def test_off_or_brainless_baboom_gives_no_persona_answer_but_enabled_it_does(no_brain, monkeypatch, tmp_path, question):
     from nodelang import baboom_nograph
-    assert 'goose.exe was not found' in str(_refusal({'prompt': question, 'agent': 'BABOOM'}))   # brain unavailable
+    assert 'credential store unavailable' in str(_refusal({'prompt': question, 'agent': 'BABOOM'}))   # brain unavailable
     (tmp_path / 'settings').mkdir()
     (tmp_path / 'settings' / 'baboom.json').write_text('{"startup": "off"}', encoding='utf-8')
     monkeypatch.setitem(baboom_nograph._STATE, 'state_dir', tmp_path)
@@ -173,10 +173,10 @@ def nograph_server_chat(body):
     return nograph_server._chat(body, lambda text: None)
 
 
-def test_baboom_never_started_names_its_brain(no_brain, monkeypatch):
+def test_baboom_never_started_says_so(no_brain, monkeypatch):
     from nodelang import baboom_nograph
     monkeypatch.setitem(baboom_nograph._STATE, 'error', '')
-    assert 'Goose' in str(_refusal({'prompt': 'how many sheets?', 'agent': 'BABOOM'})) and no_brain == []
+    assert 'BABOOM is not running yet' in str(_refusal({'prompt': 'how many sheets?', 'agent': 'BABOOM'})) and no_brain == []
 
 
 def test_an_explicit_other_route_still_goes_through_without_the_brain(no_brain, monkeypatch):

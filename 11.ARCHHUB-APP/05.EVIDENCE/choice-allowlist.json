@@ -134,7 +134,6 @@
 {"file": "01.APP/nodelang/canvas_triggers.py", "choice": "canvas.triggers.workshop_to", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/canvas_triggers owner"},
 {"file": "01.APP/nodelang/custom_mcp.py", "choice": "mcp.servers.timeout_seconds", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/custom_mcp owner"},
 {"file": "01.APP/nodelang/flow_import.py", "choice": "canvas.import.loop_cap", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/flow_import owner"},
-{"file": "01.APP/nodelang/goose_runtime.py", "choice": "baboom.goose.host_read.start_seconds", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/goose_runtime owner"},
 {"file": "01.APP/nodelang/hook_decision.py", "choice": "workshop.approvals.expire_seconds", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/hook_decision owner"},
 {"file": "01.APP/nodelang/host_brokers.py", "choice": "host.brokers.Camera", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/host_brokers owner"},
 {"file": "01.APP/nodelang/host_brokers.py", "choice": "host.brokers.Layer", "audit": "choice-check baseline 2026-12-09 (registry audit table)", "owner": "nodelang/host_brokers owner"},

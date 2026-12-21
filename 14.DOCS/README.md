@@ -15,4 +15,4 @@ Engineering reference reflects the implementation it describes; archived design 
 - [ArchHub Node Language Handbook](NODE-LANGUAGE-HANDBOOK.md) — ArchHub Node Language Handbook.
 - [OpenCode native governance activation](OPENCODE-NATIVE-GOVERNANCE.md) — OpenCode native governance activation.
 - [ArchHub Node Specification](SPEC.md) — ArchHub Node Specification (NOGRAPH, D-014).
-- [BABOOM: adopted agent, Phase A](STEP0-GOOSE.md) — BABOOM: adopted agent, Phase A.
+- [BABOOM](BABOOM.md) — ArchHub's own agent loop (D-092).

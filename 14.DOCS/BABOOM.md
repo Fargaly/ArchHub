@@ -203,7 +203,8 @@ does, read from the working tree on 2026-09-16 (line numbers as of HEAD
 ### External capability boundary
 
 - GPT, Claude, Gemini, OpenRouter, and local models are admitted only through
-  the graph-held model execution protocol. Physical CLI discovery or a
+  the one model router: BABOOM's own loop (D-092) takes its ordered route list
+  from `model_router.resolve('BABOOM')`. Physical CLI discovery or a
   credential is not execution authority.
 - Meeting-notes consent is graph-held. Joining meetings, microphone capture,
   transcription, and external publication remain separate physical adapters and

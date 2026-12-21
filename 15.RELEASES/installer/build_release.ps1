@@ -7,8 +7,6 @@ param(
     [string]$OutputDirectory,
     [string]$IsccPath,
     [string]$NodePath,
-    # The output folder of packaging/windows/build_goose.py (pinned source). This build never downloads or builds Goose.
-    [string]$GooseBuildPath,
     [string]$PythonPath,
     [string]$RuntimePythonPath,
     [switch]$PrepareCandidateManifest,
@@ -26,10 +24,6 @@ param(
 # Build only the selected colleague installer. No installed state, builder-home
 # skills, PyInstaller runtime, or implicit sibling checkout enters this package.
 $ErrorActionPreference = 'Stop'
-if (-not $GooseBuildPath -or -not (Test-Path -LiteralPath (Join-Path $GooseBuildPath 'receipt.json') -PathType Leaf)) {
-    throw 'Supply the Goose build folder (build_goose.py output with receipt.json) via -GooseBuildPath; no automatic download.'
-}
-$GooseBuildPath = (Resolve-Path -LiteralPath $GooseBuildPath).Path
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $builtAt = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
 $selectedRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -109,10 +103,8 @@ $selectedInputs = @(
     'app/secrets_store.py', 'app/credential_lock.py', 'app/__init__.py', 'bridges', 'archhub.ico',
     'packaging/windows/licenses/Node-v24.13.0-LICENSE.txt',
     'packaging/windows/licenses/ArchHub-components-MIT.txt',
-    'packaging/windows/stage_goose.py', 'packaging/windows/goose-pin.json',
-    'packaging/windows/build_goose.py', 'packaging/windows/goose/patches', 'packaging/windows/goose/Cargo.lock',
     'packaging/windows/stage_betterleaks.py', 'packaging/windows/betterleaks-pin.json',
-    'packaging/windows/licenses/Goose-Apache-2.0.txt', 'packaging/windows/licenses/Hermes-MIT.txt',
+    'packaging/windows/licenses/Hermes-MIT.txt',
     'packaging/windows/licenses/Betterleaks-MIT.txt'
 ) + $acompilerInputs
 
@@ -219,8 +211,7 @@ function Test-CandidateInput([string]$Source, [string]$Path) {
         if ($Path -cin @(
             'nodelang/legacy_cleanup_identities.json',
             'nodelang/launcher.py', 'nodelang/studio/style.css', 'nodelang/studio/design-tokens.json', 'nodelang/studio/app-manifest.json', 'colleague_setup.py', 'requirements.txt',
-            'LICENSE.md', 'NOTICE', 'docs/SPEC.md', 'packaging/windows/goose-pin.json', 'packaging/windows/stage_goose.py',
-            'packaging/windows/build_goose.py', 'packaging/windows/goose/Cargo.lock',
+            'LICENSE.md', 'NOTICE', 'docs/SPEC.md',
             'packaging/windows/betterleaks-pin.json', 'packaging/windows/stage_betterleaks.py',
             'package.json', 'packaging/compile_studio.cjs', 'packaging/design_source.cjs', 'packaging/preflight_imports.py', 'packaging/pack_runtime.py',
     'tools/real_app_check/real_app_check.py', 'tools/real_app_check/profile_guard.py',
@@ -231,7 +222,7 @@ function Test-CandidateInput([string]$Source, [string]$Path) {
             'packaging/windows/publish_release.ps1', 'packaging/windows/check_update_offer.py',
             'packaging/windows/licenses/Node-v24.13.0-LICENSE.txt',
             'packaging/windows/licenses/ArchHub-components-MIT.txt',
-            'packaging/windows/licenses/Goose-Apache-2.0.txt', 'packaging/windows/licenses/Hermes-MIT.txt',
+            'packaging/windows/licenses/Hermes-MIT.txt',
             'packaging/windows/licenses/Betterleaks-MIT.txt',
             'app/secrets_store.py', 'app/credential_lock.py', 'app/__init__.py', 'archhub.ico',
             'bridges/rhino/archhub_mcp.py', 'bridges/blender/archhub_mcp/__init__.py',
@@ -250,7 +241,6 @@ function Test-CandidateInput([string]$Source, [string]$Path) {
         # renders with, beside their licences. They are data, not code: named exactly, so the
         # generic allowlist never turns into "any binary under nodelang".
         if ($Path -ceq 'nodelang/studio/fonts/inter-variable.woff2') { return $true }
-        if ($Path -cmatch '^packaging/windows/goose/patches/[A-Za-z0-9][A-Za-z0-9._-]*\.patch$') { return $true }
         if ($Path -cmatch '^nodelang/data/website/(favicon\.(ico|svg)|og\.png|fonts/[A-Za-z0-9][A-Za-z0-9._-]*\.(woff2|txt))$') { return $true }
         # The .NET add-in sources: build_host_bridges.ps1 compiles the Revit and
         # AutoCAD ones and only that compiled closure is installed. Their
@@ -877,10 +867,6 @@ if ($BrokerReviewPath) {
 } elseif (-not $candidate) {
     throw 'Release refused: a shipped host broker is unreviewed.'
 }
-$goosePayload = Join-Path $output 'goose-payload'
-& $PythonPath -E -s (Join-Path $selectedRoot 'packaging/windows/stage_goose.py') $GooseBuildPath $goosePayload --archhub-rev $sourceRevision
-if ($LASTEXITCODE -ne 0) { throw 'Pinned Goose staging failed; no installer was compiled.' }
-$gooseManifest = [IO.File]::ReadAllText((Join-Path $goosePayload 'manifest.json')) | ConvertFrom-Json
 $betterleaksPayload = Join-Path $output 'betterleaks-payload'
 & $PythonPath -E -s (Join-Path $selectedRoot 'packaging/windows/stage_betterleaks.py') $betterleaksPayload
 if ($LASTEXITCODE -ne 0) { throw 'Pinned Betterleaks fetch failed; no installer was compiled.' }
@@ -941,7 +927,7 @@ if (-not $candidate) {
     & $PythonPath -E -s -B -c $checkHostCoverage $hostChecker $installedManifest $BuildId check_host_payloads
     if ($global:LASTEXITCODE -ne 0) { throw 'Stable release native host coverage failed; no installer was compiled.' }
 }
-& $compiler "/DInstalledManifestPath=$installedManifest" "/DInstalledManifestSha256=$installedManifestSha" "/DBuildId=$BuildId" "/DRequirementsSha256=$requirementsSha" "/DBuildMetadataPath=$buildMetadataPath" "/DNodeRuntimePath=$node" "/DNodeLicensePath=$nodeLicense" "/DGoosePayloadPath=$goosePayload" "/DBetterleaksPayloadPath=$betterleaksPayload" "/DCompilerPayloadPath=$(Join-Path $selectedRoot 'runtime/acompiler')" "/DHookLauncherPath=$(Join-Path $selectedRoot 'runtime/hooks')" "/DWheelhousePath=$wheelhouse" "/DHostPayloadPath=$hostPayload" "/DPreflightFilesPath=$(Join-Path $preflightOutput 'preflight-files.iss')" "/DPreflightCodePath=$(Join-Path $preflightOutput 'preflight-code.iss')" "/O$output" $installer
+& $compiler "/DInstalledManifestPath=$installedManifest" "/DInstalledManifestSha256=$installedManifestSha" "/DBuildId=$BuildId" "/DRequirementsSha256=$requirementsSha" "/DBuildMetadataPath=$buildMetadataPath" "/DNodeRuntimePath=$node" "/DNodeLicensePath=$nodeLicense" "/DBetterleaksPayloadPath=$betterleaksPayload" "/DCompilerPayloadPath=$(Join-Path $selectedRoot 'runtime/acompiler')" "/DHookLauncherPath=$(Join-Path $selectedRoot 'runtime/hooks')" "/DWheelhousePath=$wheelhouse" "/DHostPayloadPath=$hostPayload" "/DPreflightFilesPath=$(Join-Path $preflightOutput 'preflight-files.iss')" "/DPreflightCodePath=$(Join-Path $preflightOutput 'preflight-code.iss')" "/O$output" $installer
 if ($LASTEXITCODE -ne 0) { throw "Selected installer compilation failed with exit code $LASTEXITCODE." }
 if ((Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant() -cne $nodeRuntimeSha) {
     throw 'Node runtime changed during installer compilation; retain artifact for inspection only.'
@@ -993,8 +979,6 @@ if ($candidate) {
         betterleaks_version = $betterleaksManifest.version
         betterleaks_sha256 = $betterleaksManifest.archive_sha256
         betterleaks_executable_sha256 = $betterleaksManifest.executable_sha256
-        goose_source_commit = $gooseManifest.source_commit
-        goose_executable_sha256 = $gooseManifest.executable_sha256
         studio_manifest = 'studio-build.json'
         studio_manifest_sha256 = $studioBuild.Sha256
         studio_files = $studioBuild.Files
@@ -1026,8 +1010,6 @@ $metadata = [ordered]@{
     betterleaks_version = $betterleaksManifest.version
     betterleaks_sha256 = $betterleaksManifest.archive_sha256
     betterleaks_executable_sha256 = $betterleaksManifest.executable_sha256
-    goose_source_commit = $gooseManifest.source_commit
-    goose_executable_sha256 = $gooseManifest.executable_sha256
     payload_manifest = $sourceManifestName
     payload_manifest_sha256 = $snapshot.Sha256
     payload_files = $snapshot.Rows.Count

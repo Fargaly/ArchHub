@@ -77,22 +77,6 @@ def current_surfaces_markdown():
         + "provider configuration and review may still be required. Agents draft; you approve each send.\n")
 
 
-def documentation_goose_version(app_dir=None):
-    """Read selected package metadata; it is never evidence of a live process."""
-    roots = [Path(app_dir) if app_dir is not None else Path(__file__).resolve().parents[1]]
-    for root in roots:
-        for relative in ("packaging/windows/goose-pin.json", "runtime/goose/manifest.json"):
-            try:
-                data = json.loads((root / relative).read_text(encoding="utf-8"))
-                # the pin is the typed goose.source node (version in its params); the deployed manifest is flat
-                value = (data["params"] if data.get("id") == "goose.source" else data)["version"]
-                if isinstance(value, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
-                    return value
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-    return "unavailable"
-
-
 def documentation_build_id(app_dir=None):
     """Use only the selected package; never borrow another installation's stamp."""
     from .quiet_update import installed_build_id
@@ -179,8 +163,8 @@ def documentation_pages(*, build_id=None, host_artifacts=None, catalogue=None):
     pages["getting-started"] = (title, description, body + current_surfaces_markdown())
     title, description, body = pages["baboom"]
     pages["baboom"] = (title, description, body + "\n## Runtime\n\n"
-        + "BABOOM uses the packaged Goose %s runtime. " % documentation_goose_version()
-        + "Startup checks its package and digest. A missing or changed package is a blocker; repair ArchHub.\n")
+        + "BABOOM runs ArchHub's own agent loop: every ArchHub tool, on the model you choose in Settings, "
+        + "with the next model taking over when one does not answer. Changes still wait for your approval.\n")
     pages.update(starter_tutorials(stamp))
     if tuple(pages) != DOCS_KEYS:
         raise SiteExportError("tutorial routes differ from the starter catalogue")

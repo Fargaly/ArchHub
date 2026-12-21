@@ -1,13 +1,10 @@
-"""BABOOM without the graph: the packaged Goose brain (ACP) joined to the Workshop like any agent.
+"""BABOOM without the graph: ArchHub's own agent loop joined to the Workshop like any agent (D-092).
 
-The old boot attached BABOOM through a signed session against the graph runtime
-(baboom_attach) and then started goose_runtime. NOGRAPH keeps the brain and drops the graph:
-  - goose_runtime.GooseRuntime runs the pinned goose.exe over ACP with the archhub-agent
-    connector and the read-only host tools, exactly as before;
-  - goose_adapter.GooseAdapter.ask runs one turn (tools and skills, not a bare router reply);
+  - OwnLoop.ask runs one turn on native_agentic_loop: every archhub-agent tool, the one Approve card, any model
+    route from model_router.resolve('BABOOM') (best first; the router falls through on an empty answer);
   - BABOOM declares itself in the Workshop, so @BABOOM and @everyone reach it, and its
     answer is posted back to the sender in the same thread;
-  - the composer's "BABOOM chooses" route asks the same brain (nograph_server._router_chat);
+  - the composer's "BABOOM chooses" route, the canvas node agent.universal and skills ask the same loop;
   - the companion window (baboom_native_companion) runs on BaboomNativeHost over NoGraphTransport.
 Startup follows settings/baboom.json {"startup": "on"|"off"}; it starts off the request path.
 """
@@ -58,34 +55,63 @@ def companion_shows_as(state_dir):
     return 'Tray' if choice == 'Screen' and studio_surface().startswith('settings/') else choice
 
 
+class OwnLoop:
+    """BABOOM's brain: ArchHub's own agent loop (native_agentic_loop) with BABOOM's instructions.
+    Turns run side by side (chat, companion, canvas node); each has its own transcript."""
+
+    def ask(self, prompt, context, model, *, turn_seconds, is_halted=None, before_dispatch=None, max_turns=None,
+            fallbacks=()):
+        from .agent_composer import _SYSTEM
+        from .baboom_persona import persona_instructions
+        from .native_agentic_loop import run_universal_agent
+        from .settings_owner import agent_reply_language, reply_instruction
+        deadline = time.monotonic() + float(turn_seconds)
+        instructions = '\n'.join(filter(None, (_SYSTEM, persona_instructions(),
+                                               reply_instruction(agent_reply_language()), context)))
+        if before_dispatch:
+            before_dispatch()
+        result = run_universal_agent(prompt, route=model, instructions=instructions, max_steps=max_turns or 12,
+                                     fallback_routes=list(fallbacks),
+                                     is_halted=lambda: bool(is_halted and is_halted()) or time.monotonic() > deadline)
+        from .model_router import resolve_model_route
+        return {'text': str(result['answer']), 'steps': result['steps'], 'tokens': result.get('tokens'),
+                'provenance': _provenance(result['steps'], result.get('model') or model),
+                'via': {'family': resolve_model_route(model).family, 'provider': 'BABOOM',
+                        'model': result.get('model') or model}}
+
+
+def _provenance(steps, model):
+    """Where an answer came from, from the tools the loop actually ran: fetched pages, read files, else the model."""
+    from datetime import date
+    from . import provenance
+    calls = {}
+    for index, step in enumerate(steps):
+        name, args = str(step.get('tool') or ''), step.get('args') or {}
+        if not step.get('ok'):
+            continue
+        if any(part in name for part in ('fetch', 'browse_read', 'web_search')) and (args.get('url') or args.get('query')):
+            calls[str(index)] = {'kind': 'fetch', 'status': 'completed', 'date': date.today().isoformat(),
+                                 'rawInput': {key: args[key] for key in ('url', 'query') if args.get(key)}}
+        elif name in ('file_read', 'file.read', 'read_image') and args.get('path'):
+            calls[str(index)] = {'kind': 'read', 'status': 'completed', 'rawInput': {'path': args['path']}}
+    return provenance.of(calls, model)
+
+
 def start(state_dir, app_root, url='', *, require_access=None):
-    """Start the Goose brain and join the Workshop. Never raises into the app; the reason is kept."""
+    """Start BABOOM's loop and join the Workshop. Never raises into the app; the reason is kept."""
     _STATE['state_dir'] = state_dir
     _STATE['require_access'] = require_access
     if startup_choice(state_dir) == 'off':
         _STATE['error'] = 'BABOOM is turned off in Settings.'
         return None
     try:
-        from .goose_adapter import GooseAdapter
-        from .goose_runtime import GooseRuntime
-        runtime = GooseRuntime(app_root=app_root, state_dir=state_dir, control=None).start()
-        _STATE.update(runtime=runtime, brain=GooseAdapter(runtime), error='')
-    except Exception as refused:  # noqa: BLE001 - the face stays honest about why it cannot answer
-        _STATE['error'] = 'BABOOM brain unavailable (Goose): %s' % refused
-        print('  BABOOM     : %s' % _STATE['error'], flush=True)
-        return None
-    try:
         _join_workshop(state_dir, url)
     except Exception:
         _STATE['error'] = 'BABOOM could not join the Workshop. Check its secure credential and try again.'
-        try:
-            runtime.close()
-        except Exception:
-            print('  BABOOM     : owned runtime cleanup failed; inspect the runtime before restarting it', flush=True)
-        _STATE.update(runtime=None, brain=None)
         print('  BABOOM     : ' + _STATE['error'], flush=True)
         return None
-    print('  BABOOM     : Goose brain running (ACP) and joined the Workshop', flush=True)
+    _STATE.update(brain=OwnLoop(), error='')
+    print('  BABOOM     : running (ArchHub agent loop) and joined the Workshop', flush=True)
     return _STATE['brain']
 
 
@@ -94,10 +120,10 @@ def brain():
 
 
 def reason():
-    return _STATE['error'] or 'BABOOM brain (Goose) is not running yet: it is starting or was never started.'
+    return _STATE['error'] or 'BABOOM is not running yet: it is starting or was never started.'
 
 
-def ask(prompt, context=''):
+def ask(prompt, context='', model=None, max_turns=None):
     """One BABOOM turn with its tools; returns {'text', 'steps', 'via', 'actions'}.
     Off or without its brain, BABOOM answers nothing (its local persona and standard answers included) and says why."""
     from .baboom_persona import host_outcome, identity_answer, speech
@@ -118,8 +144,7 @@ def ask(prompt, context=''):
         return {'text': grounded['answer'], 'links': grounded['links'], 'steps': [],
                 'via': {'family': 'standard', 'provider': 'BABOOM', 'model': 'shared-index'}, 'actions': []}
     from .agent_budget import paused
-    from .model_router import (DEFAULT_FREE_ROUTE, ModelRouteRefused, _is_openrouter_free_route, redact_user_visible,
-                               resolve_model_route)
+    from .model_router import ModelRouteRefused, redact_user_visible, resolve, resolve_model_route
     from .nograph_server import _SERVER
     from .settings_owner import read_router_settings
     stopped = _SERVER.is_halted if _SERVER is not None else None
@@ -128,21 +153,10 @@ def ask(prompt, context=''):
     if paused('BABOOM'):
         raise ModelRouteRefused('This agent reached its token cap and is paused.', reason_code='agent_paused')
     settings = read_router_settings()
-    explicit = settings['agents'].get('BABOOM', {}).get('model')
-    model = explicit or (DEFAULT_FREE_ROUTE if settings['free_first'] and not _is_openrouter_free_route(
-        resolve_model_route(settings['default_model'])) else settings['default_model'])
+    # The one router decides (D-092): an explicit model (a canvas node's route) first, else BABOOM's Settings route.
+    model, *fallbacks = resolve('BABOOM', model=model, settings=settings)
     if resolve_model_route(model).family == 'openrouter' and not settings['providers']['openrouter']['enabled']:
         raise ModelRouteRefused('OpenRouter is disabled in Settings.')
-    from .goose_adapter import free_route
-    try:
-        free_route(model)
-    except ModelRouteRefused:
-        # Goose is one runtime (free OpenRouter and local Ollama routes). Any other model chosen in Settings answers
-        # through the one model router, text only: BABOOM stays model-agnostic.
-        from .model_router import composer_chat
-        answer = composer_chat({'prompt': prompt, 'agent': 'BABOOM', 'model': model})
-        return {'text': redact_user_visible(answer['answer']), 'steps': [], 'actions': [],
-                'via': {'family': resolve_model_route(model).family, 'provider': answer['provider'], 'model': answer['model']}}
     active = False
 
     def dispatched():
@@ -152,7 +166,10 @@ def ask(prompt, context=''):
 
     try:
         result = current.ask(prompt, context, model, turn_seconds=BABOOM_NODE['params']['turn_seconds'],
-                             is_halted=stopped, before_dispatch=dispatched)
+                             is_halted=lambda: bool(stopped and stopped()) or paused('BABOOM'),
+                             before_dispatch=dispatched,
+                             **({'max_turns': max_turns} if max_turns else {}),
+                             **({'fallbacks': fallbacks} if fallbacks else {}))
     finally:
         if active:
             _STATE['turns'] -= 1

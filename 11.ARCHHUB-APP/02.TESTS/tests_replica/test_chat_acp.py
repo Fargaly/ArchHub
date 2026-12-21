@@ -1,6 +1,6 @@
 """CHAT-WORKS part 2: type in the app -> any installed agent answers in the session's thread, over the one ACP client.
 
-Founder 2026-11-16: "even its chat does not work"; take what exists (ACP, our goose_adapter client) and fit it.
+Founder 2026-11-16: "even its chat does not work"; take what exists (ACP, our shared acp_client) and fit it.
 Every agent here is a FAKE that speaks ACP over stdio, started through the same start-command table as a real one
 (a .cmd shim on PATH, as npm installs them; the client starts what the shim points to, never cmd.exe).
 No real agent, no paid model, no live Workshop.
@@ -1561,32 +1561,6 @@ def test_home_task_title_keeps_the_words_after_a_colon():
     from nodelang.workshop_tasks import short_title
     assert short_title('Check the doors: level 2 and 3') == 'Check the doors: level 2 and 3'
     assert short_title('WSFIX: check the doors') == 'check the doors'
-
-
-def test_baboom_answers_through_the_same_acp_client(installed, tmp_path):
-    """BABOOM (Goose) is one row on the one client: its turn runs over acp_client.AcpTransport."""
-    import subprocess
-    from nodelang import acp_client
-    from nodelang.goose_adapter import GooseAdapter
-    install, _log = installed
-    install('goose')
-    process = subprocess.Popen(acp_client.start_command('goose')[0], env=acp_client.child_environment(),
-                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-
-    class Runtime:
-        transport = acp_client.AcpTransport(process, label='Goose')
-        work_dir, host_extension = tmp_path, {'type': 'http', 'name': 'archhub-hosts', 'url': 'http://127.0.0.1:9/mcp', 'headers': []}
-
-        def close(self):
-            self.transport.close()
-    runtime = Runtime()
-    try:
-        runtime.transport.request('initialize', {'protocolVersion': 1}, deadline=time.monotonic() + 10)
-        answer = GooseAdapter(runtime).ask('how many sheets?', '', 'openrouter/free', turn_seconds=10)
-    finally:
-        runtime.close()
-    assert answer['text'] == 'There are 12 sheets.'
 
 
 # -- CHATPICKER: the composer's Recipient menu offers START choices from one server answer -------------------

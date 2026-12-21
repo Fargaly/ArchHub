@@ -1,6 +1,6 @@
 """The one Agent Client Protocol (ACP) client: every installed agent answers in a session's thread through it.
 
-Lifted from goose_adapter (its transport now lives here; Goose is one row of the table below). Behaviour taken
+The shared transport serves every row of the table below, including installed Goose. Behaviour taken
 from ACP UI (MIT, read as reference): an agent table name -> {command, args}, a stdio pipe with no console window, and the agent's permission request turned into the user's decision.
 From AionUi (Apache-2.0, as summarised by R&D res-051): an agent is offered only when its command is installed.
 Nothing starts by itself: a session starts only because the user sent it a message.

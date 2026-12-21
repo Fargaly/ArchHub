@@ -1085,23 +1085,23 @@ class NoGraphServer:
 
 
 def _ask_baboom(prompt, context=''):
-    """The composer's BABOOM turn: Goose with its tools; a profiling row like any model route."""
+    """The composer's BABOOM turn: BABOOM's own loop with its tools; a profiling row like any model route."""
     import uuid
     from .baboom_nograph import ask
     from .model_router import request_profiles
     started = time.monotonic()
-    record = {'id': str(uuid.uuid4()), 'ts': time.time(), 'agent': 'BABOOM', 'model': 'goose', 'provider': 'Goose',
+    record = {'id': str(uuid.uuid4()), 'ts': time.time(), 'agent': 'BABOOM', 'model': 'baboom', 'provider': 'BABOOM',
               'tokens': None, 'ms': 0, 'outcome': 'refused'}
     try:
         result = ask(prompt, context)
-        record.update(model=result['via'].get('model', 'goose'), outcome='answered')
+        record.update(model=result['via'].get('model', 'baboom'), tokens=result.get('tokens'), outcome='answered')
     finally:
         record['ms'] = int((time.monotonic() - started) * 1000)
         request_profiles(record)
     steps = ''.join('\n\u2022 %s: %s' % (s.get('tool'), s.get('status')) for s in result.get('steps', []))
     from . import provenance
     via = result.get('via') or {}
-    # Goose's own tool calls when it ran; the standard site's cited pages (fetched from it now) when it answered from
+    # The loop's own tool calls when it ran; the standard site's cited pages (fetched from it now) when it answered from
     # them; else the model alone. The persona's fixed lines are ArchHub's own words, neither training nor a source.
     from datetime import date
     from .baboom_standard import SITE
@@ -1110,7 +1110,7 @@ def _ask_baboom(prompt, context=''):
             'url': link['href'] if link['href'].lower().startswith(('http://', 'https://')) else SITE + '/' + link['href'].lstrip('/')}}
          for i, link in enumerate(result.get('links') or ()) if isinstance(link, dict) and isinstance(link.get('href'), str)},
         '' if via.get('family') == 'standard' else record['model']))
-    return {'ok': True, 'answer': result['text'] + steps, 'provider': 'BABOOM (Goose)', 'model': record['model'],
+    return {'ok': True, 'answer': result['text'] + steps, 'provider': 'BABOOM', 'model': record['model'],
             'request_id': record['id'], 'applied': [], 'steps': result.get('steps', []),
             **({'provenance': source} if source else {})}
 

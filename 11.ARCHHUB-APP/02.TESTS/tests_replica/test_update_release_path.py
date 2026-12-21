@@ -210,10 +210,10 @@ def test_agent_hosted_connectors_are_never_stopped_but_archhub_leftovers_are(tmp
         chains[number] = _transport_chain(app, host)
     leftover = _fake_process(2000000200, str(app / "nodelang" / "worker.exe"))
     chains[2000000200] = [(str(app / "nodelang" / "worker.exe"), "worker.exe"), (r"C:\Windows\explorer.exe", "")]
-    goose_child = _fake_process(2000000201, venv_python)  # BABOOM's goose ships inside the install: ArchHub's own
-    chains[2000000201] = [(venv_python, "python.exe tool.py"), (str(app / "goose.exe"), "goose.exe acp")]
+    worker_child = _fake_process(2000000201, venv_python)  # An install-owned worker remains eligible for shutdown.
+    chains[2000000201] = [(venv_python, "python.exe tool.py"), (str(app / "nodelang" / "worker.exe"), "worker.exe tool")]
     monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout=None: (list(procs), []))
-    stopped = qu.stop_runtime_processes(app, process_iter=lambda _attrs: [*processes, leftover, goose_child],
+    stopped = qu.stop_runtime_processes(app, process_iter=lambda _attrs: [*processes, leftover, worker_child],
                                         session_zero=lambda _pid: False, chain_of=lambda p: chains[p.pid])
     assert stopped == [2000000200, 2000000201]
     for transport in processes:

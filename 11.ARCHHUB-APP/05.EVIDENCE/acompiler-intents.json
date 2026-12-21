@@ -7,6 +7,7 @@
         "../.github/workflows/release.yml",
         "../14.DOCS/BABOOM.md",
         "../14.DOCS/DECISIONS.md",
+        "../14.DOCS/README.md",
         "../14.DOCS/STEP0-GOOSE.md",
         "../15.RELEASES/CHANGELOG.md",
         "../15.RELEASES/installer/ArchHub.iss",

@@ -306,7 +306,7 @@ def test_a_push_to_another_remote_asks(tmp_path):
 
 def test_unsealed_approvals_from_before_the_update_make_one_notice_not_a_card_flood(tmp_path):
     """D-085 update step: 12 approvals decided before the update and not yet used carry no seal. On first start they
-    close quietly without changing the recorded decision or opening execution authority. Retries stay quiet.
+    close without opening execution authority. Each retry recovers exactly one replacement after a plain refusal.
     The step runs once."""
     work, env = _guard_rig(tmp_path)
     folders = []
@@ -328,23 +328,27 @@ def test_unsealed_approvals_from_before_the_update_make_one_notice_not_a_card_fl
     assert notices == [] and pending() == []
     for folder in folders:                                                 # each waiting agent: one plain refusal
         told = _remove(env, work, folder)
-        assert told["verdict"] == "refuse" and told["rules"] == ["already-decided"], told
+        assert told["verdict"] == "refuse" and told["rules"] == ["fresh-yes-needed"], told
     assert pending() == []
+    replacements = []
     for folder, hold in zip(folders, holds):
-        assert _remove(env, work, folder)["verdict"] == "refuse"
-        assert _remove(env, work, folder)["verdict"] == "refuse"
-    assert pending() == []
+        fresh = _remove(env, work, folder)
+        assert fresh["verdict"] == "ask" and fresh["hold"] != hold
+        assert _remove(env, work, folder)["hold"] == fresh["hold"]
+        replacements.append(fresh["hold"])
+    assert len(set(replacements)) == 12
+    assert {row["id"] for row in pending()} == set(replacements)
     assert hook_decision.settle_unsealed_approvals(env) == 0               # ran once
     assert not [g for g in hook_decision.ask_groups(env) if g.get("notice")]
 
 
 def test_restart_decided_retries_create_no_replacements_or_notice(tmp_path, monkeypatch):
-    """A replacement-card cap never turns a recorded decision into a new notification."""
-    monkeypatch.setattr(hook_decision, "_REPLACEMENT_CAP", 5)
+    """Unused approvals recover once per input, bounded by the real per-asker cap; terminal rows stay quiet."""
+    assert hook_decision._REPLACEMENT_CAP == 20
     monkeypatch.setattr(hook_decision, "_NOTICE_MEMBERS", 4)
     work, env = _guard_rig(tmp_path)
     folders = []
-    for number in range(12):
+    for number in range(hook_decision._REPLACEMENT_CAP + 6):
         folder = _empty_shells(work / "90.ARCHIVE" / ("93.CAP-%02d" % number))
         (folder / "a" / "brief.docx").write_bytes(b"x" * 64)
         folders.append(folder)
@@ -354,10 +358,33 @@ def test_restart_decided_retries_create_no_replacements_or_notice(tmp_path, monk
     for hold in holds:
         held["holds"][hold].update(status="approved", permit_open=True)
         held["holds"][hold]["record"]["decided"] = {"who": "founder", "when": hook_decision._approval_now(), "outcome": "approved"}
+    for hold, status in zip(holds[-3:], ("declined", "used", "releasing")):
+        row = held["holds"][hold]
+        row["status"] = status
+        if status == "declined":
+            row["record"]["decided"]["outcome"] = "denied"
+        elif status == "used":
+            row.update(permit_open=False)  # completed release, not a consumed direct-call permit
     store.write_text(json.dumps(held), encoding="utf-8")
-    assert hook_decision.settle_unsealed_approvals(env) == 12
+    assert hook_decision.settle_unsealed_approvals(env) == len(holds) - 2
     assert not [g for g in hook_decision.ask_groups(env) if g.get("notice")]
-    for folder in folders:
-        assert _remove(env, work, folder)["rules"] == ["already-decided"]
-    assert all(_remove(env, work, folder)["verdict"] == "refuse" for folder in folders)
+    for folder in folders[:-3]:
+        assert _remove(env, work, folder)["rules"] == ["fresh-yes-needed"]
     assert not [card for card in hook_decision.ask_reviews(env) if card["status"] == "pending"]
+    replacements = set()
+    for number, folder in enumerate(folders[:-3]):
+        fresh = _remove(env, work, folder)
+        if number < hook_decision._REPLACEMENT_CAP:
+            assert fresh["verdict"] == "ask" and fresh["hold"] != holds[number]
+            assert _remove(env, work, folder)["hold"] == fresh["hold"]
+            replacements.add(fresh["hold"])
+        else:
+            assert fresh["verdict"] == "refuse" and fresh["rules"] == ["too-many-waiting"]
+            assert _remove(env, work, folder)["rules"] == ["too-many-waiting"]
+    assert len(replacements) == hook_decision._REPLACEMENT_CAP
+    assert {card["id"] for card in hook_decision.ask_reviews(env) if card["status"] == "pending"} == replacements
+    for folder in folders[-3:]:
+        for _ in range(3):
+            assert _remove(env, work, folder)["rules"] == ["already-decided"]
+    assert hook_decision.settle_unsealed_approvals(env) == 0
+    assert not [g for g in hook_decision.ask_groups(env) if g.get("notice")]

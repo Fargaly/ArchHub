@@ -494,7 +494,7 @@ def test_existing_payloads_timeouts_and_screenshot_default(rig, monkeypatch):
     approved(rig, monkeypatch, "revit_screenshot")
     tool(rig, "revit_info")
     tool(rig, "acad_info")
-    assert rig.calls[0] == ("binding", 48884, "/exec-binding", {"code": "Doc.Regenerate();", "transaction": False}, 1.5)
+    assert rig.calls[0] == ("binding", 48884, "/exec-binding", {"code": "Doc.Regenerate();", "transaction": False}, clean_revit_adapter._PING_TIMEOUT)
     assert rig.calls[1] == ("binding", 48884, "/exec-binding", {"code": "Doc.Regenerate();", "transaction": False}, 240.0)
     sent = rig.calls[2][3]
     assert json.loads(sent["effects_receipt"])["approval_id"]

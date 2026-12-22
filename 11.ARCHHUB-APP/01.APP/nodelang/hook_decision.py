@@ -7330,6 +7330,11 @@ def settle_unsealed_approvals(environment=None) -> int:
         for row in held["holds"].values():
             open_use = row.get("status") == "releasing" or (row.get("status") == "approved" and row.get("permit_open") is True)
             if open_use and not _sealed(row):
+                if row.get("status") == "releasing":
+                    row.update(status="failed", permit_open=False, error="Outcome unknown after interrupted release.")
+                    row.pop("freshYes", None)
+                    quiet_closed += 1
+                    continue
                 if _recorded_decision(row):
                     # Restart revokes execution authority, not the founder's recorded decision.
                     row.update(status="expired", permit_open=False, freshYes=True, error=FRESH_YES)

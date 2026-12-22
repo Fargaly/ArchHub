@@ -695,6 +695,30 @@ def test_old_permit_cannot_be_consumed(monkeypatch):
     assert not hook_decision._take_permit(digest, os.environ, _rows()[hold]['asker'])
 
 
+def test_restart_releasing_approval_stays_decided_without_replacement(tmp_path, monkeypatch):
+    from nodelang import hook_decision as owner
+
+    first = _ask_push('interrupted-release', tmp_path)
+    _approve(first['hold'])
+    path = owner._ask_path(os.environ)
+    held = owner._read_holds(path)
+    held['holds'][first['hold']].update(status='releasing', releasing_at=time.time())
+    owner._write_holds(path, held)
+    monkeypatch.setattr(owner, '_sealed', lambda *args: False)
+    monkeypatch.setattr(owner, 'NOTICE_SECTIONS', [])
+    owner._PERMITS.clear()
+
+    assert owner.settle_unsealed_approvals() == 1
+    for _ in range(3):
+        assert _ask_push('interrupted-release', tmp_path)['rules'] == ['already-decided']
+    row = _rows()[first['hold']]
+    assert row['status'] == 'failed' and row['permit_open'] is False
+    assert row['error'] == 'Outcome unknown after interrupted release.'
+    assert 'freshYes' not in row
+    assert set(_rows()) == {first['hold']}
+    assert not any(c['status'] == 'pending' for c in owner.ask_reviews())
+
+
 def test_stale_releasing_approval_has_unknown_outcome():
     # legacy-input fixture: the planted rows below are deliberate migration input, as an older build left them
     from nodelang import hook_decision

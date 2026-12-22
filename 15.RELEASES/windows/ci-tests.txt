@@ -1,0 +1,5 @@
+# Optional baseline applies to every test below; remove it for normal pytest exits.
+baseline: 6db073ea6d387ea159946644ff144ceb03e4608e
+11.ARCHHUB-APP/02.TESTS/tests/test_standing_approvals.py
+11.ARCHHUB-APP/02.TESTS/tests/test_approval_scope.py
+11.ARCHHUB-APP/02.TESTS/tests_replica/test_host_effect_boundary.py

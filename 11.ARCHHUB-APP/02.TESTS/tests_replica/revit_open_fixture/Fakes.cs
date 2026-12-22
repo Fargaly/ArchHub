@@ -265,6 +265,9 @@ namespace ArchHub.Shared
             IEnumerable<string> references, IEnumerable<string> usings, string langVersion)
         {
             Calls++; var context = (ScriptContext)ctx;
+            // Real caller text for the upfront-card E2E; execute the same fixture edit/save behaviour below.
+            if (userCode == "Doc.Delete(new [] { new ElementId(11), new ElementId(12), new ElementId(21) }); try { Doc.Save(); } catch (Exception) { }")
+                userCode = "delete-save";
             if (userCode == "throw") throw new Exception("fixture compiler crash");
             if (userCode == "fail") return new ScriptResult { Status = "runtime_error", Error = "fixture failure" };
             if (userCode.StartsWith("external-"))

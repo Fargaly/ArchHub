@@ -42,23 +42,25 @@ def test_upfront_script_card_attaches_one_signed_receipt(monkeypatch, transactio
     facts = {"code_sha256": "fixture-sha", "script_scope": True, "transaction": transaction,
              "document": model, "attempted": ["save"], "targets": [{"kind": "save", **model}],
              "bound": {"deleted": [{**model, "ids": []}]}}
-    calls = []
+    calls, routes = [], []
     def call(port, route, payload, timeout):
         calls.append(payload)
-        return {"status": "ok", "effects": facts} if payload.get("approval_probe") else {"status": "ok"}
+        routes.append(route)
+        return {"status": "ok", "effects": facts} if route == "/exec-binding" else {"status": "ok"}
     monkeypatch.setattr(brokers, "broker_sessions", lambda *a, **k: [REVIT])
     monkeypatch.setattr(adapter, "_call", call)
     monkeypatch.setattr(host_bridge_auth, "ensure_secret", lambda: "fixture-receipt-secret")
     token = hooks._CLAIMED_ASK.set(claim)
     try:
         assert brokers.broker_call("revit", "/exec", body)["ok"]
-        assert calls[0] == {"code": body["code"], "transaction": transaction, "approval_probe": True}
+        assert calls[0] == {"code": body["code"], "transaction": transaction}
         sent = calls[1]
         receipt = json.loads(sent["effects_receipt"])
         assert receipt == {**facts, "approval_id": "upfront-script", "attempt": "revit_execute_csharp"}
         assert sent["effects_receipt_mac"] == brokers.receipt_mac(sent["effects_receipt"])
         assert brokers.broker_call("revit", "/exec", body)["ok"]
         assert len(calls) == 3 and "effects_receipt" not in calls[2]
+        assert routes == ["/exec-binding", "/exec", "/exec"]
     finally:
         hooks._CLAIMED_ASK.reset(token)
 
@@ -79,6 +81,26 @@ def test_upfront_script_receipt_never_covers_another_dispatch(change):
     token = hooks._CLAIMED_ASK.set(claim)
     try:
         assert brokers._upfront_script_receipt(body, lambda _: pytest.fail("must not probe")) == body
+    finally:
+        hooks._CLAIMED_ASK.reset(token)
+
+
+def test_upfront_script_probe_on_older_core_never_dispatches_exec(monkeypatch):
+    from nodelang import host_brokers as brokers, hook_decision as hooks, clean_revit_adapter as adapter
+    body = {"code": "Doc.Save();", "transaction_name": "ArchHub"}
+    calls = []
+    def older_core(port, route, payload, timeout):
+        calls.append(route)
+        assert route != "/exec", "an older Core would execute the supposed read-only probe"
+        return {"status": "error", "error": "Unknown route"}
+    monkeypatch.setattr(brokers, "broker_sessions", lambda *a, **k: [REVIT])
+    monkeypatch.setattr(adapter, "_call", older_core)
+    token = hooks._CLAIMED_ASK.set({"row": {"id": "upfront-script", "replay": {
+        "kind": "connector", "connector": "archhub.commands", "action": "revit_execute_csharp", "arguments": body}}})
+    try:
+        with pytest.raises(brokers.BridgeRefused, match="nothing was run"):
+            brokers.broker_call("revit", "/exec", body)
+        assert calls == ["/exec-binding"]
     finally:
         hooks._CLAIMED_ASK.reset(token)
 
@@ -342,13 +364,28 @@ def test_ambiguity_and_wrong_host_refuse(rig):
 
 
 def test_existing_payloads_timeouts_and_screenshot_default(rig, monkeypatch):
+    from nodelang import clean_revit_adapter, host_bridge_auth
+    call = clean_revit_adapter._call
+    monkeypatch.setattr(host_bridge_auth, "ensure_secret", lambda: "fixture-receipt-secret")
+    def binding_or_call(port, route, body=None, timeout=30):
+        if route == "/exec-binding":
+            rig.calls.append(("binding", port, route, body, timeout))
+            return {"status": "ok", "effects": {"script_scope": True}}
+        return call(port, route, body, timeout)
+    monkeypatch.setattr(clean_revit_adapter, "_call", binding_or_call)
     approved(rig, monkeypatch, "revit_execute_csharp", {"code": "Doc.Regenerate();", "transaction": False})
     approved(rig, monkeypatch, "revit_screenshot")
     tool(rig, "revit_info")
     tool(rig, "acad_info")
-    assert rig.calls[0] == ("broker", 48884, "/exec", {"code": "Doc.Regenerate();", "transaction_name": "ArchHub", "transaction": False}, 240.0)
-    assert rig.calls[1] == ("broker", 48884, "/screenshot", {"output_path": r"C:\temp\revit_view.png", "width_px":1920},240.0)
-    assert [row[-1] for row in rig.calls[2:]] == [1.5, 1.5]
+    assert rig.calls[0] == ("binding", 48884, "/exec-binding", {"code": "Doc.Regenerate();", "transaction": False}, 240.0)
+    sent = rig.calls[1][3]
+    assert json.loads(sent["effects_receipt"])["approval_id"]
+    assert sent["effects_receipt_mac"]
+    assert rig.calls[1][:3] == ("broker", 48884, "/exec") and rig.calls[1][-1] == 240.0
+    assert {key: value for key, value in sent.items() if key not in ("effects_receipt", "effects_receipt_mac")} == {
+        "code": "Doc.Regenerate();", "transaction_name": "ArchHub", "transaction": False}
+    assert rig.calls[2] == ("broker", 48884, "/screenshot", {"output_path": r"C:\temp\revit_view.png", "width_px":1920},240.0)
+    assert [row[-1] for row in rig.calls[3:]] == [1.5, 1.5]
 
 
 def test_exec_engines_take_the_long_wait_only_when_asked_and_capped(monkeypatch):

@@ -184,7 +184,7 @@ def broker_call(service: str, route: str, body=None, *, port=None, timeout=10.0)
     if (service, route) in JUDGED_BROKER_ROUTES:
         body = with_receipt(body)  # every route's script for a judged host passes here: an approved card's receipt
         if service == "revit" and isinstance(body, Mapping) and "effects_receipt" not in body:
-            body = _upfront_script_receipt(body, lambda probe: _call(row["port"], route, probe, timeout=timeout))
+            body = _upfront_script_receipt(body, lambda probe: _call(row["port"], "/exec-binding", probe, timeout=timeout))
     answer = _call(row["port"], route, body, timeout=timeout)
     return {"ok": answer.get("status") == "ok", "port": row["port"],
             "document": (answer.get("document") or answer.get("document_title") or answer.get("title") or
@@ -434,7 +434,7 @@ def _upfront_script_receipt(body, probe):
             or (arguments.get("transaction_name") or "ArchHub") != body.get("transaction_name", "ArchHub")):
         return body
     claimed["effects_used"] = True  # a failed/uncertain probe must not release another dispatch
-    answer = probe({"code": body["code"], "transaction": body.get("transaction", True), "approval_probe": True})
+    answer = probe({"code": body["code"], "transaction": body.get("transaction", True)})
     facts = answer.get("effects") if answer.get("status") == "ok" else None
     if not isinstance(facts, Mapping) or facts.get("script_scope") is not True:
         raise BridgeRefused("The bridge could not bind the approved script; nothing was run.")

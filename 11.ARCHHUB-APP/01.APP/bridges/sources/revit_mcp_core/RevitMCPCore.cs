@@ -287,6 +287,10 @@ namespace RevitMCPCore
                 case "/exec":
                     return await ExecAsync(body).ConfigureAwait(false);
 
+                case "/exec-binding":
+                    if (method != "POST") return JsonError("Use POST for /exec-binding.");
+                    return await ExecAsync(body, approvalProbe: true).ConfigureAwait(false);
+
                 case "/open":
                     if (method != "POST") return OpenResult(null, "Use POST for /open.");
                     return await OpenAsync(body).ConfigureAwait(false);
@@ -495,10 +499,10 @@ namespace RevitMCPCore
 
         // ─── /exec ───────────────────────────────────────────────
 
-        private async Task<string> ExecAsync(string body)
+        private async Task<string> ExecAsync(string body, bool approvalProbe = false)
         {
             string code = null, txName = "MCP exec";
-            bool transaction = true, approvalProbe = false;
+            bool transaction = true;
             EffectReceipt receipt;
             try
             {
@@ -511,7 +515,6 @@ namespace RevitMCPCore
                 txName = doc.RootElement.TryGetProperty("transaction_name", out var t)
                             ? t.GetString() : "MCP exec";
                 if (doc.RootElement.TryGetProperty("transaction", out var mode)) transaction = mode.GetBoolean();
-                approvalProbe = doc.RootElement.TryGetProperty("approval_probe", out var probe) && probe.GetBoolean();
                 receipt = ReadReceipt(doc.RootElement);  // any "hold_effects" a caller sends is ignored: always on
             }
             catch (Exception ex) { return JsonError("Bad JSON: " + ex.Message); }

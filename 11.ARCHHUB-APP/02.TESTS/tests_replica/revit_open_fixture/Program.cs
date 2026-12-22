@@ -110,7 +110,9 @@ internal static class Program
                     if (stateFile != null)
                         System.IO.File.WriteAllText(stateFile, JsonSerializer.Serialize(new {
                             saved_by_title = Autodesk.Revit.ApplicationServices.Application.Saved,
-                            active_saves = app.ActiveUIDocument.Document.Saves, ScriptCompiler.Calls }));
+                            active_saves = app.ActiveUIDocument.Document.Saves,
+                            gone = app.ActiveUIDocument.Document.Gone.Count,
+                            path = app.ActiveUIDocument.Document.PathName, ScriptCompiler.Calls }));
                 }
             });
             await Console.In.ReadToEndAsync(); listener.Stop(); return;
@@ -156,12 +158,11 @@ internal static class Program
                     RevitEventHandler.StallResult("Unknown add-in dialog", true)); }));
         var routeName = input.GetProperty("route").GetString();
         var verb = input.TryGetProperty("method", out var method) ? method.GetString() : "POST";
-        async Task<JsonElement> Route(string body) =>
-            JsonDocument.Parse(await (Task<string>)route.Invoke(routed, new object[] { routeName, body, verb })).RootElement;
+        async Task<JsonElement> Route(string body, string selectedRoute = null) =>
+            JsonDocument.Parse(await (Task<string>)route.Invoke(routed, new object[] { selectedRoute ?? routeName, body, verb })).RootElement;
         bool upfront = input.TryGetProperty("upfront", out var up) && up.GetBoolean();
         var initialBody = System.Text.Json.Nodes.JsonNode.Parse(input.GetProperty("body").GetRawText()).AsObject();
-        if (upfront) initialBody["approval_probe"] = true;
-        var answer = await Route(initialBody.ToJsonString());
+        var answer = await Route(initialBody.ToJsonString(), upfront ? "/exec-binding" : null);
         // approve: the held run, his card's receipt (the fields ArchHub's effect_facts sends, plus its approval id),
         // what happened between the card and his Approve, the approved run, and optionally a third run reusing it.
         JsonElement? first = null, third = null;

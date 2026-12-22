@@ -91,12 +91,13 @@ def _wait(path, seconds=90, server=None, what=None):
 
 
 @pytest.fixture
-def app(tmp_path, fixture_exe):  # noqa: F811
+def app(tmp_path, fixture_exe, request):  # noqa: F811
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
     model = tmp_path / 'revit-state.json'
-    bridge = subprocess.Popen([*fixture_exe, str(port), str(model)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    model_path = getattr(request, 'param', '')
+    bridge = subprocess.Popen([*fixture_exe, str(port), str(model), model_path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     state = tmp_path / 'e2e-state'
     (state / 'settings').mkdir(parents=True)
     env = dict(os.environ, ARCHHUB_TEST_STATE_DIR=str(state), **_court_environment(tmp_path))
@@ -120,12 +121,12 @@ def app(tmp_path, fixture_exe):  # noqa: F811
     assert vendors.stop() == [], 'the court started a real vendor agent CLI'
 
 
-def _agent_run(app):
+def _agent_run(app, code=SCRIPT):
     """The agent's revit_execute_csharp, through the real tool manager in the server process."""
     done, order = app['dir'] / 'agent-done.json', app['dir'] / 'agent.json'
     _wait(app['dir'] / 'agent-alive', server=app['server'], what='the agent stand-in never ran')
     done.unlink(missing_ok=True)
-    order.with_suffix('.tmp').write_text(json.dumps({'code': SCRIPT, 'project': 'BRIDGEONCE fixture',
+    order.with_suffix('.tmp').write_text(json.dumps({'code': code, 'project': 'BRIDGEONCE fixture',
         'why': 'Verify one approved receipt resumes the exact held script', 'steps': ['Run the held fixture script'],
         'model_name': 'Fixture', 'view_name': 'Default'}))
     os.replace(order.with_suffix('.tmp'), order)   # whole or absent: the stand-in never reads half an order
@@ -183,6 +184,25 @@ def _assert_approved_in_studio(app, card, answer):
     shown = _studio_card(app, card)
     assert shown['status'] == 'approved' and not shown.get('error'), shown
     assert shown['id'] == card['id'] and not shown['summary'].startswith('Nothing ran.'), shown
+
+
+@pytest.mark.parametrize('app', [
+    'cloud://EMEA/11111111-2222-3333-4444-555555555555/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+], indirect=True)
+def test_upfront_script_card_cloud_edit_and_save_once(app):
+    value = _agent_run(app, code='Doc.Delete(new [] { new ElementId(11), new ElementId(12), new ElementId(21) }); '
+                       'try { Doc.Save(); } catch (Exception) { }')
+    assert value.get('status') == 'Waiting for approval' and value.get('approvalId'), value
+    [card] = _pending(app)
+    assert card['id'] == value['approvalId'] and 'effects' not in card['replay'], card
+    assert not app['model'].exists() or _model(app)['Calls'] == 0
+    _assert_approved_in_studio(app, card, _approve_in_studio(app, card))
+    model = _model(app)
+    assert model['path'].startswith('cloud://EMEA/')
+    assert model['Calls'] == model['active_saves'] == 1 and model['gone'] == 3, model
+    assert _pending(app) == []
+    _assert_approved_in_studio(app, card, _approve_in_studio(app, card))
+    assert _model(app) == model  # the repeated click cannot execute the approved id again
 
 
 def test_studio_approve_resumes_once_and_a_repeat_request_is_refused(app):

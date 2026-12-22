@@ -18,7 +18,7 @@ UNC = r"\\fixture-server\models\A project\model.rvt"
 _FIXTURE_CALL = adapter._call
 
 
-def _build_fixture(tmp_path_factory, no_version=False, legacy=False):
+def _build_fixture(tmp_path_factory, no_version=False, legacy=False, core_source=None):
     output = tmp_path_factory.mktemp("revit-open-build")
     dotnet = Path(shutil.which("dotnet"))
     installed = subprocess.run([str(dotnet), "--list-sdks"], capture_output=True, text=True, check=True)
@@ -29,7 +29,7 @@ def _build_fixture(tmp_path_factory, no_version=False, legacy=False):
     assert reference_packs
     references = sorted((reference_packs[-1] / "ref/net10.0").glob("*.dll"))
     assert csc.is_file() and references
-    core = Path(os.environ.get("REVITOPEN_BASE_SOURCE", ROOT / "01.APP/bridges/sources/revit_mcp_core/RevitMCPCore.cs"))
+    core = Path(core_source or os.environ.get("REVITOPEN_BASE_SOURCE", ROOT / "01.APP/bridges/sources/revit_mcp_core/RevitMCPCore.cs"))
     assembly = output / "RevitOpenFixture.dll"
     command = [str(dotnet), str(csc), "/nologo", "/noconfig", "/nostdlib+", "/target:exe",
                "/langversion:latest", "/out:" + str(assembly)]
@@ -56,6 +56,26 @@ def _build_fixture(tmp_path_factory, no_version=False, legacy=False):
 @pytest.fixture(scope="module")
 def fixture_exe(tmp_path_factory):
     return _build_fixture(tmp_path_factory)
+
+
+@pytest.fixture(scope="module")
+def older_core_fixture_exe(tmp_path_factory):
+    # Immutable pre-/exec-binding Core: compile its real router, not a mock of unknown-route.
+    source = subprocess.run(["git", "show",
+        "940de952f78b1587dd555fec2c8fe5cd02915bcf:11.ARCHHUB-APP/01.APP/bridges/sources/revit_mcp_core/RevitMCPCore.cs"],
+        cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    core = tmp_path_factory.mktemp("older-revit-core") / "RevitMCPCore.cs"
+    core.write_text(source, encoding="utf-8")
+    return _build_fixture(tmp_path_factory, core_source=core)
+
+
+@pytest.mark.parametrize("code", ["delete", "save-catch"])
+def test_older_core_exec_binding_never_executes(older_core_fixture_exe, code):
+    result = run(older_core_fixture_exe, "/exec-binding", {"code": code}, active=True)
+    assert result["answer"]["status"] == "error", result
+    assert "Unknown route" in result["answer"]["error"], result
+    assert result["Calls"] == result["Starts"] == result["group_starts"] == 0
+    assert result["gone"] == result["saves"] == 0
 
 
 @pytest.fixture(scope="module")
@@ -509,9 +529,10 @@ def test_upfront_script_real_broker_receipt_reaches_core_once(fixture_exe, monke
     state = tmp_path / "model.json"
     process = subprocess.Popen([*fixture_exe, str(port), str(state), path], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, text=True)
-    sent = []
+    sent, routes = [], []
     def transport(port, route, body, timeout):
         sent.append(body)
+        routes.append(route)
         return _FIXTURE_CALL(port, route, body, timeout=timeout)
     monkeypatch.setattr(auth, "ensure_secret", lambda: "revit-open-fixture-only-not-a-credential")
     monkeypatch.setattr(adapter, "_call", transport)
@@ -524,7 +545,7 @@ def test_upfront_script_real_broker_receipt_reaches_core_once(fixture_exe, monke
         assert process.stdout.readline().strip() == "READY"
         answer = brokers.broker_call("revit", "/exec", body, port=port, timeout=10)
         assert answer["status"] == "ok", answer
-        assert len(sent) == 2 and sent[0]["approval_probe"] is True
+        assert len(sent) == 2 and routes == ["/exec-binding", "/exec"]
         receipt = json.loads(sent[1]["effects_receipt"])
         assert receipt["document"]["path"] == path and receipt["attempted"] == ["save"]
         assert receipt["code_sha256"] == hashlib.sha256(body["code"].encode()).hexdigest()

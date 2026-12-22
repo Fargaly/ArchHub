@@ -15455,6 +15455,21 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "SAVERECEIPT": {
+      "source": "Founder builder request 2026-12-22: a Save approved on ONE card runs once and is never held a second time. Trace signed effect receipts, claimed replay, Revit receipt fields and approved Save after groups commit. Reproduce hold/approve/receipt continuation for local and cloud GUID models using the existing real-Core fixture. Minimal shared root-cause repair; bridge changes require broker review. Separate registration and fix commits with exact git add and git commit -F and ARCHHUB_INTENT_CONTEXT JSON. Focused tests only through run-heavy.ps1 BelowNormal, low memory. Worktree fix/save-receipt from origin/main. No push, install, live host, card, approve or replay actions. Report root cause, SHA and tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/nodelang/host_brokers.py",
+        "01.APP/nodelang/native_host_tools.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/bridges/sources/revit_mcp_core/RevitMCPCore.cs",
+        "02.TESTS/tests_replica/test_revit_open.py",
+        "02.TESTS/tests_replica/test_native_host_tools.py",
+        "02.TESTS/tests_replica/test_approval_end_to_end_revit.py",
+        "02.TESTS/tests_replica/revit_open_fixture/Fakes.cs",
+        "02.TESTS/tests_replica/revit_open_fixture/Program.cs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "CLOUDBIND": {
       "source": "Founder builder request 2026-12-21: bind registered cloud Revit documents through explicit cloud_paths or cloud_models workspace row values, from call or session document. Expose cloud paths in the existing Settings workspace editor and agent-callable settings owner route. Seed nothing. Preserve nonmatching document boundaries. RED/GREEN via run-heavy BelowNormal only; commit without push/install/host/card actions; report SHA and tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
       "scope": [

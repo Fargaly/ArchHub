@@ -616,3 +616,289 @@ def test_one_folder_written_differently_is_one_call(tmp_path):
     assert len(digests) == len(spellings), spellings
     assert hook_decision._call_digest(dict(event, cwd=spellings[0]), 'write', 'tool-ask') == \
         hook_decision._call_digest(dict(event, cwd=spellings[0]), 'write', 'tool-ask')
+
+
+# APPROVALPIPE: real disposable pipes, with barriers at the failing OS/display boundaries.
+_APPROVALPIPE_SERVER = r'''
+import sys, json, time, threading, os
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from nodelang import hook_decision as h
+import win32file
+folder, mode, row = Path(sys.argv[2]), sys.argv[3], json.loads(sys.argv[4])
+native = mode == 'native' or mode.endswith('-native')
+mode = mode.removesuffix('-native')
+def flag(name):
+    (folder / name).write_text('ready')
+def wait(name):
+    end = time.monotonic() + 12
+    while not (folder / name).exists() and time.monotonic() < end:
+        time.sleep(.005)
+if mode == 'busy':
+    h._PIPE_PATIENCE = 10000
+if mode == 'expire':
+    h.APPROVAL_NODE['params']['expire_seconds'] = .5
+real_write = win32file.WriteFile
+first = True
+def write(handle, data, overlapped=None):
+    global first
+    if mode in ('late', 'expire') and b'"taken": true' in data and first:
+        first = False
+        flag('inflight')
+        wait('release')
+    elif mode == 'cancelled' and b'"taken": true' in data and first:
+        first = False
+        flag('inflight')
+        data += b' ' * (128 * 1024)  # a real pending pipe write: client never drains its outbound buffer
+    return real_write(handle, data, overlapped)
+win32file.WriteFile = write
+real_used = h._permit_used
+def used(*args):
+    flag('settling')
+    if mode == 'display':
+        wait('release')
+    real_used(*args)
+h._permit_used = used
+def ordinary(request, environment):
+    flag('ordinary-' + str(threading.get_ident()))
+    wait('release')
+    return {'decision': {}}
+h._broker_read_decision = ordinary
+cap = h.open_decision_capability()
+h.serve_decisions(None, cap)
+if mode == 'expire':
+    row['at'] = time.time()
+h._open_permit(row)
+if native:
+    assert h._take_permit_here(row['input_digest'], row['asker'])
+pool = h._NATIVE_ADMISSIONS if native else h._PERMITS
+permit = pool['p1']
+(folder / 'original.json').write_text(json.dumps(permit, sort_keys=True))
+flag('ready')
+while True:
+    if (folder / 'release').exists() and not (folder / 'restored.json').exists():
+        with h._PERMITS_LOCK:
+            restored = pool.get('p1')
+        if restored is not None:
+            (folder / 'snapshot.tmp').write_text(json.dumps(restored, sort_keys=True))
+            (folder / 'snapshot.tmp').replace(folder / 'restored.json')
+    time.sleep(.005)
+'''
+
+
+@pytest.fixture
+def approvalpipe(tmp_path):
+    processes = []
+
+    def start(mode='plain', row=None):
+        folder = tmp_path / mode
+        folder.mkdir()
+        asker = {'vendor': 'Codex', 'session': 'approvalpipe', 'task': '', 'project': ''}
+        row = row or {'id': 'p1', 'input_digest': 'd' * 64, 'asker': asker, 'at': time.time()}
+        env = dict(os.environ, ARCHHUB_TEST_STATE_DIR=str(folder / 'state'))
+        server = subprocess.Popen([str(Path(sys.prefix) / 'Scripts' / 'pythonw.exe'), '-B', '-c',
+                                   _APPROVALPIPE_SERVER, str(APP), str(folder), mode, json.dumps(row)], env=env)
+        processes.append(server)
+        _wait_ready(folder / 'ready')
+        return folder, env, {'op': 'take_permit', 'digest': row['input_digest'], 'asker': row['asker'], 'card': 'p1'}
+
+    yield start, processes
+    for process in processes:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=10)
+
+
+def _approvalpipe_client(env, request, processes, folder=None):
+    script = ("import sys,json,time; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+              "from nodelang import hook_decision as h\n"
+              "if len(sys.argv)>3:\n"
+              "    Path(sys.argv[3]+'-ready').write_text('ready')\n"
+              "    while not Path(sys.argv[3]).exists(): time.sleep(.005)\n"
+              "print(json.dumps(h._broker_call(None,json.loads(sys.argv[2]))),flush=True)\n")
+    args = [sys.executable, '-B', '-c', script, str(APP), json.dumps(request)]
+    if folder is not None:
+        args.append(str(folder))
+    process = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    processes.append(process)
+    return process
+
+
+def _approvalpipe_bound_row():
+    from nodelang.native_workshop_profile import SERVER_NAME
+    event = {'vendor': 'Codex', 'session': 'approvalpipe', 'cwd': '', 'tool': 'example', 'input': {'x': 1}}
+    outer = dict(event, tool='mcp__' + SERVER_NAME + '__example')
+    row = {'id': 'p1', 'asker': {'vendor': 'Codex', 'session': 'approvalpipe', 'task': '', 'project': ''},
+           'at': time.time(), 'rule': 'tool-ask',
+           'material': {'vendor': 'Codex', 'session': 'approvalpipe', 'action': 'write', 'cwd': ''},
+           'replay': {'kind': 'permit', 'tool': outer['tool'], 'arguments': event['input'], 'cwd': ''},
+           'input_digest': hook_decision._call_digest(outer, 'write', 'tool-ask')}
+    return row, event
+
+
+@pytest.mark.parametrize('native', [False, True])
+@pytest.mark.parametrize('expired', [False, True])
+def test_approvalpipe_failed_delivery_restores_exact_permit_without_extending_it(approvalpipe, expired, native):
+    import win32file
+    start, processes = approvalpipe
+    row, event = _approvalpipe_bound_row()
+    folder, env, request = start(('expire' if expired else 'late') + ('-native' if native else ''), row)
+    if native:
+        request = {'op': 'take_native_admission', 'event': event, 'asker': row['asker']}
+    handle = win32file.CreateFile(hook_decision._pipe_name(env), hook_decision._CLIENT_ACCESS, 0, None, 3, 0, None)
+    win32file.WriteFile(handle, json.dumps(request).encode())
+    _wait_ready(folder / 'inflight')
+    # Another process cannot take the reserved permit while its first reply is in flight.
+    other = _approvalpipe_client(env, request, processes)
+    out, err = other.communicate(timeout=8)
+    assert json.loads(out) == {'taken': False}, err
+    win32file.CloseHandle(handle)  # the late client left BEFORE the server attempted its reply
+    if expired:
+        time.sleep(.6)
+    (folder / 'release').touch()
+    if not expired:
+        _wait_ready(folder / 'restored.json')
+        assert json.loads((folder / 'restored.json').read_text()) == json.loads((folder / 'original.json').read_text())
+    else:
+        time.sleep(.1)
+    assert hook_decision._broker_call(env, request) == {'taken': not expired}
+    assert hook_decision._broker_call(env, request) == {'taken': False}
+
+
+def test_approvalpipe_reply_precedes_display_and_delivered_answer_cannot_be_replayed(approvalpipe):
+    start, processes = approvalpipe
+    folder, env, request = start('display')
+    client = _approvalpipe_client(env, request, processes)
+    _wait_ready(folder / 'settling')
+    try:
+        out, err = client.communicate(timeout=1)
+        assert json.loads(out) == {'taken': True}, err
+        assert hook_decision._broker_call(env, request) == {'taken': False}
+    finally:
+        (folder / 'release').touch()
+    assert hook_decision._broker_call(env, request) == {'taken': False}
+
+
+@pytest.mark.parametrize('native', [False, True])
+def test_approvalpipe_two_simultaneous_takes_deliver_exactly_one(approvalpipe, native):
+    start, processes = approvalpipe
+    row, event = _approvalpipe_bound_row()
+    folder, env, request = start('native' if native else 'plain', row)
+    if native:
+        request = {'op': 'take_native_admission', 'event': event, 'asker': row['asker']}
+    clients = [_approvalpipe_client(env, request, processes, folder / ('go%d' % n)) for n in range(2)]
+    for n in range(2):
+        _wait_ready(folder / ('go%d-ready' % n))
+    for n in range(2):
+        (folder / ('go%d' % n)).touch()
+    replies = [json.loads(p.communicate(timeout=8)[0]) for p in clients]
+    assert sorted(r['taken'] for r in replies) == [False, True], replies
+    assert hook_decision._broker_call(env, request) == {'taken': False}
+
+
+@pytest.mark.parametrize('native', [False, True])
+def test_approvalpipe_cancelled_real_write_restores_permit(approvalpipe, native):
+    import win32file
+    start, processes = approvalpipe
+    row, event = _approvalpipe_bound_row()
+    folder, env, request = start('cancelled' + ('-native' if native else ''), row)
+    if native:
+        request = {'op': 'take_native_admission', 'event': event, 'asker': row['asker']}
+    handle = win32file.CreateFile(hook_decision._pipe_name(env), hook_decision._CLIENT_ACCESS, 0, None, 3, 0, None)
+    try:
+        win32file.WriteFile(handle, json.dumps(request).encode())
+        _wait_ready(folder / 'inflight')
+        (folder / 'release').touch()
+        _wait_ready(folder / 'restored.json')
+        assert json.loads((folder / 'restored.json').read_text()) == json.loads((folder / 'original.json').read_text())
+    finally:
+        win32file.CloseHandle(handle)
+    client = _approvalpipe_client(env, request, processes)
+    assert json.loads(client.communicate(timeout=8)[0]) == {'taken': True}
+
+
+def test_approvalpipe_successful_io_winning_cancellation_is_delivered(tmp_path, monkeypatch):
+    import pywintypes
+    import win32event
+    import win32file
+    import win32pipe
+    name = hook_decision._pipe_name({'ARCHHUB_TEST_STATE_DIR': str(tmp_path / 'cancel-race')})
+    server = win32pipe.CreateNamedPipe(name, win32pipe.PIPE_ACCESS_DUPLEX | hook_decision._OVERLAPPED_PIPE,
+                                       win32pipe.PIPE_TYPE_MESSAGE | win32pipe.PIPE_READMODE_MESSAGE, 1,
+                                       65536, 65536, 0, None)
+    client = None
+    try:
+        client = win32file.CreateFile(name, hook_decision._CLIENT_ACCESS, 0, None, 3, 0, None)
+        win32pipe.ConnectNamedPipe(server, None)
+        operation = pywintypes.OVERLAPPED()
+        operation.hEvent = win32event.CreateEvent(None, True, False, None)
+        win32file.WriteFile(server, b'{"taken": true}', operation)
+        # Force the deadline/cancellation branch after the real OS write has already completed.
+        monkeypatch.setattr(win32event, 'WaitForSingleObject', lambda *_: win32event.WAIT_TIMEOUT)
+        assert hook_decision._within_deadline(server, operation) is True
+        assert json.loads(win32file.ReadFile(client, 65536)[1]) == {'taken': True}
+    finally:
+        if client is not None:
+            win32file.CloseHandle(client)
+        win32file.CloseHandle(server)
+
+
+def test_approvalpipe_timeout_keeps_approval_and_does_not_resend(approvalpipe):
+    start, processes = approvalpipe
+    folder, env, request = start('late')
+    assert hook_decision._broker_call(env, request) == {'_app_busy': True}
+    _wait_ready(folder / 'inflight')
+    (folder / 'release').touch()
+    _wait_ready(folder / 'restored.json')
+    client = _approvalpipe_client(env, request, processes)
+    assert json.loads(client.communicate(timeout=8)[0]) == {'taken': True}
+    assert hook_decision._broker_call(env, request) == {'taken': False}
+
+
+def test_approvalpipe_saturated_ordinary_work_leaves_permit_capacity(approvalpipe):
+    start, processes = approvalpipe
+    folder, env, request = start()
+    clients = [_approvalpipe_client(env, {'op': 'decide_tool'}, processes)
+               for _ in range(hook_decision._PIPE_INSTANCES)]
+    end = time.monotonic() + 5
+    while len(list(folder.glob('ordinary-*'))) < min(3, hook_decision._PIPE_INSTANCES) and time.monotonic() < end:
+        time.sleep(.01)
+    assert len(list(folder.glob('ordinary-*'))) == min(3, hook_decision._PIPE_INSTANCES)
+    began = time.monotonic()
+    try:
+        assert hook_decision._broker_call(env, request) == {'taken': True}
+        assert time.monotonic() - began < 2
+        replies = [json.loads(p.communicate(timeout=5)[0]) for p in clients]
+        assert {'_cold_required': True} in replies
+    finally:
+        (folder / 'release').touch()
+
+
+@pytest.mark.parametrize('busy', [False, True])
+def test_approvalpipe_busy_and_closed_refuse_without_making_a_card(approvalpipe, monkeypatch, tmp_path, busy):
+    start, processes = approvalpipe
+    folder, env, _ = start('busy' if busy else 'plain')
+    if busy:
+        # Distinct real processes hold every instance, without triggering ordinary-work admission.
+        script = ("import sys,time,win32file; from pathlib import Path\n"
+                  "h=win32file.CreateFile(sys.argv[1],0x100183,0,None,3,0,None)\n"
+                  "Path(sys.argv[2]).write_text('ready'); time.sleep(12)\n")
+        for n in range(hook_decision._PIPE_INSTANCES):
+            flag = folder / ('silent%d' % n)
+            p = subprocess.Popen([sys.executable, '-B', '-c', script, hook_decision._pipe_name(env), str(flag)], env=env)
+            processes.append(p)
+            _wait_ready(flag)
+    else:
+        processes[0].kill()
+        processes[0].wait(timeout=10)
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', env['ARCHHUB_TEST_STATE_DIR'])
+    monkeypatch.setattr(hook_decision, '_is_broker', lambda *_a: False)
+    payload = {'tool_name': 'Write', 'tool_input': {'file_path': str(tmp_path / 'note.txt'), 'content': 'note'},
+               'cwd': str(tmp_path), 'session_id': 'approvalpipe'}
+    hook_decision.write_permissions({'tools': {'Write': 'Ask'}}, capability=founder_decision.CAPABILITY)
+    before = hook_decision._ask_path(env).read_bytes() if hook_decision._ask_path(env).exists() else None
+    result = hook_decision.decide(payload, 'claude-code', environment=env)
+    assert result['verdict'] == 'refuse' and result['rules'] == [('app-busy' if busy else 'app-not-running')], result
+    if busy:
+        assert 'ArchHub is busy; your approval is kept. Run the same call again.' in result['notes'], result
+    assert (hook_decision._ask_path(env).read_bytes() if hook_decision._ask_path(env).exists() else None) == before

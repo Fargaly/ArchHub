@@ -5542,7 +5542,10 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
         request = {key: event[key] for key in ("vendor", "session", "cwd")}
         request.update(tool=_native_request[0], input=_native_request[1])
         permit_admission = _take_native_admission(request, _asker(event, scope), environment)
-        if permit_admission:
+        if permit_admission is _PIPE_BUSY:
+            mode = ("refuse", "app-busy")
+            notes.append(APP_BUSY)
+        elif permit_admission:
             mode = None
     if mode and mode[0] == "ask":
         if _read_broker:
@@ -5571,6 +5574,9 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
             if taken:
                 permit_admission = True
                 mode = None
+            elif taken is _PIPE_BUSY:
+                mode = ("refuse", "app-busy")
+                notes.append(APP_BUSY)
             elif taken is None:   # no running ArchHub answered: nothing can approve it now, so nothing is held
                 mode = ("refuse", "app-not-running")
                 notes.append(APP_NOT_RUNNING)
@@ -5724,6 +5730,7 @@ _REASONS = {"raw-host-code": "this host script has effects beyond a verified mod
             "approval-store-write": "approval state can only be changed through ArchHub approvals",
             "fresh-yes-needed": "this was approved before ArchHub restarted and needs a fresh yes; ask once more",
             "app-not-running": "open ArchHub to approve this; nothing is held while the app is closed",
+            "app-busy": "ArchHub is busy; your approval is kept. Run the same call again.",
             "too-many-waiting": "this agent already has many approvals waiting since the restart; wait for those first",
             "secret-going-public": "a secret would go public",
             "client-data-going-public": "client or personal data would go public",
@@ -5866,7 +5873,7 @@ def _listed_in_group(environment, hold_id, digest, snapshot) -> bool:
     return {"id": hold_id, "input_digest": digest} in ((groups.get(snapshot.get("group")) or {}).get("members") or [])
 
 
-def _take_permit_here(digest, asker, card=None, environment=None) -> bool:
+def _take_permit_here(digest, asker, card=None, environment=None, *, _reservation=None) -> bool:
     """The server's own take: one approved permit for this exact asker and input, once, within its expiry."""
     if not isinstance(asker, dict) or not asker.get("session"):
         return False
@@ -5879,13 +5886,15 @@ def _take_permit_here(digest, asker, card=None, environment=None) -> bool:
             if (permit["digest"] == digest and permit["asker"] == asker and permit["at"] > expires_before
                     and _listed_in_group(environment, hold_id, digest, permit.get("snapshot"))):
                 _PERMITS.pop(hold_id)
-                if (permit.get("row", {}).get("replay") or {}).get("kind") == "permit":
+                if _reservation is not None:
+                    _reservation.append((_PERMITS, hold_id, permit))
+                elif (permit.get("row", {}).get("replay") or {}).get("kind") == "permit":
                     _NATIVE_ADMISSIONS[hold_id] = permit
                 return True
     return False
 
 
-def _take_native_admission_here(event, asker, environment) -> bool:
+def _take_native_admission_here(event, asker, environment, *, _reservation=None) -> bool:
     """Consume the outer permit's execution receipt once, matching its original fingerprint and scope."""
     from .native_workshop_profile import SERVER_NAME
     if not isinstance(event, dict) or not isinstance(asker, dict) or not asker.get("session"):
@@ -5909,6 +5918,8 @@ def _take_native_admission_here(event, asker, environment) -> bool:
                     and _call_digest(candidate, material["action"], row["rule"]) == permit["digest"]
                     and _listed_in_group(environment, hold_id, permit["digest"], permit.get("snapshot"))):
                 _NATIVE_ADMISSIONS.pop(hold_id)
+                if _reservation is not None:
+                    _reservation.append((_NATIVE_ADMISSIONS, hold_id, permit))
                 return True
     return False
 
@@ -5917,6 +5928,8 @@ def _take_native_admission(event, asker, environment) -> bool:
     if _is_broker(environment):
         return _take_native_admission_here(event, asker, environment)
     reply = _broker_call(environment, {"op": "take_native_admission", "event": event, "asker": asker})
+    if reply and reply.get("_app_busy"):
+        return _PIPE_BUSY
     return bool(reply and reply.get("taken") is True)
 
 
@@ -5927,6 +5940,16 @@ _WRITE_DAC = 0x00040000
 _OVERLAPPED_PIPE = 0x40000000   # FILE_FLAG_OVERLAPPED
 _PIPE_PATIENCE = 2000           # ms one connection may take per step before it is dropped (client and server)
 APP_NOT_RUNNING = "Open ArchHub to approve this; nothing was held while the app is closed."
+APP_BUSY = "ArchHub is busy; your approval is kept. Run the same call again."
+
+
+class _PipeBusy:
+    # Existing boolean callers must never treat transport contention as an approval.
+    def __bool__(self):
+        return False
+
+
+_PIPE_BUSY = _PipeBusy()
 
 
 def _pipe_name(environment) -> str:
@@ -5952,7 +5975,7 @@ def _owner_only(mask=0x1F01FF):
     return attributes, sid, dacl
 
 
-_PIPE_INSTANCES = 2   # all made at start and reused; the pipe's maximum, so nobody can add one
+_PIPE_INSTANCES = 4   # all made at start and reused; the pipe's maximum, so nobody can add one
 
 
 class _PipeFairness:
@@ -5989,19 +6012,32 @@ class _PipeFairness:
                 self.strikes = {k: v for k, v in self.strikes.items() if k in self.cool}
 
 
-def _within_deadline(handle, overlapped) -> bool:
+def _within_deadline(handle, overlapped, timeout_ms=None) -> bool:
     """Wait for one overlapped pipe step up to _PIPE_PATIENCE. Too slow: cancel it and WAIT until the cancellation
     completes (Codex review of e7769bce #2), so the handle can be reset and the OVERLAPPED reused safely."""
     import win32event, win32file, pywintypes
-    if win32event.WaitForSingleObject(overlapped.hEvent, _PIPE_PATIENCE) == win32event.WAIT_OBJECT_0:
+    timeout_ms = _PIPE_PATIENCE if timeout_ms is None else timeout_ms
+    if win32event.WaitForSingleObject(overlapped.hEvent, timeout_ms) == win32event.WAIT_OBJECT_0:
         return True
     win32file.CancelIo(handle)
     try:
         win32file.GetOverlappedResult(handle, overlapped, True)   # returns once the cancelled step has ended
+        return True   # completion won the cancellation race: delivery is possible, never restore that permit
     except pywintypes.error as cancelled:
         if cancelled.winerror != 995:   # ERROR_OPERATION_ABORTED is the expected end of a cancelled step
             logging.getLogger(__name__).info("Decision pipe step ended: %s", cancelled)
     return False
+
+
+def _finish_pipe_take(reservation, delivered):
+    """A reserved permit is unavailable until the reply's OS write completes or is certainly cancelled."""
+    with _PERMITS_LOCK:
+        for owner, hold_id, permit in reservation:
+            if delivered:
+                if owner is _PERMITS and (permit.get("row", {}).get("replay") or {}).get("kind") == "permit":
+                    _NATIVE_ADMISSIONS[hold_id] = permit
+            elif permit["at"] > time.time() - APPROVAL_NODE["params"]["expire_seconds"]:
+                owner[hold_id] = permit   # exact object, binding and original expiry; never re-open/re-date it
 
 
 def _broker_read_decision(request, environment):
@@ -6040,6 +6076,7 @@ def serve_decisions(environment=None, capability=None) -> str:
     attributes, _sid, _dacl = _owner_only()
 
     import win32event
+    ordinary_slots = threading.BoundedSemaphore(_PIPE_INSTANCES - 1)
 
     def instance(first):
         # the first handle also gets WRITE_DAC (0x40000), so the server can drop the create-instance right after;
@@ -6056,25 +6093,38 @@ def serve_decisions(environment=None, capability=None) -> str:
             return False
         return _within_deadline(handle, overlapped)
 
-    def answer(handle, overlapped):
+    def answer(handle, overlapped, ordinary_held):
         buffer = win32file.AllocateReadBuffer(65536)
         started, _ = win32file.ReadFile(handle, buffer, overlapped)
         if not within(handle, overlapped, started):
             raise TimeoutError("the client sent no request in time")
         request = json.loads(bytes(buffer[:win32file.GetOverlappedResult(handle, overlapped, False)]).decode("utf-8"))
         reply = {"taken": False}
+        reservation = []
         if type(request) is dict and request.get("op") == "take_permit" and type(request.get("digest")) is str:
             reply["taken"] = _take_permit_here(request["digest"], request.get("asker"), request.get("card"),
-                                               environment)
-            if reply["taken"]:
-                _permit_used(environment, request.get("card"), request["digest"], request.get("asker"))
+                                               environment, _reservation=reservation)
         elif type(request) is dict and request.get("op") == "take_native_admission":
-            reply["taken"] = _take_native_admission_here(request.get("event"), request.get("asker"), environment)
+            reply["taken"] = _take_native_admission_here(request.get("event"), request.get("asker"), environment,
+                                                         _reservation=reservation)
         elif type(request) is dict and request.get("op") == "decide_tool":
-            reply = _broker_read_decision(request, environment)
-        started, _ = win32file.WriteFile(handle, json.dumps(reply).encode("utf-8"), overlapped)
-        if not within(handle, overlapped, started):
-            raise TimeoutError("the client did not take the answer in time")
+            reply = {"_cold_required": True}
+            if ordinary_slots.acquire(blocking=False):
+                ordinary_held.append(True)
+                reply = _broker_read_decision(request, environment)
+        delivered = False
+        try:
+            message = json.dumps(reply).encode("utf-8")
+            started, _ = win32file.WriteFile(handle, message, overlapped)
+            if not within(handle, overlapped, started):
+                raise TimeoutError("the client did not take the answer in time")
+            delivered = win32file.GetOverlappedResult(handle, overlapped, False) == len(message)
+            if not delivered:
+                raise OSError("the decision pipe wrote an incomplete answer")
+        finally:
+            _finish_pipe_take(reservation, delivered)
+        if reservation and request.get("op") == "take_permit":
+            _permit_used(environment, reservation[0][1], request["digest"], request.get("asker"))
         # instead of FlushFileBuffers (which waits on the client without end): wait, bounded, for it to close
         try:
             started, _ = win32file.ReadFile(handle, buffer, overlapped)
@@ -6092,6 +6142,7 @@ def serve_decisions(environment=None, capability=None) -> str:
         overlapped.hEvent = win32event.CreateEvent(None, True, False, None)
         while True:
             key = None
+            ordinary_held = []
             try:
                 state = win32pipe.ConnectNamedPipe(handle, overlapped)
                 if state == 997:   # ERROR_IO_PENDING: wait for a client (no deadline: idle until one comes)
@@ -6105,7 +6156,7 @@ def serve_decisions(environment=None, capability=None) -> str:
                 if not fairness.admit(candidate):   # Codex e7769bce #3: one process cannot hold every instance
                     continue
                 key = candidate
-                answer(handle, overlapped)
+                answer(handle, overlapped, ordinary_held)
                 fairness.served(key)
             except TimeoutError as stalled:
                 fairness.stalled(key)
@@ -6114,6 +6165,8 @@ def serve_decisions(environment=None, capability=None) -> str:
                 # A failed store/scan must not permanently remove one of the broker's bounded worker slots.
                 logging.getLogger(__name__).warning("Decision broker connection dropped: %s", failed)
             finally:
+                if ordinary_held:
+                    ordinary_slots.release()
                 fairness.release(key)
                 try:   # per-connection cleanup: the instance is ours again for the next client
                     win32pipe.DisconnectNamedPipe(handle)
@@ -6224,45 +6277,66 @@ def _trusted_server(handle) -> bool:
 
 
 def _broker_call(environment, request):
-    """Ask the running server; None when no trusted server answers (closed app, or an impostor pipe)."""
+    """None: missing/untrusted server. _app_busy: contention or uncertain delivery; never resend a sent request."""
     import win32file, win32pipe, pywintypes
     name = _pipe_name(environment)
-    deadline = time.monotonic() + 2 * _PIPE_PATIENCE / 1000   # longer than the server drops an idle client
+    deadline = time.monotonic() + 2 * _PIPE_PATIENCE / 1000
+    def remaining():
+        return max(0, min(_PIPE_PATIENCE, int((deadline - time.monotonic()) * 1000)))
     while True:
+        if not remaining():
+            return {"_app_busy": True}
         try:
             # individual rights only: GENERIC_WRITE carries FILE_CREATE_PIPE_INSTANCE, which the pipe's DACL refuses
             handle = win32file.CreateFile(name, _CLIENT_ACCESS, 0, None, win32file.OPEN_EXISTING, _OVERLAPPED_PIPE,
                                           None)
-            break
         except pywintypes.error as closed:
-            if closed.winerror == 231 and time.monotonic() < deadline:   # ERROR_PIPE_BUSY: wait for an instance
+            if closed.winerror == 231 and remaining():   # no request delivered: safe to wait/retry within budget
                 try:
-                    win32pipe.WaitNamedPipe(name, _PIPE_PATIENCE)
+                    win32pipe.WaitNamedPipe(name, max(1, remaining()))
                 except pywintypes.error as still:
                     logging.getLogger(__name__).info("Decision pipe still busy: %s", still)
                 continue
+            if closed.winerror in (231, 121):
+                return {"_app_busy": True}
             logging.getLogger(__name__).info("No ArchHub decision pipe: %s", closed)   # "open ArchHub to approve"
             return None
+        try:
+            trusted = _trusted_server(handle)
+            # A previous connection from this process can still be finishing. Fairness may close this new
+            # connection before its request: distinguish that disconnect from an actual untrusted server.
+            win32pipe.GetNamedPipeHandleState(handle)
+            if not trusted:
+                logging.getLogger(__name__).warning("Decision pipe answered by a process that is not ArchHub; refused.")
+                win32file.CloseHandle(handle)
+                return None
+            win32pipe.SetNamedPipeHandleState(handle, win32pipe.PIPE_READMODE_MESSAGE, None, None)
+            break
+        except pywintypes.error as disconnected:
+            win32file.CloseHandle(handle)
+            if disconnected.winerror in (109, 232, 233) and remaining():
+                time.sleep(min(.01, remaining() / 1000))
+                continue   # no WriteFile was attempted: retrying cannot duplicate a take
+            return {"_app_busy": True}
     try:
-        if not _trusted_server(handle):
-            logging.getLogger(__name__).warning("Decision pipe answered by a process that is not ArchHub; refused.")
-            return None
-        win32pipe.SetNamedPipeHandleState(handle, win32pipe.PIPE_READMODE_MESSAGE, None, None)
+        if not remaining():
+            return {"_app_busy": True}
         import win32event
         overlapped = pywintypes.OVERLAPPED()   # every client step has the same deadline (Codex e7769bce #2)
         overlapped.hEvent = win32event.CreateEvent(None, True, False, None)
         started, _ = win32file.WriteFile(handle, json.dumps(request).encode("utf-8"), overlapped)
-        if started not in (0, 997) or not _within_deadline(handle, overlapped):
+        if started not in (0, 997) or not _within_deadline(handle, overlapped, remaining()):
             raise TimeoutError("the decision pipe took no request in time")
+        win32file.GetOverlappedResult(handle, overlapped, False)
         buffer = win32file.AllocateReadBuffer(65536)
         started, _ = win32file.ReadFile(handle, buffer, overlapped)
-        if started not in (0, 997, 234) or not _within_deadline(handle, overlapped):
+        if started not in (0, 997, 234) or not _within_deadline(handle, overlapped, remaining()):
             raise TimeoutError("the decision pipe gave no answer in time")
         reply = json.loads(bytes(buffer[:win32file.GetOverlappedResult(handle, overlapped, False)]).decode("utf-8"))
         return reply if type(reply) is dict else None
     except (pywintypes.error, ValueError, TimeoutError) as failed:
         logging.getLogger(__name__).warning("Decision pipe failed: %s", failed)
-        return None
+        return {"_app_busy": True}
     finally:
         win32file.CloseHandle(handle)
 
@@ -7651,8 +7725,8 @@ def _take_permit(digest, environment, asker, card=None) -> bool:
     An asker with no session cannot be told from another, so it never takes a permit; neither does a card made
     before cards recorded their asker. card: the exact card the asker holds, when it knows it.
     D-085 rev 2: the permit lives only in the running server's memory. In the server it is taken there; anywhere
-    else (an agent's hook) the server is asked over its pipe. True taken, False not there, None no trusted server
-    answered (the app is closed, or an impostor holds the pipe): the held call then waits for the app."""
+    else (an agent's hook) the server is asked over its pipe. True taken, False not there, None missing/untrusted
+    server, or the false-valued _PIPE_BUSY when delivery is uncertain. Only True admits execution."""
     if not isinstance(asker, dict) or not asker.get("session"):
         return False
     if _is_broker(environment):
@@ -7661,6 +7735,8 @@ def _take_permit(digest, environment, asker, card=None) -> bool:
         _permit_used(environment, card, digest, asker)
         return True
     reply = _broker_call(environment, {"op": "take_permit", "digest": digest, "asker": asker, "card": card})
+    if reply and reply.get("_app_busy"):
+        return _PIPE_BUSY
     return None if reply is None else reply.get("taken") is True
 
 

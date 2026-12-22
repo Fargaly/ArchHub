@@ -106,12 +106,29 @@ internal static class Program
                         foreach (var d in app.Application.Documents) d.Version = "v2";
                         Autodesk.Revit.ApplicationServices.Application.OpenedVersion = "v2";
                     }
+                    if (stateFile != null && System.IO.File.Exists(stateFile + ".switch"))
+                    {
+                        System.IO.File.Delete(stateFile + ".switch");
+                        var other = new Document { App = app.Application, Title = "Other", PathName = "C:/fixture/other.rvt" };
+                        app.Application.Documents.Add(other);
+                        app.ActiveUIDocument = new UIDocument { Document = other };
+                    }
+                    if (stateFile != null && System.IO.File.Exists(stateFile + ".reopen"))
+                    {
+                        System.IO.File.Delete(stateFile + ".reopen");
+                        var old = app.ActiveUIDocument.Document;
+                        app.Application.Documents.Remove(old);
+                        var reopened = new Document { App = app.Application, Title = old.Title, PathName = old.PathName };
+                        app.Application.Documents.Add(reopened);
+                        app.ActiveUIDocument = new UIDocument { Document = reopened };
+                    }
                     await (Task)handle.Invoke(core, new object[] { request });
                     if (stateFile != null)
                         System.IO.File.WriteAllText(stateFile, JsonSerializer.Serialize(new {
                             saved_by_title = Autodesk.Revit.ApplicationServices.Application.Saved,
                             active_saves = app.ActiveUIDocument.Document.Saves,
                             gone = app.ActiveUIDocument.Document.Gone.Count,
+                            other_gone = app.Application.Documents.Where(d => !ReferenceEquals(d, app.ActiveUIDocument.Document)).Sum(d => d.Gone.Count),
                             path = app.ActiveUIDocument.Document.PathName, ScriptCompiler.Calls }));
                 }
             });
@@ -135,6 +152,10 @@ internal static class Program
         }
         if (input.TryGetProperty("modifiable", out var modifiable) && app.ActiveUIDocument != null)
             app.ActiveUIDocument.Document.IsModifiable = modifiable.GetBoolean();
+        if (input.TryGetProperty("dirty_active", out var dirtyActive) && app.ActiveUIDocument != null)
+            app.ActiveUIDocument.Document.IsModified = dirtyActive.GetBoolean();
+        if (input.TryGetProperty("dirty_second", out var dirtySecond) && dirtySecond.GetBoolean())
+            app.Application.Documents.First(d => !ReferenceEquals(d, app.ActiveUIDocument.Document)).IsModified = true;
         if (input.TryGetProperty("model_path", out var modelPath) && app.ActiveUIDocument != null)
             app.ActiveUIDocument.Document.PathName = modelPath.GetString();
         app.FailOpen = input.TryGetProperty("fail_open", out var fail) && fail.GetBoolean();
@@ -232,7 +253,7 @@ internal static class Program
                 else if (kind == "sync") model.SynchronizeWithCentral(); else model.Close();
             }
         Console.WriteLine(JsonSerializer.Serialize(new { answer, app.Opens, ModelPathUtils.LastPath,
-            unhides = model?.Views[0].Unhides ?? 0, pdf_exports = model?.PdfExports ?? 0,
+            unhides = model?.Views[0].Unhides ?? 0, pdf_exports = model?.PdfExports ?? 0, image_exports = model?.ImageExports ?? 0,
             cloud_path = ModelPathUtils.CloudPath, cloud_answers = app.CloudAnswers, cloud_opens = app.CloudOpens,
             open_dialog_answer = app.OpenDialogAnswer,
             Transaction.Starts, Transaction.Commits, Transaction.Rollbacks, ScriptCompiler.Calls,
@@ -242,6 +263,8 @@ internal static class Program
             saves = model?.Saves, saves_as = model?.SavesAs, syncs = model?.Syncs, closes = model?.Closes,
             gone = model?.Gone.Count, modal_dialogs = app.Application.ModalDialogs, open_groups = app.Application.Documents.Sum(d => d.OpenGroups),
             other_gone = app.Application.Documents.Where(d => !ReferenceEquals(d, model)).Sum(d => d.Gone.Count),
+            modified = model?.IsModified,
+            other_modified = app.Application.Documents.Where(d => !ReferenceEquals(d, model)).Any(d => d.IsModified),
             created_open = app.Application.Documents.Count(d => d.Title == "Created"),
             created_closes = Autodesk.Revit.ApplicationServices.Application.Closed.TryGetValue("Created", out var cc) ? cc : 0,
             opened_saves = (Autodesk.Revit.ApplicationServices.Application.Saved.TryGetValue("Opened", out var os) ? os : 0)

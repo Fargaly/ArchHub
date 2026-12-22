@@ -465,6 +465,48 @@ def test_an_app_level_run_that_changes_nothing_is_kept(fixture_exe):
     assert result["answer"]["status"] == "ok" and result["group_assimilates"] == 1
 
 
+@pytest.mark.parametrize("dirty_active,second_doc,dirty_second", [
+    (True, False, False), (False, True, True), (True, True, True)])
+def test_read_preserves_preexisting_unsaved_edits(fixture_exe, dirty_active, second_doc, dirty_second):
+    result = run(fixture_exe, "/exec", {"code": "probe", "transaction": False}, active=True,
+                 dirty_active=dirty_active, second_doc=second_doc, dirty_second=dirty_second)
+    assert result["answer"]["status"] == "ok", result
+    assert result["Calls"] == 1 and result["group_rollbacks"] == 0, result
+    assert result["group_assimilates"] == (2 if second_doc else 1), result
+    assert result["modified"] is dirty_active and result["other_modified"] is dirty_second, result
+    assert result["effect_handlers"] == result["open_groups"] == 0, result
+
+
+@pytest.mark.parametrize("dirty_active", [False, True])
+def test_newly_dirty_second_model_without_change_event_is_held(fixture_exe, dirty_active):
+    result = run(fixture_exe, "/exec", {"code": "delete-other", "transaction": False}, active=True,
+                 dirty_active=dirty_active, second_doc=True, silent_commit=True)
+    assert result["answer"]["status"] == "held" and result["answer"]["unverified"] is True, result
+    assert result["Calls"] == 1 and result["group_rollbacks"] == 2, result
+    assert result["other_gone"] == result["group_assimilates"] == 0, result
+    assert result["effect_handlers"] == result["open_groups"] == 0, result
+
+
+@pytest.mark.parametrize("transaction", [False, True])
+@pytest.mark.parametrize("second_doc", [False, True])
+def test_approved_pdf_with_preexisting_unsaved_edits_runs_once_or_stays_held(
+        fixture_exe, transaction, second_doc):
+    result = run(fixture_exe, "/exec", {"code": "pdf-export", "transaction": transaction},
+                 active=True, dirty_active=True, second_doc=second_doc, dirty_second=second_doc,
+                 upfront=True, silent_commit=True, approve={"again": True})
+    assert result["first"]["status"] == "ok", result
+    # A dirty second model plus a wrapper commit and no event cannot prove no hidden edits.
+    held = transaction and second_doc
+    assert result["answer"]["status"] == ("held" if held else "ok"), result
+    if held:
+        assert result["answer"]["unverified"] is True and result["group_rollbacks"] == 2, result
+    else:
+        assert result["group_rollbacks"] == 0, result
+    assert result["Calls"] == result["pdf_exports"] == 1 and result["third"]["status"] == "held", result
+    assert result["modified"] is True and result["other_modified"] is second_doc, result
+    assert result["saves"] == 0 and result["effect_handlers"] == result["open_groups"] == 0, result
+
+
 # Approvals run the held run and the approved run in ONE bridge process (as in Revit, where the core stays loaded):
 # the receipt carries the card's approval id and each model's incarnation, which only that process knows.
 def approved(fixture_exe, code, transaction=True, between=(), receipt=None, again=False, forged=None, **state):
@@ -521,7 +563,31 @@ def test_upfront_script_receipt_covers_missing_change_event(fixture_exe, code):
 
 @pytest.mark.parametrize("path", ["C:/fixture/local.rvt",
     "cloud://EMEA/11111111-2222-3333-4444-555555555555/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"])
-def test_upfront_script_real_broker_receipt_reaches_core_once(fixture_exe, monkeypatch, tmp_path, path):
+@pytest.mark.parametrize("code", ["delete", "delete-other"])
+@pytest.mark.parametrize("transaction", [True, False])
+def test_multi_model_silent_commit_is_rolled_back(fixture_exe, path, code, transaction):
+    result = run(fixture_exe, "/exec", {"code": code, "transaction": transaction}, active=True, second_doc=True, model_path=path,
+                 upfront=True, silent_commit=True, approve={})
+    assert_nothing_kept(result)
+    assert result["Calls"] == 1 and result["group_rollbacks"] == 2
+
+
+@pytest.mark.parametrize("transaction", [True, False])
+@pytest.mark.parametrize("code", ["pdf-export", "image-export"])
+@pytest.mark.parametrize("path", ["C:/fixture/local.rvt",
+    "cloud://EMEA/11111111-2222-3333-4444-555555555555/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"])
+def test_multi_model_export_without_committed_change_runs_once(fixture_exe, transaction, code, path):
+    result = run(fixture_exe, "/exec", {"code": code, "transaction": transaction},
+                 active=True, second_doc=True, model_path=path, upfront=True, silent_commit=True, approve={"again": True})
+    assert result["answer"]["status"] == "ok", result
+    assert result["Calls"] == result["pdf_exports"] + result["image_exports"] == 1 and result["third"]["status"] == "held"
+
+
+@pytest.mark.parametrize("path", ["C:/fixture/local.rvt",
+    "cloud://EMEA/11111111-2222-3333-4444-555555555555/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"])
+@pytest.mark.parametrize("between", [None, "reload", "switch", "reopen"])
+@pytest.mark.parametrize("two_processes", [False, True])
+def test_upfront_script_real_broker_receipt_reaches_core_once(fixture_exe, monkeypatch, tmp_path, path, between, two_processes):
     from nodelang import host_brokers as brokers, hook_decision as hooks
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -529,6 +595,8 @@ def test_upfront_script_real_broker_receipt_reaches_core_once(fixture_exe, monke
     state = tmp_path / "model.json"
     process = subprocess.Popen([*fixture_exe, str(port), str(state), path], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, text=True)
+    other = None
+    sessions = [{"port": port, "pid": 1}]
     sent, routes = [], []
     def transport(port, route, body, timeout):
         sent.append(body)
@@ -536,14 +604,45 @@ def test_upfront_script_real_broker_receipt_reaches_core_once(fixture_exe, monke
         return _FIXTURE_CALL(port, route, body, timeout=timeout)
     monkeypatch.setattr(auth, "ensure_secret", lambda: "revit-open-fixture-only-not-a-credential")
     monkeypatch.setattr(adapter, "_call", transport)
-    monkeypatch.setattr(brokers, "broker_sessions", lambda *a, **k: [{"port": port, "pid": 1}])
+    monkeypatch.setattr(brokers, "broker_sessions", lambda *a, **k: sessions)
     body = {"code": "save-catch", "transaction_name": "ArchHub"}
     # The claimed row _release_ask supplies for the upfront card: no bridge-generated effects facts exist yet.
-    token = hooks._CLAIMED_ASK.set({"row": {"id": "upfront-http", "replay": {
-        "kind": "connector", "connector": "archhub.commands", "action": "revit_execute_csharp", "arguments": body}}})
+    token = None
     try:
         assert process.stdout.readline().strip() == "READY"
-        answer = brokers.broker_call("revit", "/exec", body, port=port, timeout=10)
+        if two_processes:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                other_port = probe.getsockname()[1]
+            other_state = tmp_path / "other-process.json"
+            other = subprocess.Popen([*fixture_exe, str(other_port), str(other_state), path],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            assert other.stdout.readline().strip() == "READY"
+            sessions.insert(0, {"port": other_port, "pid": 2})
+        replay = {"kind": "connector", "connector": "archhub.commands", "action": "revit_execute_csharp",
+                  "arguments": {**body, "port": port}}
+        binding = brokers.script_card_binding(replay)
+        assert binding and binding["document"]["path"] == path and "version" not in binding["document"]
+        sent.clear(); routes.clear()
+        token = hooks._CLAIMED_ASK.set({"row": {"id": "upfront-http", "replay": replay, "script_binding": binding}})
+        if between:
+            state.with_name(state.name + "." + between).write_text(between)
+        if between in ("switch", "reopen"):
+            with pytest.raises(brokers.BridgeRefused, match="Fixture") as error:
+                brokers.broker_call("revit", "/exec", body, timeout=10)
+            assert routes == ["/exec-binding"]
+            if between == "switch":
+                assert "Other" in str(error.value)
+            for _ in range(100):
+                try:
+                    model = json.loads(state.read_text())
+                    break
+                except (FileNotFoundError, ValueError):
+                    time.sleep(0.01)
+            assert model["Calls"] == model["gone"] == model["other_gone"] == 0
+            assert model["saved_by_title"] == {}
+            return
+        answer = brokers.broker_call("revit", "/exec", body, timeout=10)
         assert answer["status"] == "ok", answer
         assert len(sent) == 2 and routes == ["/exec-binding", "/exec"]
         receipt = json.loads(sent[1]["effects_receipt"])
@@ -562,9 +661,14 @@ def test_upfront_script_real_broker_receipt_reaches_core_once(fixture_exe, monke
             time.sleep(0.01)
         assert model["Calls"] == model["active_saves"] == 1
     finally:
-        hooks._CLAIMED_ASK.reset(token)
+        if token is not None:
+            hooks._CLAIMED_ASK.reset(token)
         process.stdin.close()
         process.wait(timeout=10)
+        if other is not None:
+            other.stdin.close()
+            other.wait(timeout=10)
+            assert not other_state.exists(), "the unapproved Revit process received a request"
 
 
 @pytest.mark.parametrize("code,state", [("delete-other", {"second_doc": True}),

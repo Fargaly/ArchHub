@@ -1020,11 +1020,11 @@ namespace RevitMCPCore
                 }
 
                 int uiThread = Thread.CurrentThread.ManagedThreadId;
-                bool wasModified = active.IsModified;
                 // Each model's version as the run first saw it (before the run's own changes): a save target is
                 // bound to it, so his Approve never saves a model that was reloaded or changed since the card.
                 var firstVersion = w.FirstVersion;
                 foreach (var g in groups) firstVersion[g.Key] = DocumentVersion(g.Key);
+                var initiallyModified = new HashSet<Document>(groups.Where(g => g.Key.IsModified).Select(g => g.Key));
                 void Target(string kind, Document doc)
                 {
                     w.Targets.Add(new SaveTarget { Kind = kind, Doc = doc, Path = doc?.PathName ?? (doc == null ? null : ""),
@@ -1131,11 +1131,16 @@ namespace RevitMCPCore
                     app.DialogBoxShowing -= dialog;
                     AppDomain.CurrentDomain.FirstChanceException -= refused;
                 }
-                // No signal is not "no effect": our transaction committed (an ok answer in transaction mode) or an
-                // unmodified model became modified, yet no DocumentChanged arrived. Roll back and ask.
+                // No signal is not "no effect": a wrapper commit or a dirty protected model may hide changes.
+                // A successful empty export transaction is not a model change. Only a clean, unchanged version
+                // in EVERY protected model proves this without DocumentChanged; dirty/unknown models stay held.
+                bool noModelChange = groups.All(g => !g.Key.IsModified
+                    && w.FirstVersion.TryGetValue(g.Key, out var before)
+                    && SameVersion(before, DocumentVersion(g.Key)));
                 bool committed = (transaction && answer.StartsWith("{\"status\":\"ok\"", StringComparison.Ordinal))
-                                 || (!wasModified && active.IsModified);
-                if (committed && w.Changes == 0 && !(approved && receipt.ScriptScope)) w.Unverified = true;
+                                 || groups.Any(g => g.Key.IsModified && !initiallyModified.Contains(g.Key));
+                if (committed && w.Changes == 0 && !noModelChange
+                    && !(approved && receipt.ScriptScope && groups.Count == 1)) w.Unverified = true;
                 if (approved && receipt.ScriptScope && w.ChangedDocs.Any(d => !ReferenceEquals(d, active)))
                     w.Attempted.Add("change an unapproved model");
                 bool abandoned = Interlocked.CompareExchange(ref w.State, 1, 0) != 0;  // the watchdog answered first

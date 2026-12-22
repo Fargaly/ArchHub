@@ -24,9 +24,11 @@ namespace Autodesk.Revit.DB
         public bool IsModifiable, IsModified; public List<View> Views = new List<View> {
             new View { Name = "Plan" }, new View { Name = "Template", IsTemplate = true },
             new View { Name = "Duplicate" }, new View { Name = "Duplicate" } };
-        public void ExportImage(ImageExportOptions options) { }
+        public int ImageExports;
+        public void ExportImage(ImageExportOptions options) { ImageExports++; EmptyExportTransaction = true; }
         public int PdfExports;
-        public bool Export(string folder, IList<ElementId> views, PDFExportOptions options) { PdfExports++; return true; }
+        public bool EmptyExportTransaction;
+        public bool Export(string folder, IList<ElementId> views, PDFExportOptions options) { PdfExports++; EmptyExportTransaction = true; return true; }
         // Effect doubles: the owning application raises the events a real Revit raises.
         public Autodesk.Revit.ApplicationServices.Application App;
         public List<ElementId> PendingDeletes = new List<ElementId>();
@@ -152,8 +154,13 @@ namespace Autodesk.Revit.DB
                 // that signal never arrives, so the effect check cannot see what changed).
                 var deleted = doc.PendingDeletes.ToList(); doc.PendingDeletes.Clear();
                 foreach (var id in deleted) doc.Gone.Add(id.Value);
-                doc.IsModified = true;
-                if (!SilentCommit) doc.App?.Changed(doc, deleted);
+                // An export-only transaction commits no model changes and raises no DocumentChanged.
+                if (!doc.EmptyExportTransaction || deleted.Count > 0)
+                {
+                    doc.IsModified = true;
+                    if (!SilentCommit) doc.App?.Changed(doc, deleted);
+                }
+                doc.EmptyExportTransaction = false;
             }
             return CommitResult;
         }
@@ -282,6 +289,7 @@ namespace ArchHub.Shared
             void Commit(Document doc) { if (!doc.IsModifiable) { var own = new Transaction(doc, "own"); own.Start(); own.Commit(); } }
             if (userCode == "unhide") context.Doc.Views[0].UnhideElements(new List<ElementId> { new ElementId(11) });
             if (userCode == "pdf-export") context.Doc.Export("fixture", new List<ElementId> { new ElementId(1) }, new PDFExportOptions());
+            if (userCode == "image-export") context.Doc.ExportImage(new ImageExportOptions());
             if (userCode.StartsWith("create-new"))
             {
                 var created = context.UIApp.Application.NewProjectDocument();

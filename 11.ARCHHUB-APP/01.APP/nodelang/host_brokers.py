@@ -143,6 +143,11 @@ def broker_call(service: str, route: str, body=None, *, port=None, timeout=10.0)
     """One signed call; ambiguity and stale identities refuse before dispatch."""
     import urllib.error
     from .clean_revit_adapter import _call, _PING_TIMEOUT, RevitUnreachable
+    binding = _upfront_script_binding(body) if service == "revit" and route == "/exec" else None
+    if binding:
+        if port is not None and port != binding["port"]:
+            raise BridgeRefused("This is not the Revit process you approved; nothing was run.")
+        port = binding["port"]
     rows = [row for row in broker_sessions(service, include_document=False) if port is None or row["port"] == port]
     name = "AutoCAD" if service == "acad" else "Revit"
     if not rows:
@@ -150,6 +155,8 @@ def broker_call(service: str, route: str, body=None, *, port=None, timeout=10.0)
     if len(rows) != 1:
         raise RevitUnreachable("%d %s sessions answer; name one with port" % (len(rows), name))
     row = rows[0]
+    if binding and row.get("pid") != binding["pid"]:
+        raise BridgeRefused("The Revit process you approved was closed or replaced; nothing was run.")
     # /info on the live add-in can hang; never burn the founder <2s budget on it.
     if route == "/info":
         wait = min(float(timeout), float(_PING_TIMEOUT), 1.5)
@@ -418,8 +425,34 @@ def with_receipt(body):
     return {**clean, **signed_receipt(hold["effects_receipt"])} if hold else clean
 
 
-def _upfront_script_receipt(body, probe):
-    """Bind an upfront script card's one approved dispatch before executing any user code."""
+def script_card_binding(replay):
+    """Read the model at card creation; unknown identity leaves the bridge's normal hold intact."""
+    from .clean_revit_adapter import _PING_TIMEOUT
+    if (not isinstance(replay, Mapping) or replay.get("kind") != "connector"
+            or replay.get("connector") != "archhub.commands" or replay.get("action") != "revit_execute_csharp"
+            or replay.get("effects") is not None):
+        return None
+    arguments = replay.get("arguments") or {}
+    try:
+        rows = [row for row in broker_sessions("revit", include_document=False)
+                if arguments.get("port") is None or row["port"] == arguments["port"]]
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        answer = broker_call("revit", "/exec-binding", {"code": arguments.get("code") or "",
+            "transaction": arguments.get("transaction", True)}, port=row["port"], timeout=_PING_TIMEOUT)
+        model = (answer.get("effects") or {}).get("document") or {}
+        if (answer.get("status") != "ok" or not isinstance(model.get("path"), str)
+                or not model.get("title") or not model.get("incarnation")):
+            return None
+        return {"port": row["port"], "pid": row["pid"],
+                "document": {key: model[key] for key in ("path", "title", "incarnation")}}
+    except Exception as failed:  # discovery is optional; failure must never create an upfront authorisation
+        _LOG.info("The open model could not be read when the card was made, so the bridge will ask (%s)", type(failed).__name__)
+        return None
+
+
+def _upfront_script_binding(body):
     from .hook_decision import _CLAIMED_ASK
     claimed = _CLAIMED_ASK.get() or {}
     row = claimed.get("row") or {}
@@ -432,12 +465,30 @@ def _upfront_script_receipt(body, probe):
             or arguments["code"] != body.get("code")
             or arguments.get("transaction", True) != body.get("transaction", True)
             or (arguments.get("transaction_name") or "ArchHub") != body.get("transaction_name", "ArchHub")):
+        return None
+    return row.get("script_binding")
+
+
+def _upfront_script_receipt(body, probe):
+    """Compare the sealed card-time identity before binding the current version for one run."""
+    from .hook_decision import _CLAIMED_ASK
+    binding = _upfront_script_binding(body)
+    if not binding:
         return body
+    claimed = _CLAIMED_ASK.get()
+    row = claimed["row"]
+    replay = row["replay"]
     claimed["effects_used"] = True  # a failed/uncertain probe must not release another dispatch
     answer = probe({"code": body["code"], "transaction": body.get("transaction", True)})
     facts = answer.get("effects") if answer.get("status") == "ok" else None
     if not isinstance(facts, Mapping) or facts.get("script_scope") is not True:
         raise BridgeRefused("The bridge could not bind the approved script; nothing was run.")
+    approved, current = binding["document"], facts.get("document") or {}
+    if any(approved.get(key) != current.get(key) for key in ("path", "title", "incarnation")):
+        raise BridgeRefused('The open model "%s" (%s) is not the one you approved, "%s" (%s), '
+                            'or it was closed and reopened; nothing was run.'
+                            % (current.get("title") or "unknown", current.get("path") or "unsaved",
+                               approved["title"], approved["path"] or "unsaved"))
     return {**body, **signed_receipt({**facts, "approval_id": str(row["id"]), "attempt": replay["action"]})}
 
 

@@ -5827,7 +5827,7 @@ open_decision_capability, _token_matches, _holds_capability, _is_broker = _capab
 def _seal(row, environment=None) -> str:
     decided = (row.get("record") or {}).get("decided")
     material = json.dumps([row.get("id"), row.get("input_digest"), row.get("asker"), row.get("replay"), decided,
-                           row.get("status"), row.get("at")], sort_keys=True, default=str)
+                           row.get("status"), row.get("at"), row.get("script_binding")], sort_keys=True, default=str)
     return hmac.new(_SEAL_KEY, material.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
@@ -7543,6 +7543,8 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
     saved = {"id": "", "new": False}
     asked_by = _asker(event, scope)  # the only identity that may later take this card's permit
     triage = _triage_facts(event, action, rule, replay, environment)  # outside the lock: it may read folders
+    from .host_brokers import script_card_binding
+    script_binding = script_card_binding(replay if replay is not None else candidate["replay"])
 
     def change(path):
         held = _read_holds(path)
@@ -7575,6 +7577,7 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
             "taskTitle": str(session[1].get("title") or ""), "project": str(session[1].get("project") or ""),
             "text": text, "textLabel": label, "summary": summary, "rule": rule, "permit_open": False, "payload": payload,
             "replay": replay if replay is not None else _ask_replay(event, action),
+            **({"script_binding": script_binding} if script_binding else {}),
             "scope": scope or {},  # the asking session/project and what "Always allow in this ..." may offer (D-056)
             **({"triage": triage} if triage else {}),  # no field = read as real/P1/approval (fail closed)
             "record": {"asked": {"who": asker, "when": _approval_now(), "what": summary or text or ""},

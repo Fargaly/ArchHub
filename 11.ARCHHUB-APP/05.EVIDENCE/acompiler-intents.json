@@ -15475,6 +15475,8 @@
       "scope": [
         "01.APP/nodelang/hook_decision.py",
         "02.TESTS/tests_replica/test_approval_store.py",
+        "02.TESTS/tests/test_approval_bypasses.py",
+        "02.TESTS/tests_replica/test_native_host_tools.py",
         "02.TESTS/tests_replica/test_approval_end_to_end.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]

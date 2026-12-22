@@ -6,10 +6,11 @@
     library: ['Library', 'library'],
     map: ['Map', 'canvas'],
     insp: ['Inspector', 'settings'],
+    thread: ['Thread', 'workshop'],
     people: ['People and agents', 'users'],
   };
   const CORE = ['workshop', 'library', 'map', 'insp'];
-  const HOME = {workshop: 'left', library: 'left', map: 'left', insp: 'right', people: 'right'};
+  const HOME = {workshop: 'left', library: 'left', map: 'left', insp: 'right', thread: 'right', people: 'right'};
   const SIDES = ['left', 'right'];
   const ALL_SIDES = ['left', 'right', 'bottom'];
   const LEFT = {min: 200, max: 520, base: 268}, RIGHT = {min: 240, max: 560, base: 320}, BOTTOM = {min: 140, max: 480, base: 220};
@@ -353,7 +354,7 @@
           <div className="pca">
             <Btn sm onClick={event => executeAction('ui.select', () => messageAgent(row), event)}>Message</Btn>
             <Btn sm onClick={event => executeAction('ui.select', () => assignAgent(row), event)}>Assign to a task</Btn>
-            {row.task && <Btn sm ghost onClick={event => executeAction('ui.select', () => u.openTaskFile?.(row.task.id, 'split'), event)}>Open its thread</Btn>}
+            {row.task && <Btn sm ghost onClick={event => executeAction('ui.select', () => u.openTaskFile?.(row.task.id, 'thread'), event)}>Open its thread</Btn>}
           </div>
         </article>) : <p className="hint">No agents connected yet. Configure one in Settings › Agents.</p>}
       </section>

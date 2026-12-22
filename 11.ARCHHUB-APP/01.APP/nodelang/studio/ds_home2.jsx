@@ -483,6 +483,7 @@
     const [checkpoint, setCheckpoint] = React.useState('');
     const face = u.taskFace;
     const setFace = u.setTaskFace;
+    const [threadShown, setThreadShown] = React.useState(false);
     const [detailId, setDetailId] = React.useState('');
     const [request, setRequest] = React.useState('loaded');
     const [failure, setFailure] = React.useState('');
@@ -599,6 +600,17 @@
     });
     const messages = taskMessages(task);
     const showCanvas = React.useCallback(() => setFace('canvas'), [setFace]);
+    // Continue, Open thread and restored task views all use the same dock door.
+    React.useEffect(() => {
+      if (layoutReady && ['thread', 'workshop', 'split'].includes(face)) { dockRef.current?.show('thread'); setFace('canvas'); }
+    }, [face, layoutReady]);
+    const openThread = () => dockRef.current?.show('thread');
+    const toggleThread = () => threadShown ? dockRef.current?.hide('thread') : openThread();
+    React.useEffect(() => {
+      const toggle = () => dockRef.current?.visible('thread') ? dockRef.current.hide('thread') : dockRef.current?.show('thread');
+      window.addEventListener('archhub:toggle-thread', toggle);
+      return () => window.removeEventListener('archhub:toggle-thread', toggle);
+    }, []);
     const resetDock = React.useCallback(() => dockRef.current?.reset(), []);
     const choices = window.UI.threadChoices(s, task, [...(people.choices || [])]);
     // An assigned agent that has not joined is listed but cannot receive yet (no handle), like the Workshop To-list.
@@ -641,6 +653,7 @@
     const [layoutName, setLayoutName] = React.useState('Build'), [dockCmd, setDockCmd] = React.useState(undefined);
     const syncDock = layout => {  // a report only; the effect above mirrors it
       setLibraryShown(window.UI.dockModel.visible(layout, 'library'));
+      setThreadShown(window.UI.dockModel.visible(layout, 'thread'));
       setLayoutName(window.UI.dockModel.presetName(layout));  // read from the dock's own layout record, never kept beside it
       setDockCmd(layout.cmd || null);
     };
@@ -670,7 +683,7 @@
     const [notesOpen, setNotesOpen] = React.useState(false), [notes, setNotes] = React.useState('');
     // The composer's + > Meeting notes (design meetbox) opens the box in this session's thread.
     React.useEffect(() => {
-      const open = () => { setFace('split'); setNotesOpen(true); };
+      const open = () => { openThread(); setNotesOpen(true); };
       window.addEventListener('archhub:meeting-notes', open);
       return () => window.removeEventListener('archhub:meeting-notes', open);
     }, []);
@@ -751,9 +764,7 @@
                       })}</ol></details>
                 </section>);
     const composerDockRef = React.useRef(null), cmdDragRef = React.useRef(null);
-    const activeCmd = face !== 'split'
-      ? (dockCmd === undefined ? (window.UI.dockModel?.normalize(s.dockLayout?.layout, window.innerWidth)?.cmd || null) : dockCmd)
-      : null;
+    const activeCmd = dockCmd === undefined ? (window.UI.dockModel?.normalize(s.dockLayout?.layout, window.innerWidth)?.cmd || null) : dockCmd;
     const writeDockCmd = nextCmd => {
       if (dockRef.current?.setCmd) dockRef.current.setCmd(nextCmd);
       else if (window.UI.dockModel) saveDock(window.UI.dockModel.setCmd(window.UI.dockModel.normalize(s.dockLayout?.layout, window.innerWidth), nextCmd));
@@ -791,7 +802,7 @@
       if (W > 0 && H > 0) applyCmdPixels(dockEl, activeCmd.x * W, activeCmd.y * H);
     }, [face, activeCmd?.x, activeCmd?.y, viewsWidth, shellWidth]);
     const startGripDrag = event => {
-      if (event.button || face === 'split') return;
+      if (event.button) return;
       const dockEl = composerDockRef.current, stage = viewsRef.current || shellRef.current;
       if (!dockEl || !stage) return;
       event.preventDefault();
@@ -827,7 +838,7 @@
       composerDockRef.current?.classList.remove('dragging', 'moved');
       writeDockCmd(null);
     };
-    const composerForm = <window.UI.TaskComposer docked thread={face === 'split'} choices={choices} to={recipient} setTo={setTo} draft={text} setDraft={setText} onSend={send} busy={sending} />;
+    const composerForm = <window.UI.TaskComposer docked choices={choices} to={recipient} setTo={setTo} draft={text} setDraft={setText} onSend={send} busy={sending} />;
     const placeComposer = element => {
       composerDockRef.current = element;
       if (!element || !focusAsk || (task?.id || '') === focusAsk.from) return;
@@ -835,7 +846,7 @@
       focusAsk = null;
     };
     const composer = <div className={'v22g-composer-dock' + (activeCmd ? ' moved' : '')} ref={placeComposer} data-composer-task={task?.id || ''}>
-      <span className="dgrip" hidden={face === 'split'} role="button" tabIndex={0} aria-label="Drag composer" title="Drag composer · Double-click to reset"
+      <span className="dgrip" role="button" tabIndex={0} aria-label="Drag composer" title="Drag composer · Double-click to reset"
         onPointerDown={startGripDrag} onPointerMove={moveGripDrag} onPointerUp={endGripDrag} onPointerCancel={endGripDrag}
         onDoubleClick={event => executeAction('ui.select', () => resetGripDrag(event), event)}
         onKeyDown={event => { if (event.key === 'Backspace' || event.key === 'Delete') executeAction('ui.select', () => resetGripDrag(event), event); }}><i aria-hidden="true" /></span>
@@ -919,14 +930,14 @@
       if (event.key === 'Escape' && (inspection.nodeId || inspection.wireId)) { event.preventDefault(); event.stopPropagation(); clearInspection(); return; }
       fileKeys(event);
     };
-    // The thread of this session opens beside the canvas, split by a sash (design app.js:795 .views: vcanvas | sash | vthread).
-    const threadPane = <div className="dx-main v22g-thread" data-dx="main" data-home-face="split">
+    // Thread content uses the dock header, collapse, drag and stacking controls.
+    const threadPane = <div className="v22g-thread" data-dock-thread="">
                   <div className="dx-thread-layout"><aside className="dx-threads" aria-label="Threads"><header><h2>Threads</h2><button type="button" className="dx-quiet" onClick={() => executeAction('ui.select', () => u.go('home'))}>All tasks</button></header>{tasks.map(t => <button type="button" className="dx-thread-row" key={t.id} aria-selected={t.id === task?.id} onClick={() => executeAction('ui.select', () => u.openTaskFile(t.id, 'workshop'))}><b>{api.taskTitle(t)}</b>{ownerOf(t) ? <span>You → {ownerOf(t)}</span> : null}<span>{window.UI.taskRowReason(t) || statusText(t.status)}{reasonOf(t) ? ' · ' + reasonOf(t) : ''}</span></button>)}</aside>
                   <div className="dx-work-scroll">
                   <div className="dx-mid" data-plan={plan.length ? 'shown' : 'hidden'}>
                     <div className="dx-stage">
                     <section className="dx-talk dx-thread" data-dx="conversation" aria-label="Conversation">
-                      <div className="spread v22g-thread-head"><div><b>Thread</b><p>{ownerOf(task) || task?.title} · <span data-design="thread.status">{threadStatus}</span>{plan.length ? <span className="prog"> · {plan.filter(step => step && typeof step === 'object' && step.status === 'done').length} of {plan.length} steps</span> : null}</p></div><button type="button" data-design="thread.close" className="dx-quiet" aria-label="Close thread" onClick={event=>executeAction('ui.select',()=>{setFace('canvas');},event)}><Icon name="close" size={14}/></button></div><button type="button" data-design="thread.rules" className="dx-quiet" onClick={event=>executeAction('ui.select',()=>{const node=s.graph.nodes.find(row=>row.fixed && row.type==='thing.workshop');if(node){inspect({nodeId:node.id});dockRef.current?.show('insp');}},event)}>Rules · {rules.length ? rules.join(' · ') : 'No rules set'}</button>
+                      <div className="spread v22g-thread-head"><div><b>Thread</b><p>{ownerOf(task) || task?.title} · <span data-design="thread.status">{threadStatus}</span>{plan.length ? <span className="prog"> · {plan.filter(step => step && typeof step === 'object' && step.status === 'done').length} of {plan.length} steps</span> : null}</p></div></div><button type="button" data-design="thread.rules" className="dx-quiet" onClick={event=>executeAction('ui.select',()=>{const node=s.graph.nodes.find(row=>row.fixed && row.type==='thing.workshop');if(node){inspect({nodeId:node.id});dockRef.current?.show('insp');}},event)}>Rules · {rules.length ? rules.join(' · ') : 'No rules set'}</button>
                       {/* One status, from the run record (design: Interrupted · waiting for an agent, with Continue). */}
                       {window.UI.taskRowReason(task || {}) === 'interrupted' ? <div className="dx-task-notice" role="status" data-design="thread.interrupted"><p>Interrupted · waiting for an agent{reasonOf(task) ? ' · ' + reasonOf(task) : ''}</p><button type="button" className="dx-link" title="Any agent continues on the same canvas and the same thread" onClick={event => executeAction('ui.select', () => continueCard({task: task.id}), event)}>Continue</button></div> : null}
                       {window.UI.taskRowReason(task || {}) === 'limit reached' ? <div className="dx-task-notice" role="status"><p>Limit reached{task?.limits ? ' · ' + describe(task.limits) : ''}{reasonOf(task) ? ' · ' + reasonOf(task) : ''}</p><button type="button" className="dx-link" onClick={() => executeAction('ui.select', () => u.show('App health'))}>View active runs</button></div> : null}
@@ -1002,15 +1013,15 @@
                     : <form className="flex" onSubmit={event => { event.preventDefault(); return executeAction('ui.select', () => { if (dockRef.current?.saveNamedLayout?.(saveLayoutName)) { setSaveLayoutPrompt(false); setLayoutMenuOpen(false); u.setToast?.('Saved layout ' + saveLayoutName.trim() + '.'); } }, event); }}><input aria-label="Layout name" placeholder="Layout name" value={saveLayoutName} onChange={e => setSaveLayoutName(e.target.value)} /><button type="submit" className="dx-quiet">Save</button></form>}
                   <button type="button" role="menuitem" onClick={event => executeAction('ui.select', () => { setLayoutMenuOpen(false); dockRef.current?.reset?.(); }, event)}><span>Reset layout</span></button>
                   <button type="button" role="menuitem" onClick={event => executeAction('ui.select', () => { setLayoutMenuOpen(false); dockRef.current?.showAll?.(); }, event)}><span>Show all panels</span></button>
-                  <button type="button" role="menuitem" onClick={event => executeAction('ui.select', () => { setLayoutMenuOpen(false); setFace(face === 'split' ? 'canvas' : 'split'); }, event)}><span>{face === 'split' ? 'Hide the thread' : 'Show the thread'}</span></button>
+                  <button type="button" role="menuitem" onClick={event => executeAction('ui.select', () => { setLayoutMenuOpen(false); toggleThread(); }, event)}><span>{threadShown ? 'Hide the thread' : 'Show the thread'}</span></button>
                   <button type="button" role="menuitem" onClick={event => executeAction('ui.select', () => { setLayoutMenuOpen(false); dockRef.current?.toggleFocus?.(); }, event)}><span>Focus mode</span><kbd>F11</kbd></button>
                   <button type="button" role="menuitem" onClick={event => executeAction('ui.select', () => { setLayoutMenuOpen(false); u.go('settings/Appearance'); }, event)}><span>UI scale and panel sizes</span></button>
-                </div>}</div><button type="button" data-design="toolbar.thread" className="dx-quiet v22g-foldable" aria-label="Thread" aria-pressed={face === 'split'} onClick={event=>executeAction('ui.select',() => setFace(face === 'split' ? 'canvas' : 'split'),event)}><Icon name="workshop" size={14} /></button><button type="button" data-design="toolbar.more" className="dx-quiet" aria-label="More canvas actions" onClick={event=>executeAction('ui.select',() => canvasRef.current?.more(),event)}>…</button></div>
+                </div>}</div><button type="button" data-design="toolbar.thread" className="dx-quiet v22g-foldable" aria-label="Thread" aria-pressed={threadShown} onClick={event=>executeAction('ui.select',() => toggleThread(),event)}><Icon name="workshop" size={14} /></button><button type="button" data-design="toolbar.more" className="dx-quiet" aria-label="More canvas actions" onClick={event=>executeAction('ui.select',() => canvasRef.current?.more(),event)}>…</button></div>
             </div>
             <window.UI.Dock rightWidth={inspectorWidth} onRightWidth={persistWidth} onSave={saveDock} onLayout={syncDock} controls={dockRef} onMapHost={setMapHost}
-              panels={{workshop: <window.UI.DockWorkshop onShow={showWork} />, library: <window.UI.LibraryShelf onClose={() => u.setLibraryOpen(false)} />, insp: propertiesPane, onShowWork: showWork}}>
+              panels={{workshop: <window.UI.DockWorkshop onShow={showWork} />, library: <window.UI.LibraryShelf onClose={() => u.setLibraryOpen(false)} />, insp: propertiesPane, thread: threadPane, onShowWork: showWork}}>
               <div className="dx-col dx-task-column">
-                <div className="dx-surface-body"><div className="v22g-views-frame" ref={viewsRef}>{singleCanvas&&<div className="v22g-canvas-switch" role="group" aria-label="Visible canvas"><button type="button" aria-pressed={!besideShown} onClick={()=>executeAction('ui.select',()=>setBesideShown(false))}>{api.taskTitle(task)}</button><button type="button" aria-pressed={besideShown} onClick={()=>executeAction('ui.select',()=>setBesideShown(true))}>{s.tasks.find(row=>row.id===beside)?.title}</button></div>}<Group className="v22g-views" orientation="horizontal">{!(face==='split'&&viewsWidth<566)&&(!singleCanvas||!besideShown)&&<Column id="task-canvas" minSize={320}><div className="v22g-canvas" data-design="canvas.stage"><window.UI.Canvas active embedded externalInspector steps={canvasSteps} planned={canvasPlanned} controlsRef={canvasRef} onInspect={inspect} onHandoff={showCanvas} docked mapHost={mapHost} onResetDock={resetDock} /></div></Column>}{beside&&(!singleCanvas||besideShown) && <>{!singleCanvas&&<Separator className="pane-splitter" aria-label="Resize session split" />}<Column id="beside-canvas" minSize={320}><div className="v22g-beside" data-peek-pane=""><header className="v22g-peek-head"><span className="v22g-tab-state" aria-hidden="true" style={{background:'var(--color-accent)'}} /><b>{s.tasks.find(row=>row.id===beside)?.title || 'Task'}</b><span className="v22g-peek-hint">Its own file. Click inside to work here</span><span className="fill" /><button type="button" className="dx-quiet" data-peek-work-here="" onClick={event=>executeAction('ui.select',()=>u.openTaskFile(beside),event)}>Work here</button><button type="button" className="dx-quiet" aria-label="Close split" onClick={event=>executeAction('ui.select',()=>u.act(()=>u.saveCanvasTabs({...u.canvasTabs,split:''})),event)}>×</button></header>{previewError ? <p role="alert">{previewError}</p> : preview ? <window.UI.Canvas key={beside} active embedded externalInspector preview={preview} onActivate={()=>u.openTaskFile(beside)} /> : <p role="status">Loading task…</p>}</div></Column></>}{face === 'split' && <><Separator className="pane-splitter" aria-label="Resize Canvas and thread" /><Column id="task-thread" defaultSize="44%" minSize={240}>{threadPane}</Column></>}</Group></div></div>
+                <div className="dx-surface-body"><div className="v22g-views-frame" ref={viewsRef}>{singleCanvas&&<div className="v22g-canvas-switch" role="group" aria-label="Visible canvas"><button type="button" aria-pressed={!besideShown} onClick={()=>executeAction('ui.select',()=>setBesideShown(false))}>{api.taskTitle(task)}</button><button type="button" aria-pressed={besideShown} onClick={()=>executeAction('ui.select',()=>setBesideShown(true))}>{s.tasks.find(row=>row.id===beside)?.title}</button></div>}<Group className="v22g-views" orientation="horizontal">{(!singleCanvas||!besideShown)&&<Column id="task-canvas" minSize={320}><div className="v22g-canvas" data-design="canvas.stage"><window.UI.Canvas active embedded externalInspector steps={canvasSteps} planned={canvasPlanned} controlsRef={canvasRef} onInspect={inspect} onHandoff={showCanvas} docked mapHost={mapHost} onResetDock={resetDock} /></div></Column>}{beside&&(!singleCanvas||besideShown) && <>{!singleCanvas&&<Separator className="pane-splitter" aria-label="Resize session split" />}<Column id="beside-canvas" minSize={320}><div className="v22g-beside" data-peek-pane=""><header className="v22g-peek-head"><span className="v22g-tab-state" aria-hidden="true" style={{background:'var(--color-accent)'}} /><b>{s.tasks.find(row=>row.id===beside)?.title || 'Task'}</b><span className="v22g-peek-hint">Its own file. Click inside to work here</span><span className="fill" /><button type="button" className="dx-quiet" data-peek-work-here="" onClick={event=>executeAction('ui.select',()=>u.openTaskFile(beside),event)}>Work here</button><button type="button" className="dx-quiet" aria-label="Close split" onClick={event=>executeAction('ui.select',()=>u.act(()=>u.saveCanvasTabs({...u.canvasTabs,split:''})),event)}>×</button></header>{previewError ? <p role="alert">{previewError}</p> : preview ? <window.UI.Canvas key={beside} active embedded externalInspector preview={preview} onActivate={()=>u.openTaskFile(beside)} /> : <p role="status">Loading task…</p>}</div></Column></>}</Group></div></div>
               </div>
             </window.UI.Dock>
           </div>
@@ -1323,7 +1334,7 @@
     // Cards sharing a file still identify different work. Only the selected task may receive this turn.
     const row = tasks.find(item => card.task && item.id === card.task);
     if (!row?.sessionPath) throw Error('The selected task is unavailable. Refresh Home and choose it again.');
-    if (!await open(row.id, 'split')) return;
+    if (!await open(row.id, 'thread')) return;
     const turn = turnFor(row);
     const reply = await send(turn, undefined, row.id);
     show((reply.provider || turn.agent) + ' · ' + (reply.answer || 'No result was returned.'));

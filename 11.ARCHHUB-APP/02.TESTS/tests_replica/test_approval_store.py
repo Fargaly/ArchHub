@@ -41,27 +41,103 @@ def test_decided_retention_bounds_5000_rows_and_read_cost(tmp_path):
     print(f"5000 decided rows: retained={len(read['holds'])}, bytes={path.stat().st_size}, read_ms={elapsed * 50:.2f}")
 
 
-def test_restart_retry_gets_terminal_refusal_in_hook_wire_format(tmp_path, monkeypatch):
+@pytest.mark.parametrize('loss', ['restart', 'expiry'])
+def test_unused_approval_gets_one_refusal_then_one_new_card(tmp_path, monkeypatch, loss):
     from nodelang import hook_decision as owner
     monkeypatch.setattr(owner, '_private_pushes', lambda *args: False)
     first = _ask_push('restart-terminal', tmp_path)
     _approve(first['hold'])
-    monkeypatch.setattr(owner, '_sealed', lambda *args: False)
-    monkeypatch.setattr(owner, 'NOTICE_SECTIONS', [])
-    owner._PERMITS.clear()
-    owner.settle_unsealed_approvals()
+    old = _rows()[first['hold']]
+    if loss == 'restart':
+        monkeypatch.setattr(owner, '_sealed', lambda *args: False)
+        monkeypatch.setattr(owner, 'NOTICE_SECTIONS', [])
+        owner._PERMITS.clear()
+        owner.settle_unsealed_approvals()
+    else:
+        now = time.time()
+        monkeypatch.setattr(time, 'time', lambda: now + owner.APPROVAL_NODE['params']['expire_seconds'] + 5)
+    answer = _ask_push('restart-terminal', tmp_path)
+    assert answer['rules'] == ['fresh-yes-needed']
+    wire = owner.render(answer, 'codex')['hookSpecificOutput']
+    assert wire['permissionDecision'] == 'deny'
+    assert 'ask once more' in wire['permissionDecisionReason']
+    assert 'already decided' not in wire['permissionDecisionReason']
+    assert not any(c['status'] == 'pending' for c in owner.ask_reviews())
+    fresh = _ask_push('restart-terminal', tmp_path)
+    assert fresh['verdict'] == 'ask' and fresh['hold'] != first['hold']
+    assert _ask_push('restart-terminal', tmp_path)['hold'] == fresh['hold']
+    assert [c['id'] for c in owner.ask_reviews() if c['status'] == 'pending'] == [fresh['hold']]
+    assert owner._take_permit_here(old['input_digest'], old['asker'], card=first['hold']) is False
+    closed = _rows()[first['hold']]
+    assert closed['status'] == 'expired' and closed['permit_open'] is False
+    assert closed['record']['decided'] == old['record']['decided']
+
+
+@pytest.mark.parametrize('outcome', ['denied', 'used'])
+@pytest.mark.parametrize('restart', [False, True])
+def test_denied_approvals_stay_quiet_and_used_approvals_get_a_new_card(tmp_path, monkeypatch, outcome, restart):
+    from nodelang import hook_decision as owner
+    first = _ask_push('quiet', tmp_path)
+    if outcome == 'used':
+        _approve(first['hold'])
+        assert _ask_push('quiet', tmp_path)['verdict'] in ('allow', 'organize')
+        assert _rows()[first['hold']]['permit_consumed'] is True
+    else:
+        founder_decision.ask_apply(first['hold'], _rows()[first['hold']]['input_digest'], 'deny')
+    if restart:
+        monkeypatch.setattr(owner, '_sealed', lambda *args: False)
+        monkeypatch.setattr(owner, 'NOTICE_SECTIONS', [])
+        owner._PERMITS.clear()
+        owner.settle_unsealed_approvals()
+    now = time.time()
+    monkeypatch.setattr(time, 'time', lambda: now + 7 * 86400 - 5)
+    if outcome == 'used':
+        fresh = _ask_push('quiet', tmp_path)
+        assert fresh['verdict'] == 'ask' and fresh['hold'] != first['hold']
+        assert _ask_push('quiet', tmp_path)['hold'] == fresh['hold']
+        assert [c['id'] for c in owner.ask_reviews() if c['status'] == 'pending'] == [fresh['hold']]
+        return
     for _ in range(2):
-        answer = _ask_push('restart-terminal', tmp_path)
-        assert answer['verdict'] == 'refuse'
-        wire = owner.render(answer, 'codex')['hookSpecificOutput']
-        assert wire['permissionDecision'] == 'deny'
-        assert 'already decided' in wire['permissionDecisionReason'].lower()
-        assert 'retry' not in wire['permissionDecisionReason'].lower()
+        assert _ask_push('quiet', tmp_path)['rules'] == ['already-decided']
     assert not any(c['status'] == 'pending' for c in owner.ask_reviews())
 
 
+@pytest.mark.parametrize('loss', ['restart', 'expiry'])
+def test_parallel_retries_of_lost_approval_make_one_card(tmp_path, monkeypatch, loss):
+    from nodelang import hook_decision as owner
+    first = _ask_push('parallel-recovery', tmp_path)
+    _approve(first['hold'])
+    if loss == 'restart':
+        monkeypatch.setattr(owner, '_sealed', lambda *args: False)
+        monkeypatch.setattr(owner, 'NOTICE_SECTIONS', [])
+        owner._PERMITS.clear()
+        owner.settle_unsealed_approvals()
+    else:
+        now = time.time()
+        monkeypatch.setattr(time, 'time', lambda: now + owner.APPROVAL_NODE['params']['expire_seconds'] + 5)
+    start, answers, errors = threading.Barrier(8), [], []
+
+    def retry():
+        try:
+            start.wait(timeout=10)
+            answers.append(_ask_push('parallel-recovery', tmp_path))
+        except Exception as error:
+            errors.append(error)
+
+    workers = [threading.Thread(target=retry) for _ in range(8)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(30)
+    assert not errors and len(answers) == 8
+    assert sum(answer['rules'] == ['fresh-yes-needed'] for answer in answers) == 1
+    cards = {answer['hold'] for answer in answers if answer['verdict'] == 'ask'}
+    assert len(cards) == 1 and first['hold'] not in cards
+    assert {c['id'] for c in owner.ask_reviews() if c['status'] == 'pending'} == cards
+
+
 @pytest.mark.parametrize('restart', [False, True])
-def test_waiting_acp_agent_receives_plain_terminal_rejection(monkeypatch, restart):
+def test_waiting_acp_agent_recovers_only_with_a_fresh_approval(monkeypatch, restart):
     from nodelang import acp_client, hook_decision as owner
     monkeypatch.setattr(acp_client, 'CHAT_ACTIONS', True)
     monkeypatch.setattr(acp_client, '_guards_refuse', lambda *args: None)
@@ -70,14 +146,29 @@ def test_waiting_acp_agent_receives_plain_terminal_rejection(monkeypatch, restar
     founder_decision.ask_apply(hold, digest, 'approve', os.environ)
     owner._PERMITS.clear()
     if restart:
+        sealed = owner._sealed
         monkeypatch.setattr(owner, '_sealed', lambda *args: False)
         owner.settle_unsealed_approvals()
+        monkeypatch.setattr(owner, '_sealed', sealed)
+
+        def approve_replacement(_seconds):
+            pending = [card for card in owner.ask_reviews() if card['status'] == 'pending']
+            assert len(pending) == 1 and pending[0]['id'] != hold
+            assert owner._take_permit_here(digest, _rows()[hold]['asker'], card=hold) is False
+            _approve(pending[0]['id'])
+
+        monkeypatch.setattr(acp_client.time, 'sleep', approve_replacement)
     refused = []
     waiter = acp_client.approve_card('Codex', time.monotonic() + 30, refused=refused.append)
     answer = waiter({'sessionId': 'waiter', 'toolCall': {'title': 'Edit model', 'kind': 'edit', 'rawInput': {'path': 'model.rvt'}},
                      'options': [{'kind': 'allow_once', 'optionId': 'yes'}, {'kind': 'reject_once', 'optionId': 'no'}]}, {}, {})
-    assert answer == {'outcome': 'selected', 'optionId': 'no', 'reason': owner.DECIDED_REFUSAL}
-    assert refused == [owner.DECIDED_REFUSAL]
+    if restart:
+        assert answer == {'outcome': 'selected', 'optionId': 'yes'}
+        assert refused == []
+        assert not any(card['status'] == 'pending' for card in owner.ask_reviews())
+    else:
+        assert answer == {'outcome': 'selected', 'optionId': 'no', 'reason': owner.DECIDED_REFUSAL}
+        assert refused == [owner.DECIDED_REFUSAL]
 
 
 def test_home_decided_approval_in_real_chromium(tmp_path, monkeypatch):
@@ -1000,10 +1091,10 @@ def test_a_withdrawn_card_releases_nothing(tmp_path):
     assert _rows()[first['hold']]['status'] == 'withdrawn'
 
 
-def test_an_expired_permit_stays_unusable_without_repeating_its_decision(tmp_path, monkeypatch):
+def test_an_expired_permit_stays_unusable_after_fresh_approval(tmp_path, monkeypatch):
     """Admission 9ad101ffc6da (design owner ruling b): a permit's age starts when its card was made, as in build
     20261207-1836-0b5c1c3; approving it never resets or extends that age. A card older than the expiry gives no
-    usable permit. Retrying the decided request stays quiet; a distinct request gives one use (control). Both cards are made by the hook and
+    usable permit. STALEAPPROVAL extends D-085 recovery to unused expiry: only a fresh card gives one use. Both cards are made by the hook and
     approved through his Approve (the product path), never planted."""
     from nodelang import hook_decision
     expiry = hook_decision.APPROVAL_NODE["params"]["expire_seconds"]
@@ -1013,10 +1104,11 @@ def test_an_expired_permit_stays_unusable_without_repeating_its_decision(tmp_pat
     monkeypatch.setattr(time, 'time', lambda: now() + expiry + 5)
     row = _rows()[old['hold']]
     assert hook_decision._take_permit_here(row['input_digest'], row['asker']) is False
-    assert _ask_push('s-expiry', tmp_path)['rules'] == ['already-decided']
+    assert _ask_push('s-expiry', tmp_path)['rules'] == ['fresh-yes-needed']
     assert hook_decision._take_permit_here(row['input_digest'], row['asker']) is False
-    fresh = _ask_push('s-expiry-new-request', tmp_path)
+    fresh = _ask_push('s-expiry', tmp_path)
     assert fresh['hold'] != old['hold']
     _approve(fresh['hold'])
+    assert hook_decision._take_permit_here(row['input_digest'], row['asker'], card=old['hold']) is False
     row = _rows()[fresh['hold']]
     assert hook_decision._take_permit_here(row['input_digest'], row['asker']) is True

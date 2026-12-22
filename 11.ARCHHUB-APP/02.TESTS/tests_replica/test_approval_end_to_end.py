@@ -268,7 +268,8 @@ def test_group_deny_all_through_the_studio_route_runs_nothing(app):
     group = _group_of_two(app, 'c.txt', 'd.txt')
     result = _studio_call(app, 'answerApproval', 'group', group['id'], group['input_digest'], 'deny')
     assert result['decided'] == 2, result
-    assert _agent_write(app, 'c.txt')[0] == 'ask' and _agent_write(app, 'd.txt')[0] == 'ask'   # nothing runs
+    assert _agent_write(app, 'c.txt')[0] == 'deny' and _agent_write(app, 'd.txt')[0] == 'deny'  # denied stays quiet
+    assert len(_pending(app)) == 0
 
 
 def test_group_approve_all_through_the_studio_route(app):

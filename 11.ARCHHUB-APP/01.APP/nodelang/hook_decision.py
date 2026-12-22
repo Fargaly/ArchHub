@@ -6884,7 +6884,12 @@ def _recorded_decision(row):
     """Durable notification suppression only; this never opens an execution permit."""
     if row.get('permit_consumed') is True and (row.get('replay') or {}).get('kind') == 'permit':
         return False  # retain the decision history; a subsequent call needs its own new card
-    return ((_approval_record(row).get("decided") or {}).get("outcome") in ("approved", "denied")
+    outcome = (_approval_record(row).get("decided") or {}).get("outcome")
+    unused_lost = (row.get("permit_consumed") is not True
+                   and (row.get("status") == "expired" or (
+                       row.get("status") == "approved" and row.get("permit_open") is True
+                       and float(row.get("at") or 0) <= time.time() - APPROVAL_NODE["params"]["expire_seconds"])))
+    return (outcome in ("approved", "denied") and not (outcome == "approved" and unused_lost)
             and _decision_time(row) >= time.time() - 7 * 86400)
 
 
@@ -7367,8 +7372,7 @@ _REASONS['already-decided'] = DECIDED_REFUSAL
 
 
 def _fresh_yes(digest, environment, asker):
-    """Refuse an interrupted permit once, then return its retry state. _remember retains a recorded decision;
-    only legacy rows without one may create a replacement. None for any other call."""
+    """Refuse a lost unused permit once, then let _remember deduplicate its replacement card."""
     path = _ask_path(environment)
     if not path.is_file() or not isinstance(asker, dict):
         return None
@@ -7382,6 +7386,9 @@ def _fresh_yes(digest, environment, asker):
             if _recorded_decision(row):
                 found["state"] = "decided"
                 return
+            if ("freshYes" not in row and row.get("permit_consumed") is not True
+                    and (_approval_record(row).get("decided") or {}).get("outcome") == "approved"):
+                row.update(status="expired", permit_open=False, freshYes=True, error=FRESH_YES)
             if "freshYes" not in row:
                 continue
             if row["freshYes"] is True:

@@ -1,6 +1,18 @@
 {
   "schema_version": 1,
   "intents": {
+    "THREADDOCK": {
+      "source": "Founder builder request 2026-12-22: Thread must live inside the same rail as Workshop and Inspector, with the same dock header, collapse, drag and stacking behavior. Remove its separate split column, sash and split face; route Thread, Continue/Open thread and meeting notes through the dock show path, preserve messages, approvals, Rules and floating composer. Isolated fix/thread-dock worktree from origin/main; separate registration commit then exact-file fix commit with ARCHHUB_INTENT_CONTEXT. Focused JS tests only via run-heavy BelowNormal; built Studio screenshot at 1920x1032 to .cache/thread-dock.png. No push or install. Report SHA, test summary and screenshot path to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/dock.jsx",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/ds_screens.jsx",
+        "01.APP/nodelang/studio/style.css",
+        "02.TESTS/tests_js/home_dock_automate_whole_design.test.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "BABOOMCORE": {
       "source": "Founder 2026-12-18 REQ-b96e304c9e: \"عاوز بابوم ده يبقى افشخ ايجنت في الدنيا\" (I want BABOOM to be the best agent in the world), BABOOM owner made this lane; then \"Start M1\" (2026-12-20). Book ch.5: \"One core. BABOOM, the composer and the router are one agent (R62) ... built from the Goose source and fitted: our router, our Approve card\" (R59). BABOOM's Goose loop reaches every model route through ArchHub's router door (/v1/chat/completions, loopback, per-boot token) with the whole archhub-agent connector; the agent.universal node runs on BABOOM; the second loop native_agentic_loop.py is deleted. BABOOM website chat (same owner): the public chat package imports baboom_persona without the Settings owner (deploy guest failed 2026-12-21: No module named 'nodelang.settings_owner').",
       "scope": [

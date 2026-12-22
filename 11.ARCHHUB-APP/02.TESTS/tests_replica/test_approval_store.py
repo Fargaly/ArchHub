@@ -18,6 +18,125 @@ import pytest
 import founder_decision
 
 
+@pytest.fixture
+def bound_script_card(monkeypatch):
+    from nodelang import hook_decision as owner, host_brokers as brokers
+    monkeypatch.setattr(owner, 'session_document', lambda event: None)
+    monkeypatch.setattr(owner, '_hold_node', lambda *args: {})
+    monkeypatch.setattr(owner, '_triage_facts', lambda *args: {})
+    monkeypatch.setattr(brokers, '_LAST_DOCUMENT', {})
+
+    def make(arguments=None, *, cache='', path='C:/fixture/B.rvt', title='Model B', binding=True, inferred=False):
+        arguments = {'code': 'Doc.Regenerate();', 'transaction_name': 'Update model', **(arguments or {})}
+        replay = {'kind': 'connector', 'connector': 'archhub.commands',
+                  'action': 'revit_execute_csharp', 'arguments': arguments}
+        model = {'path': path, 'title': title, 'incarnation': 'open-B'}
+        expected = {'port': 48884, 'pid': 1, 'document': model} if binding else None
+        monkeypatch.setattr(brokers, 'script_card_binding', lambda value: expected)
+        monkeypatch.setitem(brokers._LAST_DOCUMENT, ('revit', 48884, 1), cache)
+        monkeypatch.setattr(owner, '_ask_replay', lambda *args: replay)
+        event = {'tool': 'revit_execute_csharp', 'input': arguments, 'vendor': 'Codex', 'session': 'cardname',
+                 '_session_file': ('', {'title': 'Update model'}, {}), '_session_document': ({}, '')}
+        digest = owner._call_digest(event, 'write', 'command')
+        identity = owner._remember(event, 'write', 'command', digest, 'Update model', os.environ,
+                                   replay=None if inferred else replay)
+        row = owner._read_holds(owner._ask_path(os.environ))['holds'][identity]
+        return row, expected
+    return make
+
+
+@pytest.mark.parametrize('inferred', [False, True])
+def test_bound_card_uses_binding_instead_of_cached_model(bound_script_card, inferred):
+    row, binding = bound_script_card(cache='Model A', inferred=inferred)
+    assert row['script_binding'] == binding
+    card = row['payload']
+    assert card['model_name'] == 'Model B'
+    assert card['what'] == 'Update model in Model B'
+    assert card['effect'] == 'The script may change, delete in and save Model B (C:/fixture/B.rvt).'
+
+
+@pytest.mark.parametrize('key', ['model_name', 'model', 'document_name', 'document', 'host_document',
+                                  'host_document_title', 'host_document_path', 'document_path', 'model_path'])
+def test_bound_card_rejects_different_caller_model(bound_script_card, key):
+    row, _ = bound_script_card({key: 'Model A'})
+    assert 'script_binding' not in row
+    assert row['payload']['model_name'] == 'Model A'
+
+
+@pytest.mark.parametrize('path', ['C:/fixture/B.rvt', ''])
+def test_bound_card_without_any_name_discloses_model_and_path(bound_script_card, path):
+    row, _ = bound_script_card(path=path)
+    assert row['payload']['model_name'] == 'Model B'
+    assert row['payload']['what'] == 'Update model in Model B'
+    assert (path or 'unsaved') in row['payload']['effect']
+
+
+@pytest.mark.parametrize('path', ['C:/fixture/one/B.rvt', 'C:/fixture/two/B.rvt'])
+def test_bound_card_same_title_discloses_distinct_path(bound_script_card, path):
+    row, _ = bound_script_card({'model_name': 'Model B'}, path=path)
+    assert row['payload']['model_name'] == 'Model B'
+    assert path in row['payload']['effect']
+
+
+def test_bound_card_unavailable_preserves_existing_payload(bound_script_card):
+    from nodelang import hook_decision as owner
+    row, _ = bound_script_card({'model_name': 'Model A'}, binding=False)
+    assert 'script_binding' not in row
+    expected = owner.ask_payload({'tool': 'revit_execute_csharp',
+        '_session_file': ('', {'title': 'Update model'}, {})}, 'write', row['replay']['arguments'])
+    assert row['payload'] == {**expected, 'project': 'Model A'}
+
+
+def test_bound_card_stored_and_listed_model_agree(bound_script_card, monkeypatch):
+    from nodelang import hook_decision as owner, host_brokers as brokers
+    row, _ = bound_script_card(cache='Model A')
+    monkeypatch.setattr(brokers, '_LAST_DOCUMENT', {('revit', 48884, 1): 'Model C'})
+    monkeypatch.setattr(brokers, 'script_card_binding', lambda *_: pytest.fail('listing must not bind again'))
+    listed = next(card for card in owner.ask_reviews() if card['id'] == row['id'])
+    for card in (row['payload'], listed['payload']):
+        assert card['model_name'] == 'Model B'
+        assert card['what'] == 'Update model in Model B'
+        assert card['effect'] == 'The script may change, delete in and save Model B (C:/fixture/B.rvt).'
+
+
+def test_bound_card_busy_refusal_does_not_promise_kept_approval():
+    from nodelang import hook_decision as owner
+    shown = owner.render({'verdict': 'refuse', 'rules': ['app-busy'], 'notes': []}, 'codex')
+    assert shown['hookSpecificOutput']['permissionDecisionReason'] == (
+        'ArchHub refused: ArchHub is busy; this call did not run. Run the same call again.. '
+        'Everything else stays allowed.')
+
+
+@pytest.mark.parametrize('key', ['document_path', 'model_path'])
+def test_bound_card_reviewer_rejects_same_filename_different_full_path(bound_script_card, key):
+    row, _ = bound_script_card({key: 'C:/other/B.rvt'})
+    assert 'script_binding' not in row
+
+
+@pytest.mark.parametrize('title,key,value', [
+    ('Model B.rvt', 'model_name', 'Model B'),
+    ('Model B', 'model_name', 'Model B.rvt'),
+    ('Model B', 'document_path', 'c:/FIXTURE/b.RVT'),
+    ('Model B', 'model_path', 'c:\\FIXTURE\\b.RVT'),
+])
+def test_bound_card_reviewer_equivalent_identity_still_binds(bound_script_card, title, key, value):
+    row, binding = bound_script_card({key: value}, title=title)
+    assert row.get('script_binding') == binding
+    assert row['payload']['model_name'] == title
+    assert row['payload']['what'] == 'Update model in ' + title
+    assert row['payload']['effect'] == (
+        'The script may change, delete in and save ' + title + ' (C:/fixture/B.rvt).')
+
+
+def test_bound_card_reviewer_caller_effect_cannot_replace_binding_sentence(bound_script_card):
+    from nodelang import hook_decision as owner
+    row, binding = bound_script_card({'effect': 'Only reads the model'})
+    assert row['script_binding'] == binding
+    listed = next(card for card in owner.ask_reviews() if card['id'] == row['id'])
+    for card in (row['payload'], listed['payload']):
+        assert card['effect'] == 'The script may change, delete in and save Model B (C:/fixture/B.rvt).'
+
+
 def test_decided_retention_bounds_5000_rows_and_read_cost(tmp_path):
     from nodelang import hook_decision as owner
     path = owner._ask_path(os.environ)

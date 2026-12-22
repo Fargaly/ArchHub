@@ -5730,7 +5730,7 @@ _REASONS = {"raw-host-code": "this host script has effects beyond a verified mod
             "approval-store-write": "approval state can only be changed through ArchHub approvals",
             "fresh-yes-needed": "this was approved before ArchHub restarted and needs a fresh yes; ask once more",
             "app-not-running": "open ArchHub to approve this; nothing is held while the app is closed",
-            "app-busy": "ArchHub is busy; your approval is kept. Run the same call again.",
+            "app-busy": "ArchHub is busy; this call did not run. Run the same call again.",
             "too-many-waiting": "this agent already has many approvals waiting since the restart; wait for those first",
             "secret-going-public": "a secret would go public",
             "client-data-going-public": "client or personal data would go public",
@@ -5940,7 +5940,7 @@ _WRITE_DAC = 0x00040000
 _OVERLAPPED_PIPE = 0x40000000   # FILE_FLAG_OVERLAPPED
 _PIPE_PATIENCE = 2000           # ms one connection may take per step before it is dropped (client and server)
 APP_NOT_RUNNING = "Open ArchHub to approve this; nothing was held while the app is closed."
-APP_BUSY = "ArchHub is busy; your approval is kept. Run the same call again."
+APP_BUSY = "ArchHub is busy; this call did not run. Run the same call again."
 
 
 class _PipeBusy:
@@ -6607,7 +6607,11 @@ def _command_summary(command: str) -> str:
     return 'Run ' + (label(script) if script else program) + (' and the remaining requested steps' if re.search(r'&&|;|\|', command) else '')
 
 
-def ask_payload(event, action, data, *, git=True) -> dict:
+_MODEL_NAME_KEYS = ('model_name', 'model', 'document_name', 'document', 'host_document',
+                    'host_document_title', 'host_document_path', 'document_path', 'model_path')
+
+
+def ask_payload(event, action, data, *, git=True, script_binding=None) -> dict:
     """The held effect's own content, secrets removed: to (where it goes), text, files, target, run (a command).
     `missing` names what is absent when the request carried nothing to review. git=False never starts git: a card
     that is listed or read is never worked out again from the repository (it is stored when the card is made)."""
@@ -6630,12 +6634,12 @@ def ask_payload(event, action, data, *, git=True) -> dict:
     context_sources = [*sources, properties]
     def name(keys):
         return next((_card_value(src.get(key)) for src in context_sources for key in keys if _card_value(src.get(key))), '')
-    model = name(('model_name', 'model', 'document_name', 'document', 'host_document',
-                  'host_document_title', 'host_document_path', 'document_path', 'model_path')
-                 + (('path', 'file_path') if 'open_document' in tool else ()))
+    model = name(_MODEL_NAME_KEYS + (('path', 'file_path') if 'open_document' in tool else ()))
     if model and re.search(r'[\\/]', model):
         model = re.split(r'[\\/]', model)[-1]
     model = model or _card_value(host_title)
+    if script_binding:
+        model = script_binding['document']['title']
     view = name(('view_name', 'view', 'active_view_name'))
 
     for key, aliases in (("project", ("project_name", "project")), ("why", ("why", "intent", "purpose")),
@@ -6699,6 +6703,9 @@ def ask_payload(event, action, data, *, git=True) -> dict:
         exporting = bool(re.search(r'\bExportImage\s*\(', code)) and revit
         payload['effect'] = ('Export an image from ' if exporting else 'Change ') + str(model) + (
             ' / ' + str(view) if view else '') + ' using ' + host + '.'
+        if script_binding:
+            payload['effect'] = ('The script may change, delete in and save ' + model
+                                 + ' (' + (script_binding['document']['path'] or 'unsaved') + ').')
         payload['undo'] = ('Remove the exported image file if it is no longer needed.' if exporting else
                            'Use ' + host + "'s own undo or recovery, where available.")
         payload.pop('run', None)
@@ -7610,7 +7617,22 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
         card_input = {**preview, 'params': preview['node'].get('params') or {},
                       'input': preview.get('feeds') or {}}
     session_document(event)  # reuse the hook's bound session, without querying a host
-    payload = ask_payload(event, action, card_input)
+    effective_replay = replay if replay is not None else _ask_replay(event, action)
+    from .host_brokers import script_card_binding
+    script_binding = script_card_binding(effective_replay)
+    if script_binding:
+        # Only caller-supplied names constrain the binding; the display cache is not authority.
+        document = script_binding['document']
+        normal = lambda value: value.strip().replace('\\', '/').casefold()
+        def matches_model(key, value):
+            value = normal(value)
+            if key.endswith('_path') or '/' in value:
+                return value == normal(document['path'])
+            return value.removesuffix('.rvt') == normal(document['title']).removesuffix('.rvt')
+        if any(not matches_model(key, value) for src in _payload_sources(card_input)
+               for key in _MODEL_NAME_KEYS if isinstance(value := src.get(key), str) and value.strip()):
+            script_binding = None  # keep the bridge's ordinary model-specific approval
+    payload = ask_payload(event, action, card_input, **({'script_binding': script_binding} if script_binding else {}))
     if payload and text and payload.pop("missing", None):
         payload.update(text=text, textLabel=label)
     # Who exactly asks, and for which task: the agent's own declaration and its task, never only its vendor.
@@ -7623,14 +7645,12 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
     named = str(session[2].get("display_name") or session[2].get("agent") or "")
     candidate = {'payload': payload, 'taskTitle': str(session[1].get('title') or ''),
                  'project': str(session[1].get('project') or ''), 'scope': scope or {},
-                 'replay': replay if replay is not None else _ask_replay(event, action)}
+                 'replay': effective_replay}
     require_approval_context({**candidate, 'where': _plain_where(candidate),
                               'projectName': (scope or {}).get('projectName')})
     saved = {"id": "", "new": False}
     asked_by = _asker(event, scope)  # the only identity that may later take this card's permit
     triage = _triage_facts(event, action, rule, replay, environment)  # outside the lock: it may read folders
-    from .host_brokers import script_card_binding
-    script_binding = script_card_binding(replay if replay is not None else candidate["replay"])
 
     def change(path):
         held = _read_holds(path)
@@ -7662,7 +7682,7 @@ def _remember(event, action, rule, digest, summary, environment, replay=None, wh
             "title": _ASK_TITLES.get(action, "Run"), "who": asker,
             "taskTitle": str(session[1].get("title") or ""), "project": str(session[1].get("project") or ""),
             "text": text, "textLabel": label, "summary": summary, "rule": rule, "permit_open": False, "payload": payload,
-            "replay": replay if replay is not None else _ask_replay(event, action),
+            "replay": effective_replay,
             **({"script_binding": script_binding} if script_binding else {}),
             "scope": scope or {},  # the asking session/project and what "Always allow in this ..." may offer (D-056)
             **({"triage": triage} if triage else {}),  # no field = read as real/P1/approval (fail closed)

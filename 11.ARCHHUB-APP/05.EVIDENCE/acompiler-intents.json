@@ -15467,6 +15467,14 @@
         "02.TESTS/tests_js/cloud_bind_settings.test.cjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "BRAINJUNK": {
+      "source": "Founder builder request 2026-12-22: Brain holds learned facts, preferences and decisions, never tool-call logs. Reject tool-call telemetry at the Brain owner ingress; one-time idempotent count-only purge of tool-call-shaped rows preserving real memories; Settings list returns only memories. Synthetic RED/GREEN focused tests via run-heavy BelowNormal with 1024 MB cap. Separate registration and fix commits; no push/install; live store read-only count only. Report SHA, tests and count to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/nodelang/brain_files.py",
+        "02.TESTS/tests_replica/test_brain_tool_telemetry.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

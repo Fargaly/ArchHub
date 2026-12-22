@@ -75,7 +75,7 @@ Pillow==13.0.0
 pypdfium2==5.8.0
 # PDF writing (stamp and merge) behind host.exec Python. D-022.
 # BSD-3-Clause, pure Python. 6.21.4 publishes py3-none-any, which installs on CPython 3.14.
-pypdf==6.21.4
+pypdf==7.2.0
 # The one hook decision every agent's hook calls (nodelang/hook_decision.py):
 # Cedar is the perimeter policy, Presidio the PII scan (pattern recognizers on a
 # blank spaCy pipeline, no model download). Betterleaks 1.9.0 (MIT, Go binary) is

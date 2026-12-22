@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "intents": {
+    "WIRESOCKET": {
+      "source": "Founder WIRESOCKET builder request 2026-12-22: wires still are not connected to sockets. Spec 7.6 every visible socket is real and every cable a real wire. Measure endpoints from rendered named socket centres; refresh on rows, expand/collapse, zoom/pan, drag/resize; show missing wired sockets. Focused browser proof <=2px at 100/150 percent and drag; screenshot .cache/wire-socket.png. Separate registration and fix commits; no push/install.",
+      "scope": [
+        "01.APP/nodelang/studio/ds_screens.jsx",
+        "02.TESTS/tests_js/wire_socket_rendered.test.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "BABOOMCORE": {
       "source": "Founder 2026-12-18 REQ-b96e304c9e: \"عاوز بابوم ده يبقى افشخ ايجنت في الدنيا\" (I want BABOOM to be the best agent in the world), BABOOM owner made this lane; then \"Start M1\" (2026-12-20). Book ch.5: \"One core. BABOOM, the composer and the router are one agent (R62) ... built from the Goose source and fitted: our router, our Approve card\" (R59). BABOOM's Goose loop reaches every model route through ArchHub's router door (/v1/chat/completions, loopback, per-boot token) with the whole archhub-agent connector; the agent.universal node runs on BABOOM; the second loop native_agentic_loop.py is deleted. BABOOM website chat (same owner): the public chat package imports baboom_persona without the Settings owner (deploy guest failed 2026-12-21: No module named 'nodelang.settings_owner').",
       "scope": [

@@ -1,10 +1,12 @@
 """Execute the real Core routes and shim pump with API doubles, never a live host."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import socket
 import subprocess
+import time
 from urllib import error as urlerror, request as urlrequest
 
 import pytest
@@ -451,6 +453,105 @@ def approved(fixture_exe, code, transaction=True, between=(), receipt=None, agai
                           **({"forged": forged} if forged else {})}, **state)
     assert result["first"]["status"] == "held", result["first"]  # a card is only made for a run the bridge held
     return result
+
+
+@pytest.mark.parametrize("path", [r"C:\fixture\local.rvt",
+    "cloud://EMEA/11111111-2222-3333-4444-555555555555/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"])
+@pytest.mark.parametrize("code,transaction,saves", [("save-catch", True, 1), ("delete-save", True, 1),
+    ("probe", True, 0), ("probe", False, 0)])
+def test_upfront_script_receipt_runs_once_without_second_hold(fixture_exe, path, code, transaction, saves):
+    result = run(fixture_exe, "/exec", {"code": code, "transaction": transaction}, active=True,
+                 model_path=path, upfront=True, approve={"again": True})
+    assert result["first"]["status"] == "ok", result
+    assert result["answer"]["status"] == "ok", result
+    assert result["Calls"] == 1 and result["saves"] == saves, result
+    assert result["third"]["status"] == "held", result
+    assert result["effect_handlers"] == result["open_groups"] == 0
+
+
+@pytest.mark.parametrize("between,receipt", [(["reload"], {}), (["saves_a"], {}),
+    ([], {"code_sha256": "different"}), ([], {"document": {"path": "other"}}),
+    ([], {"document": {"incarnation": "reopened"}}), ([], {"transaction": False})])
+def test_upfront_script_binding_changes_refuse_before_execution(fixture_exe, between, receipt):
+    result = run(fixture_exe, "/exec", {"code": "save-catch"}, active=True, upfront=True,
+                 approve={"between": between, "receipt": receipt})
+    assert result["first"]["status"] == "ok", result
+    assert_nothing_kept(result)
+    assert result["Calls"] == 0
+
+
+@pytest.mark.parametrize("code,transaction", [("unhide", True), ("pdf-export", False)])
+def test_upfront_unhide_and_pdf_export_do_not_hold_again(fixture_exe, code, transaction):
+    result = run(fixture_exe, "/exec", {"code": code, "transaction": transaction}, active=True,
+                 upfront=True, approve={"again": True})
+    assert result["first"]["status"] == result["answer"]["status"] == "ok", result
+    assert result["Calls"] == 1 and result["saves"] == 0
+    assert result["unhides"] == (1 if code == "unhide" else 0)
+    assert result["pdf_exports"] == (1 if code == "pdf-export" else 0)
+    assert result["third"]["status"] == "held"
+
+
+@pytest.mark.parametrize("code", ["unhide", "pdf-export"])
+def test_upfront_script_receipt_covers_missing_change_event(fixture_exe, code):
+    result = run(fixture_exe, "/exec", {"code": code}, active=True, upfront=True,
+                 silent_commit=True, approve={"again": True})
+    assert result["first"]["status"] == result["answer"]["status"] == "ok", result
+    assert result["Calls"] == 1 and result["third"]["status"] == "held"
+
+
+@pytest.mark.parametrize("path", ["C:/fixture/local.rvt",
+    "cloud://EMEA/11111111-2222-3333-4444-555555555555/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"])
+def test_upfront_script_real_broker_receipt_reaches_core_once(fixture_exe, monkeypatch, tmp_path, path):
+    from nodelang import host_brokers as brokers, hook_decision as hooks
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    state = tmp_path / "model.json"
+    process = subprocess.Popen([*fixture_exe, str(port), str(state), path], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, text=True)
+    sent = []
+    def transport(port, route, body, timeout):
+        sent.append(body)
+        return _FIXTURE_CALL(port, route, body, timeout=timeout)
+    monkeypatch.setattr(auth, "ensure_secret", lambda: "revit-open-fixture-only-not-a-credential")
+    monkeypatch.setattr(adapter, "_call", transport)
+    monkeypatch.setattr(brokers, "broker_sessions", lambda *a, **k: [{"port": port, "pid": 1}])
+    body = {"code": "save-catch", "transaction_name": "ArchHub"}
+    # The claimed row _release_ask supplies for the upfront card: no bridge-generated effects facts exist yet.
+    token = hooks._CLAIMED_ASK.set({"row": {"id": "upfront-http", "replay": {
+        "kind": "connector", "connector": "archhub.commands", "action": "revit_execute_csharp", "arguments": body}}})
+    try:
+        assert process.stdout.readline().strip() == "READY"
+        answer = brokers.broker_call("revit", "/exec", body, port=port, timeout=10)
+        assert answer["status"] == "ok", answer
+        assert len(sent) == 2 and sent[0]["approval_probe"] is True
+        receipt = json.loads(sent[1]["effects_receipt"])
+        assert receipt["document"]["path"] == path and receipt["attempted"] == ["save"]
+        assert receipt["code_sha256"] == hashlib.sha256(body["code"].encode()).hexdigest()
+        # Reuse the signed receipt against the same process: it must not execute again.
+        assert _FIXTURE_CALL(port, "/exec", sent[1], timeout=10)["status"] == "held"
+        model = {}
+        for _ in range(100):
+            try:
+                model = json.loads(state.read_text())
+                if model["Calls"] == 1:
+                    break
+            except (FileNotFoundError, ValueError):
+                pass
+            time.sleep(0.01)
+        assert model["Calls"] == model["active_saves"] == 1
+    finally:
+        hooks._CLAIMED_ASK.reset(token)
+        process.stdin.close()
+        process.wait(timeout=10)
+
+
+@pytest.mark.parametrize("code,state", [("delete-other", {"second_doc": True}),
+    ("save-new", {}), ("sync-catch", {}), ("save-as-catch", {})])
+def test_upfront_script_does_not_approve_other_models_or_other_persistence(fixture_exe, code, state):
+    result = run(fixture_exe, "/exec", {"code": code}, active=True, upfront=True, approve={}, **state)
+    assert result["first"]["status"] == "ok", result
+    assert_nothing_kept(result)
 
 
 # Codex effects judge c5b633f161a4: a receipt ArchHub did not issue is no approval. The caller copies every fact of a

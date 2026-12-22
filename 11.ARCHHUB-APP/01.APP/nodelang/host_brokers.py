@@ -183,6 +183,8 @@ def broker_call(service: str, route: str, body=None, *, port=None, timeout=10.0)
                              answer.get("document_name") or row.get("document") or ""), **answer}
     if (service, route) in JUDGED_BROKER_ROUTES:
         body = with_receipt(body)  # every route's script for a judged host passes here: an approved card's receipt
+        if service == "revit" and isinstance(body, Mapping) and "effects_receipt" not in body:
+            body = _upfront_script_receipt(body, lambda probe: _call(row["port"], route, probe, timeout=timeout))
     answer = _call(row["port"], route, body, timeout=timeout)
     return {"ok": answer.get("status") == "ok", "port": row["port"],
             "document": (answer.get("document") or answer.get("document_title") or answer.get("title") or
@@ -414,6 +416,29 @@ def with_receipt(body):
     clean = {key: value for key, value in body.items() if key not in RECEIPT_FIELDS}
     hold = effect_hold()
     return {**clean, **signed_receipt(hold["effects_receipt"])} if hold else clean
+
+
+def _upfront_script_receipt(body, probe):
+    """Bind an upfront script card's one approved dispatch before executing any user code."""
+    from .hook_decision import _CLAIMED_ASK
+    claimed = _CLAIMED_ASK.get() or {}
+    row = claimed.get("row") or {}
+    replay = row.get("replay") or {}
+    arguments = replay.get("arguments") or {}
+    if (claimed.get("effects_used") or replay.get("effects") is not None
+            or replay.get("kind") != "connector" or replay.get("connector") != "archhub.commands"
+            or replay.get("action") != "revit_execute_csharp" or not row.get("id")
+            or not isinstance(arguments, Mapping) or not arguments.get("code")
+            or arguments["code"] != body.get("code")
+            or arguments.get("transaction", True) != body.get("transaction", True)
+            or (arguments.get("transaction_name") or "ArchHub") != body.get("transaction_name", "ArchHub")):
+        return body
+    claimed["effects_used"] = True  # a failed/uncertain probe must not release another dispatch
+    answer = probe({"code": body["code"], "transaction": body.get("transaction", True), "approval_probe": True})
+    facts = answer.get("effects") if answer.get("status") == "ok" else None
+    if not isinstance(facts, Mapping) or facts.get("script_scope") is not True:
+        raise BridgeRefused("The bridge could not bind the approved script; nothing was run.")
+    return {**body, **signed_receipt({**facts, "approval_id": str(row["id"]), "attempt": replay["action"]})}
 
 
 # The development host server waited 240 s for a host's answer. A graph node

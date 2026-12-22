@@ -10,7 +10,9 @@ namespace Autodesk.Revit.DB
     public class ElementId { public ElementId() { } public ElementId(int v) { IntegerValue = v; Value = v; } public ElementId(long v) { Value = v; } public int IntegerValue; public long Value;
         public override bool Equals(object o) => o is ElementId e && e.Value == Value; public override int GetHashCode() => Value.GetHashCode();
         public override string ToString() => Value.ToString(); }
-    public class View { public string Name { get; set; } = "Default"; public bool IsTemplate; public ElementId Id = new ElementId(); }
+    public class View { public string Name { get; set; } = "Default"; public bool IsTemplate; public ElementId Id = new ElementId();
+        public int Unhides; public void UnhideElements(ICollection<ElementId> ids) { Unhides += ids.Count; } }
+    public class PDFExportOptions { }
     public class Category { public string Name; }
     public class Element { public Category Category; }
     public class DocumentVersion { public string VersionGUID { get; set; } public int NumberOfSaves { get; set; } }
@@ -23,6 +25,8 @@ namespace Autodesk.Revit.DB
             new View { Name = "Plan" }, new View { Name = "Template", IsTemplate = true },
             new View { Name = "Duplicate" }, new View { Name = "Duplicate" } };
         public void ExportImage(ImageExportOptions options) { }
+        public int PdfExports;
+        public bool Export(string folder, IList<ElementId> views, PDFExportOptions options) { PdfExports++; return true; }
         // Effect doubles: the owning application raises the events a real Revit raises.
         public Autodesk.Revit.ApplicationServices.Application App;
         public List<ElementId> PendingDeletes = new List<ElementId>();
@@ -273,6 +277,8 @@ namespace ArchHub.Shared
                 else open();
             }
             void Commit(Document doc) { if (!doc.IsModifiable) { var own = new Transaction(doc, "own"); own.Start(); own.Commit(); } }
+            if (userCode == "unhide") context.Doc.Views[0].UnhideElements(new List<ElementId> { new ElementId(11) });
+            if (userCode == "pdf-export") context.Doc.Export("fixture", new List<ElementId> { new ElementId(1) }, new PDFExportOptions());
             if (userCode.StartsWith("create-new"))
             {
                 var created = context.UIApp.Application.NewProjectDocument();

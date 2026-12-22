@@ -498,7 +498,7 @@ namespace RevitMCPCore
         private async Task<string> ExecAsync(string body)
         {
             string code = null, txName = "MCP exec";
-            bool transaction = true;
+            bool transaction = true, approvalProbe = false;
             EffectReceipt receipt;
             try
             {
@@ -511,6 +511,7 @@ namespace RevitMCPCore
                 txName = doc.RootElement.TryGetProperty("transaction_name", out var t)
                             ? t.GetString() : "MCP exec";
                 if (doc.RootElement.TryGetProperty("transaction", out var mode)) transaction = mode.GetBoolean();
+                approvalProbe = doc.RootElement.TryGetProperty("approval_probe", out var probe) && probe.GetBoolean();
                 receipt = ReadReceipt(doc.RootElement);  // any "hold_effects" a caller sends is ignored: always on
             }
             catch (Exception ex) { return JsonError("Bad JSON: " + ex.Message); }
@@ -524,7 +525,8 @@ namespace RevitMCPCore
             var codeSha = CodeSha256(code);
             var answer = await _submit(a =>
             {
-                var ran = RunHeld((UIApplication)a, code, codeSha, txName, transaction, receipt, w);
+                var ran = approvalProbe ? ScriptBinding((UIApplication)a, codeSha, transaction)
+                    : RunHeld((UIApplication)a, code, codeSha, txName, transaction, receipt, w);
                 Interlocked.CompareExchange(ref w.State, 1, 0);  // finished (any path) unless the watchdog already won
                 return ran;
             }).ConfigureAwait(false);
@@ -752,6 +754,7 @@ namespace RevitMCPCore
         {
             public string CodeSha256, DocumentPath, DocumentTitle, DocumentVersion, DocumentIncarnation, ApprovalId;
             public int DeletedCount;
+            public bool ScriptScope, Transaction;
             public List<string> Attempted = new List<string>();
             public List<SaveTarget> Targets = new List<SaveTarget>();  // the exact models his Approve covers
             public List<BoundModel> Bound = new List<BoundModel>();    // the exact elements, per model, his card showed
@@ -896,7 +899,9 @@ namespace RevitMCPCore
                 CodeSha256 = Text(r, "code_sha256"), DocumentPath = Text(document, "path"),
                 DocumentTitle = Text(document, "title"), DocumentVersion = Text(document, "version"),
                 DocumentIncarnation = Text(document, "incarnation"), ApprovalId = Text(r, "approval_id"),
-                DeletedCount = r.TryGetProperty("deleted_count", out var n) && n.ValueKind == JsonValueKind.Number ? n.GetInt32() : 0 };
+                DeletedCount = r.TryGetProperty("deleted_count", out var n) && n.ValueKind == JsonValueKind.Number ? n.GetInt32() : 0,
+                ScriptScope = r.TryGetProperty("script_scope", out var scope) && scope.ValueKind == JsonValueKind.True,
+                Transaction = !r.TryGetProperty("transaction", out var tx) || tx.ValueKind == JsonValueKind.True };
             if (r.TryGetProperty("attempted", out var a) && a.ValueKind == JsonValueKind.Array)
                 receipt.Attempted.AddRange(a.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()));
             if (r.TryGetProperty("targets", out var ts) && ts.ValueKind == JsonValueKind.Array)
@@ -928,6 +933,22 @@ namespace RevitMCPCore
 
         public const string ReplayRefused = "ArchHub does not repeat a held run in Revit; do it in Revit yourself or split the script";
 
+        // Read only: snapshot the active open model for a signed upfront script approval. No script or group runs.
+        private static string ScriptBinding(UIApplication app, string codeSha, bool transaction)
+        {
+            var doc = app.ActiveUIDocument?.Document;
+            if (doc == null) return JsonError("No active document.");
+            if (_effectRun != null) return JsonError("Another agent run is still active in Revit; this one was not run.");
+            var model = new { path = doc.PathName ?? "", title = doc.Title,
+                incarnation = Incarnation(doc), version = DocumentVersion(doc), ids = new string[0] };
+            if (model.version == null) return JsonError("ArchHub could not read the model's version; nothing was run.");
+            return JsonSerializer.Serialize(new { status = "ok", effects = new {
+                code_sha256 = codeSha, document = model, script_scope = true, transaction,
+                attempted = new[] { "save" }, bound = new { deleted = new[] { model } },
+                targets = new[] { new SaveTarget { Kind = "save", Path = model.path, Title = model.title,
+                    Incarnation = model.incarnation, Version = model.version }.Json() } } });
+        }
+
         private string RunHeld(UIApplication app, string code, string codeSha, string txName, bool transaction,
                                EffectReceipt receipt, EffectWindow w)
         {
@@ -937,7 +958,8 @@ namespace RevitMCPCore
                 return JsonError("Another agent run is still active in Revit; this one was not run.");
             // A receipt is good for one run: it needs its approval id, and an id already honoured is no approval.
             bool reused = receipt != null && (string.IsNullOrEmpty(receipt.ApprovalId) || _usedApprovals.Contains(receipt.ApprovalId));
-            bool approved = !reused && Covers(receipt, codeSha, active);
+            bool approved = !reused && Covers(receipt, codeSha, active)
+                && (!receipt.ScriptScope || receipt.Transaction == transaction);
             if (approved) _usedApprovals.Add(receipt.ApprovalId);  // consumed now, whatever this run then does
             if (reused && receipt.CodeSha256 == codeSha)
                 w.Reason = "this approval was already used for one run; nothing more was done";
@@ -973,7 +995,7 @@ namespace RevitMCPCore
                 w.Approved = (doc, id) => doc != null && receipt.Bound.Any(b => b.Incarnation != null
                     && b.Incarnation == Incarnation(doc) && b.Path == (doc.PathName ?? "") && b.Title == doc.Title
                     && (!VersionApi || SameVersion(b.Version, w.FirstVersion.TryGetValue(doc, out var v) ? v : null))
-                    && b.Ids.Contains(id.ToString()));
+                    && (receipt.ScriptScope || b.Ids.Contains(id.ToString())));
             var groups = new List<KeyValuePair<Document, TransactionGroup>>();
             var created = new HashSet<Document>();
             try
@@ -1110,7 +1132,9 @@ namespace RevitMCPCore
                 // unmodified model became modified, yet no DocumentChanged arrived. Roll back and ask.
                 bool committed = (transaction && answer.StartsWith("{\"status\":\"ok\"", StringComparison.Ordinal))
                                  || (!wasModified && active.IsModified);
-                if (committed && w.Changes == 0) w.Unverified = true;
+                if (committed && w.Changes == 0 && !(approved && receipt.ScriptScope)) w.Unverified = true;
+                if (approved && receipt.ScriptScope && w.ChangedDocs.Any(d => !ReferenceEquals(d, active)))
+                    w.Attempted.Add("change an unapproved model");
                 bool abandoned = Interlocked.CompareExchange(ref w.State, 1, 0) != 0;  // the watchdog answered first
                 // The script's own save attempts were stopped inside the window; the approved ones are done below,
                 // each on exactly the model it targeted.

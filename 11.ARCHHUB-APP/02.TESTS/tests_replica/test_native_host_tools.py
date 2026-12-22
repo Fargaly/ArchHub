@@ -29,6 +29,60 @@ ARCHHUB_HOSTS_TOOLS = {
 REVIT = {"port": 48884, "pid": 1, "revit_version": "2025", "service_version": "1", "document": "A.rvt"}
 
 
+@pytest.mark.parametrize("transaction", [True, False])
+def test_upfront_script_card_attaches_one_signed_receipt(monkeypatch, transaction):
+    from nodelang import host_brokers as brokers, hook_decision as hooks, clean_revit_adapter as adapter
+    from nodelang import host_bridge_auth
+    body = {"code": "Doc.Save();", "transaction_name": "ArchHub", "transaction": transaction}
+    replay = {"kind": "connector", "connector": "archhub.commands", "action": "revit_execute_csharp",
+              "arguments": dict(body)}
+    claim = {"row": {"id": "upfront-script", "replay": replay}}
+    model = {"path": "cloud://EMEA/project-guid/model-guid", "title": "Fixture",
+             "incarnation": "open-1", "version": "v1#0"}
+    facts = {"code_sha256": "fixture-sha", "script_scope": True, "transaction": transaction,
+             "document": model, "attempted": ["save"], "targets": [{"kind": "save", **model}],
+             "bound": {"deleted": [{**model, "ids": []}]}}
+    calls = []
+    def call(port, route, payload, timeout):
+        calls.append(payload)
+        return {"status": "ok", "effects": facts} if payload.get("approval_probe") else {"status": "ok"}
+    monkeypatch.setattr(brokers, "broker_sessions", lambda *a, **k: [REVIT])
+    monkeypatch.setattr(adapter, "_call", call)
+    monkeypatch.setattr(host_bridge_auth, "ensure_secret", lambda: "fixture-receipt-secret")
+    token = hooks._CLAIMED_ASK.set(claim)
+    try:
+        assert brokers.broker_call("revit", "/exec", body)["ok"]
+        assert calls[0] == {"code": body["code"], "transaction": transaction, "approval_probe": True}
+        sent = calls[1]
+        receipt = json.loads(sent["effects_receipt"])
+        assert receipt == {**facts, "approval_id": "upfront-script", "attempt": "revit_execute_csharp"}
+        assert sent["effects_receipt_mac"] == brokers.receipt_mac(sent["effects_receipt"])
+        assert brokers.broker_call("revit", "/exec", body)["ok"]
+        assert len(calls) == 3 and "effects_receipt" not in calls[2]
+    finally:
+        hooks._CLAIMED_ASK.reset(token)
+
+
+@pytest.mark.parametrize("change", ["code", "transaction", "transaction_name", "connector", "action", "effects_used"])
+def test_upfront_script_receipt_never_covers_another_dispatch(change):
+    from nodelang import host_brokers as brokers, hook_decision as hooks
+    body = {"code": "Doc.Save();", "transaction_name": "ArchHub", "transaction": True}
+    replay = {"kind": "connector", "connector": "archhub.commands", "action": "revit_execute_csharp",
+              "arguments": dict(body)}
+    claim = {"row": {"id": "upfront-script", "replay": replay}}
+    if change == "effects_used":
+        claim[change] = True
+    elif change in ("connector", "action"):
+        replay[change] = "other"
+    else:
+        replay["arguments"][change] = False if change == "transaction" else "other"
+    token = hooks._CLAIMED_ASK.set(claim)
+    try:
+        assert brokers._upfront_script_receipt(body, lambda _: pytest.fail("must not probe")) == body
+    finally:
+        hooks._CLAIMED_ASK.reset(token)
+
+
 @pytest.mark.parametrize("entry", ["tool", "node"])
 @pytest.mark.parametrize("cloud,keep", [(False, False), (True, False), (True, True)])
 def test_typed_open_body(monkeypatch, entry, cloud, keep):

@@ -87,6 +87,7 @@ internal static class Program
             if (stateFile != null)
             {
                 app.ActiveUIDocument = new UIDocument { Document = new Document { App = app.Application } };
+                if (args.Length > 2) app.ActiveUIDocument.Document.PathName = args[2];
                 app.Application.Documents.Add(app.ActiveUIDocument.Document);
             }
             var core = Create(app);
@@ -132,6 +133,8 @@ internal static class Program
         }
         if (input.TryGetProperty("modifiable", out var modifiable) && app.ActiveUIDocument != null)
             app.ActiveUIDocument.Document.IsModifiable = modifiable.GetBoolean();
+        if (input.TryGetProperty("model_path", out var modelPath) && app.ActiveUIDocument != null)
+            app.ActiveUIDocument.Document.PathName = modelPath.GetString();
         app.FailOpen = input.TryGetProperty("fail_open", out var fail) && fail.GetBoolean();
         app.OpenDialog = input.TryGetProperty("open_dialog", out var openDialog) ? openDialog.GetString() : null;
         Transaction.RefuseStart = input.TryGetProperty("fail_start", out var start) && start.GetBoolean();
@@ -155,7 +158,10 @@ internal static class Program
         var verb = input.TryGetProperty("method", out var method) ? method.GetString() : "POST";
         async Task<JsonElement> Route(string body) =>
             JsonDocument.Parse(await (Task<string>)route.Invoke(routed, new object[] { routeName, body, verb })).RootElement;
-        var answer = await Route(input.GetProperty("body").GetRawText());
+        bool upfront = input.TryGetProperty("upfront", out var up) && up.GetBoolean();
+        var initialBody = System.Text.Json.Nodes.JsonNode.Parse(input.GetProperty("body").GetRawText()).AsObject();
+        if (upfront) initialBody["approval_probe"] = true;
+        var answer = await Route(initialBody.ToJsonString());
         // approve: the held run, his card's receipt (the fields ArchHub's effect_facts sends, plus its approval id),
         // what happened between the card and his Approve, the approved run, and optionally a third run reusing it.
         JsonElement? first = null, third = null;
@@ -163,8 +169,9 @@ internal static class Program
         {
             first = answer;
             var receipt = new System.Text.Json.Nodes.JsonObject();
-            foreach (var key in new[] { "code_sha256", "document", "deleted_count", "attempted", "targets", "bound" })
-                if (answer.TryGetProperty(key, out var value)) receipt[key] = System.Text.Json.Nodes.JsonNode.Parse(value.GetRawText());
+            var facts = upfront && answer.TryGetProperty("effects", out var effects) ? effects : answer;
+            foreach (var key in new[] { "code_sha256", "document", "deleted_count", "attempted", "targets", "bound", "script_scope", "transaction" })
+                if (facts.TryGetProperty(key, out var value)) receipt[key] = System.Text.Json.Nodes.JsonNode.Parse(value.GetRawText());
             receipt["approval_id"] = "card-1";
             if (approve.TryGetProperty("receipt", out var overrides))
                 foreach (var field in overrides.EnumerateObject())
@@ -224,6 +231,7 @@ internal static class Program
                 else if (kind == "sync") model.SynchronizeWithCentral(); else model.Close();
             }
         Console.WriteLine(JsonSerializer.Serialize(new { answer, app.Opens, ModelPathUtils.LastPath,
+            unhides = model?.Views[0].Unhides ?? 0, pdf_exports = model?.PdfExports ?? 0,
             cloud_path = ModelPathUtils.CloudPath, cloud_answers = app.CloudAnswers, cloud_opens = app.CloudOpens,
             open_dialog_answer = app.OpenDialogAnswer,
             Transaction.Starts, Transaction.Commits, Transaction.Rollbacks, ScriptCompiler.Calls,

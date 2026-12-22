@@ -1,0 +1,72 @@
+name: Windows test batches
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/**']
+
+permissions:
+  contents: read
+
+jobs:
+  batches:
+    if: github.ref_type == 'branch' && github.ref != 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+    steps:
+      # Full commits resolved from the versions used by release.yml.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - id: list
+        shell: pwsh
+        run: |
+          python -B 15.RELEASES/windows/ci_tests.py matrix >> $env:GITHUB_OUTPUT
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid test list.' }
+
+  tests:
+    needs: batches
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.batches.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: selected
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: matrix.baseline != ''
+        with:
+          ref: ${{ matrix.baseline }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install the release court runtime
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check -r selected/11.ARCHHUB-APP/requirements.txt pytest
+          if ($LASTEXITCODE -ne 0) { throw 'Test runtime did not install.' }
+      - name: Run isolated test file and compare baseline
+        shell: pwsh
+        env:
+          TEST_FILE: ${{ matrix.test }}
+          BASELINE_SHA: ${{ matrix.baseline }}
+        run: |
+          python -B selected/15.RELEASES/windows/ci_tests.py run
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: junit-${{ matrix.id }}
+          path: reports/*.xml
+          if-no-files-found: error
+          retention-days: 5

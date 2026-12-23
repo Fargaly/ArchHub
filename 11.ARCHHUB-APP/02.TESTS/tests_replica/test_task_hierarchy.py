@@ -121,7 +121,7 @@ def test_session_contexts_survive_a_restart_without_reopening_unchanged_files(tm
     # A new process: empty memory, and reading the file would fail the test.
     monkeypatch.setattr(workshop_tasks, '_SESSION_CONTEXTS', {})
     monkeypatch.setattr(workshop_tasks, '_CONTEXTS_LOADED', set())
-    monkeypatch.setattr(session_files, 'read_document', lambda path: (_ for _ in ()).throw(AssertionError('reopened')))
+    monkeypatch.setattr(session_files, 'read_document', lambda path, **_: (_ for _ in ()).throw(AssertionError('reopened')))
     assert workshop_tasks._session_context(str(document), roots={})['sessionTitle'] == 'Cached title'
     # A changed file is read again.
     monkeypatch.undo()
@@ -130,6 +130,59 @@ def test_session_contexts_survive_a_restart_without_reopening_unchanged_files(tm
     session_files.write_document(document, changed)
     os.utime(document, (old + 5, old + 5))
     assert workshop_tasks._session_context(str(document), roots={})['sessionTitle'] == 'Renamed title'
+
+
+def test_every_context_the_writer_saves_is_accepted_by_the_reader(tmp_path, monkeypatch):
+    """Seven fields were added to the saved context but not to the reader's check, so every row was refused and each
+    start read every canvas again. Real writer, real file, real reader: a field added on one side only fails here."""
+    import json, os, time
+    from nodelang import session_files, workshop_tasks
+    cache = tmp_path / 'cache' / 'session-contexts.json'
+    monkeypatch.setattr(workshop_tasks, '_contexts_file', lambda: cache)
+
+    def restart():
+        monkeypatch.setattr(workshop_tasks, '_SESSION_CONTEXTS', {})
+        monkeypatch.setattr(workshop_tasks, '_CONTEXTS_LOADED', set())
+
+    plain, full = session_files.new_document('Plain'), session_files.new_document('Full')
+    full['properties']['taskContext'] = {'task': 'root', 'plan': ['Check sheets'], 'handover': {'next': 'Tag doors'},
+        'agents': ['claude'], 'rules': ['Keep names'], 'delegate': 'codex', 'planMode': 'Confirm each step',
+        'reviews': [{'text': 'Check the title'}], 'queuedMessages': [{'text': 'Then the doors'}],
+        'control': {'state': 'acknowledged', 'request': 'Pause'}, 'references': ['A-101'], 'folders': ['Sheets']}
+    full['nodes'].append({'id': 'child', 'type': 'note', 'title': 'Child', 'params': {}, 'position': {'x': 0, 'y': 0},
+                          'workshopTask': 'child', 'taskContext': {'task': 'child'}})
+    asked, old = [], time.time() - 60
+    for name, document, tasks in (('plain', plain, (None,)), ('full', full, ('root', 'child'))):
+        path = tmp_path / (name + '.archhub')
+        session_files.write_document(path, document)
+        os.utime(path, (old, old))
+        asked += [(str(path), task) for task in tasks]
+
+    def read_all():
+        return [workshop_tasks._session_context(path, roots={}, task_row={'id': task} if task else None)
+                for path, task in asked]
+    restart()
+    first = read_all()
+    assert first[1]['delegate'] == 'codex' and first[1]['control']['request'] == 'Pause' and first[2]['anchorTitle'] == 'Child'
+    workshop_tasks._save_session_contexts()
+    saved = json.loads(cache.read_text(encoding='utf-8'))
+    assert len(saved['rows']) == len(asked)
+    restart()
+    workshop_tasks._load_session_contexts()
+    assert set(workshop_tasks._SESSION_CONTEXTS) == set(asked), 'the reader refused a row the writer saved'
+    opened, real = [], session_files.read_document
+    monkeypatch.setattr(session_files, 'read_document', lambda path, **options: opened.append(path) or real(path, **options))
+    assert read_all() == first and opened == []
+    # A file from before the seven fields, or a damaged one: each canvas is read once more, never an error.
+    added = ('readOnlyAgents', 'agentAccess', 'delegate', 'planMode', 'reviews', 'queuedMessages', 'control')
+    older = json.dumps({**saved, 'rows': [[*row[:3], {key: value for key, value in row[3].items() if key not in added}, row[4]]
+                                          for row in saved['rows']]})
+    for text in (older, json.dumps(saved)[:-40], '', 'null', '[]'):
+        cache.write_text(text, encoding='utf-8')
+        restart()
+        opened.clear()
+        assert read_all() == first and len(opened) == len(asked), text[:60]
+        assert read_all() == first and len(opened) == len(asked), text[:60]   # and only once
 
 
 def test_tasks_sharing_one_canvas_read_it_once(tmp_path, monkeypatch):
@@ -149,7 +202,7 @@ def test_tasks_sharing_one_canvas_read_it_once(tmp_path, monkeypatch):
     old = time.time() - 60
     os.utime(shared, (old, old))
     real, reads = session_files.read_document, []
-    monkeypatch.setattr(session_files, 'read_document', lambda path: reads.append(path) or real(path))
+    monkeypatch.setattr(session_files, 'read_document', lambda path, **options: reads.append(path) or real(path, **options))
     home, history = {}, {}   # two overlapping lists, each with its own memo (e988 8bd3702f)
     first = workshop_tasks._session_context(str(shared), roots={}, task_row={'id': 'task-0'}, documents=home)
     others = [workshop_tasks._session_context(str(shared), roots={}, task_row={'id': 'task-%d' % i}, documents=history)
@@ -221,7 +274,8 @@ def test_a_wrong_typed_cached_field_is_never_trusted(tmp_path, monkeypatch):
     stat = os.stat(canvas)
     stamp = [stat.st_mtime_ns, stat.st_size, stat.st_ino]
     good = {key: [] for key in workshop_tasks._CONTEXT_LISTS}
-    good.update({key: {} for key in workshop_tasks._CONTEXT_DICTS}, scope='', sessionTitle='Intact title', homePinned=False)
+    good.update({key: {} for key in workshop_tasks._CONTEXT_DICTS}, scope='', sessionTitle='Intact title', homePinned=False,
+                delegate='', planMode='', control=None)
     assert workshop_tasks._context_shape_ok(good, {'taskContext': {}})
     # e988 0032867f: a missing required key (scope) or an empty context blanked real work.
     without_scope = {key: value for key, value in good.items() if key != 'scope'}
@@ -235,7 +289,7 @@ def test_a_wrong_typed_cached_field_is_never_trusted(tmp_path, monkeypatch):
         assert workshop_tasks._session_context(str(canvas), roots={})['sessionTitle'] == 'Intact title'
     assert workshop_tasks._context_shape_ok({**good, 'anchorTitle': 'Child'}, {'taskContext': {}})   # optional
     for context in ({**good, 'plan': 42}, {**good, 'handover': []}, {**good, 'plan': [42]}, {**good, 'unknown': 1},
-                    {**good, 'homePinned': 'yes'}, {**good, 'sessionTitle': None}):
+                    {**good, 'homePinned': 'yes'}, {**good, 'control': 1}, {**good, 'sessionTitle': None}):
         assert not workshop_tasks._context_shape_ok(context, {'taskContext': {}}), context
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps({'version': workshop_tasks._CONTEXTS_VERSION,

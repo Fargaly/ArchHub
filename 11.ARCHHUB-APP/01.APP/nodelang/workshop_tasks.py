@@ -990,7 +990,7 @@ def delete_home_task(history, task, *, revision=None, files=None, unsaved_paths=
     return {'ok': True, 'deleted': True, 'id': task}
 
 
-@lru_cache(maxsize=4096)  # pure: every Work column read matched each task against every declaration
+@lru_cache(maxsize=65536)  # above the 27,000 declared rows: a smaller cache never hits on an ordered walk. pure: every Work column read matched each task against every declaration
 def _declared_id(owner):
     """The id older builds gave one agent's declared row. Kept to read those rows; new work never uses it."""
     return "declared-" + sha256(("agent\0" + owner).encode()).hexdigest()[:32]
@@ -1449,7 +1449,7 @@ def _declaration_task_id(declaration):
     return _root_task_id(declaration["root"], declaration["request_id"])
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=65536)
 def _root_task_id(root, request_id):
     return "declared-" + sha256((root + "\0" + request_id).encode()).hexdigest()[:32]
 

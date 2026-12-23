@@ -1,5 +1,7 @@
 """Founder 2026-11-25: agents were very slow. 6016 declaration rows overflowed the 4096 liveness cache, which then
 cleared on every pass and re-asked Windows about every dead PID (830 ms per pass, ~1 core per process)."""
+import time
+
 from nodelang import agent_declarations as ad
 
 
@@ -17,7 +19,8 @@ def test_dead_verdicts_survive_overflow_so_dead_rows_are_never_asked_again(monke
 
     monkeypatch.setattr(psutil, "Process", Gone)
     monkeypatch.setattr(ad, "_VERDICTS", {})
-    rows = [{"pid": 100000 + i, "created_at": 1.0} for i in range(6016)]
+    born = time.time() - 60   # after this Windows start: an older row is dead without a question
+    rows = [{"pid": 100000 + i, "created_at": born} for i in range(6016)]
     for row in rows:
         assert ad._alive(row) is False
     first = len(calls)

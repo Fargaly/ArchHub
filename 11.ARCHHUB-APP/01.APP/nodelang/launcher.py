@@ -714,7 +714,7 @@ import subprocess as _update_preboot_process
 # No synchronous network download belongs on the application startup path.
 _staged = {}
 try:
-    from nodelang.quiet_update import apply_staged as _apply_staged, begin_update_boot
+    from nodelang.quiet_update import apply_staged as _apply_staged, automatic_updates as _automatic_updates, begin_update_boot
     _staged = begin_update_boot(state_dir, Path(__file__).resolve().parents[1])
     if _staged.get("rolled_back"):
         print("  update     : %s" % _staged.get("reason"), flush=True)
@@ -730,7 +730,8 @@ try:
     if _staged.get("status") == "applying":
         print("  update     : previous installation is unresolved; recovery and installer retained. Startup refused.", flush=True)
         raise SystemExit(1)
-    if _staged.get("staged") and _staged.get("status") == "staged":
+    if _staged.get("staged") and _staged.get("status") == "staged" and (
+            _staged.get("requested") is True or _automatic_updates(state_dir)):
         _applied = _apply_staged(state_dir, Path(__file__).resolve().parents[1])  # cancels the boot watchdog for Setup
         _start_boot_phase("prepare desktop")  # Setup has returned; the rest of startup is bounded again
         if _applied.get("rolled_back"):

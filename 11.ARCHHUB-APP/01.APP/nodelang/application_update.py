@@ -63,13 +63,26 @@ def save_application_setting(key, value, state_dir=None) -> dict:
     return saved_application_settings(root)
 
 
+def _settings_readable(state_dir=None) -> bool:
+    """False when the settings file is there but cannot be read: his choice is unknown then, not absent."""
+    import json
+    from .user_paths import state_directory
+    try:
+        saved = (Path(state_dir) if state_dir is not None else state_directory()) / "settings" / "settings.json"
+        return not saved.exists() or json.loads(saved.read_text(encoding="utf-8")) is not None
+    except (OSError, ValueError):
+        return False
+
+
 def default_update_policy(state_dir=None):
-    """The update policy: the user's saved Settings value for each key, else the catalogue default."""
+    """The update policy: the user's saved Settings value for each key, else the catalogue default.
+
+    Automatic installs need a readable choice: with a damaged settings file nothing installs unasked."""
     from .library_engines import LIBRARY_ITEM_ENGINES
     params = {**LIBRARY_ITEM_ENGINES["tool_workshop"]["params"], **saved_application_settings(state_dir)}
     return {"check_interval_minutes": int(params["update_check_interval_minutes"]),
             "idle_minutes": int(params["update_idle_minutes"]),
-            "auto_apply_on_quit": bool(params["update_auto_apply_on_quit"]),
+            "auto_apply_on_quit": bool(params["update_auto_apply_on_quit"]) and _settings_readable(state_dir),
             "channel": "preview" if params["update_preview_channel"] else "stable",
             "install_when_idle": bool(params["update_install_when_idle"])}
 
@@ -324,6 +337,8 @@ class ApplicationUpdate:
             if self._closed or self._state == "restarting" or now < self._next_check:
                 return self.status()
             policy = self._policy()
+            if policy.get("auto_apply_on_quit") is False:
+                return self.status()  # "Ask me first": only his own Check for updates looks or downloads
             interval = policy["check_interval_minutes"]
             if type(interval) is not int or not 1 <= interval <= 1440:
                 raise ValueError("Update check interval must be 1 to 1440 minutes")

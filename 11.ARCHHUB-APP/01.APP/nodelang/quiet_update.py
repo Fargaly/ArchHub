@@ -1839,6 +1839,7 @@ def _updater_phase(state_dir):
         return {'phase': 'unknown', 'build_id': '', 'held': type(exc).__name__, 'waited': ''}
     # auto_install_held is the one reading of the hold: a refusal by a process that has ended no longer holds.
     return {'phase': str(data.get('phase') or 'staged'), 'build_id': data['build_id'],
+            'automatic': automatic_updates(state_dir) or data.get('requested') is True,
             'held': auto_install_held(state_dir), 'waited': _last_wait(state_dir)}
 
 
@@ -1862,8 +1863,9 @@ def _release_line(installed, published, cause, updater, train):
     elif latest and installed == latest:
         line = "Installed build %s is the latest release." % installed
     elif latest and updater['phase'] == 'staged' and updater['build_id'] == latest:
-        line = ("Installed build %s. Latest release %s is downloaded and installs on the next restart%s." % (
-            installed, latest, "; held: " + updater['held'] if updater['held'] else ", with agents connected"))
+        line = ("Installed build %s. Latest release %s is downloaded%s." % (installed, latest,
+            "; press Update to install it" if not updater['automatic'] else
+            " and installs on the next restart" + ("; held: " + updater['held'] if updater['held'] else ", with agents connected")))
     elif latest:
         line = "Installed build %s. Latest release is %s." % (installed, latest)
     else:
@@ -2064,6 +2066,25 @@ def _reopen_after_update(state: Path, app_dir: Path, build_id: str, *, sleep, tr
 DEFERRED_RETRY_SECONDS = UPDATE_INSTALL_NODE["params"]["deferred_retry_seconds"]
 
 
+def automatic_updates(state_dir: Path) -> bool:
+    """Settings > Updates. False ("Ask me first"): nothing is downloaded or installed until he asks."""
+    from nodelang.application_update import default_update_policy
+    return default_update_policy(state_dir)["auto_apply_on_quit"] is True
+
+
+def _remember_request(state_dir: Path) -> bool:
+    """Keep his own Update press on the staged build, so a start after a slow close or a restart still installs it."""
+    try:
+        with _locked(state_dir) as updates:
+            data = _read_stage_marker(updates)
+            if data.get("phase", "staged") == "staged":
+                _marker(updates, {**data, "requested": True})
+        return True
+    except (OSError, ValueError) as error:  # the closing desktop may still hold the lock: the caller tries again
+        append_update_log(state_dir, "update: his Update press is not recorded yet (%s)" % error)
+        return False
+
+
 def maintain(app_dir: Path, opener=urllib.request.urlopen, *, sleep=time.sleep) -> int:
     """Check on start and every N minutes. Install when the desktop is not open.
 
@@ -2075,11 +2096,15 @@ def maintain(app_dir: Path, opener=urllib.request.urlopen, *, sleep=time.sleep) 
     if not _claim_maintainer(app_dir):
         return 0
     state = state_directory()
-    while True:
+    started = _digest(Path(__file__))
+    while _digest(Path(__file__)) == started:  # replaced in place: end, so the next start runs the new code
+        if not automatic_updates(state):
+            sleep(_check_policy()[0] * 60)
+            continue
         try:
             result = check_for_update(state, app_dir, opener)
             ready = result.get("staged") and result.get("status") == "staged" and result.get("prerelease") is not True
-            if ready and not _desktop_running():
+            if ready and not _desktop_running() and automatic_updates(state):  # he may have changed it meanwhile
                 try:
                     import psutil
                     psutil.Process(os.getpid())
@@ -2121,7 +2146,9 @@ def hand_off(app_dir: Path, *, relaunch: bool, tray: bool = False, expect=None, 
 
     poll = TRIGGER_NODE["params"]["file_poll_floor_seconds"]
     waited, applied, logged_deferral = 0.0, {}, False
+    remembered = automatic_updates(state)
     while True:
+        remembered = remembered or _remember_request(state)
         if not _desktop_running():
             applied = apply_staged(state, app_dir, stop_runtime=stop_runtime_processes, expect=expect)
             deferred = connector_install_deferred(str(applied.get("reason") or ""))

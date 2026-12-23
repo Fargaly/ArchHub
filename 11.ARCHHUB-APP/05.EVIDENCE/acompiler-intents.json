@@ -15669,6 +15669,14 @@
         "02.TESTS/tests_replica/test_release_workflow.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "COMPILERSTRINGMETHOD": {
+      "source": "Coordinator task 2026-12-24: the commit compiler refuses a method call on a plain Python string literal over 4096 characters as a foreground effect (E0102 R100). Admit only that case; every screen action, heavy command and lookup limit stays refused.",
+      "scope": [
+        "03.TOOLS/tools/archhub-compiler/src/intent.rs",
+        "03.TOOLS/tools/archhub-compiler/tests/conduct.rs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

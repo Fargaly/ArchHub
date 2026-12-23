@@ -15523,7 +15523,7 @@
       ]
     },
     "SIGNEDFIXES": {
-      "source": "Founder request 2026-12-23: small fixes reach installed apps without a full release, and nobody but our own release workflow can get code in. The existing updater admits a fix only with an offline-verified signature of release.yml on main; undo, crash recovery, a chosen earlier version and \"Ask me first\" keep working. Decision: D-094 in 14.DOCS/DECISIONS.md.",
+      "source": "Founder request 2026-12-23: small fixes reach installed apps without a full release, and nobody but our own release workflow can get code in. The existing updater admits a fix only with an offline-verified signature of release.yml on main; undo, crash recovery, a chosen earlier version and \"Ask me first\" keep working. Decision: D-103 in 14.DOCS/DECISIONS.md.",
       "scope": [
         "01.APP/nodelang/hotfix_security.py",
         "01.APP/nodelang/hotfix-trust.json",

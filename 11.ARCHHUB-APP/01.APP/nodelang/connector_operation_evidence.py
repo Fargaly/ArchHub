@@ -158,6 +158,8 @@ EVIDENCE: dict[str, dict[str, str]] = {
     "connector.call": _UNVERIFIED,
     "host.exec": {"court": "02.TESTS/tests/test_host_exec.py::test_python_host_binds_a_parameter_and_stamps_a_pdf"},
     "hosts.state": _UNVERIFIED,
+    "word.read_document": {"court": "02.TESTS/tests_replica/test_word_documents.py::test_word_read_returns_headings_text_and_tables"},
+    "word.write_document": {"court": "02.TESTS/tests_replica/test_word_documents.py::test_word_write_changes_only_the_text_asked_for"},
     "pdf.extract_text": {"court": _OWN + "test_pdf_extract_text_reads_a_real_page_twice"},
     "pdf.snip": _UNVERIFIED,
     "decide.optimize": {"court": "02.TESTS/tests/test_g6_optimize_schedule.py::test_optimize_knapsack_picks_the_best_pair"},

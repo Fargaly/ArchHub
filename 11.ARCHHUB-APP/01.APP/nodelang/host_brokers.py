@@ -1366,7 +1366,7 @@ def coordination_engine_table(gate):
     from .library_engines import draft_email
     engines = {}
     for name in COORDINATION_NODES:
-        if name.startswith(('excel.', 'pdf.')):
+        if name.startswith(('excel.', 'word.', 'pdf.')):
             effect = partial(office_coordination, name, owner_admitted=True)
         elif name == 'library.draft_email':
             effect = draft_email
@@ -1519,7 +1519,7 @@ ENGINES = {
 for _coordination_engine in ('outlook.search', 'outlook.read_thread', 'outlook.reply_draft', 'outlook.forward_draft'):
     ENGINES[_coordination_engine] = partial(outlook_correspondence, _coordination_engine)
 for _coordination_engine in ('excel.read_table', 'excel.build_workbook', 'excel.write_cells',
-                             'excel.share_workbook', 'excel.open', 'pdf.extract_text', 'pdf.snip'):
+                             'excel.share_workbook', 'excel.open', 'word.read_document', 'word.write_document', 'pdf.extract_text', 'pdf.snip'):
     ENGINES[_coordination_engine] = partial(office_coordination, _coordination_engine)
 
 

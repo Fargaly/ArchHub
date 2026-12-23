@@ -710,6 +710,23 @@ async def chat(req: Request,
     return await proxy.chat_completions(user=user, body=body)
 
 
+GUEST_EMAIL = "baboom-site-guest@archhub.io"
+
+
+@app.post("/v1/guest/chat/completions")
+async def guest_chat(req: Request, x_guest_key: str | None = Header(None)):
+    """BABOOM site visitors who have not signed in (founder 2026-12-23: real answers before sign-in).
+    Only the chat box on the BABOOM site holds the key; every guest shares one free-tier actor, so its daily free cap
+    bounds what all guests can spend. No key configured -> the route does not exist."""
+    import hmac
+    key = os.environ.get("BABOOM_GUEST_KEY", "")
+    if not key or not x_guest_key or not hmac.compare_digest(x_guest_key.encode(), key.encode()):
+        raise HTTPException(status_code=404, detail="not_found")
+    body = await req.json()
+    body["max_tokens"] = min(int(body.get("max_tokens") or 800), 1500)
+    return await proxy.chat_completions(user=db.get_or_create_user(GUEST_EMAIL), body=body)
+
+
 @app.post("/v1/memory/capture")
 async def memory_capture(req: Request,
                          authorization: str | None = Header(None)) -> dict:

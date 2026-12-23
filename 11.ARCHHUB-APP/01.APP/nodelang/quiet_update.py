@@ -72,7 +72,7 @@ APP_FOLDER_OWNERS = {
     'updates': 'quiet_update release handoff',
     'web-profile': 'nograph_launcher Qt browser profile',
     'agents': 'installed agent work files',
-    'BABOOM': 'user companion assets', 'goose': 'goose_runtime work files',
+    'BABOOM': 'user companion assets', 'goose': 'retired agent work files (protected user data)',
     'library': 'user imported host connectors',
     'custom_nodes': 'selfext runtime user mods',
     'payload': 'host_exec compiled connector payloads',

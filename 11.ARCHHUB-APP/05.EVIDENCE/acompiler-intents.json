@@ -14,7 +14,7 @@
       ]
     },
     "BABOOMCORE": {
-      "source": "Founder BABOOMCORE landing task, D-092 (2026-12-21): BABOOM runs ArchHub's own native agent loop; remove the packaged Goose runtime, tests, patches and release payload. Preserve the BABOOM owner's existing tested app-side changes and the user's installed Goose ACP agent. Bounded BABOOM, chat, release-path and installer tests via run-heavy BelowNormal, 1536 MB; independent Claude session-3333a03fcbb6 staged integrity review; commit only, no push/install/host/card actions.",
+      "source": "Founder BABOOMCORE landing task, D-093 (2026-12-21): BABOOM runs ArchHub's own native agent loop; remove the packaged Goose runtime, tests, patches and release payload. Preserve the BABOOM owner's existing tested app-side changes and the user's installed Goose ACP agent. Bounded BABOOM, chat, release-path and installer tests via run-heavy BelowNormal, 1536 MB; independent Claude session-3333a03fcbb6 staged integrity review; commit only, no push/install/host/card actions.",
       "scope": [
         "../.github/workflows/release.yml",
         "../14.DOCS/BABOOM.md",

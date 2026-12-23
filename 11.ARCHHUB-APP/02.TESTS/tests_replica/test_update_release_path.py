@@ -210,10 +210,10 @@ def test_agent_hosted_connectors_are_never_stopped_but_archhub_leftovers_are(tmp
         chains[number] = _transport_chain(app, host)
     leftover = _fake_process(2000000200, str(app / "nodelang" / "worker.exe"))
     chains[2000000200] = [(str(app / "nodelang" / "worker.exe"), "worker.exe"), (r"C:\Windows\explorer.exe", "")]
-    goose_child = _fake_process(2000000201, venv_python)  # BABOOM's goose ships inside the install: ArchHub's own
-    chains[2000000201] = [(venv_python, "python.exe tool.py"), (str(app / "goose.exe"), "goose.exe acp")]
+    worker_child = _fake_process(2000000201, venv_python)  # An install-owned worker remains eligible for shutdown.
+    chains[2000000201] = [(venv_python, "python.exe tool.py"), (str(app / "nodelang" / "worker.exe"), "worker.exe tool")]
     monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout=None: (list(procs), []))
-    stopped = qu.stop_runtime_processes(app, process_iter=lambda _attrs: [*processes, leftover, goose_child],
+    stopped = qu.stop_runtime_processes(app, process_iter=lambda _attrs: [*processes, leftover, worker_child],
                                         session_zero=lambda _pid: False, chain_of=lambda p: chains[p.pid])
     assert stopped == [2000000200, 2000000201]
     for transport in processes:
@@ -2378,6 +2378,175 @@ def test_clean_windows_verify_checks_the_installed_update_controller():
     assert "real_app_check/update_controller_check.py" in workflow
     assert "archhub-verify-published/update-controller.json" in workflow   # uploaded beside install.json
     assert (ROOT / "03.TOOLS/tools/real_app_check/update_controller_check.py").is_file()
+
+
+@pytest.fixture
+def release_workflow():
+    yaml = pytest.importorskip("yaml")
+    return yaml.safe_load((ROOT / "../.github/workflows/release.yml").read_text(encoding="utf-8"))
+
+
+def _evaluate(expression, context, status):
+    """The subset of GitHub expressions used here, including the implicit success guard."""
+    if expression is None:
+        return status == "success"
+    text = str(expression).strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    checks = {"success": status == "success", "failure": status == "failure", "cancelled": status == "cancelled", "always": True}
+    if not any(f"{name}()" in text for name in checks) and status != "success":
+        return False
+    for name, value in checks.items():
+        text = text.replace(f"{name}()", repr(value))
+
+    def reference(match):
+        name = match[0]
+        step, output, _key = name.partition(".outputs.")
+        if output and f"{step}.outcome" in context:
+            return repr(context.get(name, ""))
+        return repr(context[name])
+
+    text = re.sub(r"\b(?:github|inputs|steps)(?:\.[a-zA-Z_][a-zA-Z0-9_-]*)+", reference, text)
+    text = re.sub(r"!(?!=)", " not ", text).replace("&&", " and ").replace("||", " or ")
+    return bool(eval(text.strip(), {"__builtins__": {}}, {}))
+
+
+def _ran(workflow, event, mode, results=None):
+    """Run step guards in source order, exposing only already-completed step outputs."""
+    results = results or {}
+    ran, statuses = {}, {}
+    triggers = workflow.get("on", workflow.get(True))
+    defaults = {f"inputs.{name}": spec.get("default", False if spec["type"] == "boolean" else "")
+                for name, spec in triggers["workflow_dispatch"]["inputs"].items()}
+    for name, job in workflow["jobs"].items():
+        needs = job.get("needs", [])
+        needs = [needs] if isinstance(needs, str) else needs
+        context = {**defaults, "github.event_name": event, "inputs.mode": mode}
+        if not all(statuses.get(need) == "success" for need in needs) or not _evaluate(job.get("if"), context, "success"):
+            continue
+        ran[name], status = [], "success"
+        for step in job["steps"]:
+            step_id = step.get("id")
+            outcome, outputs = "skipped", {}
+            if _evaluate(step.get("if"), context, status):
+                ran[name].append(step.get("name", step.get("uses", "")))
+                outcome, outputs = results.get(step_id, ("success", {}))
+                if outcome in ("failure", "cancelled"):
+                    status = outcome
+            if step_id:
+                context[f"steps.{step_id}.outcome"] = outcome
+                context.update({f"steps.{step_id}.outputs.{key}": value for key, value in outputs.items()})
+        statuses[name] = status
+    return ran
+
+
+def _uploads(workflow, ran):
+    return [step for step in workflow["jobs"]["build"]["steps"]
+            if step.get("name") in ran and step.get("uses", "").startswith("actions/upload-artifact@")]
+
+
+RELEASE_DISPATCHES = [("workflow_dispatch", "release"), ("repository_dispatch", None)]
+
+
+@pytest.mark.parametrize("mode", ["check", "goose", "unexpected", ""])
+def test_a_retired_or_unexpected_mode_runs_no_job(release_workflow, mode):
+    triggers = release_workflow.get("on", release_workflow.get(True))
+    offered = triggers["workflow_dispatch"]["inputs"]["mode"]
+    assert offered["options"] == ["release", "build", "verify-published"] and offered["default"] == "release"
+    assert _ran(release_workflow, "workflow_dispatch", mode) == {}
+    assert set(_ran(release_workflow, "workflow_dispatch", "verify-published")) == {"verify-published"}
+
+
+def test_build_dispatch_reuses_packaging_with_read_only_permissions_and_no_publish(release_workflow):
+    ran = _ran(release_workflow, "workflow_dispatch", "build")
+    assert set(ran) == {"build"}
+    assert release_workflow["permissions"] == {"contents": "read"}
+    job = release_workflow["jobs"]["build"]
+    assert job["permissions"] == {"contents": "read"}
+    steps = [step for step in job["steps"] if step.get("name") in ran["build"]]
+    body = pytest.importorskip("yaml").safe_dump(steps)
+    assert "build_release.ps1" in body
+    for forbidden in ("publish_release", "gh release", "GH_TOKEN", "github.token", "persist-credentials: true"):
+        assert forbidden not in body
+    [upload] = _uploads(release_workflow, ran["build"])
+    assert {"release-output/ArchHub-Setup-0.exe", "release-output/ArchHub-Setup-0.exe.sha256"} <= set(
+        upload["with"]["path"].splitlines())
+    publish = release_workflow["jobs"]["publish"]
+    publish_step = next(step for step in publish["steps"] if "publish_release.ps1" in step.get("run", ""))
+    release_only = "${{ github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'release') }}"
+    assert publish["if"] == publish_step["if"] == release_only
+
+
+@pytest.mark.parametrize("event,mode", RELEASE_DISPATCHES)
+def test_release_dispatches_run_the_whole_build_and_publish_path(release_workflow, event, mode):
+    other_paths = {"Prepare build-only artifact checksums", "Retain build-only installer and release evidence",
+                   "Retain failed snapshot and partial build for inspection"}
+    every = {name: [step.get("name", step.get("uses", "")) for step in release_workflow["jobs"][name]["steps"]
+                    if step.get("name") not in other_paths]
+             for name in ("build", "publish")}
+    assert _ran(release_workflow, event, mode) == every
+    assert "build" in release_workflow["jobs"]["publish"]["needs"]
+
+
+@pytest.mark.parametrize("event,mode", [("workflow_dispatch", "build"), *RELEASE_DISPATCHES])
+def test_installer_dispatch_installs_locked_studio_dependencies_before_compiling(release_workflow, event, mode):
+    steps = release_workflow["jobs"]["build"]["steps"]
+    checkout = next(step for step in steps if step["name"] == "Check out selected runtime and installer")
+    install = next(step for step in steps if step.get("run") == "npm ci --no-audit --no-fund")
+    ran = _ran(release_workflow, event, mode)["build"]
+    assert install["working-directory"] == checkout["with"]["path"] + "/11.ARCHHUB-APP"
+    assert (ROOT / "package-lock.json").is_file()
+    assert (ran.index("Use the reviewed Studio build runtime") < ran.index(install["name"])
+            < ran.index("Compile Studio and installer from verified source snapshots"))
+
+
+@pytest.mark.parametrize("mode", ["build", "release"])
+def test_packaging_step_supplies_the_existing_x64_environment_loader(release_workflow, mode):
+    step = next(step for step in release_workflow["jobs"]["build"]["steps"] if "build_release.ps1" in step.get("run", "")
+                and step.get("id") == "installer")
+    assert step["name"] in _ran(release_workflow, "workflow_dispatch", mode)["build"]
+    run = step["run"]
+    assert "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" in run
+    assert "VC/Auxiliary/Build/vcvars64.bat" in run
+    assert "selected/11.ARCHHUB-APP/03.TOOLS/tools/archhub-compiler/target/msvc" in run
+    assert run.index("Set-Content -LiteralPath (Join-Path $msvc 'setup_x64.bat')") < run.index("build_release.ps1")
+
+
+@pytest.mark.parametrize("event,mode", [("workflow_dispatch", "build"), *RELEASE_DISPATCHES])
+@pytest.mark.parametrize("outcome", ["failure", "cancelled"])
+def test_a_failed_or_cancelled_installer_step_never_publishes(release_workflow, event, mode, outcome):
+    installer = next(step for step in release_workflow["jobs"]["build"]["steps"] if step.get("id") == "installer")
+    assert not installer.get("continue-on-error", False)
+    ran = _ran(release_workflow, event, mode, {"installer": (outcome, {"missing_host_payloads": "true"})})
+    assert "publish" not in ran
+    kept = [step["name"] for step in _uploads(release_workflow, ran["build"])]
+    inspected = outcome == "failure" and mode != "build"
+    assert kept == (["Retain failed snapshot and partial build for inspection"] if inspected else [])
+
+
+def test_the_installer_step_fails_whenever_the_build_script_refuses(release_workflow, tmp_path, monkeypatch):
+    pwsh = shutil.which("pwsh")
+    if not pwsh:
+        pytest.skip("PowerShell runs the isolated installer step fixture")
+    installer = next(step for step in release_workflow["jobs"]["build"]["steps"] if step.get("id") == "installer")
+    script = (ROOT / "../15.RELEASES/installer/build_release.ps1").read_text(encoding="utf-8")
+    coverage_error = re.search(r"throw '(Stable release native host coverage failed;[^']+)'", script)[1]
+    stub = tmp_path / "selected/15.RELEASES/installer/build_release.ps1"
+    stub.parent.mkdir(parents=True)
+    stub.write_text("param($BuildId,$RuntimePythonPath,$BrokerReviewPath,$OutputDirectory)\n"
+                    "if ($env:FIXTURE_INSTALLER_ERROR) { throw $env:FIXTURE_INSTALLER_ERROR }\n", encoding="utf-8")
+    call = tmp_path / "installer-call.ps1"
+    call.write_text("$ErrorActionPreference = 'Stop'\ntry {\n"
+                    + installer["run"].split("\ntry {\n", 1)[1], encoding="utf-8")
+    for name, value in (("GITHUB_OUTPUT", tmp_path / "github-output"), ("GITHUB_WORKSPACE", tmp_path),
+                        ("BUILD_ID", "fixture"), ("RUNTIME_PYTHON_PATH", "fixture"), ("BROKER_REVIEW_PATH", "fixture")):
+        monkeypatch.setenv(name, str(value))
+    for error in ("", "Independent review invalid.", coverage_error):
+        monkeypatch.setenv("FIXTURE_INSTALLER_ERROR", error)
+        result = subprocess.run([pwsh, "-NoProfile", "-File", str(call)], cwd=tmp_path, capture_output=True, text=True,
+                                timeout=60)
+        assert (result.returncode != 0) == bool(error), result.stderr
+        assert error in result.stderr
 
 
 def test_preview_channel_picks_the_newest_validated_build_whatever_the_list_order():

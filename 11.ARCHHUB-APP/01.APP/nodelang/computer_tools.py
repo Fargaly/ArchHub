@@ -263,15 +263,19 @@ def desktop_control(params: Mapping[str, object], feeds: Mapping[str, object] | 
 
 # ---------------------------------------------------------- universal agent --
 def universal_agent(params: Mapping[str, object], feeds: Mapping[str, object] | None = None):
-    """ArchHub's own agent: any model route, every ArchHub tool, the same Approve card."""
+    """BABOOM on the canvas: the same loop BABOOM runs (D-093): any model route, every ArchHub tool, the same Approve
+    card. A blank route takes BABOOM's route list from the one resolver; the node runs whether or not the companion is on."""
+    from .model_router import resolve
     from .native_agentic_loop import run_universal_agent
     feeds = feeds or {}
     task = str(feeds.get('task') or params.get('task') or '').strip()
     instructions = str(params.get('instructions') or '').strip()
     if not task and not instructions:
         raise ValueError('Wire a task or write instructions.')
-    result = run_universal_agent(task or 'Follow the instructions.', route=str(params.get('route') or AGENT_PARAMS['route']),
-                                 instructions=instructions, max_steps=_int(params, 'max_steps', 12, 1, 32))
+    route, *fallbacks = resolve('BABOOM', model=str(params.get('route') or AGENT_PARAMS['route']) or None)
+    result = run_universal_agent(task or 'Follow the instructions.', route=route, instructions=instructions,
+                                 max_steps=_int(params, 'max_steps', 12, 1, 32),
+                                 **({'fallback_routes': fallbacks} if fallbacks else {}))
     return {'result': result['answer'], 'steps': result['steps'], 'out': result}, str(result['answer'])[:120]
 
 
@@ -368,7 +372,7 @@ TOOL_ROWS = (
     {'id': 'desktop_act', 'title': 'Desktop: invoke or type', 'engine': 'desktop.control', 'cat': 'connect',
      'sub': 'Invoke or set the text of one control',
      'params': {'action': 'invoke', 'window': '', 'element': '', 'text': '', 'max_items': 300, 'idle_seconds': 120}},
-    {'id': 'agent_universal', 'title': 'ArchHub agent', 'engine': 'agent.universal', 'cat': 'agents',
+    {'id': 'agent_universal', 'title': 'BABOOM', 'engine': 'agent.universal', 'cat': 'agents',
      'sub': 'Any model, every ArchHub tool, the same Approve card',
      'params': {'route': '', 'instructions': '', 'max_steps': 12},
      'ports': {'target': [{'id': 'task', 'type': 'text'}],

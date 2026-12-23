@@ -10,10 +10,10 @@ on:
         required: false
         type: string
       mode:
-        description: 'release (build and publish) and build (installer and Goose artifacts) need every supported Autodesk SDK and stop at once on a runner without them (build the full installer with 15.RELEASES/installer/build_release.ps1 on the CAD-capable Windows host); on hosted windows-2025 use goose (engine only) or check (Goose cargo check only); verify-published installs the pinned public release'
+        description: 'release builds and publishes; build retains the installer without publishing. Both require every supported Autodesk SDK. verify-published installs the pinned public release.'
         required: false
         type: choice
-        options: [release, check, build, goose, verify-published]
+        options: [release, build, verify-published]
         default: release
       published_candidate:
         description: 'Optional exact installer JSON: build_id, bytes (integer), sha256; empty uses the pinned release'
@@ -57,67 +57,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Check-only candidate run: read-only token, no installer, no artifact or cache upload, no publish.
-  # Its upper bound is the goose.source node's check_timeout_minutes (the measured 120-minute release-run budget).
-  goose-check-budget:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'check' }}
-    runs-on: windows-2025
-    permissions:
-      contents: read
-    outputs:
-      minutes: ${{ steps.budget.outputs.minutes }}
-    steps:
-      - name: Check out the pinned build settings (read only)
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          path: selected
-          persist-credentials: false
-          sparse-checkout: 15.RELEASES/windows/goose-pin.json
-          sparse-checkout-cone-mode: false
-      - name: Read the check budget from the goose.source node
-        id: budget
-        if: ${{ inputs.mode == 'check' }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $minutes = (Get-Content -Raw selected/15.RELEASES/windows/goose-pin.json | ConvertFrom-Json).params.check_timeout_minutes
-          if ($minutes -isnot [long] -and $minutes -isnot [int]) { throw 'goose.source check_timeout_minutes must be a whole number.' }
-          if ($minutes -lt 1) { throw 'goose.source check_timeout_minutes must be positive.' }
-          "minutes=$minutes" >> $env:GITHUB_OUTPUT
-
-  goose-check:
-    needs: goose-check-budget
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'check' }}
-    runs-on: windows-2025
-    timeout-minutes: ${{ fromJSON(needs.goose-check-budget.outputs.minutes) }}
-    permissions:
-      contents: read
-    steps:
-      - name: Check out the candidate revision (read only)
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          path: selected
-          persist-credentials: false
-      - name: Use the Python that runs build_goose.py
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Check Goose from pinned source with ArchHub's patches and lock (cargo check only)
-        if: ${{ inputs.mode == 'check' }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          python selected/15.RELEASES/windows/build_goose.py --check --source (Join-Path $env:RUNNER_TEMP 'goose-src') --archhub-rev $env:GITHUB_SHA
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            [Console]::Error.WriteLine("goose-cli cargo check failed on the pinned source with ArchHub patches (exit $code).")
-            exit $code
-          }
-
   build:
-    if: ${{ github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'release' || inputs.mode == 'build' || inputs.mode == 'goose')) }}
+    if: ${{ github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'release' || inputs.mode == 'build')) }}
     runs-on: windows-2025
     permissions:
       contents: read
@@ -157,7 +98,6 @@ jobs:
           node-version: '24.13.0'
           package-manager-cache: false
       - name: Install locked Studio build dependencies
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'goose' }}
         working-directory: selected/11.ARCHHUB-APP
         shell: pwsh
         run: npm ci --no-audit --no-fund
@@ -166,7 +106,6 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the release court's runtime and the installer compiler
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'goose' }}
         shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check -r selected/11.ARCHHUB-APP/requirements.txt pytest
@@ -180,18 +119,16 @@ jobs:
         working-directory: selected/11.ARCHHUB-APP
         shell: pwsh
         run: |
-          # goose mode skips the court install step above, so this step brings its own test runner
           python -m pip install --disable-pip-version-check -q -r requirements.txt pytest
           if ($LASTEXITCODE -ne 0) { throw 'The console-window gate could not install its test runner.' }
           python -B -m pytest -q -p no:cacheprovider 02.TESTS/tests_replica/test_app_never_pops_a_console.py
           if ($LASTEXITCODE -ne 0) { throw 'A hook or spawn would open a console window on the desktop.' }
       - name: Name missing Autodesk SDKs before the engine compile
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'goose' }}
         shell: pwsh
         run: |
           $missing = python -E -s -B selected/15.RELEASES/windows/check_update_offer.py --missing-host-sdks $env:ProgramFiles
           if ($LASTEXITCODE -ne 0) {
-            throw "This runner lacks the Autodesk SDKs a stable installer needs: $missing. Build the full installer on the CAD-capable Windows host (15.RELEASES/installer/build_release.ps1); on a hosted runner use mode goose for the engine only."
+            throw "This runner lacks the Autodesk SDKs a stable installer needs: $missing. Build the full installer on the CAD-capable Windows host (15.RELEASES/installer/build_release.ps1)."
           }
       - name: Supply the runner's Rust toolchain to the ArchHub compiler
         shell: pwsh
@@ -422,7 +359,7 @@ jobs:
           $stamp = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
           $buildId = "$stamp-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT-${{ steps.source.outputs.revision }}"
           "build_id=$buildId" >> $env:GITHUB_OUTPUT
-      - name: Verify independent review and build the bundled runtime from pinned source
+      - name: Verify independent broker review
         shell: pwsh
         env:
           SOURCE_REVISION: ${{ steps.source.outputs.revision }}
@@ -436,13 +373,8 @@ jobs:
           if (-not $last) { throw 'No earlier build-* tag names the commits this broker review must not have written.' }
           python selected/11.ARCHHUB-APP/03.TOOLS/tools/pipeline/integrity_gate.py --repo selected broker $last $env:SOURCE_REVISION --broker-review $env:BROKER_REVIEW_PATH
           if ($LASTEXITCODE -ne 0) { throw 'Rule 42: the broker review must come from a vendor that wrote none of this release.' }
-          $build = Join-Path $env:RUNNER_TEMP 'goose-build'
-          python selected/15.RELEASES/windows/build_goose.py --source (Join-Path $env:RUNNER_TEMP 'goose-src') --output $build --archhub-rev $env:SOURCE_REVISION
-          if ($LASTEXITCODE -ne 0) { throw 'Goose did not build from its pinned source.' }
-          "GOOSE_BUILD_PATH=$build" >> $env:GITHUB_ENV
       - name: Use Setup's Python for the packed connector runtime
         id: runtime_python
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'goose' }}
         uses: actions/setup-python@v6
         with:
           python-version: '3.14.7'
@@ -450,7 +382,6 @@ jobs:
           update-environment: false
       - name: Compile Studio and installer from verified source snapshots
         id: installer
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'goose' }}
         shell: pwsh
         env:
           BUILD_ID: ${{ steps.identity.outputs.build_id }}
@@ -471,7 +402,7 @@ jobs:
           try {
             ./selected/15.RELEASES/installer/build_release.ps1 `
               -BuildId $env:BUILD_ID -RuntimePythonPath $env:RUNTIME_PYTHON_PATH `
-              -GooseBuildPath $env:GOOSE_BUILD_PATH -BrokerReviewPath $env:BROKER_REVIEW_PATH `
+              -BrokerReviewPath $env:BROKER_REVIEW_PATH `
               -OutputDirectory "$env:GITHUB_WORKSPACE/release-output"
           } catch {
             if ($_.Exception.Message -ceq 'Stable release native host coverage failed; no installer was compiled.') {
@@ -479,40 +410,6 @@ jobs:
             }
             throw
           }
-      - name: Prepare standalone Goose runtime checksums
-        id: goose_checksums
-        if: ${{ !cancelled() && ((success() && github.event_name == 'workflow_dispatch' && inputs.mode == 'goose') || (failure() && steps.installer.outputs.missing_host_payloads == 'true')) }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          foreach ($name in @('goose.exe', 'receipt.json', 'LICENSE')) {
-            $path = Join-Path $env:GOOSE_BUILD_PATH $name
-            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $name" | Set-Content -LiteralPath "$path.sha256" -Encoding ascii
-          }
-      - name: Retain standalone Goose runtime, receipt and license
-        if: ${{ !cancelled() && steps.goose_checksums.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: archhub-goose-${{ steps.identity.outputs.build_id }}
-          path: |
-            ${{ runner.temp }}/goose-build/goose.exe
-            ${{ runner.temp }}/goose-build/goose.exe.sha256
-            ${{ runner.temp }}/goose-build/receipt.json
-            ${{ runner.temp }}/goose-build/receipt.json.sha256
-            ${{ runner.temp }}/goose-build/LICENSE
-            ${{ runner.temp }}/goose-build/LICENSE.sha256
-          if-no-files-found: error
-          compression-level: 0
-      - name: Prove Office round-trips in the built Goose
-        if: ${{ github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'release') }}
-        working-directory: selected/11.ARCHHUB-APP
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:ARCHHUB_RELEASE_GOOSE_EXE = (Resolve-Path -LiteralPath (Join-Path $env:GOOSE_BUILD_PATH 'goose.exe')).ProviderPath
-          python -B -m pytest -q -s 02.TESTS/tests_replica/test_goose_source.py::test_release_goose_office_round_trips
-          if ($LASTEXITCODE -ne 0) { throw 'Office round-trips failed in the built Goose.' }
       - name: Prove installed users' updater accepts this build (dry run)
         if: ${{ github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'release') }}
         shell: pwsh
@@ -542,15 +439,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           python -B selected/11.ARCHHUB-APP/03.TOOLS/tools/real_app_check/profile_guard.py --profile "$env:RUNNER_TEMP/archhub-offer-check" selected/15.RELEASES/windows/check_update_offer.py release-output --expected-revision '${{ steps.source.outputs.revision }}'
-          if ($LASTEXITCODE -ne 0) { throw 'Build-only Setup failed the stable release check. Use goose mode for a runtime-only artifact.' }
-          Copy-Item -LiteralPath (Join-Path $env:GOOSE_BUILD_PATH 'goose.exe'), (Join-Path $env:GOOSE_BUILD_PATH 'receipt.json') -Destination release-output
-          Copy-Item -LiteralPath (Join-Path $env:GOOSE_BUILD_PATH 'LICENSE') -Destination release-output/goose-LICENSE.txt
-          foreach ($name in @('ArchHub-Setup-0.exe', 'goose.exe', 'receipt.json')) {
+          if ($LASTEXITCODE -ne 0) { throw 'Build-only Setup failed the stable release check.' }
+          foreach ($name in @('ArchHub-Setup-0.exe')) {
             $path = Join-Path release-output $name
             $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $name" | Set-Content -LiteralPath "$path.sha256" -Encoding ascii
           }
-      - name: Retain build-only installer, Goose and receipt
+      - name: Retain build-only installer and release evidence
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'build' }}
         uses: actions/upload-artifact@v7
         with:
@@ -558,11 +453,6 @@ jobs:
           path: |
             release-output/ArchHub-Setup-0.exe
             release-output/ArchHub-Setup-0.exe.sha256
-            release-output/goose.exe
-            release-output/goose.exe.sha256
-            release-output/receipt.json
-            release-output/receipt.json.sha256
-            release-output/goose-LICENSE.txt
             release-output/release.json
             release-output/release-notes.md
             release-output/source-manifest.tsv

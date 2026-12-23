@@ -1754,8 +1754,6 @@ Reference rows: 4615
 | External interpreter/tool | `01.APP/nodelang/flow_import.py:389` |
 | External interpreter/tool | `01.APP/nodelang/flow_import.py:390` |
 | External interpreter/tool | `01.APP/nodelang/flow_import.py:391` |
-| External interpreter/tool | `01.APP/nodelang/goose_runtime.py:16` |
-| Credential boundary | `01.APP/nodelang/goose_runtime.py:72` |
 | External interpreter/tool | `01.APP/nodelang/governance_policy.py:1` |
 | External interpreter/tool | `01.APP/nodelang/governance_policy.py:4` |
 | External interpreter/tool | `01.APP/nodelang/governance_policy.py:5` |

@@ -290,3 +290,70 @@ def test_join_failure_leaves_no_brain_and_says_why(tmp_path, monkeypatch):
     assert 'Workshop' in baboom_nograph.reason()
     monkeypatch.setattr(baboom_nograph, '_join_workshop', lambda *args: None)
     assert isinstance(baboom_nograph.start(tmp_path, tmp_path), baboom_nograph.OwnLoop)
+
+
+def test_a_busy_workshop_delays_the_join_and_never_ends_it(tmp_path, monkeypatch, no_real_credential_store):
+    """2026-12-23, installed app: the store was busy past the call's deadline, BABOOM blamed its credential and stayed
+    out until the next launch. A real writer holds the real store here; it lets go at the second try."""
+    import functools
+    import sqlite3
+    from app import secrets_store
+    from nodelang import baboom_nograph, workshop_mailbox
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path))
+    monkeypatch.setattr(secrets_store, 'load_credential', no_real_credential_store.load_api_key)
+    for name, value in (('brain', None), ('error', ''), ('state_dir', tmp_path)):
+        monkeypatch.setitem(baboom_nograph._STATE, name, value)
+    with workshop_mailbox.application_history():
+        pass  # the store exists before the writer takes it
+    monkeypatch.setattr(workshop_mailbox, 'call', functools.partial(
+        workshop_mailbox.call, timeout_seconds=0.5, store_busy_timeout_seconds=0.1))
+    writer = sqlite3.connect(workshop_mailbox.profile_database(), isolation_level=None)
+    writer.execute('BEGIN IMMEDIATE')
+    said = []
+
+    join = baboom_nograph._join_workshop
+
+    def joining(*args):
+        said.append((baboom_nograph.reason(), baboom_nograph.brain()))
+        if len(said) == 2:
+            writer.execute('ROLLBACK')
+        return join(*args)
+    monkeypatch.setattr(baboom_nograph, '_join_workshop', joining)
+    try:
+        assert isinstance(baboom_nograph.start(tmp_path, tmp_path), baboom_nograph.OwnLoop)
+    finally:
+        writer.close()
+    assert len(said) == 2 and 'busy' in said[1][0] and 'credential' not in said[1][0] and said[1][1] is None
+    assert baboom_nograph._STATE['error'] == '' and baboom_nograph.own_session(tmp_path)
+
+
+def test_turning_baboom_off_ends_the_wait_for_a_busy_workshop(tmp_path, monkeypatch):
+    import sqlite3
+    from nodelang import baboom_nograph
+    for name, value in (('brain', None), ('error', ''), ('state_dir', tmp_path)):
+        monkeypatch.setitem(baboom_nograph._STATE, name, value)
+
+    def busy(*args):
+        (tmp_path / 'settings').mkdir()
+        (tmp_path / 'settings/baboom.json').write_text('{"startup": "off"}', encoding='utf-8')
+        error = sqlite3.OperationalError('database is locked')
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        raise error
+
+    monkeypatch.setattr(baboom_nograph, '_join_workshop', busy)
+    assert baboom_nograph.start(tmp_path, tmp_path) is None
+    assert baboom_nograph.reason() == 'BABOOM is turned off in Settings.'
+
+
+def test_a_join_that_cannot_work_says_its_real_reason(tmp_path, monkeypatch, capsys):
+    from nodelang import baboom_nograph
+    for name, value in (('brain', None), ('error', ''), ('state_dir', tmp_path)):
+        monkeypatch.setitem(baboom_nograph._STATE, name, value)
+    leaked = 'sk-' + 'x' * 20  # built at run time: a credential shape, not a credential
+
+    def refused(*args):
+        raise ValueError('Declare between 1 and 128 paths ' + leaked)
+    monkeypatch.setattr(baboom_nograph, '_join_workshop', refused)
+    assert baboom_nograph.start(tmp_path, tmp_path) is None
+    said = baboom_nograph.reason() + capsys.readouterr().out
+    assert 'Declare between 1 and 128 paths' in said and leaked not in said and 'credential' not in said

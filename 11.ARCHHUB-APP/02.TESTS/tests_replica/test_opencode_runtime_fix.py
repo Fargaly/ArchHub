@@ -1,4 +1,5 @@
 """OPENCODEFIX: executable ancestry and private-pipe failure boundaries."""
+import json
 import logging
 import os
 import subprocess
@@ -43,45 +44,39 @@ def test_update_preserves_opencode_hosted_connector(tmp_path):
     assert quiet_update._agent_transport(chain, root) == 'agent_run'
 
 
-def test_disconnected_private_pipe_is_busy_without_retry(tmp_path, monkeypatch, caplog):
+def test_pipe_dropped_before_the_request_reconnects_and_sends_once(tmp_path, monkeypatch):
     env = {'ARCHHUB_TEST_STATE_DIR': str(tmp_path)}
-    name = hooks._pipe_name(env)
-    server = win32pipe.CreateNamedPipe(name, win32pipe.PIPE_ACCESS_DUPLEX,
+    server = win32pipe.CreateNamedPipe(hooks._pipe_name(env), win32pipe.PIPE_ACCESS_DUPLEX,
         win32pipe.PIPE_TYPE_MESSAGE | win32pipe.PIPE_READMODE_MESSAGE | win32pipe.PIPE_WAIT,
         TEST_NODE['params']['pipe_instances'], 0, 0, 0, None)
     disconnected = threading.Event()
-    fairness = hooks._PipeFairness()
-    key = (os.getpid(), hooks._process_facts(os.getpid())[3])
-    assert fairness.admit(key)
+    requests, checks = [], []
 
-    def close_first():
+    def drop_then_answer():
         win32pipe.ConnectNamedPipe(server, None)
-        assert not fairness.admit(key)
         win32pipe.DisconnectNamedPipe(server)
         disconnected.set()
+        win32pipe.ConnectNamedPipe(server, None)
+        requests.append(json.loads(win32file.ReadFile(server, 65536)[1]))
+        win32file.WriteFile(server, b'{"taken": true}')
 
-    thread = threading.Thread(target=close_first)
-    thread.start()
-    create = win32file.CreateFile
-    calls = []
-
-    def connect(*args):
-        calls.append(args[0])
-        assert len(calls) == 1, 'Disconnected, unauthenticated server must not be retried'
-        handle = create(*args)
+    def trusted(handle):
+        checks.append(handle)
+        # A verified ArchHub drops the first connection; the real pipe handle then reports the real Windows error.
         assert disconnected.wait(TEST_NODE['params']['barrier_seconds'])
-        return handle
+        return True
 
-    monkeypatch.setattr(win32file, 'CreateFile', connect)
+    monkeypatch.setattr(hooks, '_trusted_server', trusted)
+    thread = threading.Thread(target=drop_then_answer, daemon=True)
+    thread.start()
+    request = {'op': 'take_permit', 'digest': 'unused'}
     try:
-        with caplog.at_level(logging.WARNING):
-            assert hooks._broker_call(env, {'op': 'take_permit', 'digest': 'unused'}) == {'_app_busy': True}
-        assert 'server pid' in caplog.text.lower()
-        assert 'not ArchHub' not in caplog.text
+        assert hooks._broker_call(env, request) == {'taken': True}
+        assert requests == [request] and len(checks) == 2
     finally:
         thread.join(TEST_NODE['params']['barrier_seconds'])
-        assert not thread.is_alive()
-        win32file.CloseHandle(server)
+        if not thread.is_alive():   # closing a pipe another thread still waits on would hang the run
+            win32file.CloseHandle(server)
 
 
 @pytest.mark.parametrize('failure', ['image', 'owner', 'parent', 'parent-image', 'parent-owner', 'parent-age', 'none', 'server-facts', 'expected'])

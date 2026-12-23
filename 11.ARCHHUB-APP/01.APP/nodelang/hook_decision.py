@@ -6280,8 +6280,9 @@ def _trusted_server(handle) -> bool:
         logging.getLogger(__name__).warning("Decision pipe image check failed: expected installed interpreter unavailable; refused.")
         return False
     pid = ctypes.c_ulong(0)
-    if not ctypes.windll.kernel32.GetNamedPipeServerProcessId(int(handle), ctypes.byref(pid)):
-        error = ctypes.windll.kernel32.GetLastError()
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)   # windll's GetLastError may already be overwritten
+    if not kernel32.GetNamedPipeServerProcessId(ctypes.c_void_p(int(handle)), ctypes.byref(pid)):
+        error = ctypes.get_last_error()
         logging.getLogger(__name__).warning("Decision pipe server pid check failed (Windows error %s); identity unavailable; no request sent.", error)
         import pywintypes
         raise pywintypes.error(error, 'GetNamedPipeServerProcessId', 'Server identity unavailable')
@@ -6343,6 +6344,9 @@ def _broker_call(environment, request):
             break
         except pywintypes.error as disconnected:
             win32file.CloseHandle(handle)
+            if disconnected.winerror in (109, 232, 233) and remaining():
+                time.sleep(min(.01, remaining() / 1000))
+                continue   # no WriteFile was attempted: retrying cannot duplicate a take
             logging.getLogger(__name__).warning("Decision pipe connection ended before request; server verification/connection unavailable (Windows error %s); call did not run.", disconnected.winerror)
             return {"_app_busy": True}
     try:

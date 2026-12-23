@@ -13910,6 +13910,13 @@
         "06.CLOUD/cloud_backend/deploy.ps1",
         "06.CLOUD/cloud_backend/fly.toml",
         "CHANGELOG.md",
+        "../12.WEBSITE/sync_changelog.py",
+        "../15.RELEASES/installer/build_release.ps1",
+        "../12.WEBSITE/data/held_release.json",
+        "../12.WEBSITE/release_surfaces.py",
+        "../12.WEBSITE/README.md",
+        "../.github/workflows/site-release-sync.yml",
+        "03.TOOLS/packaging/README.md",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },

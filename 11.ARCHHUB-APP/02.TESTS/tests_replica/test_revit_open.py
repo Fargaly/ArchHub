@@ -622,12 +622,12 @@ def test_upfront_script_real_broker_receipt_reaches_core_once(fixture_exe, monke
         replay = {"kind": "connector", "connector": "archhub.commands", "action": "revit_execute_csharp",
                   "arguments": {**body, "port": port}}
         binding = brokers.script_card_binding(replay)
-        assert binding and binding["document"]["path"] == path and "version" not in binding["document"]
+        assert binding and binding["document"]["path"] == path and binding["document"]["version"]
         sent.clear(); routes.clear()
         token = hooks._CLAIMED_ASK.set({"row": {"id": "upfront-http", "replay": replay, "script_binding": binding}})
         if between:
             state.with_name(state.name + "." + between).write_text(between)
-        if between in ("switch", "reopen"):
+        if between:
             with pytest.raises(brokers.BridgeRefused, match="Fixture") as error:
                 brokers.broker_call("revit", "/exec", body, timeout=10)
             assert routes == ["/exec-binding"]

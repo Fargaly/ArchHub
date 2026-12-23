@@ -26,9 +26,13 @@ import socket
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / "01.APP/nodelang/launcher.py"
+SHELL = ROOT / "01.APP/nodelang/nograph_launcher.py"  # launcher.py hands over to its run()
 REQUIREMENTS = ROOT / "requirements.txt"
 
 
@@ -36,10 +40,10 @@ REQUIREMENTS = ROOT / "requirements.txt"
 
 def _module_file(dotted: str):
     """The file inside this tree that a dotted name resolves to, or None."""
-    plain = ROOT / (dotted.replace(".", "/") + ".py")
+    plain = ROOT / "01.APP" / (dotted.replace(".", "/") + ".py")
     if plain.is_file():
         return plain
-    package = ROOT / dotted.replace(".", "/") / "__init__.py"
+    package = ROOT / "01.APP" / dotted.replace(".", "/") / "__init__.py"
     if package.is_file():
         return package
     return None
@@ -113,6 +117,12 @@ def launch_path_third_party():
 
     tree = ast.parse(LAUNCHER.read_text(encoding="utf-8"), str(LAUNCHER))
     statements(tree.body, False, "")
+    # The window, its web engine and the server are imported inside run(), and in the functions it starts there.
+    shell = ast.parse(SHELL.read_text(encoding="utf-8"), str(SHELL))
+    run = next(node for node in shell.body if isinstance(node, ast.FunctionDef) and node.name == "run")
+    for node in ast.walk(run):
+        if isinstance(node, ast.FunctionDef):
+            statements(node.body, False, "nodelang")
     return reached, walked
 
 
@@ -247,14 +257,52 @@ def test_our_own_app_is_fronted_rather_than_explained():
     assert "front" in answer
 
 
-def test_the_launcher_never_exits_the_lock_path_without_speaking():
-    source = LAUNCHER.read_text(encoding="utf-8")
-    lock = source[source.index("_instance_lock.bind"):]
-    lock = lock[: lock.index("ARCHHUB_STATE_DIR")]
-    exit_at = lock.index("sys.exit(0)")
-    assert "_held_port_outcome" in lock[:exit_at], (
-        "the held-port branch must say what happened before it exits"
-    )
+def _run_the_held_profile_branch(tmp_path, port_file_text):
+    """Run the launcher's own branch for a profile that another launcher holds and nobody answers for."""
+    tree = ast.parse(LAUNCHER.read_text(encoding="utf-8"), str(LAUNCHER))
+    held = [node for node in tree.body if isinstance(node, ast.If)
+            and ast.unparse(node.test) == "_profile_instance.handle is None"]
+    assert len(held) == 1
+    port_file = tmp_path / "launcher-ipc-port"
+    if port_file_text is not None:
+        port_file.write_text(port_file_text, encoding="ascii")
+    said = []
+    scope = launcher_function("_held_port_outcome").__globals__
+    scope.update({
+        "sys": sys, "time": SimpleNamespace(sleep=lambda seconds: None), "_launcher_seconds": lambda key: 0,
+        "ProfileInstance": lambda: SimpleNamespace(handle=None), "_profile_instance": SimpleNamespace(handle=None),
+        "_launch_port_file": port_file, "state_dir": str(tmp_path),
+        "_hand_to_profile_holder": lambda port, state, arguments: "",
+        "_front_running_archhub": lambda: False, "_message_box": said.append,
+    })
+    with pytest.raises(SystemExit):
+        exec(compile(ast.Module(body=held, type_ignores=[]), str(LAUNCHER), "exec"), scope)
+    return said
+
+
+@pytest.mark.parametrize("port_file_text", [None, "48611"])
+def test_the_launcher_never_exits_the_lock_path_without_speaking(tmp_path, port_file_text):
+    said = _run_the_held_profile_branch(tmp_path, port_file_text)
+    assert len(said) == 1, "the held-profile branch must say what happened before it exits"
+    assert "ArchHub is already open" in said[0] and "port 0" not in said[0]
+
+
+@pytest.mark.parametrize("visible", [False, True])
+def test_a_window_still_hidden_is_not_called_brought_to_front(monkeypatch, visible):
+    """Windows' forced focus is skipped just after a click, so a window hidden in the tray can stay hidden."""
+    import ctypes
+
+    def title(handle, buffer, size):
+        buffer.value = "ArchHub"
+
+    def window_class(handle, buffer, size):
+        buffer.value = "Qt6QWindowIcon"
+    user32 = SimpleNamespace(GetWindowTextLengthW=lambda handle: 7, GetWindowTextW=title, GetClassNameW=window_class,
+                             IsWindowVisible=lambda handle: visible, EnumWindows=lambda each, value: each(5, 0))
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=user32))
+    raiser = launcher_function("_front_running_archhub")
+    raiser.__globals__["_force_foreground"] = lambda handle, explicit_activation=False: False
+    assert raiser() is visible
 
 
 # --- the brain probe --------------------------------------------------------
@@ -368,15 +416,21 @@ def test_the_tray_click_uses_the_windows_foreground_dance():
     assert force.count("AttachThreadInput") >= 2, "the attach must be undone"
     assert "SW_RESTORE" in force
 
-    opener = _ast.get_source_segment(source, next(
-        n for n in tree.body
-        if isinstance(n, _ast.FunctionDef) and n.name == "_tray_open"))
-    assert "_force_foreground(window.winId())" in opener
+    # The click itself opens the window through run()'s show_home: restored, raised, then activated.
+    shell = _ast.parse(SHELL.read_text(encoding="utf-8"), str(SHELL))
+    opener = next(n for n in _ast.walk(shell) if isinstance(n, _ast.FunctionDef) and n.name == "show_home")
+    done = []
+    scope = {"show_again": lambda window: done.append("restored"),
+             "window": SimpleNamespace(raise_=lambda: done.append("raised"), activateWindow=lambda: done.append("activated")),
+             "view": SimpleNamespace(page=lambda: SimpleNamespace(runJavaScript=lambda script: None))}
+    exec(compile(_ast.Module(body=[opener], type_ignores=[]), str(SHELL), "exec"), scope)
+    scope["show_home"]()
+    assert done == ["restored", "raised", "activated"]
 
     raiser = _ast.get_source_segment(source, next(
         n for n in tree.body
         if isinstance(n, _ast.FunctionDef) and n.name == "_front_running_archhub"))
-    assert "_force_foreground(handle)" in raiser
+    assert "_force_foreground(handle, explicit_activation=True)" in raiser
 
 
 

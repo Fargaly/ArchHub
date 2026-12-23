@@ -226,8 +226,14 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
             window.restoreGeometry(QByteArray.fromHex(place.encode('ascii')))
         from .window_chrome import install_one_title_bar
         title_bar = install_one_title_bar(window, view)
-        from .studio_window import lock_studio_navigation
+        from .studio_window import forget_pages_behind_studio, lock_studio_navigation
         lock_studio_navigation(view)
+
+        def studio_landed(ok):
+            # The loading card is behind the first Studio page: Back, Alt+Left and the mouse's Back must not reach it.
+            if ok and view.url().path().startswith('/studio'):
+                forget_pages_behind_studio(view)
+        view.loadFinished.connect(studio_landed)
         view.page().setBackgroundColor(QColor('#0e0e11'))
         view.setHtml(_native_boot_document())
         from PyQt6.QtWidgets import QSystemTrayIcon

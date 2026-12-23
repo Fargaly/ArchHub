@@ -310,8 +310,9 @@ def _front_running_archhub():
             if title.value == "ArchHub" and "QWindowIcon" in klass.value:
                 # Same Windows foreground rule as the tray click: without the
                 # input-queue attach the call is refused and the button blinks.
-                _force_foreground(handle, explicit_activation=True)
-                _shown.append(handle)
+                # Just after a click it is skipped: a window still hidden in the tray was not brought to the front.
+                if _force_foreground(handle, explicit_activation=True) or _u.IsWindowVisible(handle):
+                    _shown.append(handle)
             return True
 
         _u.EnumWindows(_ct.WINFUNCTYPE(_ct.c_bool, _ct.c_void_p, _ct.c_void_p)(_each), 0)
@@ -332,8 +333,8 @@ def _held_port_outcome(port, front_running_archhub, tell_the_person):
     if front_running_archhub():
         return "another ArchHub is already running; brought its window to the front"
     tell_the_person(
-        "ArchHub is already open, or port %d on this machine is being used by "
-        "another program." % port
+        ("ArchHub is already open, or port %d on this machine is being used by "
+         "another program." % port if port else "ArchHub is already open.")
         + chr(10) + chr(10)
         + "Nothing was found to bring to the front, so ArchHub stopped here "
           "rather than fight the other copy for the same graph."
@@ -709,6 +710,7 @@ if _profile_instance.handle is not None and _handoff_existing_profile(state_dir,
     raise SystemExit(0)
 
 if _profile_instance.handle is None:
+    _lock_port = 0
     for _attempt in range(12):
         try:
             _lock_port = int(_launch_port_file.read_text(encoding="ascii"))
@@ -721,8 +723,8 @@ if _profile_instance.handle is None:
         if _profile_instance.handle is not None:
             break
     if _profile_instance.handle is None:
-        _front_running_archhub()
-        print("  lock       : this profile already has a launcher", flush=True)
+        print("  lock       : this profile already has a launcher; %s"
+              % _held_port_outcome(_lock_port, _front_running_archhub, _message_box), flush=True)
         raise SystemExit(0)
 atexit.register(_profile_instance.close)
 _instance_lock = _socket.socket()

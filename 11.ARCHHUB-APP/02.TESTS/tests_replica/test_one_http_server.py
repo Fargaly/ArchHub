@@ -41,7 +41,7 @@ def test_the_launcher_starts_one_server_and_it_answers_the_studio(tmp_path, monk
     temp = tmp_path / "temp"
     state = tmp_path / "state"
     for folder in (home, local, roaming, temp, state):
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)  # conftest's test_state_directory already made "state"
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("LOCALAPPDATA", str(local))
@@ -83,7 +83,9 @@ def test_the_launcher_starts_one_server_and_it_answers_the_studio(tmp_path, monk
         for path in paths:
             if path in {"/api/universal/session", "/api/router/chat"}:
                 continue
-            status, _payload = _exchange(connection, "GET", path, None, admitted)
-            assert status != 404, path
+            status, payload = _exchange(connection, "GET", path, None, admitted)
+            # A route may answer 404 for a record it was not given (agents-transcript); a missing route says so.
+            assert status != 404 or "No such route" not in json.dumps(payload), path
+            assert status != 404 or path == "/api/universal/agents-transcript", (path, payload)
     finally:
         server.close()

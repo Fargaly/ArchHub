@@ -28,7 +28,7 @@ async function offlineAccess(){
 }
 let desktopAccess={admitted:false,state:'pending',subject:null,email:null,ready:false},desktopSubject=null,desktopCheck=null,desktopGeneration=0,lockedSnapshot=null;
 const suspendedDesktop=new Map(),desktopWaiters=new Set();
-const desktopRoutes=new Set(['/api/universal/desktop-access','/api/universal/cloud-signin','/api/universal/cloud-signout','/api/window-command','/api/universal/window-command']);
+const desktopRoutes=new Set(['/api/universal/desktop-access','/api/universal/cloud-signin','/api/universal/cloud-signout']);
 const desktopAdmitted=()=>nativeReview||desktopAccess.admitted===true;
 function desktopError(){const error=Error('Sign in to archhub.io and reconnect before continuing.');error.response={code:'desktop_access_required',state:desktopAccess.state};return error;}
 function requireDesktop(){if(!desktopAdmitted())throw desktopError();}

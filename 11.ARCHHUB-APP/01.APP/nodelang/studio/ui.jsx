@@ -496,8 +496,9 @@
           <Chip c={c.status === 'pending' ? warnCol : c.status === 'failed' ? errCol : okCol}>{c.status === 'pending' ? 'Needs your OK' : c.status === 'approved' ? 'Released' : word}</Chip>
         </div>
         {payloadView}
+        {c.approvalContext?.effect && <p data-design="approval.effect" style={{margin: 0, fontSize: 13, lineHeight: 1.45, overflowWrap: 'anywhere'}}>{c.approvalContext.effect}</p>}
         {emptyHold && <p role="alert" data-design="approval.empty" style={{fontSize: 13, margin: 0, color: errCol}}>{pl.missing}</p>}
-        {c.summary && c.summary.trim() !== api.approvalSummary(c).trim() && <p style={{fontSize: 13, margin: 0, color: inkSoftCol, lineHeight: c.approvalKind === 'canvas' ? 1.45 : undefined}}>{c.summary}</p>}
+        {c.summary && c.summary.trim() !== api.approvalSummary(c).trim() && c.summary.trim() !== c.approvalContext?.effect && <p style={{fontSize: 13, margin: 0, color: inkSoftCol, lineHeight: c.approvalKind === 'canvas' ? 1.45 : undefined}}>{c.summary}</p>}
         {extraEvidence}
         {changeList}
         {rememberForProject}

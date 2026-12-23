@@ -87,11 +87,18 @@ def card_text(card: dict) -> str:
                                     card.get("summary"), card.get("description"), card.get("title"))
                  if _field(value) != "مش متاح"), None)
     from .hook_decision import approval_context
+    from .agent_work import redact
     context = approval_context(card)
     lines = ["🤖 موافقة مطلوبة" + (": " + _field(card["title"]) if card.get("title") else "")]
     fields = [("المشروع", context['project']), ("مين طالب", context['requester'].replace(' · ', ' لـ ', 1)),
               ("هيعمل إيه", what), ("التأثير", context['effect']), ("ليه", context['why'])]
-    lines += [name + ': ' + _field(value) for name, value in fields if value and _field(value) != 'مش متاح']
+    for name, value in fields:
+        if name == 'التأثير' and card.get('scriptBound') is True and isinstance(value, str):
+            shown = ' '.join(str(redact(value)).split())
+        else:
+            shown = _field(value)
+        if value and shown and shown != 'مش متاح':
+            lines.append(name + ': ' + shown)
     if context['steps']:
         lines.append('الخطوات: ' + ' '.join('%d. %s' % (i, _field(step)) for i, step in enumerate(context['steps'], 1)))
     if payload.get('undo') and _field(payload['undo']) != 'مش متاح':

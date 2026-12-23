@@ -6703,9 +6703,6 @@ def ask_payload(event, action, data, *, git=True, script_binding=None) -> dict:
         exporting = bool(re.search(r'\bExportImage\s*\(', code)) and revit
         payload['effect'] = ('Export an image from ' if exporting else 'Change ') + str(model) + (
             ' / ' + str(view) if view else '') + ' using ' + host + '.'
-        if script_binding:
-            payload['effect'] = ('The script may change, delete in and save ' + model
-                                 + ' (' + (script_binding['document']['path'] or 'unsaved') + ').')
         payload['undo'] = ('Remove the exported image file if it is no longer needed.' if exporting else
                            'Use ' + host + "'s own undo or recovery, where available.")
         payload.pop('run', None)
@@ -6737,6 +6734,10 @@ def ask_payload(event, action, data, *, git=True, script_binding=None) -> dict:
                        "No. A deleted item does not come back from here." if action == "delete" else
                        "Not from here: only the file's own history (git, a backup) brings it back." if action == "write" else
                        "Only if the program you run can undo it.")
+    if script_binding:
+        payload['effect'] = ('The script may change, delete in and save ' + model
+                             + ' (' + (script_binding['document']['path'] or 'unsaved') + '). '
+                             'It runs on the model as it is when the script starts, including edits made while this card waits. If it saves, those edits are saved too.')
     payload = redact(payload)
     for key in ('project', 'why', 'model_name', 'view_name'):
         value = _card_value(payload.get(key))
@@ -7122,7 +7123,12 @@ def approval_context(card: dict) -> dict:
     action = payload.get('action') or card.get('action')
     if command and _workspace_read_commands(command):
         action = 'read'
-    effect = _card_value(payload.get('effect') or classified.get('effect') or classified.get('summary'))
+    effect = payload.get('effect') or classified.get('effect') or classified.get('summary')
+    if card.get('scriptBound') is True and isinstance(effect, str):
+        from .agent_work import redact
+        effect = ' '.join(str(redact(effect)).split())
+    else:
+        effect = _card_value(effect)
     target = _card_value(payload.get('target') or payload.get('to'))
     if not effect:
         effect = {'read': 'Read files and inspect repository state', 'write': 'Edit ' + (target or 'the requested files'),
@@ -7146,6 +7152,8 @@ def _ask_card(row: dict) -> dict:
     task = continuation.get('document', {}).get('properties', {}).get('taskContext', {}).get('task')
     card = {"id": row["id"], "delegation": row["id"], "work": row["id"], "input_digest": row["input_digest"],
             "approvalKind": "ask", "kind": "ask", "title": row.get("title") or "Run",
+            # Reader-owned display fact: caller payload fields never establish a binding.
+            "scriptBound": bool(row.get("script_binding")),
             "who": re.sub(r"\s*/\s*session-[0-9a-f]{6,}\b", "", str(row.get("who") or "")) or "This run",
             "text": row.get("text") or "", "textLabel": row.get("textLabel") or "", "summary": row.get("summary") or "",
             "description": row.get("summary") or "", "status": row.get("status") or "pending",

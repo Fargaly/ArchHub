@@ -52,7 +52,8 @@ def test_bound_card_uses_binding_instead_of_cached_model(bound_script_card, infe
     card = row['payload']
     assert card['model_name'] == 'Model B'
     assert card['what'] == 'Update model in Model B'
-    assert card['effect'] == 'The script may change, delete in and save Model B (C:/fixture/B.rvt).'
+    assert card['effect'] == ('The script may change, delete in and save Model B (C:/fixture/B.rvt). '
+                              'It runs on the model as it is when the script starts, including edits made while this card waits. If it saves, those edits are saved too.')
 
 
 @pytest.mark.parametrize('key', ['model_name', 'model', 'document_name', 'document', 'host_document',
@@ -78,6 +79,84 @@ def test_bound_card_same_title_discloses_distinct_path(bound_script_card, path):
     assert path in row['payload']['effect']
 
 
+def test_bound_card_long_path_effect_reaches_whatsapp(bound_script_card):
+    from nodelang import hook_decision as owner, whatsapp_approvals
+    row, _ = bound_script_card(path='C:/fixture/' + 'project-folder/' * 25 + 'B.rvt')
+    card = next(card for card in owner.ask_reviews() if card['id'] == row['id'])
+    assert card['scriptBound'] is True
+    assert len(card['approvalContext']['effect']) > whatsapp_approvals._P['field_limit']
+    assert card['approvalContext']['effect'] in whatsapp_approvals.card_text(card)
+
+
+@pytest.mark.parametrize('title,path', [
+    ('HVAC System', 'C:/Projects/HVAC System.rvt'),
+    ('Tower', 'C:/Projects/{A1}/Tower.rvt'),
+    ('Tower', 'C:/Projects/' + 'folder/' * 60 + 'Tower.rvt'),
+])
+@pytest.mark.parametrize('code', ['Doc.Regenerate();', ''])
+def test_bound_effect_prose_paths_reach_home_and_whatsapp(bound_script_card, title, path, code):
+    from nodelang import hook_decision as owner, whatsapp_approvals
+    caller_effect = 'Only reads the model'
+    row, _ = bound_script_card({'code': code, 'effect': caller_effect}, title=title, path=path)
+    card = next(card for card in owner.ask_reviews() if card['id'] == row['id'])
+    assert card['scriptBound'] is True
+    for shown in (card['approvalContext']['effect'], whatsapp_approvals.card_text(card)):
+        assert title in shown
+        assert path in shown
+        assert ('It runs on the model as it is when the script starts, including edits made while this card waits. '
+                'If it saves, those edits are saved too.') in shown
+        assert caller_effect not in shown
+    assert row['payload']['effect'] == card['approvalContext']['effect']
+
+
+@pytest.mark.parametrize('path,home_filtered', [
+    ('C:/Projects/HVAC System.rvt', True),
+    ('C:/Projects/{A1}/Tower.rvt', True),
+    ('C:/Projects/' + 'folder/' * 60 + 'Tower.rvt', False),
+])
+def test_unbound_spoofed_bound_effect_stays_filtered(bound_script_card, path, home_filtered):
+    from nodelang import hook_decision as owner, whatsapp_approvals
+    effect = 'Change the model at ' + path
+    row, _ = bound_script_card({'code': '', 'effect': effect, 'scriptBound': True,
+                               'script_binding': {'document': {'path': path, 'title': 'Tower'}}}, binding=False)
+    card = next(card for card in owner.ask_reviews() if card['id'] == row['id'])
+    assert card['scriptBound'] is False
+    if home_filtered:
+        assert card['approvalContext']['effect'] == 'Edit the requested files.'
+    else:
+        assert card['approvalContext']['effect'] == effect
+    assert effect not in whatsapp_approvals.card_text(card)
+
+
+@pytest.mark.parametrize('spoof', [False, True])
+def test_unbound_card_effect_keeps_whatsapp_limit(bound_script_card, spoof):
+    from nodelang import hook_decision as owner, whatsapp_approvals
+    effect = 'Change the requested model. ' * 25
+    arguments = {'code': '', 'effect': effect}
+    if spoof:
+        arguments.update(scriptBound=True, script_binding={'document': {'title': 'Model B'}},
+                         approvalContext={'effect': effect, 'scriptBound': True})
+    row, _ = bound_script_card(arguments, binding=False)
+    card = next(card for card in owner.ask_reviews() if card['id'] == row['id'])
+    assert card['scriptBound'] is False
+    shown = whatsapp_approvals._field(card['approvalContext']['effect'])
+    assert len(shown) == whatsapp_approvals._P['field_limit']
+    text = whatsapp_approvals.card_text(card)
+    assert shown in text
+    assert card['approvalContext']['effect'] not in text
+
+
+@pytest.mark.parametrize('effect', [{'unexpected': 'object'}, ['unexpected', 'list'], 42])
+def test_non_string_effect_card_has_safe_context(bound_script_card, effect):
+    from nodelang import hook_decision as owner
+    row, _ = bound_script_card({'code': '', 'effect': effect}, binding=False)
+    card = next(card for card in owner.ask_reviews() if card['id'] == row['id'])
+    assert card['payload']['effect'] == effect
+    assert isinstance(card['approvalContext']['effect'], str)
+    assert card['approvalContext']['effect'] == owner._card_value(card['approvalContext']['effect'])
+    assert card['approvalContext']['effect'].startswith('Edit ')
+
+
 def test_bound_card_unavailable_preserves_existing_payload(bound_script_card):
     from nodelang import hook_decision as owner
     row, _ = bound_script_card({'model_name': 'Model A'}, binding=False)
@@ -85,6 +164,7 @@ def test_bound_card_unavailable_preserves_existing_payload(bound_script_card):
     expected = owner.ask_payload({'tool': 'revit_execute_csharp',
         '_session_file': ('', {'title': 'Update model'}, {})}, 'write', row['replay']['arguments'])
     assert row['payload'] == {**expected, 'project': 'Model A'}
+    assert 'It runs on the model as it is when the script starts, including edits made while this card waits. If it saves, those edits are saved too.' not in row['payload']['effect']
 
 
 def test_bound_card_stored_and_listed_model_agree(bound_script_card, monkeypatch):
@@ -96,7 +176,8 @@ def test_bound_card_stored_and_listed_model_agree(bound_script_card, monkeypatch
     for card in (row['payload'], listed['payload']):
         assert card['model_name'] == 'Model B'
         assert card['what'] == 'Update model in Model B'
-        assert card['effect'] == 'The script may change, delete in and save Model B (C:/fixture/B.rvt).'
+        assert card['effect'] == ('The script may change, delete in and save Model B (C:/fixture/B.rvt). '
+                                  'It runs on the model as it is when the script starts, including edits made while this card waits. If it saves, those edits are saved too.')
 
 
 def test_bound_card_busy_refusal_does_not_promise_kept_approval():
@@ -125,7 +206,8 @@ def test_bound_card_reviewer_equivalent_identity_still_binds(bound_script_card, 
     assert row['payload']['model_name'] == title
     assert row['payload']['what'] == 'Update model in ' + title
     assert row['payload']['effect'] == (
-        'The script may change, delete in and save ' + title + ' (C:/fixture/B.rvt).')
+        'The script may change, delete in and save ' + title + ' (C:/fixture/B.rvt). '
+        'It runs on the model as it is when the script starts, including edits made while this card waits. If it saves, those edits are saved too.')
 
 
 def test_bound_card_reviewer_caller_effect_cannot_replace_binding_sentence(bound_script_card):
@@ -134,7 +216,8 @@ def test_bound_card_reviewer_caller_effect_cannot_replace_binding_sentence(bound
     assert row['script_binding'] == binding
     listed = next(card for card in owner.ask_reviews() if card['id'] == row['id'])
     for card in (row['payload'], listed['payload']):
-        assert card['effect'] == 'The script may change, delete in and save Model B (C:/fixture/B.rvt).'
+        assert card['effect'] == ('The script may change, delete in and save Model B (C:/fixture/B.rvt). '
+                                  'It runs on the model as it is when the script starts, including edits made while this card waits. If it saves, those edits are saved too.')
 
 
 def test_decided_retention_bounds_5000_rows_and_read_cost(tmp_path):

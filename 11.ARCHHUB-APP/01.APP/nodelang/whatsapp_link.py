@@ -12,6 +12,12 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from builtins import MemoryError
+from .agent_parity_tools import LIMITS as _MEDIA_LIMITS
 from pathlib import Path
 from typing import Optional
 
@@ -405,6 +411,112 @@ def _whisper() -> dict:
         logging.getLogger(__name__).warning("WhatsApp voice notes not transcribed: %s", str(failed)[:200])
         return {}
     return {"ARCHHUB_WA_WHISPER_BIN": str(binary), "ARCHHUB_WA_WHISPER_MODEL": str(model)} if binary else {}
+
+
+_VOICE_LOCK = threading.Lock()
+
+
+@contextmanager
+def _voice_slot(message_id: str, root: Optional[Path]):
+    """Share the bridge's one bounded hearing slot; queued notes can be taken on demand."""
+    store, lease = link_directory(root) / "link.sqlite3", None
+    with _VOICE_LOCK:
+        deadline = time.monotonic() + _MEDIA_LIMITS["media_timeout_s"]
+        while store.exists():
+            if time.monotonic() >= deadline:
+                yield False
+                return
+            with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'voice_jobs'").fetchone():
+                    break  # older bridge, or no initial hearing configured
+                now = int(time.time() * 1000)
+                if not db.execute("SELECT 1 FROM voice_jobs WHERE deadline > ?",
+                                  (now,)).fetchone():
+                    lease = now + (_MEDIA_LIMITS["media_timeout_s"] + _P["store_timeout"]) * 1000
+                    db.execute("INSERT OR REPLACE INTO voice_jobs (id, deadline) VALUES (?, ?)", (message_id, lease))
+                    break
+            time.sleep(_P["send_poll"])
+        try:
+            yield True
+        finally:
+            if lease is not None:
+                with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
+                    db.execute("DELETE FROM voice_jobs WHERE id = ? AND deadline = ?", (message_id, lease))
+
+
+def transcribe_voice(message_id: str, root: Optional[Path] = None) -> dict:
+    """Retry an unheard note on demand, using the existing download and runtime owners.
+
+    Only a memory failure gets a second attempt, with one CPU thread. Never return helper output
+    as an error: it may contain private paths or message content.
+    """
+    cause = "transcription failed"
+    # Resolve tools before taking the hearing slot; runtime preparation has its own existing budget.
+    try:
+        runtime = _whisper()
+        from .agent_parity_tools import _tool
+        ffmpeg = _tool("ffmpeg", "ffmpeg.exe")
+    except Exception:  # noqa: BLE001 - runtime resolution never becomes a contact reply
+        return {"ok": False, "cause": "voice runtime unavailable"}
+    if not runtime or not ffmpeg:
+        return {"ok": False, "cause": "voice runtime unavailable"}
+    with _voice_slot(message_id, root) as acquired:
+        if not acquired:
+            return {"ok": False, "cause": "transcription slot timed out"}
+        deadline = time.monotonic() + _MEDIA_LIMITS["media_timeout_s"]
+        store = link_directory(root) / "link.sqlite3"
+        if store.exists():
+            with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
+                row = db.execute("SELECT text FROM messages WHERE id = ?", (message_id,)).fetchone()
+            if row and str(row[0] or "").startswith("[voice] "):
+                return {"ok": True, "text": row[0][8:]}
+        got = None
+        for attempt in range(2):
+            try:
+                got = got or download_media(message_id, root)
+                if not got.get("ok") or not got.get("path"):
+                    return {"ok": False, "cause": "voice download unavailable"}
+                if got.get("kind") not in ("audio", "ptt", "voice"):
+                    return {"ok": False, "cause": "attachment is not audio"}
+                hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+                with tempfile.TemporaryDirectory(prefix="archhub-wa-voice-") as scratch:
+                    wav = str(Path(scratch) / "voice.wav")
+                    # Force the voice-note container: no playlists, external paths, or network protocols.
+                    decoded = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+                                              "-f", "ogg", "-i", str(got["path"]), "-t", "300", "-ac", "1", "-ar", "16000", wav],
+                                             capture_output=True, text=True, timeout=max(0.01, deadline - time.monotonic()), creationflags=hidden)
+                    if decoded.returncode:
+                        raise subprocess.CalledProcessError(decoded.returncode, "audio decode", stderr=decoded.stderr)
+                    said = subprocess.run([runtime["ARCHHUB_WA_WHISPER_BIN"], "-m", runtime["ARCHHUB_WA_WHISPER_MODEL"],
+                                           "-f", wav, "-l", "auto", "-t", "1" if attempt else "2", "-nt", "-np", "-ng"],
+                                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                          timeout=max(0.01, deadline - time.monotonic()), creationflags=hidden)
+                    if said.returncode:
+                        raise subprocess.CalledProcessError(said.returncode, "whisper", stderr=said.stderr)
+                    text = " ".join(said.stdout.replace("[BLANK_AUDIO]", "").split()).strip()
+                    return {"ok": True, "text": text} if text else {"ok": False, "cause": "no speech transcribed"}
+            except subprocess.TimeoutExpired:
+                return {"ok": False, "cause": "transcription timed out"}
+            except (OSError, MemoryError, subprocess.CalledProcessError) as failed:
+                detail = str(getattr(failed, "stderr", "") or failed).lower()
+                memory = (isinstance(failed, MemoryError) or getattr(failed, "winerror", None) in (8, 14, 299, 1455)
+                          or any(word in detail for word in ("out of memory", "not enough memory", "bad_alloc",
+                                                             "cannot allocate", "failed to allocate", "win32 error 299", "paging file")))
+                cause = "insufficient memory" if memory else "transcription failed"
+                if not memory or attempt:
+                    break
+                time.sleep(_P["send_poll"])
+            except Exception:  # noqa: BLE001 - runtime/download failure must never become a contact reply
+                break
+    return {"ok": False, "cause": cause}
+
+
+def voice_reply_refused(text: str) -> bool:
+    """Never delegate hearing failures to a contact, even if a model proposes it."""
+    import re
+    return bool(re.search(r"(?:couldn['’]?t|could not|can['’]?t|cannot|unable to)\s+(?:listen|hear|transcribe)"
+                          r"|(?:send|resend|type|write)\b.{0,60}\b(?:as text|in text|text instead)", str(text), re.I))
 
 
 def _video_tools() -> dict:
@@ -1144,6 +1256,12 @@ def answer_reply(message_id: str, root: Optional[Path] = None, *, wait: float = 
     if not found or not authorized(message_id, found[0], root, kind="text", talk=True):
         return {"ok": False, "state": "refused", "reason": "Not a fresh, unanswered reply to an agent message."}
     chat, said, quoted = found
+    if str(said or "").strip() == "[voice note]":
+        heard = transcribe_voice(message_id, root)
+        if not heard.get("ok"):
+            tell_founder("Voice note unanswered: " + heard["cause"] + ".")
+            return {"ok": False, "state": "unheard", "cause": heard["cause"]}
+        said = "[voice] " + heard["text"]
     with sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=_P["read_timeout"]) as db:
         ours = (db.execute("SELECT text FROM outbox WHERE message_id = ? AND COALESCE(kind, 'text') = 'text'",
                            (quoted,)).fetchone() or [""])[0]
@@ -1159,6 +1277,9 @@ def answer_reply(message_id: str, root: Optional[Path] = None, *, wait: float = 
         logging.getLogger(__name__).warning("WhatsApp reply answered with the fixed reply: %s", str(failed)[:200])
         words = ""
     words = words or _P["talk_fallback"]
+    if voice_reply_refused(words):
+        tell_founder("Voice note unanswered: responder proposed a hearing-failure reply.")
+        return {"ok": False, "state": "unheard"}
     return send(chat, ("🤖 " + words)[:4000], wait, root, kind="text", ref=message_id, trigger=message_id, _talk=True)
 
 
@@ -1171,6 +1292,20 @@ def load_history(chat_id: str = "", root: Optional[Path] = None) -> dict:
     with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
         chats = [chat_id] if chat_id else [row[0] for row in db.execute(
             "SELECT chat FROM messages WHERE chat NOT LIKE '%@broadcast' GROUP BY chat ORDER BY MAX(ts) DESC")]
+        if chat_id:
+            # For a missing target, page back from its robot reaction, even if older chat rows exist.
+            asks_table = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'asks'").fetchone()
+            anchor = db.execute("SELECT a.id, a.ts FROM asks a WHERE a.chat = ? AND a.state = 'open'"
+                                " AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = a.target) ORDER BY a.ts DESC LIMIT 1",
+                                (chat_id,)).fetchone() if asks_table else None
+            if anchor:
+                if db.execute("SELECT 1 FROM outbox WHERE chat = ? AND kind = 'history'"
+                                         " AND state IN ('approved', 'sending', 'requested')", (chat_id,)).fetchone():
+                    return {"ok": True, "state": "awaiting_message", "queued": 0}
+                db.execute("INSERT INTO outbox (chat, text, state, created, kind, ref, ref_from_me, trigger)"
+                           " VALUES (?, ?, 'approved', ?, 'history', ?, 1, '')",
+                           (chat_id, str(anchor[1]), int(time.time()), anchor[0]))
+                return {"ok": True, "state": "queued", "queued": 1}
         # Queue only: the bridge works through them at its own pace and the pages arrive as messages.
         db.executemany("INSERT INTO outbox (chat, text, state, created, kind) VALUES (?, '', 'approved', ?, 'history')",
                        [(chat, int(time.time())) for chat in chats if "@" in chat])

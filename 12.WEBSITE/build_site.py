@@ -41,11 +41,17 @@ def markdown(text):
     return "\n".join(blocks)
 
 
+# Releases kept off the website: every build after `announce` up to `held_back` (build ids sort by date and time).
+HELD = json.loads((HERE / "data" / "held_release.json").read_text(encoding="utf-8"))
+
+
 def changelog_entries():
     text = (ROOT.parent / "15.RELEASES" / "CHANGELOG.md").read_text(encoding="utf-8")
     entries = []
     for part in text.split("\n## ")[1:]:
         title, body = part.split("\n", 1)
+        if HELD["announce"] < title.strip() <= HELD["held_back"]:
+            continue
         body = "\n".join(line for line in body.splitlines() if not line.startswith("Source:"))
         body = re.sub(r"\b[0-9a-f]{7,40}\b", "", body).strip()
         if body:
@@ -484,8 +490,8 @@ const entry=(id,body)=>{
   if(verification)items.push('Verification scope: '+verification);
   return '<h2>'+esc(title(id))+'</h2><ul>'+items.map(item=>'<li>'+esc(item)+'</li>').join('')+'</ul>';
 };
-let page=1,rows=[];const load=()=>fetch('https://api.github.com/repos/Fargaly/ArchHub/releases?per_page=100&page='+page).then(r=>r.ok?r.json():Promise.reject(r.status)).then(batch=>{rows.push(...(batch||[]).filter(x=>!x.draft&&!x.prerelease));if(batch&&batch.length===100){page+=1;return load()}return rows});
-load().then(list=>{if(!list.length)return;root.innerHTML=list.map(r=>entry(bid(r.tag_name),r.body||'')).join('')}).catch(()=>{})})()</script>"""
+let page=1,rows=[];const load=()=>fetch('https://api.github.com/repos/Fargaly/ArchHub/releases?per_page=100&page='+page).then(r=>r.ok?r.json():Promise.reject(r.status)).then(batch=>{rows.push(...(batch||[]).filter(x=>!x.draft&&!x.prerelease&&!(bid(x.tag_name)>'__ANNOUNCE__'&&bid(x.tag_name)<='__HELD_BACK__')));if(batch&&batch.length===100){page+=1;return load()}return rows});
+load().then(list=>{if(!list.length)return;root.innerHTML=list.map(r=>entry(bid(r.tag_name),r.body||'')).join('')}).catch(()=>{})})()</script>""".replace("__ANNOUNCE__", HELD["announce"]).replace("__HELD_BACK__", HELD["held_back"])
 
 
 def build_site(output, build_id, installer_url, sha256):

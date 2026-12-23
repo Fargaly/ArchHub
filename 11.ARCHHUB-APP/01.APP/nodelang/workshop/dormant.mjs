@@ -90,18 +90,19 @@ function wakeCommand(app,session,model){
  if(app==='codex')return {command:resolveCodexBin(),env,args:['exec','--oss','--local-provider','ollama',
   '-c','model_provider="ollama"','-c','model_providers.ollama.base_url="http://127.0.0.1:11434/v1"',
   '-c','model_providers.ollama.requires_openai_auth=false','--model',model,'--sandbox','read-only',
+  '--skip-git-repo-check','--disable','hooks','--disable','shell_tool','--disable','unified_exec',
   'resume',session,'-','--json','--ignore-user-config']};
  Object.assign(env,{ANTHROPIC_BASE_URL:'http://127.0.0.1:11434',ANTHROPIC_AUTH_TOKEN:'ollama',ANTHROPIC_API_KEY:'',
   ANTHROPIC_DEFAULT_HAIKU_MODEL:model,ANTHROPIC_DEFAULT_SONNET_MODEL:model,ANTHROPIC_DEFAULT_OPUS_MODEL:model});
  return {command:process.platform==='win32'?path.join(homeDir(),'.local','bin','claude.exe'):'claude',env,
   args:['-p','--resume',session,'--model',model,'--output-format','json','--max-turns','1','--tools','',
-   '--settings',JSON.stringify({env})]};
+   '--setting-sources','','--strict-mcp-config','--settings',JSON.stringify({env})]};
 }
 export function runDormantCommand(request){
  const python=workshopPython(directory);
  return new Promise(resolve=>{
-  const child=execFile(python,[path.resolve(directory,'../workshop_transport.py'),'--dormant-wake'],
-   {encoding:'utf8',windowsHide:true,timeout:request.timeoutMs,maxBuffer:1048576,signal:request.signal},(error,stdout)=>{
+  const child=execFile(python,['-B','-m','nodelang.workshop_transport','--dormant-wake'],
+   {cwd:path.resolve(directory,'../..'),encoding:'utf8',windowsHide:true,timeout:request.timeoutMs,maxBuffer:1048576,signal:request.signal},(error,stdout)=>{
     if(error)resolve({code:null,stdout:'',timedOut:!!error.killed||error.name==='AbortError',reason:'wake_runner_failed'});
     else try{resolve(JSON.parse(stdout));}catch{resolve({code:null,stdout:'',reason:'wake_runner_failed'});}
    });

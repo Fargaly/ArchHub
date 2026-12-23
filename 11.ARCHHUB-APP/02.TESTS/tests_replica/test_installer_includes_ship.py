@@ -24,7 +24,7 @@ def test_every_included_iss_is_in_the_release_allowlist():
     assert included, "ArchHub.iss includes nothing: the court would prove nothing"
     missing = []
     for path in sorted(included):
-        relative = path.relative_to(ROOT / "03.TOOLS").as_posix()
+        relative = path.relative_to(INSTALLER.parent.resolve()).as_posix()
         assert relative.startswith("installer/"), relative
         if "'%s'" % relative not in build:
             missing.append(relative)

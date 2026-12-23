@@ -31,7 +31,7 @@ Scope: `%LOCALAPPDATA%/ArchHub` only. The builder inventoried names and source; 
 | `deployment-evidence.json` | deployment_evidence installed build provenance | Current payload / runtime owner |
 | `docs` | installer payload | Current payload / runtime owner |
 | `exports` | user exported files | Protected user data or credential custody; not proof of an active reader |
-| `goose` | goose_runtime work files | Current payload / runtime owner |
+| `goose` | Retired agent work files; protected user data | Retained user data; no packaged runtime |
 | `HOST_ARTIFACTS.json` | installer payload | Current payload / runtime owner |
 | `keys` | existing credential custody; never cleanup input | Protected user data or credential custody; not proof of an active reader |
 | `library` | user imported host connectors | Protected user data or credential custody; not proof of an active reader |
@@ -92,7 +92,7 @@ Scope: `%LOCALAPPDATA%/ArchHub` only. The builder inventoried names and source; 
 | `updates/{staged.json,ArchHub-Setup-0.exe,setup.log,update.lock}` | `quiet_update._locked`, `stage_if_newer`, `apply_staged`, `_status` | Existing update handoff and installer integrity/ordering validation; no retired graph snapshot is required. |
 | `web-profile/**`, `baboom-position.json`, `tray-notice-shown` | `nograph_launcher.run`; `window_commands.CloseToTray` | Current Qt browser profile, companion position and tray notice. |
 | `runtime/browser-session-v1.dpapi`, `runtime-context/**` | `runtime_credentials`; `hook_decision`; `native_stop_hook` | DPAPI browser credentials and native hook context. |
-| `goose/**`, `runtimes/**`, `daily-work/**` | `goose_runtime.GooseRuntime`; `daily_work_nodes` | Current agent work and explicitly run tool/result directories. |
+| `goose/**`, `runtimes/**`, `daily-work/**` | Retired agent user data; `daily_work_nodes` | Current agent work and explicitly run tool/result directories. |
 | `nograph-http-port`, `relay-descriptor.json` | `nograph_server.start/close`, `ensure_cloud_relay`; `launcher._holder_answers` | Current local discovery and cloud relay state. |
 
 ## One Canvas folder

@@ -11,7 +11,7 @@ The archhub.io website: its generator, page data and images. Live at https://arc
 | [export_catalogue.py](export_catalogue.py) | Exports the node catalogue the site lists. |
 | [export_design.py](export_design.py) | Turns the approved website design into `data/design.json`. |
 | [sync_changelog.py](sync_changelog.py) | Rewrites [../15.RELEASES/CHANGELOG.md](../15.RELEASES/CHANGELOG.md) from published GitHub releases. |
-| [release_surfaces.py](release_surfaces.py) | Propagates one published release to the changelog, the website, in-app docs, Notion and the Cockpit version, and checks they agree. |
+| [release_surfaces.py](release_surfaces.py) | Propagates one published release to the changelog, the website, in-app docs, Notion and the Cockpit version, puts the website live for it (`site --deploy`), and checks they agree. |
 
 The links source, release inputs, preview and deployment commands are in the
 [publish step](../11.ARCHHUB-APP/03.TOOLS/packaging/README.md#website-publish-step).

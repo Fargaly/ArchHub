@@ -180,6 +180,26 @@ def request_profiles(record=None):
         return [dict(row) for row in db.execute('SELECT * FROM requests ORDER BY ts DESC LIMIT 100')]
 
 
+def resolve(agent, task_type=None, budget=None, *, model=None, settings=None):
+    """The one answer to "which model does this agent use": an ordered route list, best first (D-093).
+    Callers send list[0] with fallback_routes=list[1:], so an empty answer or an expired sign-in falls through in
+    route_chat. model is an explicit choice for this one call. task_type and budget are accepted for the per-task
+    ratings (Codeforces lane, 2026-12-21) and ignored until those land."""
+    if settings is None:
+        from .settings_owner import read_router_settings
+        settings = read_router_settings()
+    route = model or settings['agents'].get(agent, {}).get('model')
+    if not route:
+        if agent not in ('BABOOM', resolve_model_route(settings['default_model']).family):
+            raise ModelRouteRefused('Choose a model for this agent in Settings before sending.')
+        default_dest = resolve_model_route(settings['default_model'])
+        route = (DEFAULT_FREE_ROUTE if settings['free_first'] and not _is_openrouter_free_route(default_dest)
+                 else settings['default_model'])
+    from .settings_owner import agent_setting
+    # Settings › Agents: "Switch when a model hits its limit" off keeps the chosen model.
+    return [route, *(settings.get('fallback_models') or [] if agent_setting('switchOnLimit') else [])]
+
+
 def composer_chat(body, *, on_delta=None):
     """The Home/BABOOM text turn reads the one settings file on every send."""
     from .settings_owner import read_router_settings
@@ -195,13 +215,8 @@ def composer_chat(body, *, on_delta=None):
     prefer_free = settings['free_first']
     profile = settings['agents'].get(agent, {})
     # Settings › Agents › Composer model: the Home composer (no agent named) writes the plan with it.
-    route = (body.get('model') or ('agent' not in body and settings['agents'].get('Composer', {}).get('model'))
-             or profile.get('model'))
-    if not route:
-        if agent not in ('BABOOM', resolve_model_route(settings['default_model']).family):
-            raise ModelRouteRefused('Choose a model for this agent in Settings before sending.')
-        default_dest = resolve_model_route(settings['default_model'])
-        route = DEFAULT_FREE_ROUTE if prefer_free and not _is_openrouter_free_route(default_dest) else settings['default_model']
+    route, *fallbacks = resolve(agent, model=body.get('model') or (
+        'agent' not in body and settings['agents'].get('Composer', {}).get('model')), settings=settings)
     destination = resolve_model_route(route)
     if destination.family == 'openrouter' and not settings['providers']['openrouter']['enabled']:
         raise ModelRouteRefused('OpenRouter is disabled in Settings.')
@@ -210,8 +225,7 @@ def composer_chat(body, *, on_delta=None):
         raise ModelRouteRefused('This agent reached its token cap and is paused.', reason_code='agent_paused')
     free = _is_openrouter_free_route(destination)
     from .settings_owner import agent_setting
-    # Settings › Agents: "Switch when a model hits its limit" off keeps the chosen model; Effort goes to OpenRouter.
-    fallbacks = settings['fallback_models'] if agent_setting('switchOnLimit') else []
+    # Settings › Agents › Effort goes to OpenRouter.
     effort = agent_setting('effort').lower() if destination.family == 'openrouter' else None
     free_only = prefer_free and free and all(_is_openrouter_free_route(resolve_model_route(item)) for item in fallbacks)
     started = time.monotonic()
@@ -3085,9 +3099,21 @@ def route_chat(
     if destination.family == "local-cli":
         if not (free_only and destination.model.startswith("opencode/")):
             # No HTTP: one turn through the model broker's host process.
-            return _local_cli_chat(destination, messages, timeout=timeout,
-                                   before_dispatch=before_dispatch_once, session=local_cli_session,
-                                   redaction=redaction)
+            try:
+                return _local_cli_chat(destination, messages, timeout=timeout,
+                                       before_dispatch=before_dispatch_once, session=local_cli_session,
+                                       redaction=redaction)
+            except ModelRouteRefused:
+                if not fallback_routes:
+                    raise
+                # An expired sign-in or an empty answer from a local assistant falls through to the next route
+                # in the list, like any other route (D-093; measured 2026-12-21: Claude CLI sign-in expired).
+                return route_chat(
+                    fallback_routes[0], messages, max_tokens=max_tokens, temperature=temperature, top_p=top_p,
+                    timeout=timeout, opener=opener, environ=environ, secrets_loader=secrets_loader,
+                    cloud_session=cloud_session, free_only=free_only, reasoning_effort=reasoning_effort,
+                    response_byte_limit=response_byte_limit, tools=tools, local_cli_session=local_cli_session,
+                    fallback_routes=list(fallback_routes[1:]) or None, on_delta=on_delta, redaction=redaction)
         try:
             return _local_cli_chat(destination, messages, timeout=timeout,
                                    before_dispatch=before_dispatch_once, session=local_cli_session,
@@ -3378,6 +3404,7 @@ def route_chat(
 
 
 __all__ = [
+    "resolve",
     "CLOUD_CHAT_PATH",
     "LM_STUDIO_CHAT",
     "ModelRoute",

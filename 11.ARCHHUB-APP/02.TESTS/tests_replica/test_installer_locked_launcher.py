@@ -24,7 +24,7 @@ from nodelang import quiet_update as qu
 ISCC = Path("C:/Program Files (x86)/Inno Setup 6/ISCC.exe")
 BUILD = "20261216-1600-aaaaaaa"
 RELATIVES = ("runtime/hooks/codex_hook_launcher.exe", "runtime/node.exe",
-             "runtime/goose/goose.exe", "runtime/betterleaks/betterleaks.exe",
+             "runtime/betterleaks/betterleaks.exe",
              "runtime/acompiler/archhub-compiler.exe")
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows image locking")
 
@@ -81,8 +81,7 @@ def setup(tmp_path_factory):
             source_path = work / "sources" / str(counter) / source_path.name
         counter += 1
         if "*" in source_path.name:
-            source_path = source_path.with_name("goose.exe" if "GoosePayloadPath" in original else
-                                                "fixture.whl" if "whl" in source_path.name else "fixture.txt")
+            source_path = source_path.with_name("fixture.whl" if "whl" in source_path.name else "fixture.txt")
         source_path.parent.mkdir(parents=True, exist_ok=True)
         data = new if source_path.suffix == ".exe" or "NodeRuntimePath" in original else b"fixture\n"
         if source_path.name == "host_addin_retarget.py":

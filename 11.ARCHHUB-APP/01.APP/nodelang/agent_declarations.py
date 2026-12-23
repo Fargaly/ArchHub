@@ -14,6 +14,35 @@ SESSION_KEYS.update({"antigravity/sessionID": "antigravity", "antigravity-ide/se
 # Liveness per process incarnation: dead stays dead; alive is re-checked after session_poll_ms. Every connector
 # read every declaration's lineage through psutil each second (80% of an idle connector's CPU).
 _VERDICTS = {}
+_RUNNING = (None, 0, frozenset(), 0)   # (monotonic, wall time, process ids Windows listed then, Windows start)
+
+
+def _was_gone(pid, created_at, recheck):
+    """True when a process born before the last process list is not in it: dead for good, with no question of its own.
+
+    27,187 old rows each asked Windows on their own: 27 s per agent check on the founder's PC (2026-12-23).
+    """
+    global _RUNNING
+    import psutil
+    import time
+    now = time.monotonic()
+    if _RUNNING[0] is None or now - _RUNNING[0] >= recheck:
+        wall = time.time()   # before the list: a process born while it is read is asked on its own
+        _RUNNING = (now, wall, frozenset(psutil.pids()), psutil.boot_time())
+    if pid not in _RUNNING[2]:
+        return created_at < _RUNNING[1]
+    if created_at >= _RUNNING[3] - 86400:
+        return False
+    # Born before this Windows start: almost surely an old id given to another program, but the start moves with the
+    # clock, so Windows still decides. Only the fast question: a protected process refuses it at once, where the full
+    # one costs 86 ms.
+    try:
+        born = psutil.Process(pid)._proc.create_time(fast_only=True)
+    except (AttributeError, TypeError):   # another psutil: the caller's full question answers
+        return False
+    except psutil.Error:                  # protected or ended: not the agent of this row
+        return True
+    return abs(born - created_at) >= 0.00001
 
 
 def _alive(row, *, strict=False):
@@ -28,18 +57,16 @@ def _alive(row, *, strict=False):
     if known is not None and (known[0] is False or time.monotonic() - known[1] < recheck):
         return known[0]
     try:
-        verdict = abs(psutil.Process(row["pid"]).create_time() - row["created_at"]) < 0.00001
+        verdict = ((strict or not _was_gone(*key, recheck))
+                   and abs(psutil.Process(row["pid"]).create_time() - row["created_at"]) < 0.00001)
     except (psutil.Error, OSError) as exc:
         if strict and not isinstance(exc, psutil.NoSuchProcess):
             raise
         verdict = False
-    if len(_VERDICTS) > 4096:
-        # Dead verdicts never change, so keep them: clearing them made every pass re-ask the OS about ~6000
-        # stale rows (830 ms per pass on the founder's PC, 2026-11-25). Only alive verdicts are dropped.
-        for stale in [k for k, v in _VERDICTS.items() if v[0] is not False]:
-            del _VERDICTS[stale]
-        if len(_VERDICTS) > 262144:  # shortcut: bound memory at ~260k dead rows; a row sweep is the next step
-            _VERDICTS.clear()
+    # Dead verdicts never change and live ones expire above. Dropping the live ones here walked the whole table again
+    # for every new row once it passed 4096.
+    if len(_VERDICTS) > 262144:  # shortcut: bound memory at ~260k dead rows; a row sweep is the next step
+        _VERDICTS.clear()
     _VERDICTS[key] = (verdict, time.monotonic())
     return verdict
 

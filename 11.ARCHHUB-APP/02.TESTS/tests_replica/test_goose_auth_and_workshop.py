@@ -1,35 +1,81 @@
+"""BABOOM no longer runs Goose, but the sessions Goose saved may still hold old host credentials: they are cleaned."""
 import json
 import sqlite3
 
-from nodelang.goose_adapter import goose_permission
-from nodelang.goose_runtime import GooseRuntime, _scrub_goose_sessions
+import pytest
+
+from nodelang import baboom_nograph
+from nodelang.baboom_nograph import _scrub_goose_sessions
 
 
-def test_goose_permission_grants_workshop_read_and_cancels_others():
-    tool_calls = {
-        ("sess-1", "tc-1"): {
-            "_meta": {"goose": {"toolCall": {"extensionName": "archhub-agent", "toolName": "archhub-agent__read"}}}
-        },
-        ("sess-1", "tc-2"): {
-            "_meta": {"goose": {"toolCall": {"extensionName": "archhub-agent", "toolName": "archhub-agent__canvas"}}}
-        }
-    }
-    
-    # Read is allowed
-    read_perm = {
-        "sessionId": "sess-1",
-        "toolCall": {"toolCallId": "tc-1", "rawInput": {"since": "now"}},
-        "options": [{"optionId": "allow", "kind": "allow_once"}]
-    }
-    assert goose_permission(read_perm, {"sessionId": "sess-1"}, tool_calls) == {"outcome": "selected", "optionId": "allow"}
+def _leaked_db(path, wal=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = {"extensions": [{"name": "archhub-hosts", "headers": {"Authorization": "Bearer old-host-secret"}}]}
+    conn = sqlite3.connect(path)
+    if wal:
+        conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, extension_data TEXT)")
+    conn.execute("INSERT INTO sessions VALUES ('s', ?)", (json.dumps(row),))
+    conn.commit()
+    conn.close()
 
-    # Unrelated tool is cancelled
-    other_perm = {
-        "sessionId": "sess-1",
-        "toolCall": {"toolCallId": "tc-2", "rawInput": {}},
-        "options": [{"optionId": "allow", "kind": "allow_once"}]
-    }
-    assert goose_permission(other_perm, {"sessionId": "sess-1"}, tool_calls) == {"outcome": "cancelled"}
+
+@pytest.fixture
+def quiet_start(monkeypatch):
+    for name in ("brain", "error", "state_dir", "require_access"):
+        monkeypatch.setitem(baboom_nograph._STATE, name, None)
+    monkeypatch.setattr(baboom_nograph, "_join_workshop", lambda *args: None)
+
+
+@pytest.mark.parametrize("startup", ["on", "off"])
+def test_a_baboom_start_cleans_the_old_goose_sessions_once_and_keeps_them(tmp_path, monkeypatch, quiet_start, startup):
+    (tmp_path / "settings").mkdir()
+    (tmp_path / "settings/baboom.json").write_text(json.dumps({"startup": startup}), encoding="utf-8")
+    db_path = tmp_path / "goose/data/sessions/sessions.db"
+    _leaked_db(db_path)
+    ran = []
+    monkeypatch.setattr(baboom_nograph, "_scrub_goose_sessions",
+                        lambda folder: ran.append(folder) or _scrub_goose_sessions(folder))
+    assert (baboom_nograph.start(tmp_path, tmp_path) is not None) == (startup == "on")
+    assert ran == [tmp_path / "goose"]
+    assert b"old-host-secret" not in db_path.read_bytes()
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT id FROM sessions").fetchall() == [("s",)]
+
+
+def test_a_start_without_old_goose_sessions_creates_nothing(tmp_path, quiet_start, capsys):
+    assert baboom_nograph.start(tmp_path, tmp_path) is not None
+    assert not (tmp_path / "goose").exists() and "cleanup failed" not in capsys.readouterr().out
+
+
+def test_a_failed_cleanup_is_reported_without_the_row_and_baboom_still_starts(tmp_path, quiet_start, capsys):
+    """SQLite quotes the undecodable row in its own error text; the report must not. The other file is still cleaned."""
+    broken, legacy = tmp_path / "goose/data/sessions/sessions.db", tmp_path / "goose/sessions.sqlite3"
+    _leaked_db(broken)
+    _leaked_db(legacy)
+    with sqlite3.connect(broken) as conn:
+        conn.execute("UPDATE sessions SET extension_data = CAST(X'6f6c642d686f73742d736563726574ff' AS TEXT)")
+    conn.close()
+    assert baboom_nograph.start(tmp_path, tmp_path) is not None
+    said = capsys.readouterr().out
+    assert "cleanup failed (sessions.db: OperationalError)" in said and "old-host-secret" not in said
+    assert b"old-host-secret" not in legacy.read_bytes()
+
+
+def test_old_bytes_kept_by_another_reader_are_a_reported_failure(tmp_path):
+    """A blocked WAL checkpoint returns busy instead of raising; that is not a finished cleanup."""
+    db_path = tmp_path / "goose/sessions.sqlite3"
+    _leaked_db(db_path, wal=True)
+    reader = sqlite3.connect(db_path)
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM sessions").fetchall()
+        with pytest.raises(RuntimeError, match="sessions.sqlite3"):
+            _scrub_goose_sessions(tmp_path / "goose")
+    finally:
+        reader.close()
+    _scrub_goose_sessions(tmp_path / "goose")          # the next start finishes it
+    assert b"old-host-secret" not in db_path.read_bytes()
 
 
 def test_scrubber_real_goose_and_legacy_paths(tmp_path):
@@ -129,37 +175,6 @@ def test_scrubber_real_goose_and_legacy_paths(tmp_path):
             # In sess-clean: stdio session is untouched
             clean_exts = results["sess-clean"]["enabled_extensions.v0"]["extensions"]
             assert clean_exts[0]["type"] == "stdio"
-
-
-def test_new_session_has_no_authorization_in_host_extension(tmp_path):
-    class FakeControl:
-        pass
-
-    class FakeProcess:
-        def poll(self): return None
-        def kill(self): pass
-
-    def fake_factory(_args, **_kwargs):
-        return FakeProcess()
-
-    runtime = GooseRuntime(app_root=tmp_path, state_dir=tmp_path, control=FakeControl(), process_factory=fake_factory)
-    
-    # Mock to prevent actual execution
-    import socket
-    runtime.socket = socket.socket()
-    runtime.socket.bind(("127.0.0.1", 0))
-    try:
-        runtime.host_extension = {
-            "type": "http",
-            "name": "archhub-hosts",
-            "url": "http://127.0.0.1:1234/mcp",
-            "headers": [{"name": "Authorization", "value": "Bearer ${ARCHHUB_HOSTS_TOKEN}"}]
-        }
-        
-        assert "headers" in runtime.host_extension
-        assert runtime.host_extension["headers"][0]["value"] == "Bearer ${ARCHHUB_HOSTS_TOKEN}"
-    finally:
-        runtime.socket.close()
 
 
 def test_scrubber_mixed_literal_and_supported_reference_forms(tmp_path):

@@ -253,10 +253,20 @@ def legacy_program(relative, years):
             and tuple(relative.parts[:3]) in years)
 
 
+def published_manifest(text):
+    """The manifest without the rows 0b5c1c3's Setup refuses (runtime/hooks); every other byte stays as shipped.
+
+    A user can go back by running that Setup over this build. One unknown row in the receipt stops it halfway,
+    after its files are copied. owned_manifest keeps the full copy.
+    """
+    lines = text.splitlines(keepends=True)
+    return ''.join(lines[:2] + [line for line in lines[2:]
+                                if line.split('/')[0] in ROOTS or line.split('\t')[0].casefold() == 'license.md'])
+
+
 def save_receipt(root, raw, pending, years):
     rows = manifest_rows(raw)
-    legacy = HEADER + '\npath\tsha256\n' + ''.join(name + '\t' + digest + '\n' for name, digest in rows.items() if name.split('/')[0] in ROOTS or name == 'license.md')
-    state = {"manifest": legacy, "owned_manifest": raw.decode('utf-8'), "installed_at_ns": time.time_ns(),
+    state = {"manifest": published_manifest(raw.decode('utf-8')), "owned_manifest": raw.decode('utf-8'), "installed_at_ns": time.time_ns(),
              "pending_prune": {name: row for name, row in pending.items() if name.split('/')[0] in ROOTS},
              "bridge_years": sorted(years),
              "installed_files": {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
@@ -274,6 +284,15 @@ def save_state(root, state):
         temporary.unlink(missing_ok=True)
 
 
+def copied_rows(state):
+    text = state.get("copied_manifest")
+    try:
+        return manifest_rows(text.encode("utf-8"), previous=True) if text else {}
+    except ValueError as exc:
+        print("PRUNE kept: files of a stopped Setup, its manifest is unreadable: " + str(exc), flush=True)
+        return {}
+
+
 def prepare(root, manifest, expected):
     """Record directory creation authority before Inno copies any host payload."""
     if root.absolute() != (Path(os.environ["LOCALAPPDATA"]) / "ArchHub").absolute() or not _plain(root):
@@ -288,6 +307,10 @@ def prepare(root, manifest, expected):
         raise ValueError("PRUNE prepare refused: redirected install metadata")
     if (root / RECEIPT).exists():
         state = json.loads((root / RECEIPT).read_text(encoding="utf-8"))
+        # A Setup that stopped after copying left its own files and manifest beside an earlier receipt.
+        copied = root / "source-manifest.tsv"
+        if copied.is_file():
+            state["copied_manifest"] = copied.read_text(encoding="utf-8")
     else:
         old = root / "source-manifest.tsv"
         state = {"manifest": old.read_text(encoding="utf-8") if old.is_file() else None,
@@ -443,6 +466,10 @@ def prune(root, expected):
             has_previous = state["manifest"] is not None
             if has_previous:
                 previous = manifest_rows(state.get('owned_manifest', state['manifest']).encode("utf-8"), previous=True)
+            for name, digest in copied_rows(state).items():
+                path = root / name
+                if name not in keep and _plain(path) and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+                    previous[name] = digest  # exactly the bytes that Setup copied, so they are ours to remove
             cutoff = state["installed_at_ns"]
             if type(cutoff) is not int or cutoff < 0:
                 raise ValueError("invalid previous install time")
@@ -759,8 +786,8 @@ def project_legacy_receipt(root):
         return
     state = json.loads(path.read_text(encoding='utf-8'))
     if state.get('manifest'):
-        rows = manifest_rows(state['manifest'].encode(), previous=True)
-        state['manifest'] = HEADER + '\npath\tsha256\n' + ''.join(name + '\t' + digest + '\n' for name, digest in rows.items() if name.split('/')[0] in ROOTS or name == 'license.md')
+        manifest_rows(state['manifest'].encode(), previous=True)
+        state['manifest'] = published_manifest(state['manifest'])
     state['pending_prune'] = {name: row for name, row in state.get('pending_prune', {}).items() if name.split('/')[0] in ROOTS}
     save_state(Path(root), state)
 

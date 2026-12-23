@@ -5,9 +5,102 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+import pytest
 
 import founder_decision
 from nodelang import whatsapp_link
+
+
+def test_voicefix_downloads_by_id_and_retries_whisper_memory_failure(tmp_path, monkeypatch):
+    import subprocess
+    calls, downloads = [], []
+    audio = tmp_path / "synthetic.ogg"
+    audio.write_bytes(b"synthetic")
+    monkeypatch.setattr(whatsapp_link, "download_media", lambda mid, root=None: downloads.append(mid) or {
+        "ok": True, "kind": "audio", "path": str(audio)})
+    monkeypatch.setattr(whatsapp_link, "_whisper", lambda: {
+        "ARCHHUB_WA_WHISPER_BIN": "whisper-cli.exe", "ARCHHUB_WA_WHISPER_MODEL": "synthetic.bin"})
+    from nodelang import agent_parity_tools
+    monkeypatch.setattr(agent_parity_tools, "_tool", lambda name, file: "ffmpeg.exe")
+
+    def run(args, **kwargs):
+        calls.append(args)
+        if args[0] == "ffmpeg.exe":
+            Path(args[-1]).write_bytes(b"synthetic wav")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        attempts = sum(a[0] == "whisper-cli.exe" for a in calls)
+        return subprocess.CompletedProcess(args, 1 if attempts == 1 else 0,
+                                           "" if attempts == 1 else "synthetic transcript", "out of memory" if attempts == 1 else "")
+
+    monkeypatch.setattr(whatsapp_link.subprocess, "run", run)
+    result = whatsapp_link.transcribe_voice("synthetic-id", tmp_path)
+    assert result == {"ok": True, "text": "synthetic transcript"}
+    assert downloads == ["synthetic-id"]
+    assert sum(a[0] == "whisper-cli.exe" for a in calls) == 2
+    assert calls[-1][calls[-1].index("-t") + 1] == "1"
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_voicefix_new_chat_history_uses_ask_reaction_anchor(tmp_path, monkeypatch, older):
+    home = whatsapp_link.link_directory(tmp_path)
+    home.mkdir()
+    with sqlite3.connect(home / "link.sqlite3") as db:
+        db.executescript("CREATE TABLE messages (id TEXT, chat TEXT, ts INTEGER);"
+                         "CREATE TABLE asks (id TEXT, chat TEXT, target TEXT, ts INTEGER, state TEXT);"
+                         "CREATE TABLE outbox (chat TEXT, text TEXT, state TEXT, created INTEGER, kind TEXT,"
+                         "ref TEXT, ref_from_me INTEGER, trigger TEXT);")
+        db.execute("INSERT INTO asks VALUES ('synthetic-reaction','synthetic@lid','missing',123,'open')")
+        if older:
+            db.execute("INSERT INTO messages VALUES ('older','synthetic@lid',1)")
+    monkeypatch.setattr(whatsapp_link, "status", lambda root=None: {"state": "linked"})
+    assert whatsapp_link.load_history("synthetic@lid", tmp_path)["queued"] == 1
+    assert whatsapp_link.load_history("synthetic@lid", tmp_path)["queued"] == 0
+    with sqlite3.connect(home / "link.sqlite3") as db:
+        assert db.execute("SELECT chat,text,ref,ref_from_me,kind FROM outbox").fetchall() == [
+            ("synthetic@lid", "123", "synthetic-reaction", 1, "history")]
+
+
+def test_voicefix_waits_for_bridge_and_reuses_its_transcript(tmp_path, monkeypatch):
+    home = whatsapp_link.link_directory(tmp_path)
+    home.mkdir()
+    import time
+    from nodelang import agent_parity_tools
+    monkeypatch.setattr(whatsapp_link, "_whisper", lambda: {"synthetic": True})
+    monkeypatch.setattr(agent_parity_tools, "_tool", lambda *a: "synthetic")
+    with sqlite3.connect(home / "link.sqlite3") as db:
+        db.executescript("CREATE TABLE messages (id TEXT, text TEXT); CREATE TABLE voice_jobs (id TEXT PRIMARY KEY, deadline INTEGER);")
+        db.execute("INSERT INTO messages VALUES ('synthetic', '[voice note]')")
+        db.execute("INSERT INTO voice_jobs VALUES ('synthetic', ?)", (int(time.time() * 1000) + 300000,))
+    sleeps = []
+
+    def finish_bridge(delay):
+        sleeps.append(delay)
+        with sqlite3.connect(home / "link.sqlite3") as db:
+            db.execute("UPDATE messages SET text='[voice] synthetic bridge transcript'")
+            db.execute("DELETE FROM voice_jobs")
+
+    monkeypatch.setattr(whatsapp_link.time, "sleep", finish_bridge)
+    monkeypatch.setattr(whatsapp_link, "download_media", lambda *a: pytest.fail("must reuse the bridge transcript"))
+    assert whatsapp_link.transcribe_voice("synthetic", tmp_path) == {"ok": True, "text": "synthetic bridge transcript"}
+    assert sleeps == [whatsapp_link._P["send_poll"]]
+    with sqlite3.connect(home / "link.sqlite3") as db:
+        assert db.execute("SELECT * FROM voice_jobs").fetchall() == []
+
+
+def test_voicefix_followup_voice_failure_never_calls_model_or_send(tmp_path, monkeypatch):
+    home = whatsapp_link.link_directory(tmp_path)
+    home.mkdir()
+    with sqlite3.connect(home / "link.sqlite3") as db:
+        db.execute("CREATE TABLE messages (id TEXT,chat TEXT,text TEXT,quoted TEXT)")
+        db.execute("INSERT INTO messages VALUES ('synthetic','synthetic@lid','[voice note]','out')")
+    monkeypatch.setattr(whatsapp_link, "authorized", lambda *a, **k: True)
+    monkeypatch.setattr(whatsapp_link, "transcribe_voice", lambda *a: {"ok": False, "cause": "transcription timed out"})
+    notes = []
+    monkeypatch.setattr(whatsapp_link, "tell_founder", lambda text: notes.append(text))
+    monkeypatch.setattr(whatsapp_link, "_talk", lambda *a: pytest.fail("no model without hearing"))
+    monkeypatch.setattr(whatsapp_link, "send", lambda *a, **k: pytest.fail("no contact send"))
+    assert whatsapp_link.answer_reply("synthetic", tmp_path)["state"] == "unheard"
+    assert notes == ["Voice note unanswered: transcription timed out."]
 
 
 def _store(root: Path) -> None:
@@ -1493,7 +1586,7 @@ const why = (p) => p.then(() => 'ran', (e) => e.message);
 """
 
 
-import pytest  # noqa: E402
+
 
 
 @pytest.fixture(autouse=True)
@@ -3395,7 +3488,7 @@ def test_download_media_runs_the_bridge_helper_for_a_kept_item_and_refuses_the_r
     home = tmp_path / "whatsapp"
     (home / "bridge").mkdir()
     bridge = Path(whatsapp_link.__file__).resolve().parents[1] / "bridges" / "whatsapp"
-    for name in ("download.mjs", "voice.mjs"):
+    for name in ("download.mjs", "voice.mjs", "media.mjs"):
         shutil.copyfile(bridge / name, home / "bridge" / name)
     with sqlite3.connect(home / "link.sqlite3") as db:
         db.execute("CREATE TABLE media_items (id TEXT PRIMARY KEY, chat TEXT, kind TEXT, mimetype TEXT, file_name TEXT,"

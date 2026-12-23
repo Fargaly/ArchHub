@@ -23,7 +23,13 @@ started Setup leaves final transaction cleanup to its caller's identity validati
 Versioned bridge destinations are immutable and filtered to the selected build; old
 mapped DLLs stay untouched and the existing deferred-prune mechanism reclaims them later.
 
-The receipt keeps a legacy-readable manifest/pending list and an owned_manifest extension;
+The receipt keeps the manifest without the Codex hook launcher row, and the full copy in owned_manifest.
+Published Setup 0b5c1c3 refuses a receipt that lists a file it does not know, after it has copied its own files,
+so going back by hand needs that row left out; the launcher file then stays behind, unused by that version.
+The cost: an older updater still running after Setup would reject the receipt. Published versions make that check
+only while the app starts, when the new code is already in place.
+When such a Setup did stop halfway, the next Setup also reads the manifest it left on disk and removes the dropped
+files whose bytes match it; changed files and user data stay. In the receipt,
 installed_files records observed hashes for the current and deferred owned files.
 Safe future rows are readable but never broaden prune authority. Before running an older
 published installer, the updater projects the receipt to the legacy roots; failure restores

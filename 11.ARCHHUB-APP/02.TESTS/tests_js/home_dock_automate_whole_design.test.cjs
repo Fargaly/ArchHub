@@ -12,7 +12,7 @@ const {transformSync} = require('esbuild');
 
 const root = path.resolve(__dirname, '../..');
 const studio = path.join(root, '01.APP/nodelang/studio');
-const compileJsx = rel => transformSync(fs.readFileSync(path.join(studio, rel), 'utf8'), {loader: 'jsx'}).code;
+const compileJsx = rel => process.env.THREADDOCK_BUILT ? fs.readFileSync(path.join(studio, 'compiled', rel.replace(/\//g, '-').replace(/\.jsx$/, '.js')), 'utf8') : transformSync(fs.readFileSync(path.join(studio, rel), 'utf8'), {loader: 'jsx'}).code;
 
 function resolveBrowserExecutable() {
   if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE && fs.existsSync(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE)) {
@@ -393,44 +393,59 @@ for (const [width, height, opts] of [[1920, 1032, {}], [1920, 1032, {interrupted
   assert.deepEqual(errors, []);
 });
 
-// Founder decision (gap 24): no separate Thread feed. The thread opens beside the canvas, as the design shows it, and keeps every message.
-for (const [width, height] of [[1920, 1032], [944, 968]]) test('Thread opens beside the canvas at ' + width + 'px, keeps its messages, resizes and closes', async t => {
+// THREADDOCK: exercise the real dock, canvas, shared open path and floating composer.
+for (const [width, height] of [[1920, 1032], [944, 968]]) test('Thread dock panel at ' + width + 'px preserves content and dock controls', async t => {
   const browser = await chromium.launch({headless: true, executablePath: resolveBrowserExecutable()});
   t.after(() => browser.close());
-  const seed = () => { const echo = window.ArchHubAPI.getSnapshot().tasks.find(r => r.id === 't-echo'); echo.messages = [{id: 'm-1', who: 'Claude Code', text: 'Wall schedule is ready for review.'}]; };
+  const seed = () => {
+    const api = window.ArchHubAPI;
+    api.refreshProjects = async () => ({ok: true});
+    const readTabs = api.readCanvasTabs;
+    api.readCanvasTabs = async () => { const result = await readTabs(); return {...result, canvasTabs: {...result.canvasTabs, split: ''}}; };
+    const echo = api.getSnapshot().tasks.find(r => r.id === 't-echo');
+    echo.messages = [{id: 'm-1', who: 'Claude Code', text: 'Wall schedule is ready for review.'}];
+  };
   const {page, errors} = await mountStudioPage(browser, {width, height}, {realCanvas: true, beforeMount: seed});
   await page.getByRole('navigation', {name: 'Main navigation'}).getByRole('button', {name: 'Canvas', exact: true}).click();
-  await page.locator('.dx-home-root[data-screen="task-file"]').waitFor({timeout: 5000});
-  const toggle = async label => { await page.locator('[data-design="toolbar.layout"]').click(); await page.getByRole('menuitem', {name: label, exact: true}).click(); };
-  if (await page.locator('[data-design="toolbar.layout"]').isVisible()) await toggle('Show the thread');
-  else await page.locator('[data-design="toolbar.thread"]').evaluate(el => el.click());  // narrow: the toolbar folds this button; its own handler runs
-  // Beside the canvas, in the same split, never a dock panel (design app.js:795 .views: vcanvas | sash | vthread).
-  const pane = page.locator('.v22g-views > [data-panel][id="task-thread"] .v22g-thread');
-  await pane.waitFor();
-  const shot = name => process.env.HOMETHREAD_SHOTS && page.screenshot({path: path.join(process.env.HOMETHREAD_SHOTS, 'thread-' + name + '-' + width + '.png')});
-  await shot('beside');
-  assert.equal(await page.locator('.dock [data-tab="thread"], .dockws .pnl[data-p="thread"]').count(), 0, 'no Thread dock panel');
-  assert.ok(await page.locator('.v22g-views > [data-panel]:not([id="task-thread"])').count() >= 1, 'the canvas stays beside the thread');
-  // Every word of a message keeps a readable line, even in a narrow thread.
-  assert.ok(await pane.locator('[data-design="thread.message"] p').first().evaluate(el => el.getBoundingClientRect().width) >= 160, 'message line is readable');
-  // No thread is lost: the session's own message shows in the new place.
+  await page.locator('.dx-home-root[data-screen="task-file"]').waitFor();
+  await page.getByText('Wall clearance check', {exact: true}).first().waitFor();
+  await page.locator('[data-design="session.panel.thread"]').click();
+  const pane = page.locator('.dock.right .pnl[data-p="thread"]');
+  await pane.waitFor({state: 'visible', timeout: 5000});
   await pane.getByText('Wall schedule is ready for review.', {exact: true}).waitFor();
-  const room = await pane.evaluate(el => ({w: el.getBoundingClientRect().width, line: el.querySelector('.dx-talk')?.getBoundingClientRect().width || 0}));
-  assert.ok(room.w >= 239 && room.line >= 200, 'the thread keeps a readable width: ' + JSON.stringify(room));
-  // The docks stay as they were: Workshop on the left, the Inspector on the right.
-  assert.equal(await page.locator('.dock.left [data-tab="workshop"]').count(), 1);
+  assert.equal(await page.locator('.dx-main[data-home-face="split"], #task-thread').count(), 0);
+  assert.equal(await page.getByRole('separator', {name: 'Resize Canvas and thread', exact: true}).count(), 0);
   assert.equal(await page.locator('.dock.right [data-tab="insp"]').count(), 1);
-  // The sash between Canvas and thread resizes it with the real pointer.
-  const sash = page.getByRole('separator', {name: 'Resize Canvas and thread'});
-  const canvasCol = page.locator('.v22g-views > [data-panel]:not([id="task-thread"])').last();
-  const colBox = await canvasCol.boundingBox();
-  await sash.dragTo(canvasCol, {sourcePosition: {x: 1, y: 200}, targetPosition: {x: Math.max(1, colBox.width - 60), y: 200}});
-  const wide = await pane.evaluate(el => el.getBoundingClientRect().width);
-  if (width >= 1280) assert.ok(wide > room.w + 20, 'dragging the sash widens the thread: ' + JSON.stringify({wide, before: room.w}));
-  // Close thread hides it; the toolbar follows.
-  await page.getByRole('button', {name: 'Close thread', exact: true}).click();
-  await page.waitForFunction(() => document.querySelector('[data-design="toolbar.thread"]')?.getAttribute('aria-pressed') === 'false');
-  assert.equal(await page.locator('[id="task-thread"]').count(), 0);
+  assert.equal(await page.locator('.dock.right [data-tab="thread"]').count(), 1);
+  assert.equal(await page.locator('.dock.left [data-tab="workshop"]').count(), 1);
+  assert.equal(await pane.locator('[data-design="thread.approval"]').count(), 1);
+  assert.equal(await pane.locator('[data-design="thread.rules"]').count(), 1);
+  assert.ok(await pane.locator('[data-design="thread.message"] p').first().evaluate(el => el.getBoundingClientRect().width) >= 160, 'message line remains readable in the rail');
+  assert.equal(await page.locator('.dock.right .dslot[aria-label="Thread"] [data-tab="insp"]').count(), 1, 'Thread shares the Inspector dock slot');
+  assert.equal(await page.locator('.dx-home-root > .v22g-composer-dock .dgrip').isVisible(), true);
+  if (width === 1920 && process.env.THREADDOCK_SHOT) {
+    fs.mkdirSync(path.dirname(process.env.THREADDOCK_SHOT), {recursive: true});
+    await page.screenshot({path: process.env.THREADDOCK_SHOT});
+  }
+  await page.locator('[data-design="toolbar.thread"]').evaluate(el => el.click());
+  assert.equal(await pane.isVisible(), false);
+  // Legacy Continue/Open thread callers request the same panel through the app context.
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('archhub:meeting-notes')));
+  await pane.waitFor({state: 'visible'});
+  await pane.getByRole('textbox', {name: 'Meeting notes'}).waitFor();
+  await pane.getByRole('button', {name: 'Cancel', exact: true}).click();
+  await page.getByRole('button', {name: 'Fold Thread', exact: true}).click();
+  assert.equal(await pane.isVisible(), false);
+  await page.getByRole('button', {name: 'Open Thread', exact: true}).click();
+  assert.equal(await pane.isVisible(), true);
+  await page.locator('.dock.right [data-tab="insp"]').click();
+  assert.equal(await pane.isVisible(), false);
+  await page.locator('.dock.right [data-tab="thread"]').click();
+  assert.equal(await pane.isVisible(), true);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('archhub:toggle-thread')));
+  assert.equal(await pane.isVisible(), false);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('archhub:toggle-thread')));
+  assert.equal(await pane.isVisible(), true);
   assert.deepEqual(errors, []);
 });
 

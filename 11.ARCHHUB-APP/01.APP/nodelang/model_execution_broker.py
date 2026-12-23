@@ -527,10 +527,92 @@ def opencode_session_model(model: object = "") -> str:
 _SESSION_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh"}
 
 
+# Project files an assistant loads from its folder or any parent (hooks, MCP servers, extensions, env)
+# that no launch switch turns off; a session stand-in refuses a folder holding one (res-117 §2).
+_PROJECT_CONFIG = {
+    "gemini": (".gemini/settings.json", ".gemini/extensions", ".gemini/.env", ".env"),
+    "opencode": ("opencode.json", "opencode.jsonc", ".opencode"),
+    "codex": (".codex/config.toml", ".codex/hooks.json"),
+    "copilot": (".github/hooks", ".github/mcp.json", ".copilot"),
+    # Claude also launches with --setting-sources "" --strict-mcp-config; refusing first means no launch switch is
+    # the only guard (Codex review of c45954f9c).
+    "claude": (".claude/settings.json", ".claude/settings.local.json", ".mcp.json"),
+}
+
+
+def _user_profiles() -> set:
+    """The real user profile folders, from the OS profile list on Windows (never from a file a folder could carry,
+    nor from USERPROFILE/HOME, which the environment sets); elsewhere the home folder."""
+    if os.name != "nt":
+        return {Path.home().resolve()}
+    import winreg
+    found = set()
+    try:
+        key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as profiles:
+            for index in range(winreg.QueryInfoKey(profiles)[0]):
+                with winreg.OpenKey(profiles, winreg.EnumKey(profiles, index)) as one:
+                    path = str(winreg.QueryValueEx(one, "ProfileImagePath")[0])
+                if "%" not in path:  # service profiles name %systemroot%; a variable is the environment again
+                    found.add(Path(path).resolve())
+    except OSError as unread:  # no profile is exempt: more is refused, never less
+        import logging
+        logging.getLogger(__name__).warning("User profile list unreadable: %s", unread)
+    return found
+
+
+def _his_workspaces() -> tuple:
+    """His registered workspaces (SPEC §9.6: open to his own agents): their own agent config is his, not a project's."""
+    try:
+        from .workspace_roots_catalogue import read_registered_roots
+        return tuple(Path(row["path"]).resolve() for row in read_registered_roots()[0].values())
+    except Exception:  # noqa: BLE001 - unreadable catalogue: nothing is trusted, so more is refused, never less
+        return ()
+# The empty run folder's parents must carry no agent configuration or instructions at all.
+_ANY_PROJECT_CONFIG = tuple(name for names in _PROJECT_CONFIG.values() for name in names) + (
+    ".claude", "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".gemini")
+# Gemini CLI's findEnvFile walks every parent to the drive root (past .git and home) for these and loads the
+# first one into its environment, hooks included (0.68.0, measured: an .env above the repo reached a hook).
+_TO_DRIVE_ROOT = (".gemini/.env", ".env")
+
+
+def _check_session_directory(assistant: str, cwd: str, names: tuple = ()) -> Path:
+    """The resolved session folder, or ValueError when it or a parent up to its project root
+    (.git) holds project configuration the assistant would load; env files up to the drive root.
+    A real user profile folder (the OS profile list) and his registered workspaces hold his own config."""
+    if not cwd:
+        raise ValueError("missing session directory")
+    names = names or _PROJECT_CONFIG.get(assistant, ())
+    try:
+        root = Path(cwd).resolve(strict=True)
+        if not root.is_dir():
+            raise ValueError("invalid session directory")
+        profiles, workspaces = _user_profiles(), _his_workspaces()
+        in_project = True
+        for folder in (root, *root.parents):
+            if folder != root and folder in profiles:
+                in_project = False
+                continue
+            if folder in workspaces:
+                continue  # his registered workspace's own root config; a project cloned below it is still checked
+            for name in names if in_project else [n for n in names if n in _TO_DRIVE_ROOT]:
+                try:
+                    (folder / name).lstat()
+                except FileNotFoundError:
+                    continue
+                raise ValueError("workspace configuration is not isolated")
+            if (folder / ".git").exists():  # other project config is read up to the project root only
+                in_project = False
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("cannot verify session directory") from exc
+    return root
+
+
 def local_cli_session_command(assistant: str, executable: str, model: str, effort: str, access: str, cwd: str = "") -> tuple:
     """The argv when a local assistant stands in for a Claude Code session (ArchHub Switch):
     the session's effort and permission level translated to the assistant's own switches.
     access: read (plan mode), write (default/acceptEdits/auto), full (bypassPermissions)."""
+    cwd = str(_check_session_directory(assistant, cwd))
     effort = _SESSION_EFFORT.get(effort, "medium")
     three = "high" if effort == "xhigh" else effort  # assistants without xhigh
     if access not in ("read", "write", "full"):
@@ -546,7 +628,7 @@ def local_cli_session_command(assistant: str, executable: str, model: str, effor
         # read access is enforced by the session instruction. Revisit when Codex's sandbox works headless.
         # MCP servers are switched off so a turn enrols no Workshop session.
         sandbox = "danger-full-access"
-        return (executable, "exec", "--ephemeral", "--skip-git-repo-check", "-c", "mcp_servers={}",
+        return (executable, "exec", "--ephemeral", "--skip-git-repo-check", "--disable", "hooks", "-c", "mcp_servers={}",
                 "--sandbox", sandbox, "--color", "never", "-c", 'model_reasoning_effort="%s"' % effort)             + (("-m", model) if model else ()) + ("-",)
     if assistant == "copilot":
         tools = ("--available-tools", "") if access == "read" else ("--allow-all-tools",)
@@ -561,7 +643,8 @@ def local_cli_session_command(assistant: str, executable: str, model: str, effor
                 "--allowed-mcp-server-names", "none", "--extensions", "none") + with_model
     if assistant == "claude":
         mode = {"read": "plan", "write": "acceptEdits", "full": "bypassPermissions"}[access]
-        return (executable, "-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", mode) + with_model
+        return (executable, "-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", mode,
+                "--setting-sources", "", "--strict-mcp-config") + with_model
     raise ValueError("unknown assistant")
 
 
@@ -636,6 +719,7 @@ class ModelExecutionBroker:
         self._max_output_tokens = max_output_tokens
 
     def _executable(self, location: str) -> str | None:
+        from .agent_runtime_registry import RUNTIMES
         configured = self._executables.get(location)
         if configured:
             return configured
@@ -644,7 +728,8 @@ class ModelExecutionBroker:
             "local-cli:codex": (str(Path.home() / ".codex" / ".sandbox-bin" / "codex.exe"), "codex.exe", "codex"),
             "local-cli:claude": (str(Path.home() / ".local" / "bin" / "claude.exe"), "claude.exe", "claude"),
             "local-cli:gemini": (str(Path(os.environ.get("APPDATA", "")) / "npm" / "gemini.cmd"), "gemini.exe", "gemini.cmd", "gemini"),
-            "local-cli:opencode": (str(Path(os.environ.get("APPDATA", "")) / "npm" / "opencode.cmd"), "opencode.exe", "opencode.cmd", "opencode"),
+            "local-cli:opencode": (str(Path(os.environ.get("APPDATA", "")) / "npm" / "opencode.cmd"),
+                                   *(name + '.exe' for name in RUNTIMES['opencode']['executables']), "opencode.cmd", "opencode"),
         }.get(location, ())
         for candidate in candidates:
             path = Path(candidate)
@@ -658,6 +743,19 @@ class ModelExecutionBroker:
     def local_cli_executable(self, assistant: str) -> str | None:
         """The program a local-cli/<assistant> chat would run, or None."""
         return self._executable("local-cli:" + str(assistant))
+
+    def _run_isolated(self, command, *, prompt: bytes, timeout_seconds: float) -> HostProcessResult:
+        """Run a CLI in a fresh EMPTY folder, so no project hooks, MCP servers or settings load.
+        A CLI (or a helper it started) can still hold the folder when the turn ends; the
+        answer stands and the folder is left for the OS temp sweep."""
+        # TEMP read now: tempfile caches its first folder for the life of the process.
+        with tempfile.TemporaryDirectory(prefix="archhub-chat-", dir=os.environ.get("TEMP") or None,
+                                         ignore_cleanup_errors=True) as empty:
+            try:
+                _check_session_directory("", empty, _ANY_PROJECT_CONFIG)
+            except ValueError:
+                return HostProcessResult(False, b"", "provider_binding_denied")
+            return self._host.run_process(command, prompt=prompt, cwd=Path(empty), timeout_seconds=timeout_seconds)
 
     def chat(self, assistant: str, model: str, messages, *,
              timeout_seconds: float | None = None, session: Mapping | None = None) -> dict[str, object]:
@@ -687,11 +785,12 @@ class ModelExecutionBroker:
         if not executable:
             return {"ok": False, "error_code": "provider_unavailable"}
         # A session stand-in (ArchHub Switch) works in the session's own folder with its effort and access.
-        workdir = Path(str(session.get("cwd") or "")) if session else None
+        workdir = None
         try:
-            if session:
-                if not workdir or not workdir.is_dir():
+            if session is not None:
+                if not session.get("cwd") or not Path(str(session["cwd"])).is_dir():
                     return {"ok": False, "error_code": "invalid_invocation"}
+                workdir = _check_session_directory(assistant, str(session["cwd"]))
                 command = local_cli_session_command(assistant, executable, model,
                                                     str(session.get("effort") or "medium"), str(session.get("access") or "read"), str(workdir))
             else:
@@ -703,11 +802,7 @@ class ModelExecutionBroker:
         if workdir:
             result = self._host.run_process(command, prompt=prompt, cwd=workdir, timeout_seconds=timeout)
         else:
-            # A CLI (or a helper it started) can still hold the folder when the turn
-            # ends; the answer stands and the folder is left for the OS temp sweep.
-            with tempfile.TemporaryDirectory(prefix="archhub-chat-", ignore_cleanup_errors=True) as empty:
-                result = self._host.run_process(command, prompt=prompt, cwd=Path(empty),
-                                                timeout_seconds=timeout)
+            result = self._run_isolated(command, prompt=prompt, timeout_seconds=timeout)
         raw = result.stdout[:_MAX_OUTPUT_BYTES]
         if not result.ok:
             return {"ok": False, "error_code": result.error_code or "provider_failed"}
@@ -833,41 +928,38 @@ class ModelExecutionBroker:
             executable = self._executable(location)
             if not executable:
                 return _failed(b"", "provider_unavailable")
-            result = self._host.run_process(
+            result = self._run_isolated(
                 (
                     executable, "exec", "--ephemeral", "--ignore-user-config",
-                    "--sandbox", "read-only", "--color", "never", "-m", model,
-                    "-C", str(self._workspace_root), "-",
+                    "--skip-git-repo-check", "--disable", "hooks",
+                    "--sandbox", "read-only", "--color", "never", "-m", model, "-",
                 ),
                 prompt=prompt,
-                cwd=self._workspace_root,
                 timeout_seconds=self._timeout_seconds,
             )
         elif location == "local-cli:claude" and provider == "claude":
             executable = self._executable(location)
             if not executable:
                 return _failed(b"", "provider_unavailable")
-            result = self._host.run_process(
+            result = self._run_isolated(
                 (
                     executable, "--bare", "-p", "--output-format", "json",
                     "--permission-mode", "plan", "--allowed-tools", "Read,Grep,Glob",
                     "--no-session-persistence", "--model", model,
                 ),
                 prompt=prompt,
-                cwd=self._workspace_root,
                 timeout_seconds=self._timeout_seconds,
             )
         elif location == "local-cli:gemini" and provider == "gemini":
             executable = self._executable(location)
             if not executable:
                 return _failed(b"", "provider_unavailable")
-            result = self._host.run_process(
+            result = self._run_isolated(
                 (
                     executable, "--prompt", "", "--output-format", "json",
                     "--approval-mode", "plan", "--model", model,
                 ),
                 prompt=prompt,
-                cwd=self._workspace_root,
                 timeout_seconds=self._timeout_seconds,
             )
         elif location == "local-cli:opencode" and provider == "opencode":
@@ -878,10 +970,9 @@ class ModelExecutionBroker:
                 cli_model = opencode_free_cli_model(model)
             except ValueError:
                 return _failed(b"", "provider_binding_denied")
-            result = self._host.run_process(
+            result = self._run_isolated(
                 local_cli_chat_command("opencode", executable, cli_model),
                 prompt=prompt,
-                cwd=self._workspace_root,
                 timeout_seconds=self._timeout_seconds,
             )
         elif location == "network:openrouter" and provider == "openrouter":

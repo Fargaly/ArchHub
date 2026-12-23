@@ -74,7 +74,7 @@ APP_FOLDER_OWNERS = {
     'updates': 'quiet_update release handoff',
     'web-profile': 'nograph_launcher Qt browser profile',
     'agents': 'installed agent work files',
-    'BABOOM': 'user companion assets', 'goose': 'goose_runtime work files',
+    'BABOOM': 'user companion assets', 'goose': 'retired agent work files (protected user data)',
     'library': 'user imported host connectors',
     'custom_nodes': 'selfext runtime user mods',
     'payload': 'host_exec compiled connector payloads',
@@ -1198,7 +1198,7 @@ _AGENT_BUSY_NOTICE = "Agents were busy, so the update waits. It stays downloaded
 # The supervisor script under any interpreter (python, pythonw, py, the install's venv), never test_mcp_supervisor.py.
 _SUPERVISOR_SCRIPT = re.compile(r"(?:^|[\\/\s\"'])mcp_supervisor\.py", re.IGNORECASE)
 # Programs that host agent connectors. A process below one of them is that agent's work, never ArchHub's to stop.
-_AGENT_HOSTS = frozenset(("cursor.exe", "claude.exe", "codex.exe", "opencode.exe", "node.exe", "code.exe",
+_AGENT_HOSTS = frozenset(("cursor.exe", "claude.exe", "codex.exe", "node.exe", "code.exe",
                           "gemini.exe", "goose.exe", "windsurf.exe", "antigravity.exe"))
 
 
@@ -1227,9 +1227,11 @@ def _agent_transport(chain, root=None):
     tool call, or the agent's own script) is not a connection: with several agents one was almost always
     alive, and deferring on it held build 20261203-1323 staged for hours. It gets a bounded wait, then stops.
     """
+    from nodelang.agent_runtime_registry import RUNTIMES
+    hosts = _AGENT_HOSTS | {name + '.exe' for name in RUNTIMES['opencode']['executables']}
     commands = " ".join(command for _exe, command in chain)
     # Hosts outside the install only: BABOOM's own goose.exe ships inside it and is ArchHub's.
-    hosted = any(Path(exe).name.lower() in _AGENT_HOSTS and _owned_executable(exe, root) is None
+    hosted = any(Path(exe).name.lower() in hosts and _owned_executable(exe, root) is None
                  for exe, _command in chain[1:]) if root is not None else False
     if any(_SUPERVISOR_SCRIPT.search(command) for _exe, command in chain) or any(
             "native_agent_mcp" in command for _exe, command in chain[1:]):
@@ -1605,6 +1607,10 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
             if refusal:
                 return {**data, "staged": False, "applied": False, "status": "not_ready", "reason": refusal}
             attempt = "%s-%d-%d" % (data["build_id"], os.getpid(), time.time_ns())
+            # The launcher's startup watchdog (faulthandler exit=True) ended this process mid-Setup on
+            # 2026-12-01: no finally ran, so the drain request stayed and nothing relaunched. It stops
+            # before the request is written; closing the runtime and Setup have no deadline.
+            faulthandler.cancel_dump_traceback_later()
             if drain is not None:
                 try:
                     waited = drain(Path(app_dir), attempt)  # admission closed, idle or past its bound, before any stop
@@ -1637,9 +1643,6 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                 # Setup may hash/copy several large closed journals. Wait for its
                 # real exit rather than killing it on an arbitrary 600s deadline.
                 options = {"timeout": None, "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
-                # The launcher's startup watchdog (faulthandler exit=True) ended this process mid-Setup on
-                # 2026-12-01: no finally ran, so the drain request stayed and nothing relaunched. Setup has no deadline.
-                faulthandler.cancel_dump_traceback_later()
                 setup_log = updates / 'setup.log'
                 setup_log.unlink(missing_ok=True)
                 # /NOCLOSEAPPLICATIONS wins over the script default. /CLOSEAPPLICATIONS
@@ -2040,6 +2043,7 @@ def _updater_phase(state_dir):
         return {'phase': 'unknown', 'build_id': '', 'held': type(exc).__name__, 'waited': ''}
     # auto_install_held is the one reading of the hold: a refusal by a process that has ended no longer holds.
     return {'phase': str(data.get('phase') or 'staged'), 'build_id': data['build_id'],
+            'automatic': automatic_updates(state_dir) or data.get('requested') is True,
             'held': auto_install_held(state_dir), 'waited': _last_wait(state_dir)}
 
 
@@ -2063,8 +2067,9 @@ def _release_line(installed, published, cause, updater, train):
     elif latest and installed == latest:
         line = "Installed build %s is the latest release." % installed
     elif latest and updater['phase'] == 'staged' and updater['build_id'] == latest:
-        line = ("Installed build %s. Latest release %s is downloaded and installs on the next restart%s." % (
-            installed, latest, "; held: " + updater['held'] if updater['held'] else ", with agents connected"))
+        line = ("Installed build %s. Latest release %s is downloaded%s." % (installed, latest,
+            "; press Update to install it" if not updater['automatic'] else
+            " and installs on the next restart" + ("; held: " + updater['held'] if updater['held'] else ", with agents connected")))
     elif latest:
         line = "Installed build %s. Latest release is %s." % (installed, latest)
     else:
@@ -2271,6 +2276,19 @@ def automatic_updates(state_dir: Path) -> bool:
     return default_update_policy(state_dir)["auto_apply_on_quit"] is True
 
 
+def _remember_request(state_dir: Path) -> bool:
+    """Keep his own Update press on the staged build, so a start after a slow close or a restart still installs it."""
+    try:
+        with _locked(state_dir) as updates:
+            data = _read_stage_marker(updates)
+            if data.get("phase", "staged") == "staged":
+                _marker(updates, {**data, "requested": True})
+        return True
+    except (OSError, ValueError) as error:  # the closing desktop may still hold the lock: the caller tries again
+        append_update_log(state_dir, "update: his Update press is not recorded yet (%s)" % error)
+        return False
+
+
 def maintain(app_dir: Path, opener=urllib.request.urlopen, *, sleep=time.sleep) -> int:
     """Check on start and every N minutes. Install when the desktop is not open.
 
@@ -2282,11 +2300,15 @@ def maintain(app_dir: Path, opener=urllib.request.urlopen, *, sleep=time.sleep) 
     if not _claim_maintainer(app_dir):
         return 0
     state = state_directory()
-    while True:
+    started = _digest(Path(__file__))
+    while _digest(Path(__file__)) == started:  # replaced in place: end, so the next start runs the new code
+        if not automatic_updates(state):
+            sleep(_check_policy()[0] * 60)
+            continue
         try:
             result = check_for_update(state, app_dir, opener)
             ready = result.get("staged") and result.get("status") == "staged" and result.get("prerelease") is not True
-            if ready and not _desktop_running():
+            if ready and not _desktop_running() and automatic_updates(state):  # he may have changed it meanwhile
                 try:
                     import psutil
                     psutil.Process(os.getpid())
@@ -2328,7 +2350,9 @@ def hand_off(app_dir: Path, *, relaunch: bool, tray: bool = False, expect=None, 
 
     poll = TRIGGER_NODE["params"]["file_poll_floor_seconds"]
     waited, applied, logged_deferral = 0.0, {}, False
+    remembered = automatic_updates(state)
     while True:
+        remembered = remembered or _remember_request(state)
         if not _desktop_running():
             applied = apply_staged(state, app_dir, stop_runtime=stop_runtime_processes, expect=expect)
             deferred = connector_install_deferred(str(applied.get("reason") or ""))

@@ -38,9 +38,6 @@
 #ifndef NodeLicensePath
 #error Build with installer/build_release.ps1: NodeLicensePath is required.
 #endif
-#ifndef GoosePayloadPath
-#error Build with installer/build_release.ps1: pinned GoosePayloadPath is required.
-#endif
 #ifndef BetterleaksPayloadPath
 #error Build with installer/build_release.ps1: pinned BetterleaksPayloadPath is required.
 #endif
@@ -119,14 +116,12 @@ Source: "..\nodelang\host_addin_retarget.py"; Flags: dontcopy
 #include PreflightFilesPath
 Source: "{#NodeRuntimePath}"; DestDir: "{app}\runtime"; DestName: "node.exe"; Flags: ignoreversion; Check: NodeRuntimeNeedsInstall; BeforeInstall: StageLockedRuntimeBinary
 Source: "{#NodeLicensePath}"; DestDir: "{app}\runtime"; DestName: "Node-LICENSE.txt"; Flags: ignoreversion
-Source: "{#GoosePayloadPath}\*"; DestDir: "{app}\runtime\goose"; Flags: recursesubdirs ignoreversion; BeforeInstall: StageLockedRuntimeBinary
 Source: "{#BetterleaksPayloadPath}\betterleaks.exe"; DestDir: "{app}\runtime\betterleaks"; DestName: "betterleaks.exe"; Flags: ignoreversion; BeforeInstall: StageLockedRuntimeBinary
 Source: "{#BetterleaksPayloadPath}\manifest.json"; DestDir: "{app}\runtime\betterleaks"; Flags: ignoreversion
 Source: "..\packaging\windows\licenses\Betterleaks-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\LICENSE.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\SPEC.md"; DestDir: "{app}\docs"; Flags: ignoreversion
-Source: "..\packaging\windows\licenses\Goose-Apache-2.0.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\packaging\windows\licenses\Hermes-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\nodelang\*"; DestDir: "{app}\nodelang"; Excludes: "{#PayloadExcludes}"; Flags: recursesubdirs ignoreversion
 ; The connector runtime packed by packaging\pack_runtime.py: one file read per start, not hundreds.

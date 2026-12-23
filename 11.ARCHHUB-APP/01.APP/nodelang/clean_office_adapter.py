@@ -104,6 +104,14 @@ COORDINATION_NODES = {'outlook.search': {'engine': 'outlook.search',
                 'title': 'Show workbook',
                 'params': {'path': '', 'show': False},
                 'outputs': {'out': 'object'}},
+ 'word.read_document': {'engine': 'word.read_document',
+                        'title': 'Read Word file',
+                        'params': {'path': '', 'start': 1, 'limit': 500},
+                        'outputs': {'out': 'list', 'text': 'string', 'total': 'integer'}},
+ 'word.write_document': {'engine': 'word.write_document',
+                         'title': 'Edit Word file',
+                         'params': {'path': '', 'replace': [], 'append': [], 'grant': {}},
+                         'outputs': {'out': 'string', 'file': 'string', 'replaced': 'integer'}},
  'pdf.extract_text': {'engine': 'pdf.extract_text',
                       'title': 'Read PDF pages',
                       'params': {'path': '', 'pages': []},
@@ -400,6 +408,304 @@ def _write_coordination_cells(params, *, owner_admitted=False):
     raise OfficeUnreachable('workbook write was not confirmed')
 
 
+# Word files that are not open: a .docx is a zip of XML parts. Edits splice only the text asked for into the part's own
+# bytes, so formatting, tables, pictures, comments and every other part stay exactly as they were.
+_W_SPACES = ('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main')
+_W_BREAKS = {'tab': '\t', 'br': '\n', 'cr': '\n', 'noBreakHyphen': '-'}
+_W_TEXT_PARTS = re.compile(r'word/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml')
+_ARABIC_LETTER = re.compile('[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]')
+
+
+def _docx_part(archive, name):
+    raw = archive.read(name)
+    if raw.startswith((b'\xff\xfe', b'\xfe\xff')) or b'<!DOCTYPE' in raw:
+        raise OfficeUnreachable('this Word file stores its text in a form ArchHub does not read: ' + getattr(name, 'filename', name))
+    return raw
+
+
+def _open_docx(path, suffixes=('.docx', '.docm', '.dotx', '.dotm')):
+    if Path(path).suffix.lower() not in suffixes:
+        raise ValueError('set a Word file: ' + ', '.join(suffixes))
+    try:
+        archive = zipfile.ZipFile(path)
+    except zipfile.BadZipFile as exc:
+        raise OfficeUnreachable('this is not a readable Word file; it may have a password or be an old .doc') from exc
+    if 'word/document.xml' not in archive.namelist():
+        archive.close()
+        raise OfficeUnreachable('this file holds no Word document')
+    return archive
+
+
+def _w(node):
+    space, _, name = node.tag.rpartition('}')
+    return name if space[1:] in _W_SPACES else ''
+
+
+def _w_value(node, *path):
+    """The w:val of the element at path below node, or ''."""
+    for name in path:
+        node = next((child for child in node if _w(child) == name), None)
+        if node is None:
+            return ''
+    return next((value for key, value in node.attrib.items() if key.rsplit('}', 1)[-1] == 'val'), '')
+
+
+def _w_text(node):
+    parts = []
+    for child in node:
+        name = _w(child)
+        if name == 't':
+            parts.append(child.text or '')
+        elif name in _W_BREAKS:
+            parts.append(_W_BREAKS[name])
+        elif name not in ('pPr', 'rPr', 'del', 'moveFrom') and not child.tag.endswith('}Fallback'):
+            parts.append(_w_text(child))   # a tab stop inside pPr is a setting, not text
+    return ''.join(parts)
+
+
+def _w_blocks(parent):
+    """Body paragraphs and tables in order, inside content controls too."""
+    for child in parent:
+        name = _w(child)
+        if name in ('p', 'tbl'):
+            yield name, child
+        elif name in ('sdt', 'sdtContent', 'ins', 'customXml'):
+            yield from _w_blocks(child)
+
+
+def _docx_styles(archive):
+    """Paragraph style id -> the name Word shows."""
+    if 'word/styles.xml' not in archive.namelist():
+        return {}
+    return {next((v for k, v in style.attrib.items() if k.endswith('}styleId')), ''): _w_value(style, 'name')
+            for style in ET.fromstring(_docx_part(archive, 'word/styles.xml')) if _w(style) == 'style'
+            and next((v for k, v in style.attrib.items() if k.endswith('}type')), '') == 'paragraph'}
+
+
+def _read_word_document(params):
+    start, limit = int(params['start']), int(params['limit'])
+    if start < 1 or limit < 1:
+        raise ValueError('start and limit begin at 1')
+    with _open_docx(params['path']) as archive:
+        styles = _docx_styles(archive)
+        body = next(child for child in ET.fromstring(_docx_part(archive, 'word/document.xml')) if _w(child) == 'body')
+    rows = []
+    for index, (name, node) in enumerate(_w_blocks(body), 1):
+        if name == 'tbl':
+            cells = [['\n'.join(_w_text(p) for kind, p in _w_blocks(cell) if kind == 'p') for cell in line if _w(cell) == 'tc']
+                     for line in node if _w(line) == 'tr']
+            rows.append({'index': index, 'kind': 'table', 'rows': cells,
+                         'text': '\n'.join('\t'.join(line) for line in cells)})
+            continue
+        style = _w_value(node, 'pPr', 'pStyle')
+        shown = styles.get(style, style)
+        level = re.fullmatch(r'heading (\d)', shown, re.I)
+        rows.append({'index': index, 'kind': 'heading' if level else 'paragraph', 'style': shown, 'text': _w_text(node),
+                     **({'level': int(level.group(1))} if level else {})})
+    asked = rows[start - 1:start - 1 + limit]
+    return {'out': asked, 'text': '\n'.join(row['text'] for row in asked), 'total': len(rows)}
+
+
+def _w_paragraphs(raw):
+    """Every paragraph's text pieces in the part's own bytes: [start, end, text, element name, editable], plus where the
+    body ends (before its section settings)."""
+    from html import unescape
+    from xml.parsers import expat
+    parser, found, open_paragraphs, stack, body_end = expat.ParserCreate(namespace_separator=' '), [], [], [], []
+
+    def begin(tag, _attributes):
+        space, _, name = tag.rpartition(' ')
+        name = name if space in _W_SPACES else ''
+        at = parser.CurrentByteIndex
+        if name == 'p':
+            open_paragraphs.append([])
+            found.append(open_paragraphs[-1])
+        elif name in _W_BREAKS and open_paragraphs and stack[-1][0] == 'r':
+            open_paragraphs[-1].append([at, at, _W_BREAKS[name], b'', False])
+        elif name == 'sectPr' and stack and stack[-1][0] == 'body':
+            body_end.append(at)
+        stack.append((name, at))
+
+    def finish(_tag):
+        name, at = stack.pop()
+        end = parser.CurrentByteIndex
+        if name == 'p':
+            open_paragraphs.pop()
+        elif name == 'body' and not raw[at:raw.index(b'>', at)].endswith(b'/'):   # <w:body/> has no inside to add to
+            body_end.append(end)
+        elif name == 't' and open_paragraphs and end > at and not any(parent == 'moveFrom' for parent, _at in stack):
+            inner = raw.index(b'>', at) + 1
+            element = re.match(rb'<([^\s>]+)', raw[at:inner]).group(1)
+            text = unescape(raw[inner:end].decode('utf-8'))
+            open_paragraphs[-1].append([at, end, text, element, True])
+    parser.StartElementHandler, parser.EndElementHandler = begin, finish
+    parser.Parse(raw, True)
+    return found, (body_end[0] if body_end else None)
+
+
+def _w_escape(text):
+    from xml.sax.saxutils import escape
+    if re.search('[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]', text):
+        raise ValueError('the new text holds a control character Word cannot store')
+    return escape(text).encode('utf-8')
+
+
+def _w_replace(raw, changes, counts):
+    """Replace text inside one part; a phrase split over differently formatted runs takes the first run's formatting."""
+    splices = []
+    for pieces in _w_paragraphs(raw)[0]:
+        touched = set()
+        for number, (find, new) in enumerate(changes):
+            place = 0
+            while True:
+                whole = ''.join(piece[2] for piece in pieces)
+                at = whole.find(find, place)
+                if at < 0:
+                    break
+                end, offset, first = at + len(find), 0, True
+                for index, piece in enumerate(pieces):
+                    low, high = max(at - offset, 0), min(end - offset, len(piece[2]))
+                    offset += len(piece[2])
+                    if low >= high:
+                        continue
+                    if not piece[4]:
+                        raise ValueError('%r crosses a line break or tab in the document; replace each side separately' % find)
+                    piece[2] = piece[2][:low] + (new if first else '') + piece[2][high:]
+                    first = False
+                    touched.add(index)
+                counts[number] += 1
+                place = at + len(new)
+        for index in touched:
+            start, end, text, element, _editable = pieces[index]
+            prefix = element[:-1]
+            opened = b'<' + element + b' xml:space="preserve">'
+            splices.append((start, end, opened + (b'</' + element + b'><' + prefix + b'br/>' + opened).join(
+                _w_escape(line) for line in text.split('\n'))))
+    kept, place = [], 0
+    for start, end, value in sorted(splices):
+        kept += (raw[place:start], value)
+        place = end
+    return b''.join((*kept, raw[place:]))
+
+
+def _w_append(raw, entries, styles):
+    at = _w_paragraphs(raw)[1]
+    if at is None:
+        raise OfficeUnreachable('this Word file has no body to add to')
+    names = {name.casefold(): identity for identity, name in styles.items()}
+    added = b''
+    prefix = re.search(rb'<([^\s<>/:]+:)?body[\s>]', raw).group(1) or b''
+    tag = lambda text: re.sub(r'(</?)', lambda m: m.group(1) + prefix.decode(), text).encode('utf-8')  # noqa: E731
+    attribute = (prefix or b'w:').decode()
+    for entry in entries:
+        entry = {'text': entry} if isinstance(entry, str) else entry
+        text, style, setting, run = str(entry['text']), str(entry.get('style') or ''), '', ''
+        if style:
+            if style.casefold() not in names:
+                raise ValueError('this document has no style %r; it has: %s' % (style, ', '.join(sorted(filter(None, styles.values())))))
+            setting = '<pStyle %sval="%s"/>' % (attribute, names[style.casefold()])
+        if _ARABIC_LETTER.search(text):
+            setting, run = setting + '<bidi/>', '<rPr><rtl/></rPr>'
+        for line in text.split('\n'):
+            added += (tag('<p>' + ('<pPr>%s</pPr>' % setting if setting else '') + '<r>' + run + '<t xml:space="preserve">')
+                      + _w_escape(line) + tag('</t></r></p>'))
+    return raw[:at] + added + raw[at:]
+
+
+def _new_docx():
+    """The smallest package Word opens, with the headings a report needs."""
+    space = 'xmlns:w="%s"' % _W_SPACES[0]
+    package, kinds = 'http://schemas.openxmlformats.org/package/2006/', 'application/vnd.openxmlformats-officedocument.wordprocessingml.'
+    relation = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    style = ('<w:style w:type="paragraph" w:styleId="%s"><w:name w:val="%s"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'
+             '<w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/>%s</w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val="%d"/><w:szCs w:val="%d"/></w:rPr></w:style>')
+    return {name: (head + text).encode('utf-8') for name, text in {
+        '[Content_Types].xml': '<Types xmlns="%scontent-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="%sdocument.main+xml"/>'
+            '<Override PartName="/word/styles.xml" ContentType="%sstyles+xml"/></Types>' % (package, kinds, kinds),
+        '_rels/.rels': '<Relationships xmlns="%srelationships"><Relationship Id="rId1" Type="%sofficeDocument" Target="word/document.xml"/></Relationships>' % (package, relation),
+        'word/_rels/document.xml.rels': '<Relationships xmlns="%srelationships"><Relationship Id="rId1" Type="%sstyles" Target="styles.xml"/></Relationships>' % (package, relation),
+        'word/styles.xml': '<w:styles %s><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' % space
+            + style % ('Title', 'Title', '', 48, 48)
+            + ''.join(style % ('Heading%d' % n, 'heading %d' % n, '<w:outlineLvl w:val="%d"/>' % (n - 1), 36 - 4 * n, 36 - 4 * n) for n in (1, 2, 3))
+            + '</w:styles>',
+        'word/document.xml': '<w:document %s><w:body></w:body></w:document>' % space}.items()}
+
+
+def _refuse_open_in_word(path):
+    """Word keeps ~$name beside a document it has open, also when AutoSave leaves the document itself unlocked."""
+    dropped = min(max(len(path.stem) - 6, 0), 2)   # Word writes ~$ over the first letters of a longer name
+    owner = path.with_name('~$' + path.name[dropped:])
+    if owner.exists():
+        raise OfficeUnreachable('the file is open in Word; nothing was changed. Close it and run again. If it is not open '
+                                'on any computer, Word left %s behind after a crash: delete that file and run again' % owner.name)
+
+
+def _write_word_document(params, *, owner_admitted=False):
+    path = Path(params['path'])
+    _authorize_coordination_write('word.write_document', params, path, owner_admitted=owner_admitted)
+    if any(not isinstance(row, dict) or 'find' not in row or 'with' not in row for row in params['replace']):
+        raise ValueError('each replace row is {"find": "old text", "with": "new text"}')
+    if any(not isinstance(row, str) and not (isinstance(row, dict) and 'text' in row) for row in params['append']):
+        raise ValueError('each append row is text, or {"text": "...", "style": "heading 1"}')
+    changes = [(str(row['find']), str(row['with'])) for row in params['replace']]
+    if not changes and not params['append']:
+        raise ValueError('set text to replace or paragraphs to append')
+    if any(not find for find, _new in changes):
+        raise ValueError('the text to find is empty')
+    counts, entries = [0] * len(changes), []
+    seen = None
+    if path.exists():
+        _refuse_open_in_word(path)
+        seen = path.stat()
+        with _open_docx(path, ('.docx', '.docm')) as archive:
+            if any(name.startswith('_xmlsignatures/') for name in archive.namelist()):
+                raise OfficeUnreachable('this Word file is signed; changing it would break the signature')
+            if 'word/settings.xml' in archive.namelist() and any(
+                    _w(node) == 'documentProtection' and any(key.endswith('}enforcement') and value in ('1', 'true', 'on')
+                                                            for key, value in node.attrib.items())
+                    for node in ET.fromstring(_docx_part(archive, 'word/settings.xml'))):
+                raise OfficeUnreachable('this Word file is protected against editing')
+            entries = [(info, (_docx_part if _W_TEXT_PARTS.fullmatch(info.filename) else zipfile.ZipFile.read)(archive, info)) for info in archive.infolist()]
+            styles = _docx_styles(archive)
+    elif changes or path.suffix.lower() != '.docx':
+        raise FileNotFoundError(str(path))
+    else:
+        entries, styles = list(_new_docx().items()), {'Normal': 'Normal', 'Title': 'Title', **{'Heading%d' % n: 'heading %d' % n for n in (1, 2, 3)}}
+    result = []
+    for info, raw in entries:
+        name = getattr(info, 'filename', info)
+        if changes and _W_TEXT_PARTS.fullmatch(name):
+            raw = _w_replace(raw, changes, counts)
+        if params['append'] and name == 'word/document.xml':
+            raw = _w_append(raw, params['append'], styles)
+        if _W_TEXT_PARTS.fullmatch(name):
+            ET.fromstring(raw)   # an edit that would not open in Word stops here, before the file is touched
+        result.append((info, raw))
+    missing = [find for (find, _new), count in zip(changes, counts) if not count]
+    if missing:
+        raise ValueError('not found in the document, nothing was changed: ' + '; '.join(missing))
+
+    def write(temporary):
+        with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as archive:
+            for info, raw in result:
+                archive.writestr(info, raw)
+        if seen:   # the last step before the new file takes the old one's place
+            _refuse_open_in_word(path)
+            now = path.stat()
+            if (now.st_size, now.st_mtime_ns) != (seen.st_size, seen.st_mtime_ns):
+                raise OfficeUnreachable('the file changed while it was being edited; nothing was written. Run again')
+    try:
+        _atomic_office_output(path, write, overwrite=path.exists())
+    except PermissionError as exc:
+        raise OfficeUnreachable('the file is open in Word or locked; nothing was changed. Close it and run again') from exc
+    with zipfile.ZipFile(path) as archive:
+        if [archive.read(info) for info in archive.infolist()] != [raw for _info, raw in result]:
+            raise OfficeUnreachable('the saved Word file differs from the requested text')
+    return {'out': str(path), 'file': str(path), 'replaced': sum(counts)}
+
+
 _PDF_LOCK = threading.Lock()
 
 
@@ -518,6 +824,10 @@ def coordination_invoke(operation, params, *, owner_admitted=False):
             raise FileNotFoundError(params['path'])
         os.startfile(str(Path(params['path']).resolve()))  # user-visible: the run asked to show the workbook
         return {'out': {'path': params['path'], 'opened': True}}
+    if operation == 'word.read_document':
+        return _read_word_document(params)
+    if operation == 'word.write_document':
+        return _write_word_document(params, owner_admitted=owner_admitted)
     if operation in ('pdf.extract_text', 'pdf.snip'):
         return _pdf_coordination(operation, params, owner_admitted=owner_admitted)
     raise OfficeUnreachable('unsupported coordination operation: ' + operation)

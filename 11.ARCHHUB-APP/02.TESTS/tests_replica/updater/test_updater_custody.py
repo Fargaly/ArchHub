@@ -39,7 +39,7 @@ def test_boot_verifier_accepts_the_full_manifest_extension(tmp_path, owners):
     app = tmp_path / 'app'
     app.mkdir()
     rows = {}
-    for name in ('nodelang/a.py', 'app/a.py', 'bridges/a.dll', 'runtime/hooks/codex_hook_launcher.exe'):
+    for name in ('nodelang/a.py', 'app/a.py', 'bridges/RevitMCP.dll', 'runtime/hooks/codex_hook_launcher.exe'):
         path = app / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'owned bytes')
@@ -49,3 +49,7 @@ def test_boot_verifier_accepts_the_full_manifest_extension(tmp_path, owners):
     inventory.save_receipt(app, raw, {}, set())
     (app / 'BUILD_ID').write_text('chosen')
     assert qu._installed_inventory_matches(app)
+    receipt = json.loads((app / inventory.RECEIPT).read_text())
+    assert receipt['owned_manifest'].encode() == raw
+    launcher = [line for line in raw.decode().splitlines(keepends=True) if line.startswith('runtime/')]
+    assert len(launcher) == 1 and receipt['manifest'] == raw.decode().replace(launcher[0], '')

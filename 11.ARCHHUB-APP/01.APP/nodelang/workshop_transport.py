@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -454,6 +455,17 @@ def run_dormant_command(request):
         return {"code": None, "stdout": "", "reason": "wake_input_invalid"}
     if os.name == "nt" and not request["command"].lower().endswith(".exe"):
         return {"code": None, "stdout": "", "reason": "wake_runtime_unavailable"}
+    from .model_execution_broker import _ANY_PROJECT_CONFIG, _check_session_directory
+    with tempfile.TemporaryDirectory(prefix="archhub-wake-", dir=os.environ.get("TEMP") or None,
+                                     ignore_cleanup_errors=True) as empty:
+        try:
+            _check_session_directory("", empty, _ANY_PROJECT_CONFIG)
+        except ValueError:
+            return {"code": None, "stdout": "", "reason": "wake_workspace_not_isolated"}
+        return _run_dormant_process(request, empty)
+
+
+def _run_dormant_process(request, empty):
     deadline = time.monotonic() + request["timeoutMs"] / 1000
     process = None
     job = None
@@ -479,7 +491,7 @@ def run_dormant_command(request):
 
     try:
         from .model_execution_broker import launch_environment
-        process = subprocess.Popen([request["command"], *request["args"]],
+        process = subprocess.Popen([request["command"], *request["args"]], cwd=empty,
             env={**(launch_environment([request["command"]]) or os.environ), **request["env"]}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
             start_new_session=os.name != "nt")

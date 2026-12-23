@@ -1,24 +1,70 @@
 {
   "schema_version": 1,
   "intents": {
-    "BABOOMCORE": {
-      "source": "Founder 2026-12-18 REQ-b96e304c9e: \"عاوز بابوم ده يبقى افشخ ايجنت في الدنيا\" (I want BABOOM to be the best agent in the world), BABOOM owner made this lane; then \"Start M1\" (2026-12-20). Book ch.5: \"One core. BABOOM, the composer and the router are one agent (R62) ... built from the Goose source and fitted: our router, our Approve card\" (R59). BABOOM's Goose loop reaches every model route through ArchHub's router door (/v1/chat/completions, loopback, per-boot token) with the whole archhub-agent connector; the agent.universal node runs on BABOOM; the second loop native_agentic_loop.py is deleted. BABOOM website chat (same owner): the public chat package imports baboom_persona without the Settings owner (deploy guest failed 2026-12-21: No module named 'nodelang.settings_owner').",
+    "THREADDOCK": {
+      "source": "Founder builder request 2026-12-22: Thread must live inside the same rail as Workshop and Inspector, with the same dock header, collapse, drag and stacking behavior. Remove its separate split column, sash and split face; route Thread, Continue/Open thread and meeting notes through the dock show path, preserve messages, approvals, Rules and floating composer. Isolated fix/thread-dock worktree from origin/main; separate registration commit then exact-file fix commit with ARCHHUB_INTENT_CONTEXT. Focused JS tests only via run-heavy BelowNormal; built Studio screenshot at 1920x1032 to .cache/thread-dock.png. No push or install. Report SHA, test summary and screenshot path to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
       "scope": [
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/dock.jsx",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/ds_screens.jsx",
+        "01.APP/nodelang/studio/style.css",
+        "02.TESTS/tests_js/home_dock_automate_whole_design.test.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
+    "BABOOMCORE": {
+      "source": "Founder BABOOMCORE landing task, D-093 (2026-12-21): BABOOM runs ArchHub's own native agent loop; remove the packaged Goose runtime, tests, patches and release payload. Preserve the BABOOM owner's existing tested app-side changes and the user's installed Goose ACP agent. Bounded BABOOM, chat, release-path and installer tests via run-heavy BelowNormal, 1536 MB; independent Claude session-3333a03fcbb6 staged integrity review; commit only, no push/install/host/card actions.",
+      "scope": [
+        "../.github/workflows/release.yml",
+        "../14.DOCS/BABOOM.md",
+        "../14.DOCS/DECISIONS.md",
+        "../14.DOCS/README.md",
+        "../14.DOCS/STEP0-GOOSE.md",
+        "../15.RELEASES/CHANGELOG.md",
+        "../15.RELEASES/installer/ArchHub.iss",
+        "../15.RELEASES/installer/build_release.ps1",
+        "../15.RELEASES/windows/build_goose.py",
+        "../15.RELEASES/windows/goose-pin.json",
+        "../15.RELEASES/windows/goose/patches/0001-telemetry-off-by-default.patch",
+        "../15.RELEASES/windows/goose/patches/0002-archhub-config-path.patch",
+        "../15.RELEASES/windows/goose/patches/0003-baboom-identity.patch",
+        "../15.RELEASES/windows/goose/patches/0004-archhub-default-extension.patch",
+        "../15.RELEASES/windows/goose/patches/0005-archhub-advisory-dependencies.patch",
+        "../15.RELEASES/windows/stage_goose.py",
+        "01.APP/nodelang/acp_client.py",
         "01.APP/nodelang/agent_parity_tools.py",
         "01.APP/nodelang/baboom_nograph.py",
         "01.APP/nodelang/baboom_persona.py",
         "01.APP/nodelang/computer_tools.py",
         "01.APP/nodelang/goose_adapter.py",
         "01.APP/nodelang/goose_runtime.py",
+        "01.APP/nodelang/model_router.py",
         "01.APP/nodelang/native_agentic_loop.py",
         "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/quiet_update.py",
+        "01.APP/nodelang/site_export.py",
+        "01.APP/nodelang/studio/design-tokens.json",
         "02.TESTS/tests/test_agent_parity_tools.py",
+        "02.TESTS/tests_replica/fixtures/goose_acp_fake.py",
         "02.TESTS/tests_replica/test_agent_capabilities.py",
         "02.TESTS/tests_replica/test_baboom_nograph.py",
         "02.TESTS/tests_replica/test_baboom_site_fit.py",
+        "02.TESTS/tests_replica/test_chat_acp.py",
+        "02.TESTS/tests_replica/test_chat_works.py",
         "02.TESTS/tests_replica/test_flow_import.py",
         "02.TESTS/tests_replica/test_goose_auth_and_workshop.py",
-        "05.EVIDENCE/acompiler-intents.json"
+        "02.TESTS/tests_replica/test_goose_host_extension_slow_start.py",
+        "02.TESTS/tests_replica/test_goose_session_new_real.py",
+        "02.TESTS/tests_replica/test_goose_source.py",
+        "02.TESTS/tests_replica/test_installer_locked_launcher.py",
+        "02.TESTS/tests_replica/test_update_release_path.py",
+        "05.EVIDENCE/acompiler-intents.json",
+        "05.EVIDENCE/app-folder-allowlist.md",
+        "05.EVIDENCE/choice-allowlist.json",
+        "05.EVIDENCE/fresh-machine-dependencies.md",
+        "05.EVIDENCE/graphout/import-closure.json",
+        "05.EVIDENCE/graphout/release-source-manifest.json"
       ]
     },
     "CARDDERIVE": {
@@ -187,6 +233,17 @@
         "02.TESTS/tests_js/studio_approveall_visible.test.cjs",
         "02.TESTS/tests_js/approve_all_count_live.cjs",
         "02.TESTS/tests/test_approve_all_count.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
+    "CLIISOLATION": {
+      "source": "Workshop task ce68635c374d467287f739bb02db7700 (P0 security, closes 2b4d4719; Antigravity res-117 section 2: a poisoned repo's SessionStart hook ran, marker rc=42, on installed 20261214-1347-759107d via gemini). Agent CLIs that ArchHub launches for reviews, chat and dormant wakes start in an empty folder with hooks and project settings off; a session stand-in refuses a folder whose project carries CLI configuration. Handed over from Codex session-0fc3da91eaaa (attempt 2 of 2). Branch fix/cli-isolation, run-heavy tests, commit only.",
+      "scope": [
+        "01.APP/nodelang/model_execution_broker.py",
+        "01.APP/nodelang/workshop/dormant.mjs",
+        "01.APP/nodelang/workshop_transport.py",
+        "02.TESTS/tests/workshop_dormant.test.mjs",
+        "02.TESTS/tests_replica/test_model_execution_broker.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
@@ -13379,6 +13436,16 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "WORDCLOSED": {
+      "source": "Founder 2026-12-21: never 'ArchHub can't' for work a person needs; coordinator gap list 2026-12-23: read and edit a Word file that is not open. Two Library nodes in the existing Office adapter, standard library only, same write admission as excel.write_cells, every other part of the file kept byte for byte.",
+      "scope": [
+        "01.APP/nodelang/clean_office_adapter.py",
+        "01.APP/nodelang/host_brokers.py",
+        "01.APP/nodelang/connector_operation_evidence.py",
+        "02.TESTS/tests_replica/test_word_documents.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PDFTEXTCACHED": {
       "source": "Founder request R193: PDF reads cache extracted text in state_directory/pdf-text keyed by path, size, mtime and pages, with non-blocking hook note.",
       "scope": [
@@ -13843,6 +13910,15 @@
         "06.CLOUD/cloud_backend/deploy.ps1",
         "06.CLOUD/cloud_backend/fly.toml",
         "CHANGELOG.md",
+        "../12.WEBSITE/sync_changelog.py",
+        "../15.RELEASES/installer/build_release.ps1",
+        "../12.WEBSITE/data/held_release.json",
+        "../12.WEBSITE/build_site.py",
+        "02.TESTS/test_site_links.py",
+        "../12.WEBSITE/release_surfaces.py",
+        "../12.WEBSITE/README.md",
+        "../.github/workflows/site-release-sync.yml",
+        "03.TOOLS/packaging/README.md",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
@@ -15658,6 +15734,78 @@
         "05.EVIDENCE/app-folder-allowlist.md",
         "05.EVIDENCE/choice-allowlist.json",
         "05.EVIDENCE/fresh-machine-dependencies.md"
+      ]
+    },
+    "WIRESOCKET": {
+      "source": "Founder WIRESOCKET builder request 2026-12-22: wires still are not connected to sockets. Spec 7.6 every visible socket is real and every cable a real wire. Measure endpoints from rendered named socket centres; refresh on rows, expand/collapse, zoom/pan, drag/resize; show missing wired sockets. Focused browser proof <=2px at 100/150 percent and drag; screenshot .cache/wire-socket.png. Separate registration and fix commits; no push/install.",
+      "scope": [
+        "01.APP/nodelang/studio/ds_screens.jsx",
+        "02.TESTS/tests_js/wire_socket_rendered.test.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
+    "BRAINJUNK": {
+      "source": "Founder builder request 2026-12-22: Brain holds learned facts, preferences and decisions, never tool-call logs. Reject tool-call telemetry at the Brain owner ingress; one-time idempotent count-only purge of tool-call-shaped rows preserving real memories; Settings list returns only memories. Synthetic RED/GREEN focused tests via run-heavy BelowNormal with 1024 MB cap. Separate registration and fix commits; no push/install; live store read-only count only. Report SHA, tests and count to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
+      "scope": [
+        "01.APP/nodelang/brain_files.py",
+        "02.TESTS/tests_replica/test_brain_tool_telemetry.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
+    "VOICEFIX": {
+      "scope": [
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/whatsapp_responder.py",
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/bridges/whatsapp/voice.mjs",
+        "01.APP/bridges/whatsapp/authorize.mjs",
+        "02.TESTS/tests_replica/test_whatsapp_responder.py",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "02.TESTS/tests_replica/whatsapp_voice_retry.test.mjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ],
+      "source": "Founder builder task VOICEFIX 2026-12-21: retry untranscribed WhatsApp voice media by message id with whisper-cli and one memory-failure retry; never ask contacts to send text or say voice could not be heard; on failure send nothing to contact and notify founder once with cause; persist incoming messages before answering and repair delayed voice persistence and missing ask targets. Synthetic RED then GREEN through run-heavy BelowNormal. Separate registration commit, then fix commit; no push, install or WhatsApp sends. Report SHA/tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6."
+    },
+    "OPENCODEFIX": {
+      "source": "Current request: recognise OpenCode 2.6.7 opencode-cli.exe across executable registries and consumers; investigate decision-pipe refusal using private temporary-profile pipes only. Preserve all server identity and one-call/one-asker approval checks; warn which identity check failed and report only known facts. Tests fail first on the old behavior, run serially through run-heavy with 2048 MB. Stage only; no commit, push, install, live profile, approval-state reads or host access.",
+      "scope": [
+        "01.APP/nodelang/agent_runtime_defs/opencode.py",
+        "01.APP/nodelang/agent_runtime_registry.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/model_execution_broker.py",
+        "01.APP/nodelang/quiet_update.py",
+        "02.TESTS/tests_replica/test_opencode_runtime_fix.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
+    "LIVEFIX": {
+      "source": "Founder 2026-12-23 (translated): the most important thing is to find a way to fix the app without an update; the solution is made with no new update and release. Swap changed code files into the installed 7 December build in place, old files kept, undo in one step.",
+      "scope": [
+        "01.APP/nodelang/agent_declarations.py",
+        "01.APP/nodelang/application_update.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/launcher.py",
+        "01.APP/nodelang/native_agent_hooks.py",
+        "01.APP/nodelang/native_agent_mcp.py",
+        "01.APP/nodelang/native_host_tools.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/quiet_update.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/workshop_mailbox.py",
+        "01.APP/nodelang/workshop_tasks.py",
+        "02.TESTS/tests_replica/test_alive_cache_keeps_dead_verdicts.py",
+        "02.TESTS/tests_replica/test_live_fix.py",
+        "02.TESTS/tests_replica/test_live_speed.py",
+        "02.TESTS/tests_replica/test_update_release_path.py",
+        "03.TOOLS/tools/live_fix.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
+    "RELEASEWORKFLOW": {
+      "source": "Other-vendor review 2a30740afe11 (Codex, 2026-12-23) of the release branch: deleting test_goose_source.py with the Goose build also removed three checks that still matter: a build-only run may not publish, Studio dependencies come from the lock file, and the installer is built with the x64 toolchain. Restore them on their own.",
+      "scope": [
+        "02.TESTS/tests_replica/test_release_workflow.py",
+        "05.EVIDENCE/acompiler-intents.json"
       ]
     }
   }

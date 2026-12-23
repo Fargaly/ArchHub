@@ -1390,6 +1390,47 @@ ETA: on the darwish-meeting branch with this record (2026-12-16); in force with 
 
 Implemented: partial; nodes, tools, runtime pins and tests on this branch; the release and the proof in the founder's own meeting on the installed app are pending.
 
+## D-092 — VOICEFIX reuses the linked-message owner and serializes hearing
+
+Request: F426 (existing WhatsApp capability), extended by the founder's VOICEFIX task: "Every incoming message the responder answers is stored in link.sqlite3 first." "If transcription still fails after retry, it sends nothing to the contact and posts one line to the founder channel naming the cause."
+
+Prior art: SQLite -> atomic transactions serialize bridge and responder hearing in the existing database; whisper.cpp -> bounded local CLI transcription with explicit CPU threads, reused from the installed runtime.
+
+Replaces: delayed initial voice persistence and the responder's missing-target fallback context; concurrent bridge/on-demand hearing is replaced by one bounded slot in the existing link.sqlite3. No new store, runtime, channel or dependency.
+
+Decision: store the incoming voice placeholder before asynchronous hearing; enrich that same signed row on success. Reuse download_media and whisper-cli for on-demand recovery with one memory-failure retry. Keep transient hearing leases in the existing owner's database. Recover absent targets from the ask reaction's history anchor and refuse composition until the incoming row exists. On hearing failure, suppress the contact reply and emit a sanitized founder notice.
+
+Builder: Codex VOICEFIX, fix/voice-always-heard.
+ETA: source commit 2026-12-21 16:55 Asia/Dubai; installation explicitly outside this task.
+Implemented: source and synthetic verification complete; not installed (founder instruction).
+Proof: focused synthetic owner checks 122 passed in 121.30 s; bridge/download/backfill checks 11 passed in 0.589 s. After compiler-directed reuse of existing timing owners, 12 focused Python checks passed with 110 deselected in 75.55 s. Independent read-only review found no remaining blocking findings. No installed-app claim.
+Budgets: hearing-slot acquisition and conversion/whisper each use the existing media owner 600 s budget; conversion and whisper including memory retry share that deadline; initial download retains its existing 130 s subprocess cap within that deadline. CPU threads 2, then 1 on memory retry; no GPU allocation. These are configured bounds, not live-message or installed-scale measurements.
+
+## D-093 — BABOOM is ArchHub's own agent loop; the packaged Goose runtime is removed (2026-12-21, Claude)
+
+Request: F20 (BABOOM a strong agent like Hermes or Claude, or stronger), restated by the founder, verbatim: "عاوز بابوم ده يبقى افشخ ايجنت في الدنيا" (I want BABOOM to be the best agent in the world; REQ-b96e304c9e, 2026-12-18). Design page "BABOOM One Core" (artifact 9532673a), options A (Goose fitted with our router), B (our own loop becomes BABOOM), C (keep both). Founder's choice, 2026-12-21: "B: our own loop".
+
+Prior art: Hermes Agent (Nous) -> own loop, any OpenAI-compatible model, drives Claude Code / Codex / OpenCode as workers; OpenClaw -> one gateway and one session store for every channel; LiteLLM proxy -> one router before many providers.
+
+Replaces: the Book ch.5 line "built from the Goose source and fitted" (R59) and STEP0-GOOSE.md. Measured before the choice (installed build 20261218-1132-3deccf4): BABOOM's Goose brain took only free OpenRouter or local Ollama routes and called OpenRouter itself with its own key (a second router); it was offered only the Workshop and canvas tools; any other model fell to a text-only answer; meanwhile native_agentic_loop.py, behind the agent.universal canvas node, already ran every ArchHub tool on every router route. Two loops, two model resolvers.
+
+Decision:
+- BABOOM's brain is native_agentic_loop (model_router.route_chat, every archhub-agent tool, the one Approve card, stop-everything, the agent token budget). Every BABOOM surface (composer, companion, Workshop @BABOOM, the canvas node, skills) runs it through baboom_nograph.ask.
+- Routing has one owner, model_router: resolve(agent, task_type=None, budget=None) -> [route, ...], best first; callers pass list[0] with fallback_routes=list[1:], so an empty answer or an expired sign-in falls through inside the router. The composer and BABOOM use the same resolver. Ratings per (model, task type) from the Codeforces lane may reorder the list later without changing callers (agreed in the Workshop, 2026-12-21).
+- The packaged Goose runtime (goose_adapter, goose_runtime, the pinned goose.exe build, its patches and release steps) is removed. Goose stays available as one of the user's installed agents over ACP, like Claude Code or Codex.
+
+Stores: no new store. At start BABOOM opens the session files the retired Goose engine left on disk, only to remove old ArchHub credentials from them; the sessions stay and nothing else reads them.
+
+Budgets: to be measured on the installed app before release: one BABOOM canvas tool turn end to end on a free route, Codex and Sonnet; memory with no goose.exe process.
+
+Residual risk: local-cli routes do not carry tool calls (BABOOM answers text only on them, and says so); free routes can return nothing (falls through to the next route).
+
+Builder: Claude Code (BABOOM owner lane), branch baboom-core-b.
+
+ETA: 2026-12-21 14:00 Asia/Dubai for source landing; release and installed-budget verification remain with 717.
+
+Implemented: no; this record comes first, then the code on branch baboom-core-b.
+
 ## D-103 — Signed in-place fixes: only our own release workflow can get code into an installed app (2026-12-23, Codex; reviewed and corrected by Claude)
 
 Request: F415 (updates must work) and the founder's 2026-12-23 order: small fixes reach installed apps, his and everyone's, without a full release; users accept only signed fixes and stay safe.

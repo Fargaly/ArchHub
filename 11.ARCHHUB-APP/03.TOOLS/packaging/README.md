@@ -26,31 +26,26 @@ both asset directories and retains the coordinator's runtime static COPY.
 Public release notes omit source lines and commit identifiers; `CHANGELOG.md`
 keeps them. Exact build, installer name and SHA-256 come from the newest release's own `release.json`, which `/download.json` redirects to.
 
-At release time, fill the empty `Next build` section of `CHANGELOG.md` with the
-actual build id and release notes, or replace that heading with the build id.
-Keep the newest entry first. Notes describe Git changes, not unverified installed
-behavior. Pass the exact published installer's build id, asset URL and SHA-256
-from the verified release; they label the build line shown before the page reads
-the newest release. The Download button itself is GitHub's fixed latest-release
+Write each user-facing change under `Next build` in `CHANGELOG.md` when it lands.
+The release build copies those notes into the release as "What changed", and the
+changelog sync then files them under that build and empties the slot. Notes
+describe Git changes, not unverified installed behavior. The build id, asset URL
+and SHA-256 on the build line come from the release and show until the page reads the
+newest release. The Download button itself is GitHub's fixed latest-release
 address and `/download.json` is a redirect to the newest release's own
 `release.json`, so both follow every release without a redeploy. Do not invent a
 hash or label one build's installer with another build id.
 
-From a clean checkout of the reviewed website commit, put the exact Git revision
-in `$WebsiteSource` and the verified published release values in `$BuildId`,
-`$InstallerUrl` and `$InstallerSha256`. Use a new `$OutputFolder` outside the
-checkout for the deploy context:
+Run one command from a clean checkout of the current `main`, after the "Sync public
+changelog" workflow has added the release to `CHANGELOG.md`. It takes the build id,
+installer address and SHA-256 from the published release itself:
 
 ```powershell
-if ((git rev-parse HEAD).Trim() -cne $WebsiteSource) { throw 'Website source revision differs.' }
-if (git status --porcelain --untracked-files=all) { throw 'Website checkout must be clean.' }
-if (Test-Path -LiteralPath $OutputFolder) { throw 'Choose a new website output folder.' }
-$SiteTools = '12.WEBSITE'
-python -B "$SiteTools/export_catalogue.py"
-if ($LASTEXITCODE -ne 0) { throw 'Public catalogue export failed.' }
-python -B "$SiteTools/build_site.py" --build-id $BuildId --installer-url $InstallerUrl --sha256 $InstallerSha256 --output $OutputFolder --deploy-context
-if ($LASTEXITCODE -ne 0) { throw 'Public site build or identity scan failed.' }
+python -B 12.WEBSITE/release_surfaces.py site
 ```
+
+It refuses an old checkout, unsaved edits, or a changelog without this release, then
+prints the folder of the preview it built.
 
 Review all four pages in the output folder and confirm each footer and build id.
 The output also includes `404.html` and font assets. A preview is not deployment.
@@ -60,11 +55,24 @@ The image serves that directory with Caddy, which sends
 `/download.json` to the latest release record, redirects `/baboom` to
 baboom.archhub.io, and proxies BABOOM chat and sign-in.
 
-The coordinator deploys that output after review:
+The coordinator puts the site live after review. This builds it again from the same
+`main`, deploys it and checks every surface against the release:
 
 ```powershell
-flyctl deploy $OutputFolder --config (Join-Path $OutputFolder 'fly.toml')
+python -B 12.WEBSITE/release_surfaces.py site --deploy
 ```
+
+The "Sync public changelog" workflow runs the same check after each release and stays
+red until the website and the Cockpit serve it. It cannot read Notion, and says so.
+
+To hold a published release back from the website, name it in
+`12.WEBSITE/data/held_release.json` with the build the website keeps announcing. The
+check then compares the website pages with that build and `--deploy` refuses. The next
+newer release ends the hold by itself. Builds after the announced
+one, up to the held one, stay out of the website changelog, both the built page and the
+live GitHub list, for as long as the file names them. The hold does not change
+the Download button: that always serves GitHub's latest release. While it still serves the
+held build, the check fails with "held back but still public".
 
 After publication, read back Home, Docs, Community and Changelog on the public
 site, check their build line, that Download and `/download.json` lead to the

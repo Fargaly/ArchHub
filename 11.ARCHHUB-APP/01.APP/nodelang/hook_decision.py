@@ -5545,6 +5545,9 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
         if permit_admission is _PIPE_BUSY:
             mode = ("refuse", "app-busy")
             notes.append(APP_BUSY)
+        elif permit_admission is _PIPE_UNTRUSTED:
+            mode = ("refuse", "app-unverified")
+            notes.append(APP_UNVERIFIED)
         elif permit_admission:
             mode = None
     if mode and mode[0] == "ask":
@@ -5577,6 +5580,9 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
             elif taken is _PIPE_BUSY:
                 mode = ("refuse", "app-busy")
                 notes.append(APP_BUSY)
+            elif taken is _PIPE_UNTRUSTED:
+                mode = ("refuse", "app-unverified")
+                notes.append(APP_UNVERIFIED)
             elif taken is None:   # no running ArchHub answered: nothing can approve it now, so nothing is held
                 mode = ("refuse", "app-not-running")
                 notes.append(APP_NOT_RUNNING)
@@ -5730,7 +5736,8 @@ _REASONS = {"raw-host-code": "this host script has effects beyond a verified mod
             "approval-store-write": "approval state can only be changed through ArchHub approvals",
             "fresh-yes-needed": "this was approved before ArchHub restarted and needs a fresh yes; ask once more",
             "app-not-running": "open ArchHub to approve this; nothing is held while the app is closed",
-            "app-busy": "ArchHub is busy; this call did not run. Run the same call again.",
+            "app-busy": "ArchHub could not answer this call; this call did not run. Run the same call again.",
+            "app-unverified": "decision pipe server identity could not be verified as ArchHub; refused; this call did not run",
             "too-many-waiting": "this agent already has many approvals waiting since the restart; wait for those first",
             "secret-going-public": "a secret would go public",
             "client-data-going-public": "client or personal data would go public",
@@ -5930,6 +5937,8 @@ def _take_native_admission(event, asker, environment) -> bool:
     reply = _broker_call(environment, {"op": "take_native_admission", "event": event, "asker": asker})
     if reply and reply.get("_app_busy"):
         return _PIPE_BUSY
+    if reply and reply.get("_server_untrusted"):
+        return _PIPE_UNTRUSTED
     return bool(reply and reply.get("taken") is True)
 
 
@@ -5940,7 +5949,8 @@ _WRITE_DAC = 0x00040000
 _OVERLAPPED_PIPE = 0x40000000   # FILE_FLAG_OVERLAPPED
 _PIPE_PATIENCE = 2000           # ms one connection may take per step before it is dropped (client and server)
 APP_NOT_RUNNING = "Open ArchHub to approve this; nothing was held while the app is closed."
-APP_BUSY = "ArchHub is busy; this call did not run. Run the same call again."
+APP_BUSY = "ArchHub could not answer this call; this call did not run. Run the same call again."
+APP_UNVERIFIED = "Decision pipe server identity could not be verified as ArchHub; refused. This call did not run."
 
 
 class _PipeBusy:
@@ -5950,6 +5960,7 @@ class _PipeBusy:
 
 
 _PIPE_BUSY = _PipeBusy()
+_PIPE_UNTRUSTED = _PipeBusy()
 
 
 def _pipe_name(environment) -> str:
@@ -6211,15 +6222,18 @@ def _process_facts(pid):
     kernel32 = ctypes.windll.kernel32
     handle = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
+        logging.getLogger(__name__).warning("Decision pipe process facts unavailable (pid %s): process query failed.", pid)
         return None
     try:
         size = wintypes.DWORD(32768)
         buffer = ctypes.create_unicode_buffer(size.value)
         if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            logging.getLogger(__name__).warning("Decision pipe image check unavailable (pid %s).", pid)
             return None
         created, gone, kernel, user = (wintypes.FILETIME() for _ in range(4))
         if not kernel32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(gone), ctypes.byref(kernel),
                                         ctypes.byref(user)):
+            logging.getLogger(__name__).warning("Decision pipe parent age check unavailable (pid %s).", pid)
             return None
         token = win32security.OpenProcessToken(int(handle), 0x0008)   # TOKEN_QUERY
         sid = win32security.ConvertSidToStringSid(win32security.GetTokenInformation(token, win32security.TokenUser)[0])
@@ -6230,11 +6244,12 @@ def _process_facts(pid):
                         ("UniqueProcessId", ctypes.c_void_p), ("InheritedFromUniqueProcessId", ctypes.c_void_p)]
         basic = _Basic()
         if ctypes.windll.ntdll.NtQueryInformationProcess(handle, 0, ctypes.byref(basic), ctypes.sizeof(basic), None):
+            logging.getLogger(__name__).warning("Decision pipe parent pid check unavailable (pid %s).", pid)
             return None
         return (buffer.value, sid, int(basic.InheritedFromUniqueProcessId or 0),
                 (created.dwHighDateTime << 32) | created.dwLowDateTime)
     except (OSError, win32api.error) as unreadable:   # a process we cannot read is never trusted
-        logging.getLogger(__name__).info("Decision pipe peer %s not readable: %s", pid, unreadable)
+        logging.getLogger(__name__).warning("Decision pipe process image/owner/parent facts unavailable (pid %s): %s", pid, unreadable)
         return None
     finally:
         kernel32.CloseHandle(handle)
@@ -6262,22 +6277,40 @@ def _trusted_server(handle) -> bool:
     import win32api, win32security
     expected = _expected_server()
     if expected is None:
+        logging.getLogger(__name__).warning("Decision pipe image check failed: expected installed interpreter unavailable; refused.")
         return False
     pid = ctypes.c_ulong(0)
-    if not ctypes.windll.kernel32.GetNamedPipeServerProcessId(int(handle), ctypes.byref(pid)):
-        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)   # windll's GetLastError may already be overwritten
+    if not kernel32.GetNamedPipeServerProcessId(ctypes.c_void_p(int(handle)), ctypes.byref(pid)):
+        error = ctypes.get_last_error()
+        logging.getLogger(__name__).warning("Decision pipe server pid check failed (Windows error %s); identity unavailable; no request sent.", error)
+        import pywintypes
+        raise pywintypes.error(error, 'GetNamedPipeServerProcessId', 'Server identity unavailable')
     server = _process_facts(pid.value)
     if server is None or canonical_path(server[0]) != expected[0]:
+        logging.getLogger(__name__).warning("Decision pipe image check failed (server pid %s, process facts %s); refused.", pid.value, 'unavailable' if server is None else 'mismatch')
         return False
-    own = win32security.OpenProcessToken(win32api.GetCurrentProcess(), 0x0008)
-    if server[1] != win32security.ConvertSidToStringSid(win32security.GetTokenInformation(own, win32security.TokenUser)[0]):
+    try:
+        own = win32security.OpenProcessToken(win32api.GetCurrentProcess(), 0x0008)
+        try:
+            own_sid = win32security.ConvertSidToStringSid(win32security.GetTokenInformation(own, win32security.TokenUser)[0])
+        finally:
+            own.Close()
+    except (OSError, win32api.error):
+        logging.getLogger(__name__).warning("Decision pipe owner check unavailable (server pid %s); refused.", pid.value)
+        return False
+    if server[1] != own_sid:
+        logging.getLogger(__name__).warning("Decision pipe owner check failed (server pid %s); refused.", pid.value)
         return False
     parent = _process_facts(server[2]) if server[2] else None
-    return bool(parent and canonical_path(parent[0]) == expected[1] and parent[1] == server[1] and parent[3] <= server[3])
+    trusted = bool(parent and canonical_path(parent[0]) == expected[1] and parent[1] == server[1] and parent[3] <= server[3])
+    if not trusted:
+        logging.getLogger(__name__).warning("Decision pipe parent check failed (server pid %s, parent pid %s): launcher image, owner or creation time not verified; refused.", pid.value, server[2])
+    return trusted
 
 
 def _broker_call(environment, request):
-    """None: missing/untrusted server. _app_busy: contention or uncertain delivery; never resend a sent request."""
+    """None: missing server. _server_untrusted: refused identity. _app_busy: unavailable connection/delivery."""
     import win32file, win32pipe, pywintypes
     name = _pipe_name(environment)
     deadline = time.monotonic() + 2 * _PIPE_PATIENCE / 1000
@@ -6303,13 +6336,10 @@ def _broker_call(environment, request):
             return None
         try:
             trusted = _trusted_server(handle)
-            # A previous connection from this process can still be finishing. Fairness may close this new
-            # connection before its request: distinguish that disconnect from an actual untrusted server.
-            win32pipe.GetNamedPipeHandleState(handle)
             if not trusted:
-                logging.getLogger(__name__).warning("Decision pipe answered by a process that is not ArchHub; refused.")
                 win32file.CloseHandle(handle)
-                return None
+                return {"_server_untrusted": True}
+            win32pipe.GetNamedPipeHandleState(handle)
             win32pipe.SetNamedPipeHandleState(handle, win32pipe.PIPE_READMODE_MESSAGE, None, None)
             break
         except pywintypes.error as disconnected:
@@ -6317,6 +6347,7 @@ def _broker_call(environment, request):
             if disconnected.winerror in (109, 232, 233) and remaining():
                 time.sleep(min(.01, remaining() / 1000))
                 continue   # no WriteFile was attempted: retrying cannot duplicate a take
+            logging.getLogger(__name__).warning("Decision pipe connection ended before request; server verification/connection unavailable (Windows error %s); call did not run.", disconnected.winerror)
             return {"_app_busy": True}
     try:
         if not remaining():
@@ -7753,8 +7784,8 @@ def _take_permit(digest, environment, asker, card=None) -> bool:
     An asker with no session cannot be told from another, so it never takes a permit; neither does a card made
     before cards recorded their asker. card: the exact card the asker holds, when it knows it.
     D-085 rev 2: the permit lives only in the running server's memory. In the server it is taken there; anywhere
-    else (an agent's hook) the server is asked over its pipe. True taken, False not there, None missing/untrusted
-    server, or the false-valued _PIPE_BUSY when delivery is uncertain. Only True admits execution."""
+    else (an agent's hook) the server is asked over its pipe. True taken, False not there, None missing server,
+    or false-valued _PIPE_BUSY / _PIPE_UNTRUSTED for unavailable delivery / refused identity. Only True admits execution."""
     if not isinstance(asker, dict) or not asker.get("session"):
         return False
     if _is_broker(environment):
@@ -7765,6 +7796,8 @@ def _take_permit(digest, environment, asker, card=None) -> bool:
     reply = _broker_call(environment, {"op": "take_permit", "digest": digest, "asker": asker, "card": card})
     if reply and reply.get("_app_busy"):
         return _PIPE_BUSY
+    if reply and reply.get("_server_untrusted"):
+        return _PIPE_UNTRUSTED
     return None if reply is None else reply.get("taken") is True
 
 

@@ -56,7 +56,7 @@ def test_companion_host_connects_and_projects_a_live_quiet_frame(brain):
     assert host.poll().revision == snapshot.revision + 1
 
 
-def test_companion_ask_and_act_reach_the_goose_brain(brain):
+def test_companion_ask_and_act_reach_the_brain(brain):
     from nodelang import baboom_nograph
     from nodelang.baboom_native_companion import compact_baboom_response_report
     host = _host()
@@ -108,23 +108,55 @@ def test_each_baboom_turn_uses_the_current_shared_default_and_profile(brain):
     assert brain.models[-1] == 'openrouter/free'
 
 
-def test_a_non_goose_route_answers_through_the_router_with_that_model(brain, monkeypatch):
-    """BABOOM is model-agnostic: a model Goose does not run is answered by the one model router, never swapped."""
+def test_any_route_runs_on_the_one_loop_with_that_model(brain, monkeypatch):
+    """D-093: every model runs BABOOM's own loop with its tools, never a text-only side path; an explicit route
+    (a canvas node's) is used as given."""
     from nodelang import baboom_nograph, model_router
-    from nodelang.goose_adapter import GooseAdapter
-
+    monkeypatch.setattr(model_router, 'composer_chat', lambda body: pytest.fail('no text-only side path'))
     brain.settings['default_model'] = 'local-cli/codex'
-    monkeypatch.setitem(baboom_nograph._STATE, 'brain', GooseAdapter(None))
-    routed = []
+    baboom_nograph.ask('check Revit')
+    assert brain.models[-1] == 'local-cli/codex'
+    baboom_nograph.ask('check Revit', model='lmstudio/qwen2.5-coder-7b')
+    assert brain.models[-1] == 'lmstudio/qwen2.5-coder-7b'
 
-    def chat(body):
-        routed.append(body)
-        return {'ok': True, 'answer': 'Revit is open.', 'model': 'codex', 'provider': 'a local assistant'}
-    monkeypatch.setattr(model_router, 'composer_chat', chat)
-    result = baboom_nograph.ask('check Revit')
-    assert routed == [{'prompt': 'check Revit', 'agent': 'BABOOM', 'model': 'local-cli/codex'}]
-    assert result['via']['family'] == 'local-cli' and result['actions'] == []
-    assert 'Revit is open' in result['text']
+
+def test_own_loop_runs_baboom_instructions_every_tool_and_the_route_list(monkeypatch):
+    """BABOOM's brain is native_agentic_loop: its instructions, the whole archhub-agent connector, the router's
+    route list (fallbacks reach route_chat), tokens counted for the budget, sources from the tools it ran."""
+    from nodelang import baboom_nograph, model_router, native_agentic_loop
+    from nodelang.native_agentic_loop import ToolSpec
+    sent = []
+    target = 'C:/plans/brief.txt'
+
+    def route_chat(route, messages, tools=None, **options):
+        sent.append({'route': route, 'system': messages[0]['content'], 'tools': [t['function']['name'] for t in tools],
+                     'fallbacks': options.get('fallback_routes')})
+        if messages[-1]['role'] == 'tool':
+            return {'text': 'Read it.', 'tool_calls': [], 'model': route, 'usage': {'total_tokens': 30}}
+        return {'text': '', 'tool_calls': [{'id': 'c1', 'name': 'file_read', 'arguments': {'path': target}}],
+                'model': route, 'usage': {'total_tokens': 12}}
+    monkeypatch.setattr(model_router, 'route_chat', route_chat)
+    monkeypatch.setattr(native_agentic_loop, 'archhub_tools', lambda: {
+        'file_read': ToolSpec('file_read', lambda name, args: {'ok': True, 'text': 'brief'}),
+        'canvas_add_node': ToolSpec('canvas_add_node', lambda name, args: {'ok': True})})
+    answer = baboom_nograph.OwnLoop().ask('read the brief', 'Project: Tower A', 'lmstudio/qwen2.5-coder-7b',
+                                          turn_seconds=30, fallbacks=['openrouter/free'])
+    assert answer['text'] == 'Read it.' and answer['tokens'] == 42
+    assert [step['tool'] for step in answer['steps']] == ['file_read'] and answer['steps'][0]['ok']
+    assert sent[0]['route'] == 'lmstudio/qwen2.5-coder-7b' and sent[0]['fallbacks'] == ['openrouter/free']
+    assert set(sent[0]['tools']) == {'file_read', 'canvas_add_node'}
+    assert 'Project: Tower A' in sent[0]['system'] and 'BABOOM' in sent[0]['system']
+    assert answer['provenance']['kind'] == 'workspace', answer['provenance']
+
+
+def test_baboom_loop_is_offered_the_whole_archhub_connector(monkeypatch, tmp_path):
+    from nodelang.native_agent_mcp import build_server
+    from nodelang.native_agentic_loop import archhub_tools
+    for name in ('LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME'):
+        monkeypatch.setenv(name, str(tmp_path / name))
+    names = set(archhub_tools(build_server()))
+    assert {'declare', 'send', 'read', 'canvas_add_node', 'browse_read', 'desktop_read', 'file_read',
+            'skill_adopt'} <= names, sorted(names)
 
 
 def test_native_baboom_obeys_stop_everything_before_dispatch(brain, monkeypatch):
@@ -188,38 +220,6 @@ def test_composer_and_native_turns_expose_actual_activity_and_return_to_idle(bra
     assert baboom_nograph._STATE['turns'] == 0
 
 
-def test_refused_concurrent_goose_ask_is_not_counted_as_another_active_turn(brain, monkeypatch):
-    from nodelang import baboom_nograph
-    from nodelang.goose_adapter import GooseAdapter, GooseRefused
-
-    seen = []
-
-    class HeldLock:
-        def acquire(self, blocking=False):
-            seen.append(baboom_nograph._STATE['turns'])
-            return False
-
-    adapter = GooseAdapter(object())
-    adapter.lock = HeldLock()
-    monkeypatch.setitem(baboom_nograph._STATE, 'brain', adapter)
-    monkeypatch.setitem(baboom_nograph._STATE, 'turns', 1)
-    with pytest.raises(GooseRefused, match='answering another request'):
-        baboom_nograph.ask('another request')
-    assert seen == [1]
-    assert baboom_nograph._STATE['turns'] == 1
-
-
-def test_goose_is_offered_only_the_workshop_and_canvas_tools(monkeypatch, tmp_path):
-    from nodelang.goose_adapter import WORKSHOP_TOOLS
-    from nodelang.native_agent_mcp import build_server
-    for name in ('LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME'):
-        monkeypatch.setenv(name, str(tmp_path / name))
-    monkeypatch.setenv('ARCHHUB_CONNECTOR_TOOLS', WORKSHOP_TOOLS)
-    names = {tool.name for tool in build_server()._tool_manager.list_tools()}
-    assert {'declare', 'send', 'read', 'canvas.read', 'library.search'} <= names
-    assert all(n in ('declare', 'send', 'read', 'library.search') or n.startswith('canvas.') for n in names)
-
-
 def test_join_publishes_only_a_credential_reference_and_keeps_token_checks(tmp_path, monkeypatch, no_real_credential_store):
     import json
     from app import secrets_store
@@ -276,22 +276,9 @@ def test_isolated_profile_does_not_rotate_another_profiles_credential(tmp_path, 
         baboom_nograph.load_turn_credential(first, other['credential'])
 
 
-def test_join_failure_closes_only_the_owned_runtime(tmp_path, monkeypatch):
-    from nodelang import baboom_nograph, goose_adapter, goose_runtime
-
-    class Runtime:
-        closed = False
-
-        def start(self):
-            return self
-
-        def close(self):
-            self.closed = True
-
-    runtime = Runtime()
-    monkeypatch.setattr(goose_runtime, 'GooseRuntime', lambda **kwargs: runtime)
-    monkeypatch.setattr(goose_adapter, 'GooseAdapter', lambda current: object())
-    for name, value in (('runtime', None), ('brain', None), ('error', ''), ('state_dir', tmp_path)):
+def test_join_failure_leaves_no_brain_and_says_why(tmp_path, monkeypatch):
+    from nodelang import baboom_nograph
+    for name, value in (('brain', None), ('error', ''), ('state_dir', tmp_path)):
         monkeypatch.setitem(baboom_nograph._STATE, name, value)
 
     def refused(*args):
@@ -299,5 +286,74 @@ def test_join_failure_closes_only_the_owned_runtime(tmp_path, monkeypatch):
 
     monkeypatch.setattr(baboom_nograph, '_join_workshop', refused)
     assert baboom_nograph.start(tmp_path, tmp_path) is None
-    assert runtime.closed and baboom_nograph.brain() is None
+    assert baboom_nograph.brain() is None
     assert 'Workshop' in baboom_nograph.reason()
+    monkeypatch.setattr(baboom_nograph, '_join_workshop', lambda *args: None)
+    assert isinstance(baboom_nograph.start(tmp_path, tmp_path), baboom_nograph.OwnLoop)
+
+
+def test_a_busy_workshop_delays_the_join_and_never_ends_it(tmp_path, monkeypatch, no_real_credential_store):
+    """2026-12-23, installed app: the store was busy past the call's deadline, BABOOM blamed its credential and stayed
+    out until the next launch. A real writer holds the real store here; it lets go at the second try."""
+    import functools
+    import sqlite3
+    from app import secrets_store
+    from nodelang import baboom_nograph, workshop_mailbox
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path))
+    monkeypatch.setattr(secrets_store, 'load_credential', no_real_credential_store.load_api_key)
+    for name, value in (('brain', None), ('error', ''), ('state_dir', tmp_path)):
+        monkeypatch.setitem(baboom_nograph._STATE, name, value)
+    with workshop_mailbox.application_history():
+        pass  # the store exists before the writer takes it
+    monkeypatch.setattr(workshop_mailbox, 'call', functools.partial(
+        workshop_mailbox.call, timeout_seconds=0.5, store_busy_timeout_seconds=0.1))
+    writer = sqlite3.connect(workshop_mailbox.profile_database(), isolation_level=None)
+    writer.execute('BEGIN IMMEDIATE')
+    said = []
+
+    join = baboom_nograph._join_workshop
+
+    def joining(*args):
+        said.append((baboom_nograph.reason(), baboom_nograph.brain()))
+        if len(said) == 2:
+            writer.execute('ROLLBACK')
+        return join(*args)
+    monkeypatch.setattr(baboom_nograph, '_join_workshop', joining)
+    try:
+        assert isinstance(baboom_nograph.start(tmp_path, tmp_path), baboom_nograph.OwnLoop)
+    finally:
+        writer.close()
+    assert len(said) == 2 and 'busy' in said[1][0] and 'credential' not in said[1][0] and said[1][1] is None
+    assert baboom_nograph._STATE['error'] == '' and baboom_nograph.own_session(tmp_path)
+
+
+def test_turning_baboom_off_ends_the_wait_for_a_busy_workshop(tmp_path, monkeypatch):
+    import sqlite3
+    from nodelang import baboom_nograph
+    for name, value in (('brain', None), ('error', ''), ('state_dir', tmp_path)):
+        monkeypatch.setitem(baboom_nograph._STATE, name, value)
+
+    def busy(*args):
+        (tmp_path / 'settings').mkdir()
+        (tmp_path / 'settings/baboom.json').write_text('{"startup": "off"}', encoding='utf-8')
+        error = sqlite3.OperationalError('database is locked')
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        raise error
+
+    monkeypatch.setattr(baboom_nograph, '_join_workshop', busy)
+    assert baboom_nograph.start(tmp_path, tmp_path) is None
+    assert baboom_nograph.reason() == 'BABOOM is turned off in Settings.'
+
+
+def test_a_join_that_cannot_work_says_its_real_reason(tmp_path, monkeypatch, capsys):
+    from nodelang import baboom_nograph
+    for name, value in (('brain', None), ('error', ''), ('state_dir', tmp_path)):
+        monkeypatch.setitem(baboom_nograph._STATE, name, value)
+    leaked = 'sk-' + 'x' * 20  # built at run time: a credential shape, not a credential
+
+    def refused(*args):
+        raise ValueError('Declare between 1 and 128 paths ' + leaked)
+    monkeypatch.setattr(baboom_nograph, '_join_workshop', refused)
+    assert baboom_nograph.start(tmp_path, tmp_path) is None
+    said = baboom_nograph.reason() + capsys.readouterr().out
+    assert 'Declare between 1 and 128 paths' in said and leaked not in said and 'credential' not in said

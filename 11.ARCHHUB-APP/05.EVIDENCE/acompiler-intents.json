@@ -1,6 +1,18 @@
 {
   "schema_version": 1,
   "intents": {
+    "OPENCODEFIX": {
+      "source": "Current request: recognise OpenCode 2.6.7 opencode-cli.exe across executable registries and consumers; investigate decision-pipe refusal using private temporary-profile pipes only. Preserve all server identity and one-call/one-asker approval checks; warn which identity check failed and report only known facts. Tests fail first on the old behavior, run serially through run-heavy with 2048 MB. Stage only; no commit, push, install, live profile, approval-state reads or host access.",
+      "scope": [
+        "01.APP/nodelang/agent_runtime_defs/opencode.py",
+        "01.APP/nodelang/agent_runtime_registry.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/model_execution_broker.py",
+        "01.APP/nodelang/quiet_update.py",
+        "02.TESTS/tests_replica/test_opencode_runtime_fix.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "BABOOMCORE": {
       "source": "Founder 2026-12-18 REQ-b96e304c9e: \"عاوز بابوم ده يبقى افشخ ايجنت في الدنيا\" (I want BABOOM to be the best agent in the world), BABOOM owner made this lane; then \"Start M1\" (2026-12-20). Book ch.5: \"One core. BABOOM, the composer and the router are one agent (R62) ... built from the Goose source and fitted: our router, our Approve card\" (R59). BABOOM's Goose loop reaches every model route through ArchHub's router door (/v1/chat/completions, loopback, per-boot token) with the whole archhub-agent connector; the agent.universal node runs on BABOOM; the second loop native_agentic_loop.py is deleted. BABOOM website chat (same owner): the public chat package imports baboom_persona without the Settings owner (deploy guest failed 2026-12-21: No module named 'nodelang.settings_owner').",
       "scope": [

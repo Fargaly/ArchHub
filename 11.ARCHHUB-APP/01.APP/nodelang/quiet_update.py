@@ -1672,7 +1672,7 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                 except (OSError, ValueError):
                     launcher_ok = False
             if exit_code != 0 or not _installed_matches_target(app_dir, data) or not launcher_ok:
-                restored = inventory.restore_install_transaction(Path(app_dir))
+                restored = inventory.restore_install_transaction(Path(app_dir), finished=True)
                 reason = (("installer failed (exit %s)" % exit_code) if exit_code != 0
                           else "the installed hook launcher does not match this build's release" if not launcher_ok
                           else "installer did not confirm its outcome")
@@ -1703,7 +1703,7 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
     except Exception as exc:
         if attempted_build is not None:
             try:
-                if inventory.restore_install_transaction(Path(app_dir)):
+                if inventory.restore_install_transaction(Path(app_dir), finished=True):
                     _marker(Path(state_dir) / 'updates', {**data, 'phase': 'rolled_back', 'rollback_reason': str(exc)})
                     return {'staged': False, 'applied': False, 'rolled_back': True,
                             'build_id': attempted_build, 'status': 'failed', 'reason': str(exc)}
@@ -1778,6 +1778,11 @@ def _begin_update_boot(state_dir: Path, app_dir: Path) -> dict:
             # There is no product-sized rollback copy, so an unconfirmed boot
             # stays on the installed build instead of restoring one.
             if data.get("status") in ("applying", "awaiting_boot"):
+                if (installed_build_id(app_dir) != data["build_id"] and _installed_inventory_matches(app_dir)
+                        and not (Path(app_dir) / ".setup-recovery/transaction.json").exists()):
+                    # The updater died. The start put the previous build back, or another Setup finished since.
+                    _marker(updates, {**data, "phase": "rolled_back", "rollback_reason": "the update was interrupted"})
+                    return _status(updates, app_dir)
                 if not (data.get("bytes_verified") and _installed_matches_target(app_dir, data)
                         and _installed_inventory_matches(app_dir)):
                     return {**data, "status": "applying", "reason": "installed payload requires reconciliation"}

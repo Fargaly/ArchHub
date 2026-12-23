@@ -18,8 +18,11 @@ The former failure path reported Setup's exit without restoring product bytes, r
 on Inno undo while post-install prune also removed files. Setup and the updater now use
 the same host_addin_retarget transaction: a SHA-256-verified local recovery package of
 the previous owned files, retained across failure, including nodelang and the receipt.
-The bootstrap restores this package before application imports. A successful externally
-started Setup leaves final transaction cleanup to its caller's identity validation.
+The bootstrap restores this package before application imports. A finished Setup marks the
+record finished: the next start keeps the new build, and only the updater that started that
+Setup may still put the previous files back after its own identity check. The record is
+written after its package and removed before it. When the package is damaged, a start still
+opens an app whose files match its receipt; otherwise it says to run Setup again.
 Versioned bridge destinations are immutable and filtered to the selected build; old
 mapped DLLs stay untouched and the existing deferred-prune mechanism reclaims them later.
 

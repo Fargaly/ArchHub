@@ -278,6 +278,8 @@ def save_state(root, state):
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=root, delete=False) as stream:
         temporary = Path(stream.name)
         json.dump(state, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
     try:
         os.replace(temporary, root / RECEIPT)
     finally:
@@ -645,6 +647,51 @@ def retarget(root, setup, environment):
             raise RuntimeError("third-party Revit manifests changed: " + ", ".join(changed))
 
 
+def _flush(path):
+    with path.open('r+b') as stream:
+        os.fsync(stream.fileno())
+
+
+def _write_record(recovery, record):
+    with (recovery / 'transaction.tmp').open('w', encoding='utf-8') as stream:
+        json.dump(record, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(recovery / 'transaction.tmp', recovery / 'transaction.json')
+
+
+def _open_record(recovery):
+    """(record, whether its package can put the previous files back)."""
+    try:
+        record = json.loads((recovery / 'transaction.json').read_bytes())
+        if type(record['files']) is not dict or type(record['sha256']) is not str:
+            raise ValueError('invalid recovery record')
+    except (ValueError, KeyError, TypeError) as exc:
+        print('RECOVERY record is unreadable: ' + str(exc), flush=True)
+        return {}, False
+    package = recovery / 'previous.zip'
+    if not _plain(package):
+        raise ValueError('redirected Setup recovery package')
+    if not package.is_file():
+        return record, False
+    with package.open('rb') as stream:
+        return record, hashlib.file_digest(stream, 'sha256').hexdigest() == record['sha256']
+
+
+def installed_whole(root):
+    """The files on disk are exactly the build that the last finished Setup recorded."""
+    try:
+        raw = (root / 'source-manifest.tsv').read_bytes()
+        state = json.loads((root / RECEIPT).read_bytes())
+        return (state.get('owned_manifest', state['manifest']).encode('utf-8') == raw
+                and 0 < state['installed_at_ns'] <= (root / 'BUILD_ID').stat().st_mtime_ns
+                and all(hashlib.sha256((root / name).read_bytes()).hexdigest() == digest
+                        for name, digest in manifest_rows(raw, previous=True).items()))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print('RECOVERY installed files are not whole: ' + str(exc), flush=True)
+        return False
+
+
 def begin_install_transaction(root, incoming, *, external=False):
     """A verified, bounded-to-owned-files preimage, independent of Inno's undo list."""
     import shutil
@@ -652,14 +699,20 @@ def begin_install_transaction(root, incoming, *, external=False):
     root = Path(root)
     recovery = root / '.setup-recovery'
     if (recovery / 'transaction.json').exists():
-        record = json.loads((recovery / 'transaction.json').read_text(encoding='utf-8'))
-        for name in incoming:
-            if name not in record['files']:
-                if (root / name).exists():
-                    raise ValueError('unrecorded existing Setup destination')
-                record['files'][name] = None
-        (recovery / 'transaction.json').write_text(json.dumps(record), encoding='utf-8')
-        return
+        record, usable = _open_record(recovery)
+        if usable and not record.get('finished'):
+            # Manifest names are lower case, names read from the disk keep their own spelling.
+            known = {name.casefold() for name in record['files']}
+            for name in incoming:
+                if name.casefold() not in known:
+                    if (root / name).exists():
+                        raise ValueError('unrecorded existing Setup destination')
+                    record['files'][name] = None
+            _write_record(recovery, record)
+            return
+        # That Setup finished, or nothing can be put back from it: what is installed now is the state to keep.
+        external = external or record.get('external') is True
+        finish_install_transaction(root)
     names = set(incoming)
     # Include files prune can remove, and the non-manifest bootstrap files Setup replaces.
     for area in ROOTS | {'packed', 'tools', 'licenses', 'docs', 'runtime'}:
@@ -672,7 +725,11 @@ def begin_install_transaction(root, incoming, *, external=False):
     names.update({'BUILD_ID', 'BUILD_METADATA.json', 'source-manifest.tsv', RECEIPT,
                   'ArchHub.vbs', 'ArchHub.bat', 'colleague_setup.py', 'requirements.txt',
                   'LICENSE.md', 'NOTICE', '.archhub-ready', '.assistant-hooks-consent'})
-    names = {name for name in names if name.split('/')[0] not in STATE_DIRS}
+    # One row per file; the disk's spelling (capitals sort first) wins over the manifest's lower case.
+    spelled = {}
+    for name in sorted(names):
+        spelled.setdefault(name.casefold(), name)
+    names = {name for name in spelled.values() if name.split('/')[0] not in STATE_DIRS}
     if any(not _plain(root / name) for name in names):
         raise ValueError('redirected Setup transaction path')
     needed = sum((root / name).stat().st_size for name in names if (root / name).is_file())
@@ -681,7 +738,7 @@ def begin_install_transaction(root, incoming, *, external=False):
     recovery.mkdir(exist_ok=True)
     shutil.copyfile(__file__, recovery / 'recover.py')
     rows = {}
-    with zipfile.ZipFile(recovery / 'previous.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(recovery / 'previous.zip', 'w', compression=zipfile.ZIP_DEFLATED, strict_timestamps=False) as archive:
         for name in sorted(names):
             path = root / name
             rows[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
@@ -689,31 +746,32 @@ def begin_install_transaction(root, incoming, *, external=False):
                 archive.write(path, name)
     with (recovery / 'previous.zip').open('rb') as stream:
         package_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-    record = {'files': rows, 'sha256': package_digest, 'external': external,
-              'mtime_ns': {name: (root / name).stat().st_mtime_ns for name, digest in rows.items() if digest is not None}}
-    with (recovery / 'transaction.tmp').open('w', encoding='utf-8') as stream:
-        json.dump(record, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(recovery / 'transaction.tmp', recovery / 'transaction.json')
+    _flush(recovery / 'recover.py')
+    _flush(recovery / 'previous.zip')
+    _write_record(recovery, {
+        'files': rows, 'sha256': package_digest, 'external': external,
+        'mtime_ns': {name: (root / name).stat().st_mtime_ns for name, digest in rows.items() if digest is not None}})
 
 
-def restore_install_transaction(root, *, selected=None):
+def restore_install_transaction(root, *, selected=None, finished=False):
+    """Put the previous files back. A finished Setup stays, unless the updater that started it asks (finished=True)."""
     import zipfile
     root = Path(root)
     recovery = root / '.setup-recovery'
     marker = recovery / 'transaction.json'
     if not marker.exists():
         return False
-    record = json.loads(marker.read_text(encoding='utf-8'))
-    archive_path = recovery / 'previous.zip'
-    if not _plain(archive_path):
-        raise ValueError('redirected Setup recovery package')
-    with archive_path.open('rb') as stream:
-        verified = hashlib.file_digest(stream, 'sha256').hexdigest() == record['sha256']
-    if not verified:
-        raise ValueError('Setup recovery package digest mismatch')
-    with zipfile.ZipFile(archive_path) as archive:
+    record, usable = _open_record(recovery)
+    at_start = selected is None and not finished
+    if at_start and record.get('finished'):
+        return False
+    if not usable:
+        if at_start and installed_whole(root):
+            return False
+        raise ValueError('the previous files cannot be put back and the installed ones are not whole; run ArchHub Setup again')
+    if record.pop('finished', None):
+        _write_record(recovery, record)  # stopped from here on, the next start must complete this restore
+    with zipfile.ZipFile(recovery / 'previous.zip') as archive:
         for name, digest in record['files'].items():
             if selected is not None and name not in selected:
                 continue
@@ -750,9 +808,10 @@ def retain_updater_for_rollback(root):
     selected = {'nodelang/quiet_update.py', 'nodelang/application_update.py',
                 'nodelang/host_addin_retarget.py', 'nodelang/hotfix_security.py', 'nodelang/hotfix-trust.json', 'ArchHub.vbs'}
     record = json.loads((root / '.setup-recovery/transaction.json').read_text(encoding='utf-8'))
-    if any(record['files'].get(name) is None for name in selected):
+    recorded = {name.casefold(): name for name, digest in record['files'].items() if digest is not None}
+    if any(name.casefold() not in recorded for name in selected):
         raise ValueError('current updater recovery inventory is incomplete')
-    restore_install_transaction(root, selected=selected)
+    restore_install_transaction(root, selected={recorded[name.casefold()] for name in selected})
     rows = manifest_rows((root / 'source-manifest.tsv').read_bytes())
     hashes = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in selected}
     rows.update({name: sha for name, sha in hashes.items() if name.startswith('nodelang/')})
@@ -796,7 +855,19 @@ def finish_install_transaction(root):
     import shutil
     recovery = Path(root) / '.setup-recovery'
     if recovery.exists() and _plain(recovery):
-        shutil.rmtree(recovery)
+        # The record goes first: a power loss after it leaves files nobody reads, never a restore without a package.
+        (recovery / 'transaction.json').unlink(missing_ok=True)
+        shutil.rmtree(recovery, ignore_errors=True)
+
+
+def finish_setup(root):
+    """A finished Setup closes its record. The updater that started it may still refuse the result, so its package stays."""
+    recovery = Path(root) / '.setup-recovery'
+    record, _ = _open_record(recovery)
+    if record.get('external'):
+        _write_record(recovery, {**record, 'finished': True})
+    else:
+        finish_install_transaction(root)
 
 
 def main(argv=None) -> int:
@@ -807,8 +878,8 @@ def main(argv=None) -> int:
             restore_install_transaction(root)
         elif argv[0] == '--finish-transaction':
             finish_install_transaction(root)
-        elif not json.loads((root / '.setup-recovery/transaction.json').read_text(encoding='utf-8')).get('external'):
-            finish_install_transaction(root)
+        else:
+            finish_setup(root)
         return 0
     if len(argv) == 4 and argv[0] == "--manifest":
         write_manifest(Path(argv[1]), Path(argv[2]), Path(argv[3]))

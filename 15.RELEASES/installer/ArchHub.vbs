@@ -81,7 +81,12 @@ basePy = py
 If fso.FileExists(here & "\.setup-recovery\transaction.json") Then
     If py = "" Then WScript.Quit 1
     rc = RunAndWait(QuoteArgument(py) & " -E -s -B " & QuoteArgument(here & "\.setup-recovery\recover.py") & " --restore-transaction " & QuoteArgument(here), 0)
-    If rc <> 0 Then WScript.Quit rc
+    If rc <> 0 Then
+        MsgBox "ArchHub could not put its previous version back after an update that stopped." & vbCrLf & vbCrLf _
+            & "Restart Windows and open ArchHub again. If this message returns, run ArchHub Setup again. Your work is not affected.", _
+            vbExclamation, "ArchHub"
+        WScript.Quit rc
+    End If
     rc = RunAndWait(QuoteArgument(py) & " -E -s -B " & QuoteArgument(here & "\.setup-recovery\recover.py") & " --finish-transaction " & QuoteArgument(here), 0)
     If rc <> 0 Then WScript.Quit rc
 End If

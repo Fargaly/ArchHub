@@ -14,8 +14,16 @@ if (_recovery_root / '.setup-recovery/transaction.json').is_file():
     _recovery_spec = importlib.util.spec_from_file_location('archhub_setup_recovery', _recovery_root / '.setup-recovery/recover.py')
     _recovery = importlib.util.module_from_spec(_recovery_spec)
     _recovery_spec.loader.exec_module(_recovery)
-    _recovery.restore_install_transaction(_recovery_root)
-    _recovery.finish_install_transaction(_recovery_root)
+    try:
+        _recovery.restore_install_transaction(_recovery_root)
+        _recovery.finish_install_transaction(_recovery_root)
+    except (OSError, ValueError) as _recovery_refusal:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            None, "ArchHub could not put its previous version back after an update that stopped.\n\n"
+                  "Restart Windows and open ArchHub again. If this message returns, run ArchHub Setup again. "
+                  "Your work is not affected.\n\n" + str(_recovery_refusal), "ArchHub", 0x30)
+        raise SystemExit(1) from None
     from subprocess import list2cmdline  # Windows execv joins arguments unquoted: a folder with a space would split
     # The form _desktop_launch_is_admitted knows, so a later launch finds this window.
     os.execv(sys.executable, [list2cmdline([part]) for part in (

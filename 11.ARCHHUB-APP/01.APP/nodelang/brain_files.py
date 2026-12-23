@@ -40,10 +40,13 @@ BRAIN_NODE = {'id': 'brain.files', 'params': {'list_limit': 500, 'context_limit'
 _FOLDERS = (('user', 'User', ('fact',)), ('feedback', 'Feedback', ('mandate', 'practice')),
             ('projects', 'Projects', ('document',)), ('reference', 'Reference', ('setup', 'spatial', 'hook')))
 _WORD = re.compile(r'\w{2,}', re.UNICODE)
+_TOOL_CALL = re.compile(r'^[\w.:-]+\(keys\{[^{}\r\n]*\}\)\s*→\s*', re.UNICODE)
 _LOCK = threading.RLock()
 _OPEN: dict[str, sqlite3.Connection] = {}
 _RRF = 60  # reciprocal-rank-fusion constant (Cormack et al. 2009)
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS brain_migrations(name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS brain_telemetry_tombstones(fact_id TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS beliefs(
   id INTEGER PRIMARY KEY, fact_id TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
   valid_from REAL NOT NULL, valid_to REAL, forgotten INTEGER NOT NULL DEFAULT 0, superseded_by INTEGER);
@@ -84,6 +87,8 @@ def _db():
     connection.execute('CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vec USING vec0('
                        'embedding bit[%d])' % BRAIN_NODE['params']['dimensions'])
     _import_json(connection, path.with_name('brain.json'))
+    if not connection.execute("SELECT 1 FROM brain_migrations WHERE name='BRAINJUNK'").fetchone():
+        purge_tool_call_memories(connection)
     _OPEN[key] = connection
     return connection
 
@@ -103,6 +108,8 @@ def _import_json(connection, legacy):
     data = json.loads(legacy.read_text(encoding='utf-8'))
     with _tx(connection):
         for fact in data.get('facts', []):
+            if _tool_call_memory(fact['text']):
+                continue
             belief = _open_belief(connection, str(fact['id']), str(fact.get('kind') or 'fact'), str(fact['text']),
                                   float(fact.get('clock') or time.time()), 'imported from brain.json', str(fact['text']))
             if fact.get('forgotten'):
@@ -119,6 +126,36 @@ class _tx:
 
     def __exit__(self, kind, *_):
         self.connection.execute('COMMIT' if kind is None else 'ROLLBACK')
+
+
+def _tool_call_memory(text):
+    """Historical PostToolUse summaries describe calls, never learned facts."""
+    return bool(_TOOL_CALL.match(str(text).strip()))
+
+
+def purge_tool_call_memories(connection, *, dry_run=False):
+    """Remove historical telemetry and its indexes; expose only a count.
+
+    An explicitly supplied read-only connection supports a non-mutating live
+    audit. Normal owner open runs this migration once after the legacy import.
+    """
+    with _LOCK:
+        if dry_run:
+            return sum(_tool_call_memory(text) for (text,) in connection.execute('SELECT text FROM beliefs'))
+        with _tx(connection):
+            # Stream IDs rather than retaining stored memory text in a result.
+            ids = [(belief, fact_id, max(start, end or 0)) for belief, fact_id, text, start, end in connection.execute(
+                'SELECT id, fact_id, text, valid_from, valid_to FROM beliefs') if _tool_call_memory(text)]
+            for belief, fact_id, _at in ids:
+                _close_belief(connection, belief, time.time(), forgotten=True)
+                connection.execute('UPDATE beliefs SET superseded_by=NULL WHERE superseded_by=?', (belief,))
+                connection.execute('DELETE FROM evidence WHERE belief=?', (belief,))
+                connection.execute('DELETE FROM beliefs WHERE id=?', (belief,))
+            for _belief, fact_id, at in ids:
+                if not connection.execute('SELECT 1 FROM beliefs WHERE fact_id=?', (fact_id,)).fetchone():
+                    _telemetry_tombstone(connection, fact_id, at)
+            connection.execute("INSERT OR IGNORE INTO brain_migrations(name) VALUES ('BRAINJUNK')")
+        return len(ids)
 
 
 def _normal(text):
@@ -185,7 +222,9 @@ def _current(connection, fact_id):
 
 def _supersede(connection, fact_id, kind, text, source, quote, *, replaces=()):
     """Write a new version of ``fact_id``; every named older belief closes, linked to it."""
-    at = time.time()
+    tombstone = connection.execute('SELECT at FROM brain_telemetry_tombstones WHERE fact_id=?', (fact_id,)).fetchone()
+    connection.execute('DELETE FROM brain_telemetry_tombstones WHERE fact_id=?', (fact_id,))
+    at = max(time.time(), tombstone[0] + 0.001 if tombstone else 0)
     olds = [old for old in (_current(connection, fid) for fid in dict.fromkeys((fact_id,) + tuple(replaces))) if old]
     at = max([at] + [old[3] + 1e-6 for old in olds])
     for old in olds:
@@ -307,7 +346,8 @@ def history(fragment_id):
 
 def write(ops):
     added = [op['fragment'] for op in (ops or []) if isinstance(op, dict) and str(op.get('op', '')).lower() == 'add'
-             and isinstance(op.get('fragment'), dict) and str(op['fragment'].get('text', '')).strip()]
+             and isinstance(op.get('fragment'), dict) and str(op['fragment'].get('text', '')).strip()
+             and not _tool_call_memory(op['fragment']['text'])]
     with _LOCK:
         connection = _db()
         with _tx(connection):
@@ -382,7 +422,21 @@ def _outgoing(connection, since):
         if ended is not None:
             fragment['valid_until'] = _iso(ended)
         out.append(fragment)
+    for fact_id, at in connection.execute('SELECT fact_id, at FROM brain_telemetry_tombstones WHERE at > ?', (since,)):
+        if not names_the_client_area('', fact_id):
+            out.append({'id': fact_id, 'kind': 'fact', 'text': 'Tool-call telemetry removed', 'scope': 'user',
+                        'valid_from': _iso(at), 'valid_until': _iso(at), 'hlc': _hlc(at)})
     return out
+
+
+def _telemetry_tombstone(connection, fact_id, at):
+    # IDs and clocks only: the existing account sync carries the deletion, never telemetry text.
+    existing = connection.execute('SELECT at FROM brain_telemetry_tombstones WHERE fact_id=?', (fact_id,)).fetchone()
+    if existing and existing[0] > at:
+        return
+    connection.execute('INSERT INTO brain_telemetry_tombstones(fact_id, at) VALUES (?,?) '
+                       'ON CONFLICT(fact_id) DO UPDATE SET at=excluded.at',
+                       (fact_id, max(time.time(), at + 0.001)))
 
 
 def _incoming(connection, fragment):
@@ -396,6 +450,13 @@ def _incoming(connection, fragment):
         return 0
     if not fact_id or not text:
         return 0
+    if _tool_call_memory(text):
+        if not connection.execute('SELECT 1 FROM beliefs WHERE fact_id=?', (fact_id,)).fetchone():
+            _telemetry_tombstone(connection, fact_id, at)
+        return 0
+    tombstone = connection.execute('SELECT at FROM brain_telemetry_tombstones WHERE fact_id=?', (fact_id,)).fetchone()
+    if tombstone and tombstone[0] >= at:
+        return 0
     latest = connection.execute('SELECT id, text, valid_from, valid_to FROM beliefs WHERE fact_id=? '
                                 'ORDER BY valid_from DESC, id DESC LIMIT 1', (fact_id,)).fetchone()
     if latest and max(latest[2], latest[3] or 0) >= at:
@@ -408,6 +469,7 @@ def _incoming(connection, fragment):
     if live and latest[1] == text:
         return 0
     kind = str((fragment.get('extra') or {}).get('kind') or 'fact')
+    connection.execute('DELETE FROM brain_telemetry_tombstones WHERE fact_id=?', (fact_id,))
     if live:
         _close_belief(connection, latest[0], at)
     belief = _open_belief(connection, fact_id, kind, text, at, 'your ArchHub account', text)
@@ -499,6 +561,8 @@ def _call(tool, arguments):
         text = str(arguments.get('text') or '').strip()
         if not text:
             return {'ok': False, 'error': 'need a fact id and text', 'edited': False}
+        if _tool_call_memory(text):
+            return {'ok': False, 'error': 'tool-call telemetry is not a memory', 'edited': False}
         return _change(arguments.get('fragment_id'), _edit(text))
     if tool == 'brain.write':
         return write(arguments.get('ops'))

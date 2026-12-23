@@ -1,5 +1,7 @@
 """TESTISO: the test-state override owns every application write destination."""
 import json
+import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import subprocess
@@ -13,6 +15,82 @@ from contextlib import closing
 from uuid import uuid4
 
 import pytest
+
+
+@pytest.fixture
+def locked_audit_file(tmp_path):
+    """A real Windows writer handle that denies sharing with the audit reader."""
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                  wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    path = tmp_path / 'active.archhub'
+    path.write_text('live app telemetry', encoding='utf-8')
+    handle = None
+    def lock():
+        nonlocal handle
+        handle = kernel.CreateFileW(str(path), 0x40000000, 0, None, 3, 0, None)
+        assert handle != wintypes.HANDLE(-1).value, ctypes.WinError(ctypes.get_last_error())
+    def unlock():
+        nonlocal handle
+        if handle is not None:
+            assert kernel.CloseHandle(handle)
+            handle = None
+    try:
+        lock()
+        yield path, unlock, lock
+    finally:
+        unlock()
+
+
+@pytest.mark.parametrize('leak', [False, True])
+def test_audit_reads_after_real_writer_handle_releases(locked_audit_file, monkeypatch, leak):
+    path, unlock, _ = locked_audit_file
+    marker = 'locked-audit-marker'
+    sleep = time.sleep
+    waits = []
+    def release(delay):
+        waits.append(delay)
+        sleep(delay)
+        unlock()
+        path.write_text(marker if leak else 'live app telemetry', encoding='utf-8')
+    monkeypatch.setattr(time, 'sleep', release)
+    assert _marked_files(path.parent, marker) == ({str(path)} if leak else set())
+    assert len(waits) == 1
+
+
+def test_audit_persistent_real_writer_handle_is_not_proven_clean(locked_audit_file):
+    path, _, _ = locked_audit_file
+    started = time.monotonic()
+    with pytest.raises(PermissionError, match='unreadable, not proven clean') as caught:
+        _marked_files(path.parent, 'locked-audit-marker')
+    assert str(path) in str(caught.value)
+    assert .9 <= time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize('release', [True, False])
+def test_writer_record_audit_retries_real_handle_without_hiding_leak(locked_audit_file, monkeypatch, release):
+    path, unlock, lock = locked_audit_file
+    unlock()
+    run = _fixture_run()
+    path.write_text(json.dumps({'writer_session': 'test-session', 'created_at': time.time()}))
+    scan = _marked_files
+    def scan_then_lock(*args, **kwargs):
+        result = scan(*args, **kwargs)
+        lock()  # The owner writer opens after the marker scan, before the record read.
+        return result
+    monkeypatch.setattr(sys.modules[__name__], '_marked_files', scan_then_lock)
+    sleep = time.sleep
+    def wait(delay):
+        sleep(delay)
+        if release:
+            unlock()
+    monkeypatch.setattr(time, 'sleep', wait)
+    leaks = _profile_leaks({str(path.parent): []}, run, time.time())
+    assert len(leaks) == 1
+    assert ('test writer record' if release else 'unreadable, not proven clean') in leaks[0]
 
 
 def test_state_override_isolates_owners(tmp_path):
@@ -98,20 +176,50 @@ def _snapshot(root):
 _LIVE_HOOK_FILES = {'governance/ledger.jsonl', 'last_gate_decision.json', 'spans.jsonl'}
 
 
-def _profile_files(root):
-    if not root.exists():
-        return
-    with os.scandir(root) as entries:
+def _profile_entries(root):
+    """(path relative to root, folder entry) of every file. The real profile holds about 80,000 files, so nothing here
+    opens one: the entry already carries the times Windows lists for it."""
+    prefix, folders = len(str(root)) + 1, [str(root)]
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as listing:
+                entries = list(listing)
+        except FileNotFoundError:
+            continue  # a live owner removed the folder, or this root does not exist
         for entry in entries:
             if entry.is_symlink() or entry.is_junction():
                 continue
-            path = Path(entry.path)
             if entry.is_dir(follow_symlinks=False):
-                yield from _profile_files(path)
-            elif entry.is_file(follow_symlinks=False):
-                # GRAPHOUT: historical journals and sidecars are outside the run's ownership.
-                if '.universal.sqlite3' not in entry.name.casefold():
-                    yield path
+                folders.append(entry.path)
+            # GRAPHOUT: historical journals and sidecars are outside the run's ownership.
+            elif entry.is_file(follow_symlinks=False) and '.universal.sqlite3' not in entry.name.casefold():
+                yield entry.path[prefix:].replace(os.sep, '/'), entry
+
+
+def _profile_files(root):
+    return (Path(entry.path) for _relative, entry in _profile_entries(root))
+
+
+def _child_still_running(pids):
+    """Windows lists a write when its handle closes. Only a process that is still running can hold one open, so then
+    the scan asks every file itself (minutes instead of seconds)."""
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    for pid in {int(pid) for pid in pids} - {os.getpid()}:
+        handle = kernel.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            if ctypes.get_last_error() == 5:  # it runs, and may not be asked
+                return True
+            continue
+        try:
+            if kernel.WaitForSingleObject(handle, 0) == 258:  # WAIT_TIMEOUT: not ended
+                return True
+        finally:
+            kernel.CloseHandle(handle)
+    return False
 
 
 def _sessions_snapshot(root):
@@ -142,43 +250,58 @@ def _owned_record(value, run, end, fallback):
     return any(_owned_record(row, run, end, fallback) for row in value.values())
 
 
-def _marked_files(root, marker, *, since=None):
+def _audit_read(path, read):
+    """Restart the entire read after a transient Windows sharing failure only."""
+    for attempt in range(5):
+        try:
+            with path.open('rb') as stream:
+                return read(stream)
+        except OSError as error:
+            winerror = getattr(error, 'winerror', None)
+            retryable = (isinstance(error, PermissionError) and winerror in (None, 5, 32, 33)
+                         or winerror in (32, 33))
+            if not retryable:
+                raise
+            if attempt == 4:
+                raise PermissionError(f'{path}: unreadable, not proven clean after 5 attempts') from error
+            time.sleep(.25)
+    raise AssertionError('Profile audit retry budget exhausted')
+
+
+def _marked_files(root, marker, *, since=None, entries=None, exact=True):
     patterns = [marker.encode(encoding) for encoding in ('utf-8', 'utf-16-le', 'utf-16-be')]
     # Retain enough bytes for the longest encoded marker crossing a read boundary.
     overlap = max(map(len, patterns)) - 1
+    def contains_marker(stream):
+        tail = b''
+        while chunk := stream.read(1024 * 1024):
+            chunk = tail + chunk
+            if any(pattern in chunk for pattern in patterns):
+                return True
+            tail = chunk[-overlap:] if overlap else b''
+        return False
     marked = set()
-    for path in _profile_files(root):
-        relative = path.relative_to(root).as_posix()
+    for relative, entry in _profile_entries(root) if entries is None else entries:
         if relative.startswith('runtime-context/') or relative in _LIVE_HOOK_FILES:
             continue
         if marker in relative:
-            marked.add(str(path))
+            marked.add(entry.path)
             continue
-        for attempt in range(8):
-            try:
-                if since is not None and path.stat().st_mtime < since:
-                    break  # A fresh run marker cannot predate this run; writes are also audit-guarded.
-                with path.open('rb') as stream:
-                    tail = b''
-                    while chunk := stream.read(1024 * 1024):
-                        chunk = tail + chunk
-                        if any(pattern in chunk for pattern in patterns):
-                            marked.add(str(path))
-                            break
-                        tail = chunk[-overlap:] if overlap else b''
-                break
-            except FileNotFoundError:
-                # Live owners may atomically replace files between enumeration and read.
-                break
-            except PermissionError as error:
-                if getattr(error, 'winerror', None) not in (5, 32, 33) or attempt == 7:
-                    error.add_note('Profile audit file: ' + str(path))
-                    raise
-                time.sleep(.025 * (attempt + 1))
+        path = Path(entry.path)
+        try:
+            if since is not None:
+                stat = path.stat() if exact else entry.stat(follow_symlinks=False)
+                if stat.st_mtime < since and getattr(stat, 'st_birthtime', stat.st_ctime) < since:
+                    continue  # A fresh run marker cannot predate this run; writes are also audit-guarded.
+            if _audit_read(path, contains_marker):
+                marked.add(str(path))
+        except FileNotFoundError:
+            # Live owners may atomically replace files between enumeration and read.
+            continue
     return marked
 
 
-@pytest.mark.parametrize('winerror,failures,attempts', [(32, 1, 2), (32, 99, 8), (2, 1, 1)])
+@pytest.mark.parametrize('winerror,failures,attempts', [(32, 1, 2), (32, 99, 5), (2, 1, 1)])
 def test_marker_scan_restarts_locked_reads_and_never_skips_unreadable_files(tmp_path, monkeypatch, winerror, failures, attempts):
     path = tmp_path / 'owner.json'
     marker = 'profile-audit-read-fixture'
@@ -206,7 +329,9 @@ def test_marker_scan_restarts_locked_reads_and_never_skips_unreadable_files(tmp_
     else:
         with pytest.raises(PermissionError) as caught:
             _marked_files(tmp_path, marker)
-        assert any(str(path) in note for note in caught.value.__notes__)
+        if winerror == 32:
+            assert str(path) in str(caught.value)
+            assert 'unreadable, not proven clean' in str(caught.value)
     assert len(calls) == attempts
 
 
@@ -253,26 +378,26 @@ def _profile_leaks(before, run, end):
     leaks = []
     marker = run['marker']
     since = run['started'] - 1  # Windows file timestamps can lag the wall clock at a write boundary.
-    for name, snapshot in before.items():
+    exact = _child_still_running(run['pids'])
+    for name in before:
         root = Path(name)
         if not root.exists():
             continue
-        marked = _marked_files(root, marker, since=since)
-        new_sessions = set(_sessions_snapshot(root)) - set(snapshot)
-        for path in _profile_files(root):
-            relative = path.relative_to(root).as_posix()
+        entries = list(_profile_entries(root))  # one walk for every check below
+        marked = _marked_files(root, marker, since=since, entries=entries, exact=exact)
+        for relative, entry in entries:
             if relative.startswith('runtime-context/') or relative in _LIVE_HOOK_FILES:
                 continue
             try:
-                if marker in relative or str(path) in marked:
-                    leaks.append(str(path) + ': test run marker')
+                if marker in relative or entry.path in marked:
+                    leaks.append(entry.path + ': test run marker')
                     continue
-                parts = {part.casefold() for part in path.relative_to(root).parts}
-                owner_file = (path.suffix.casefold() == '.archhub' or 'settings' in parts or
-                              'router' in path.name.casefold() or
+                parts = relative.casefold().split('/')
+                owner_file = (parts[-1].endswith('.archhub') or 'settings' in parts or 'router' in parts[-1] or
                               relative in ('data/sessions/current.json', 'data/sessions/recent.json'))
                 if not owner_file:
                     continue
+                path = Path(entry.path)
                 stat = path.stat()
                 born = getattr(stat, 'st_birthtime', stat.st_ctime)
                 if stat.st_mtime < since and born < since:
@@ -284,14 +409,15 @@ def _profile_leaks(before, run, end):
                             break
                 elif path.suffix.casefold() in ('.json', '.jsonl', '.archhub'):
                     # Existing documents may be updated, so still inspect their writer records.
-                    if relative in new_sessions or stat.st_mtime >= since or born >= since:
-                        raw = path.read_text(encoding='utf-8-sig')
-                        rows = [json.loads(line) for line in raw.splitlines() if line] if path.suffix == '.jsonl' else json.loads(raw)
-                        if _owned_record(rows, run, end, born):
-                            leaks.append(str(path) + ': test writer record')
+                    raw = _audit_read(path, lambda stream: stream.read().decode('utf-8-sig'))
+                    rows = [json.loads(line) for line in raw.splitlines() if line] if path.suffix == '.jsonl' else json.loads(raw)
+                    if _owned_record(rows, run, end, born):
+                        leaks.append(str(path) + ': test writer record')
             except FileNotFoundError:
                 # A live owner may atomically replace/remove a file between enumeration and read.
                 continue
+            except PermissionError as error:
+                leaks.append(str(path) + ': unreadable, not proven clean (' + str(error) + ')')
             except (OSError, ValueError, sqlite3.Error) as error:
                 leaks.append(str(path) + ': scan incomplete (' + type(error).__name__ + ')')
     return leaks
@@ -468,8 +594,7 @@ def test_deliberate_leak_is_refused(tmp_path, kind):
 
 
 @pytest.mark.parametrize('kind', ['content', 'settings'])
-def test_fresh_leak_with_lagging_file_timestamp_is_refused(tmp_path, monkeypatch, kind):
-    from types import SimpleNamespace
+def test_fresh_leak_with_lagging_file_timestamp_is_refused(tmp_path, kind):
     root = tmp_path / 'real'
     root.mkdir()
     before = {str(root): _sessions_snapshot(root)}
@@ -478,13 +603,74 @@ def test_fresh_leak_with_lagging_file_timestamp_is_refused(tmp_path, monkeypatch
     path.parent.mkdir(exist_ok=True)
     path.write_text(run['marker'] if kind == 'content' else json.dumps({
         'writer_session': 'test-session', 'created_at': time.time()}), encoding='utf-8')
-    stat = Path.stat
-    mode = path.stat().st_mode
-    monkeypatch.setattr(Path, 'stat', lambda target, *a, **k: SimpleNamespace(
-        st_mode=mode, st_mtime=run['started']-.25, st_ctime=run['started']-.25,
-        st_birthtime=run['started']-.25) if target == path else stat(target, *a, **k))
+    _set_times(path, run['started'] - .25)
     with pytest.raises(AssertionError, match='Test writes reached real profiles'):
         _assert_profiles_clean(before, run, time.time())
+
+
+def _set_times(path, moment):
+    """Real created, accessed and written times, as an installed file from before the run has."""
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    handle = wintypes.HANDLE(kernel.CreateFileW(str(path), 0x100, 7, None, 3, 0, None))  # FILE_WRITE_ATTRIBUTES
+    ticks = int((moment + 11644473600) * 10_000_000)
+    stamp = ctypes.byref(wintypes.FILETIME(ticks & 0xffffffff, ticks >> 32))
+    try:
+        assert kernel.SetFileTime(handle, stamp, stamp, stamp), ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(handle)
+
+
+@pytest.fixture
+def installed_profile(tmp_path):
+    """A stand-in profile of files from before the run; never the real one."""
+    root = tmp_path / 'real'
+    for name in ('.venv/Lib/module.py', 'workshop/note.json', 'tool-calls/log.jsonl'):
+        path = root / name
+        path.parent.mkdir(parents=True)
+        path.write_text('installed', encoding='utf-8')
+        _set_times(path, time.time() - 86400)
+    return root
+
+
+@pytest.mark.parametrize('name', ['.venv/Lib/module.py', '.venv/Lib/new/added.py', 'workshop/note.json', 'tool-calls/log.jsonl'])
+def test_a_write_by_an_unguarded_child_is_refused_anywhere(installed_profile, name):
+    root, run = installed_profile, _fixture_run()
+    _assert_profiles_clean({str(root): []}, run, time.time())
+    target = root / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run('echo %s>>"%s"' % (run['marker'], target), shell=True, check=True,  # cmd.exe: no Python guard in it
+                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    with pytest.raises(AssertionError, match='test run marker'):
+        _assert_profiles_clean({str(root): []}, run, time.time())
+
+
+def test_a_child_still_holding_its_write_open_is_refused(installed_profile):
+    root, run = installed_profile, _fixture_run()
+    hold = ('import sys; f = open(sys.argv[1], "ab", buffering=0); f.write(sys.argv[2].encode()); '
+            'print("held", flush=True); sys.stdin.read()')
+    child = subprocess.Popen([sys.executable, '-c', hold, str(root / 'workshop' / 'note.json'), run['marker']],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    try:
+        assert child.stdout.readline().strip() == 'held'
+        listed = {name: entry.stat(follow_symlinks=False).st_mtime for name, entry in _profile_entries(root)}
+        assert listed['workshop/note.json'] < run['started'] - 1  # Windows does not list it yet: the case this covers
+        run['pids'].append(str(child.pid))
+        with pytest.raises(AssertionError, match='test run marker'):
+            _assert_profiles_clean({str(root): []}, run, time.time())
+    finally:
+        child.communicate()
+    assert not _child_still_running([str(child.pid)])
+
+
+def test_the_scan_opens_no_unchanged_file(installed_profile, monkeypatch):
+    """One stat per file over the real profile's 80,000 files took 10 minutes at the end of every run."""
+    asked = []
+    real = Path.stat
+    monkeypatch.setattr(Path, 'stat', lambda path, **k: asked.append(path) or real(path, **k))
+    _assert_profiles_clean({str(installed_profile): []}, _fixture_run(), time.time())
+    assert [path for path in asked if path != installed_profile] == []
 
 
 @pytest.mark.parametrize('encoding', ['utf-8', 'utf-8-sig', 'utf-16-le', 'utf-16-be'])

@@ -46,6 +46,14 @@ $productAreas = [ordered]@{
     'installer/' = '15.RELEASES/installer/'; 'docs/' = '14.DOCS/'
 }
 $productFiles = @('NOTICE', 'LICENSE.md', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md')
+function Get-NextBuildNotes([string]$Changelog) {
+    # The notes written under "## Next build" become the release's "What changed"; sync_changelog.py then files them under this build.
+    if (-not (Test-Path -LiteralPath $Changelog -PathType Leaf)) { return @() }
+    $section = [regex]::Match([IO.File]::ReadAllText($Changelog, $utf8), '(?ms)^## Next build[ \t]*\r?\n(.*?)(?=^## |\z)').Groups[1].Value
+    $bullets = @($section -split '\r?\n' | Where-Object { $_.StartsWith('- ') })
+    if ($bullets.Count) { @('## What changed', '') + $bullets + @('') }
+}
+
 function Get-RepositoryPath([string]$Path, [string]$Checkout = $selectedRoot) {
     $prefix = if (Test-Path -LiteralPath (Join-Path $Checkout '11.ARCHHUB-APP/01.APP/nodelang') -PathType Container) { '11.ARCHHUB-APP/' } else { '' }
     if (-not (Test-Path -LiteralPath (Join-Path $Checkout ($prefix + '01.APP/nodelang')) -PathType Container)) { return $Path }
@@ -1026,7 +1034,7 @@ $metadata = [ordered]@{
     broker_review_sha256 = (Get-FileHash -LiteralPath $BrokerReviewPath -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 [IO.File]::WriteAllText((Join-Path $output 'release.json'), ($metadata | ConvertTo-Json) + "`n", $utf8)
-$notes = @(
+$notes = @(Get-NextBuildNotes (Join-Path $PSScriptRoot '../CHANGELOG.md')) + @(
     "## Build",
     "BUILD_ID: $BuildId",
     "BUILT_AT: $builtAt",

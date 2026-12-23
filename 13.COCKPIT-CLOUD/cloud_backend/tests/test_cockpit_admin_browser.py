@@ -55,8 +55,9 @@ def cockpit():
     with sync_api.sync_playwright() as pw:
         browser = _launch(pw)
         context = browser.new_context(viewport={"width": 1440, "height": 900})
-        context.add_cookies([{"name": "founder_session", "value": token, "url": base}])
         page = context.new_page()
+        page.goto(base + "/founder/claim?code=" + db.issue_code(db.user_for_token(token)["id"], ""))  # the app's link
+        page.goto("about:blank")  # so each test loads the Cockpit afresh
         errors = []
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         try:
@@ -111,3 +112,35 @@ def test_the_four_admin_sections_read_real_rows_and_show_unbuilt_parts_as_coming
     sync_api.expect(page.locator(".qi .txt", has_text="Export to PDF loses the title block")).to_be_visible()
     _soon(page, "[data-soon='appfeedback']")
     assert errors == [], errors
+
+def _returned(page, base, monkeypatch, email):
+    """Sign in with Google in this browser as far as the one-time code; the return address it is sent to."""
+    from urllib.parse import parse_qs, urlparse
+    from tests.google_signin import use_google
+    use_google(monkeypatch, email)
+    page.goto(base + "/signin")
+    url = page.evaluate("async () => (await (await fetch('/v1/auth/google/start')).json()).auth_url")
+    back = page.request.get(base + "/v1/auth/google/callback", max_redirects=0,
+                            params={"code": "g", "state": parse_qs(urlparse(url).query)["state"][0]})
+    return base + "/auth/return?" + urlparse(back.headers["location"]).query
+
+
+def test_a_person_signs_in_and_another_browser_is_asked_first(cockpit, monkeypatch):
+    page, base, errors = cockpit
+    page.goto(_returned(page, base, monkeypatch, PERSON))
+    sync_api.expect(page.locator("#card h1")).to_have_text("You're signed in.")
+    page.goto(base + "/dashboard")
+    sync_api.expect(page.locator("#dash")).to_contain_text(PERSON)
+    assert page.evaluate("localStorage.getItem('archhub_session_token')") is None
+
+    link = _returned(page, base, monkeypatch, "other@studio.example")   # started here, opened on another device
+    other = page.context.browser.new_context().new_page()
+    other.goto(link)
+    sync_api.expect(other.locator("#card h1")).to_have_text("Sign in as other@studio.example?")
+    page.goto(link)                                                    # and here it never swaps the account by itself
+    sync_api.expect(page.locator("#card")).to_contain_text("This browser is signed in as " + PERSON)
+    other.get_by_text("Continue as other@studio.example").click()
+    sync_api.expect(other.locator("#card h1")).to_have_text("You're signed in.")
+    page.goto(base + "/dashboard")
+    sync_api.expect(page.locator("#dash")).to_contain_text(PERSON)
+    assert errors == []

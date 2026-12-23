@@ -72,7 +72,8 @@ def _cookie_client(value):
     import main
     c = TestClient(main.app, base_url="https://testserver",
                    raise_server_exceptions=False)
-    c.cookies.set("founder_session", value)
+    c.cookies.set("__Host-founder_session", value)
+    c.headers["Sec-Fetch-Site"] = "same-origin"  # what a browser says for the page's own requests
     return c
 
 

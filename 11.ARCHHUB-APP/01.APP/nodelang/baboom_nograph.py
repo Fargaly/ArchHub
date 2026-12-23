@@ -14,6 +14,7 @@ from .user_paths import state_directory
 
 import json
 import re
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -204,7 +205,9 @@ def _scrub_goose_sessions(work_dir):
 
 
 def start(state_dir, app_root, url='', *, require_access=None):
-    """Start BABOOM's loop and join the Workshop. Never raises into the app; the reason is kept."""
+    """Start BABOOM's loop and join the Workshop. Never raises into the app; the reason is kept.
+    Runs on its own thread: a busy Workshop store only delays the join, so it tries again until it is in
+    (each try waits out the store for the Workshop call's own deadline)."""
     _STATE['state_dir'] = state_dir
     _STATE['require_access'] = require_access
     # Before the off switch: the leftovers are on disk whether or not BABOOM runs. Nothing reads these files any
@@ -214,15 +217,21 @@ def start(state_dir, app_root, url='', *, require_access=None):
     except RuntimeError as failed:
         print('  BABOOM     : old Goose sessions may still hold expired host credentials; cleanup failed (%s) and '
               'will be tried again at the next start' % failed, flush=True)
-    if startup_choice(state_dir) == 'off':
-        _STATE['error'] = 'BABOOM is turned off in Settings.'
-        return None
-    try:
-        _join_workshop(state_dir, url)
-    except Exception:
-        _STATE['error'] = 'BABOOM could not join the Workshop. Check its secure credential and try again.'
-        print('  BABOOM     : ' + _STATE['error'], flush=True)
-        return None
+    while True:
+        if startup_choice(state_dir) == 'off':
+            _STATE['error'] = 'BABOOM is turned off in Settings.'
+            return None
+        try:
+            _join_workshop(state_dir, url)
+            break
+        except Exception as refused:  # noqa: BLE001 - the reason is shown; the app stays up
+            from .model_router import redact_user_visible
+            busy = (getattr(refused, 'sqlite_errorcode', 0) & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+            _STATE['error'] = ('BABOOM is waiting to join: the Workshop is busy. It tries again by itself.' if busy
+                               else 'BABOOM could not join the Workshop: %s' % redact_user_visible(str(refused)))
+            print('  BABOOM     : ' + _STATE['error'], flush=True)
+            if not busy:
+                return None
     _STATE.update(brain=OwnLoop(), error='')
     print('  BABOOM     : running (ArchHub agent loop) and joined the Workshop', flush=True)
     return _STATE['brain']

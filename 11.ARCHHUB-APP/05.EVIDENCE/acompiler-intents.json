@@ -13913,6 +13913,8 @@
         "../12.WEBSITE/sync_changelog.py",
         "../15.RELEASES/installer/build_release.ps1",
         "../12.WEBSITE/data/held_release.json",
+        "../12.WEBSITE/build_site.py",
+        "02.TESTS/test_site_links.py",
         "../12.WEBSITE/release_surfaces.py",
         "../12.WEBSITE/README.md",
         "../.github/workflows/site-release-sync.yml",

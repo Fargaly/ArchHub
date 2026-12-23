@@ -14160,6 +14160,7 @@
         "01.APP/nodelang/workshop_tasks.py",
         "02.TESTS/tests_replica/test_alive_cache_keeps_dead_verdicts.py",
         "02.TESTS/tests_replica/test_live_fix.py",
+        "02.TESTS/tests_replica/test_live_speed.py",
         "02.TESTS/tests_replica/test_update_release_path.py",
         "03.TOOLS/tools/live_fix.py",
         "05.EVIDENCE/acompiler-intents.json"

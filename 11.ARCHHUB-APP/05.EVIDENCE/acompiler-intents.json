@@ -15669,6 +15669,22 @@
         "02.TESTS/tests_replica/test_release_workflow.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "BATCHTESTS": {
+      "source": "Coordinator order, 2026-12-23: take the seven tests that fail on the release batch, find for each whether the app or the test is at fault, and fix it there; a new user's first install must work. Then restore what the removal of the Goose tests took out: an Office file written and read back, every release step really running, and the exact names of the uploaded files.",
+      "scope": [
+        "01.APP/nodelang/clean_office_adapter.py",
+        "01.APP/nodelang/launcher.py",
+        "01.APP/nodelang/nograph_launcher.py",
+        "01.APP/nodelang/studio/api.js",
+        "02.TESTS/tests_replica/test_excel_workbooks.py",
+        "02.TESTS/tests_replica/test_installs_on_a_clean_machine.py",
+        "02.TESTS/tests_replica/test_one_http_server.py",
+        "02.TESTS/tests_replica/test_release_workflow.py",
+        "02.TESTS/tests_replica/test_studio_window_is_one_page.py",
+        "05.EVIDENCE/acompiler-intents.json",
+        "../15.RELEASES/windows/ci-tests.txt"
+      ]
     }
   }
 }

@@ -914,6 +914,11 @@
   // One node component driven by node data; the card grammar inside renderNode is the designer's to replace.
   function FlowNode({id, data, selected}) {
     const c = React.useContext(CanvasContext), box = React.useRef(null), updateInternals = RF.useUpdateNodeInternals();
+    const [missing, setMissing] = React.useState([]);
+    const connected = RF.useStore(state => JSON.stringify(state.edges.flatMap(e=>[
+      ...(e.source===id ? [{id:e.sourceHandle,side:'out'}] : []),
+      ...(e.target===id ? [{id:e.targetHandle,side:'in'}] : [])
+    ])));
     // xyflow caches Handle positions; re-measure when the card's rows/sockets change or its size changes (auto-height, field add/hide/reorder).
     // Layout only: nothing here runs a node.
     const frame=expandedGroup(data.n), flow = c.flow && !data.n.fixed && !frame;  // Flow view: one socket in and one out, on steps only
@@ -921,34 +926,54 @@
     RF.useStore(state => frame ? (data.n.frameMembers || data.n.children).map(member => { const size = state.nodeLookup.get(member)?.measured; return size ? size.width + 'x' + size.height : ''; }).join(',') : '');
     const n = data.n, handles = [...n.inputs, ...n.outputs].map(p => p.id).join('|') + '#' + (n.parameterSchema || []).map(p => p.key).join('|') + (flow ? '#flow' : '');
     React.useLayoutEffect(() => {
-      const measure = () => updateInternals(id);
+      const measure = () => {
+        const handles=[...(box.current?.querySelectorAll('.react-flow__handle') || [])].filter(el=>!el.closest('[data-wire-fallback]'));
+        const absent=JSON.parse(connected).filter((p,i,all)=>p.id&&all.findIndex(q=>q.id===p.id&&q.side===p.side)===i&&!handles.some(el=>el.dataset.handleid===p.id&&el.classList.contains(p.side==='out'?'source':'target')));
+        setMissing(old=>JSON.stringify(old)===JSON.stringify(absent)?old:absent);
+        updateInternals(id);
+      };
       measure();
       const observer = new window.ResizeObserver(measure);
       if (box.current) observer.observe(box.current);
-      return () => observer.disconnect();
-    }, [id, handles, updateInternals]);
+      // Panel contents can move a socket without resizing the card (fixed-height cards,
+      // reordered rows). Refresh xyflow's DOM measurements for those changes too.
+      const rows = new window.MutationObserver(measure);
+      if (box.current) rows.observe(box.current, {subtree:true, childList:true, attributes:true, attributeFilter:['style','class','hidden','aria-expanded']});
+      return () => { observer.disconnect(); rows.disconnect(); };
+    }, [id, handles, connected, updateInternals]);
     const design = n.fixed ? ({'thing.session':'pin.session','thing.agent':'pin.agent','thing.you':'pin.you','thing.workshop':'pin.workshop'}[n.type]) : 'node.step';
     // contain: a card lays out on its own, so resizing the canvas (a thread or dock opening) does not lay out every
     // card again (cards sit in the engine's transformed viewport, which already contains fixed descendants).
     return <div ref={box} data-graph-node={id} data-design={frame ? n.frameMembers ? 'frame.box' : 'group.frame' : !n.fixed&&n.children?.length ? 'group.node' : design} data-fixed={n.fixed || undefined} style={{fontSize:'calc('+(frame?13:12)+'px * var(--text-scale,1))', contain:'layout'}}><div inert={c.preview || undefined}>{frame ? c.renderFrame(n,selected) : c.renderNode(n, selected)}</div>
+      {missing.length>0 && <div data-wire-fallback="" style={{background:A.bgRaised}}>{missing.map(p=>{
+        const port=(n[p.side==='out'?'outputs':'inputs'] || []).find(row=>row.id===p.id) || {id:p.id,name:p.id,type:'any'};
+        return <div key={p.side+':'+p.id} style={{position:'relative',height:22,display:'flex',alignItems:'center',padding:'0 12px',justifyContent:p.side==='out'?'flex-end':undefined}}><span style={{position:'absolute',[p.side==='out'?'right':'left']:-11,top:0}}>{c.renderSocket(n,port,p.side)}</span>{port.name}</div>;
+      })}</div>}
       {flow && [['target',RF.Position.Left,'flow:in'],['source',RF.Position.Right,'flow:out']].map(([type,position,key])=><RF.Handle key={key} type={type} position={position} id={key} isConnectable={false} className="flow-socket" data-flow-socket={key} />)}</div>;
   }
   function FlowWire({id, source, target, sourceHandleId, targetHandleId, sourceX, sourceY, targetX, targetY, data}) {
-    // React Flow supplies the handle's edge, not its centre. Use its measured bounds:
-    // flow-view handles and normal socket hit targets have different dimensions.
-    const sourceBounds = RF.useStore(state => {
-      const h = state.nodeLookup.get(source)?.internals.handleBounds?.source?.find(row=>row.id===sourceHandleId);
-      return h ? [h.width,h.height,h.position].join('|') : '';
-    });
-    const targetBounds = RF.useStore(state => {
-      const h = state.nodeLookup.get(target)?.internals.handleBounds?.target?.find(row=>row.id===targetHandleId);
-      return h ? [h.width,h.height,h.position].join('|') : '';
-    });
-    const centre = (x,y,bounds) => {
-      const [w,h,side] = bounds.split('|');
-      return {x:x+(side==='left'?Number(w)/2:side==='right'?-Number(w)/2:0),y:y+(side==='top'?Number(h)/2:side==='bottom'?-Number(h)/2:0)};
-    };
-    const a = centre(sourceX,sourceY,sourceBounds), b = centre(targetX,targetY,targetBounds);
+    const store = RF.useStoreApi(), [ends, setEnds] = React.useState(null);
+    // Subscribe to layout and viewport changes, including drag frames owned by xyflow.
+    const geometry = RF.useStore(state => JSON.stringify([state.transform, ...[[source,'source',sourceHandleId],[target,'target',targetHandleId]].map(([node,side,port])=>{
+      const n=state.nodeLookup.get(node);return [n?.internals.positionAbsolute,n?.internals.handleBounds?.[side]?.find(h=>h.id===port)];
+    })]));
+    React.useLayoutEffect(() => {
+      const state=store.getState(), root=state.domNode, viewport=root?.querySelector('.react-flow__viewport');
+      if (!viewport) return;
+      const origin=viewport.getBoundingClientRect(), zoom=state.transform[2];
+      const centre=(node,side,port)=>{
+        const card=root.querySelector('[data-graph-node="'+window.CSS.escape(node)+'"]');
+        const handle=[...(card?.querySelectorAll('.react-flow__handle') || [])].find(el=>el.dataset.handleid===port&&el.classList.contains(side));
+        const dot=handle?.querySelector('[data-socket-dot], [data-ds-socket]') || handle;
+        const rect=dot?.getBoundingClientRect();
+        return rect?.width&&rect.height ? {x:(rect.left+rect.width/2-origin.left)/zoom,y:(rect.top+rect.height/2-origin.top)/zoom} : null;
+      };
+      const a=centre(source,'source',sourceHandleId), b=centre(target,'target',targetHandleId);
+      setEnds(old=>a&&b ? old&&Math.abs(old.a.x-a.x)<.01&&Math.abs(old.a.y-a.y)<.01&&Math.abs(old.b.x-b.x)<.01&&Math.abs(old.b.y-b.y)<.01 ? old : {a,b} : null);
+    }, [geometry, sourceX, sourceY, targetX, targetY, source, target, sourceHandleId, targetHandleId, store]);
+    // Never draw an endpoint at xyflow's fallback node edge while its socket mounts.
+    if (!ends) return null;
+    const {a,b}=ends;
     const d = wirePath(a, b, data.route);
     const labelX = (a.x + b.x) / 2, labelY = (a.y + b.y) / 2;
     return <>{data.selected && <path d={d} stroke={A.ink} strokeWidth="8" opacity=".22" fill="none" />}
@@ -1854,7 +1879,7 @@
     // Cards re-render only when what they draw changes, never on a drag or pan frame of the canvas around them.
     const cards = React.useRef(null);
     cards.current = {renderNode, renderFrame, openNode};
-    const canvasContext = React.useMemo(() => ({renderNode: (...args) => cards.current.renderNode(...args), renderFrame: (...args) => cards.current.renderFrame(...args),
+    const canvasContext = React.useMemo(() => ({renderNode: (...args) => cards.current.renderNode(...args), renderFrame: (...args) => cards.current.renderFrame(...args), renderSocket:socket,
       openNode: n => cards.current.openNode(n), preview: !!preview, flow: flowView}), [s, u, rejected, preview, parent, layout, selected.join(','), requestState, flowView, editingNote, runView]);
     // COMMANDREGISTRY: expose this active Canvas's existing selection/actions to Ctrl K.
     React.useLayoutEffect(() => {

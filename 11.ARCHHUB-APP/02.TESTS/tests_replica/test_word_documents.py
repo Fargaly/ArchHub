@@ -131,6 +131,47 @@ def test_a_file_another_program_holds_is_not_touched(tmp_path, write):
     assert path.read_bytes() == before and [p.name for p in path.parent.iterdir()] == ['spec.docx']
 
 
+@pytest.mark.parametrize('name, owner', [
+    ('abcdef.docx', '~$abcdef.docx'), ('abcdefg.docx', '~$bcdefg.docx'), ('door schedule.docx', '~$or schedule.docx')])
+def test_a_document_word_marks_as_open_is_not_touched(tmp_path, write, name, owner):
+    path = _file(tmp_path).rename(tmp_path / 'project' / name)
+    before = path.read_bytes()
+    (path.parent / owner).write_bytes(b'someone')
+    with pytest.raises(office.OfficeUnreachable, match='open in Word') as refused:
+        write(path, append=['x'])
+    assert 'delete that file' in str(refused.value) and owner in str(refused.value)
+    assert path.read_bytes() == before and sorted(p.name for p in path.parent.iterdir()) == sorted([name, owner])
+    (path.parent / owner).unlink()
+    write(path, append=['x'])
+    assert _read(path)['out'][-1]['text'] == 'x'
+
+
+@pytest.mark.parametrize('opened', [False, True], ids=['saved meanwhile', 'opened meanwhile'])
+def test_an_edit_made_during_the_write_is_kept(tmp_path, write, monkeypatch, opened):
+    path = _file(tmp_path)
+    real = office._w_append
+
+    def meanwhile(*args):
+        if opened:
+            (path.parent / '~$spec.docx').write_bytes(b'someone')
+        else:
+            path.write_bytes(path.read_bytes() + b'their edit')
+        return real(*args)
+    monkeypatch.setattr(office, '_w_append', meanwhile)
+    with pytest.raises(office.OfficeUnreachable, match='open in Word' if opened else 'changed while'):
+        write(path, append=['x'])
+    assert path.read_bytes().endswith(b'their edit') is not opened
+    assert not [p.name for p in path.parent.iterdir() if p.name not in ('spec.docx', '~$spec.docx')]
+
+
+def test_a_document_with_a_self_closed_body_is_refused(tmp_path, write):
+    path = _file(tmp_path, **{'word/document.xml': '<w:document %s><w:body/></w:document>' % W})
+    before = path.read_bytes()
+    with pytest.raises(office.OfficeUnreachable, match='no body'):
+        write(path, append=['x'])
+    assert path.read_bytes() == before
+
+
 def test_a_failed_save_keeps_the_old_file(tmp_path, write, monkeypatch):
     path = _file(tmp_path)
     before = path.read_bytes()

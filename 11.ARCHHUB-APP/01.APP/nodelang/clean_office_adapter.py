@@ -531,7 +531,7 @@ def _w_paragraphs(raw):
         end = parser.CurrentByteIndex
         if name == 'p':
             open_paragraphs.pop()
-        elif name == 'body':
+        elif name == 'body' and not raw[at:raw.index(b'>', at)].endswith(b'/'):   # <w:body/> has no inside to add to
             body_end.append(end)
         elif name == 't' and open_paragraphs and end > at and not any(parent == 'moveFrom' for parent, _at in stack):
             inner = raw.index(b'>', at) + 1
@@ -589,6 +589,9 @@ def _w_replace(raw, changes, counts):
 
 
 def _w_append(raw, entries, styles):
+    at = _w_paragraphs(raw)[1]
+    if at is None:
+        raise OfficeUnreachable('this Word file has no body to add to')
     names = {name.casefold(): identity for identity, name in styles.items()}
     added = b''
     prefix = re.search(rb'<([^\s<>/:]+:)?body[\s>]', raw).group(1) or b''
@@ -606,9 +609,6 @@ def _w_append(raw, entries, styles):
         for line in text.split('\n'):
             added += (tag('<p>' + ('<pPr>%s</pPr>' % setting if setting else '') + '<r>' + run + '<t xml:space="preserve">')
                       + _w_escape(line) + tag('</t></r></p>'))
-    at = _w_paragraphs(raw)[1]
-    if at is None:
-        raise OfficeUnreachable('this Word file has no body to add to')
     return raw[:at] + added + raw[at:]
 
 
@@ -633,6 +633,15 @@ def _new_docx():
         'word/document.xml': '<w:document %s><w:body></w:body></w:document>' % space}.items()}
 
 
+def _refuse_open_in_word(path):
+    """Word keeps ~$name beside a document it has open, also when AutoSave leaves the document itself unlocked."""
+    dropped = min(max(len(path.stem) - 6, 0), 2)   # Word writes ~$ over the first letters of a longer name
+    owner = path.with_name('~$' + path.name[dropped:])
+    if owner.exists():
+        raise OfficeUnreachable('the file is open in Word; nothing was changed. Close it and run again. If it is not open '
+                                'on any computer, Word left %s behind after a crash: delete that file and run again' % owner.name)
+
+
 def _write_word_document(params, *, owner_admitted=False):
     path = Path(params['path'])
     _authorize_coordination_write('word.write_document', params, path, owner_admitted=owner_admitted)
@@ -646,7 +655,10 @@ def _write_word_document(params, *, owner_admitted=False):
     if any(not find for find, _new in changes):
         raise ValueError('the text to find is empty')
     counts, entries = [0] * len(changes), []
+    seen = None
     if path.exists():
+        _refuse_open_in_word(path)
+        seen = path.stat()
         with _open_docx(path, ('.docx', '.docm')) as archive:
             if any(name.startswith('_xmlsignatures/') for name in archive.namelist()):
                 raise OfficeUnreachable('this Word file is signed; changing it would break the signature')
@@ -679,6 +691,11 @@ def _write_word_document(params, *, owner_admitted=False):
         with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as archive:
             for info, raw in result:
                 archive.writestr(info, raw)
+        if seen:   # the last step before the new file takes the old one's place
+            _refuse_open_in_word(path)
+            now = path.stat()
+            if (now.st_size, now.st_mtime_ns) != (seen.st_size, seen.st_mtime_ns):
+                raise OfficeUnreachable('the file changed while it was being edited; nothing was written. Run again')
     try:
         _atomic_office_output(path, write, overwrite=path.exists())
     except PermissionError as exc:

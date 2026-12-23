@@ -15523,7 +15523,7 @@
       ]
     },
     "SIGNEDFIXES": {
-      "source": "Founder request 2026-12-23: small fixes reach installed apps without a full release, and nobody but our own release workflow can get code in. The existing updater admits a fix only with an offline-verified signature of release.yml on main; undo, crash recovery, a chosen earlier version and \"Ask me first\" keep working. Decision: SAFE HOT FIXES in docs/DECISIONS.md.",
+      "source": "Founder request 2026-12-23: small fixes reach installed apps without a full release, and nobody but our own release workflow can get code in. The existing updater admits a fix only with an offline-verified signature of release.yml on main; undo, crash recovery, a chosen earlier version and \"Ask me first\" keep working. Decision: D-094 in 14.DOCS/DECISIONS.md.",
       "scope": [
         "01.APP/nodelang/hotfix_security.py",
         "01.APP/nodelang/hotfix-trust.json",
@@ -15537,7 +15537,7 @@
         "01.APP/nodelang/studio/ds_settings3.jsx",
         "03.TOOLS/tools/build_hotfix.py",
         "requirements.txt",
-        "docs/DECISIONS.md",
+        "../14.DOCS/DECISIONS.md",
         ".github/workflows/release.yml",
         "../15.RELEASES/installer/ArchHub.iss",
         "../15.RELEASES/installer/ArchHub.vbs",
@@ -15556,6 +15556,7 @@
         "02.TESTS/tests_replica/updater/test_published_rollback.py",
         "02.TESTS/tests_replica/updater/test_setup_transaction.py",
         "02.TESTS/tests_replica/updater/test_updater_custody.py",
+        "02.TESTS/tests_replica/updater/test_setup_recovery_restart.py",
         "02.TESTS/tests_replica/updater/test_version_choice.py",
         "02.TESTS/tests_replica/test_update_release_path.py",
         "02.TESTS/tests_replica/test_installed_update_feed.py",

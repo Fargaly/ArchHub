@@ -126,7 +126,7 @@
     const [route, setRoute] = React.useState(RETIRED_ROUTES.includes(restoredView.route) ? 'home' : restoredView.route||'home'),  // SPEC § and founder 2026-11-02: the app opens on Home; the task session stays on that page
       [canvasOpened, setCanvasOpened] = React.useState(restoredView.canvasOpened||false),
       [task, setTask] = React.useState(restoredView.task||''),
-      [taskFace, setTaskFace] = React.useState(restoredView.taskFace||'canvas'),  // the thread pane beside the canvas: one value, the same from one session to the next
+      [taskFace, setTaskFace] = React.useState(restoredView.taskFace||'canvas'),  // the requested task view; Thread opens in the dock: one value, the same from one session to the next
       [composerDraft, setComposerDraft] = React.useState(restoredView.composerDraft||{}),
       [modal, setModal] = React.useState(null),
       [toast, setToast] = React.useState(''),
@@ -447,7 +447,7 @@
       const tabs = held.tabs.some(tab => tab.id === id) ? held.tabs.map(named) : [...held.tabs.filter(tab => tab.kept || tab.id === held.split), named({id, kept: false})];
       await act(() => saveCanvasTabs({...held, tabs, active: id, split: held.split === id ? '' : held.split}));
       setTask(id);
-      setTaskFace(face === 'workshop' ? 'split' : face);
+      setTaskFace(face === 'workshop' ? 'thread' : face);
       go('task-file');
       return opened;
     };
@@ -585,6 +585,7 @@
       setTask,
       taskFace,
       setTaskFace,
+      openThread: () => setTaskFace('thread'),
       canvasTabs,
       saveCanvasTabs,
       pinnedRailIds,
@@ -669,7 +670,7 @@
           e.preventDefault(); show('New task'); return;
         }
         if (route === 'task-file') {
-          if (match('menu.show.the.thread')) {e.preventDefault();setTaskFace(taskFace === 'split' ? 'canvas' : 'split');return;}
+          if (match('menu.show.the.thread')) {e.preventDefault();window.dispatchEvent(new CustomEvent('archhub:toggle-thread'));return;}
           if (match('menu.close.tab')) {e.preventDefault();act(() => closeTaskTab(task));return;}
           if (match('keyboard.next_tab') || match('keyboard.previous_tab')) {
             e.preventDefault(); const tabs = tabsRef.current.tabs, index = tabs.findIndex(tab => tab.id === task);
@@ -2221,7 +2222,7 @@
       const snap = api.getSnapshot();
       const card = snap.approvals.find(card => (n.approvalId && card.id === n.approvalId) || (card.status === 'pending' && ((n.taskId && (card.taskId === n.taskId || card.work === n.taskId)) || n.id.startsWith('approval:'))));
       if(card)u.show('Approve',{id:card.id});
-      else if(n.taskId)await u.openTaskFile(n.taskId,'split');
+      else if(n.taskId)await u.openTaskFile(n.taskId,'thread');
       else u.close();
     };
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;

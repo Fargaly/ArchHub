@@ -164,8 +164,8 @@ Source: "..\bridges\sources\max_mcp\max_mcp_startup.py"; DestDir: "{app}\bridges
 Source: "..\bridges\whatsapp\*"; DestDir: "{app}\bridges\whatsapp"; Flags: ignoreversion
 Source: "..\bridges\telegram\*"; DestDir: "{app}\bridges\telegram"; Flags: ignoreversion
 ; Compiled add-in closure per Revit / AutoCAD year the build machine carries; none when it carries none.
-Source: "{#HostPayloadPath}\bridges\revit\*"; DestDir: "{app}\bridges\revit"; Flags: recursesubdirs createallsubdirs ignoreversion skipifsourcedoesntexist
-Source: "{#HostPayloadPath}\bridges\autocad\*"; DestDir: "{app}\bridges\autocad"; Flags: recursesubdirs createallsubdirs ignoreversion skipifsourcedoesntexist
+Source: "{#HostPayloadPath}\bridges\revit\*"; DestDir: "{app}\bridges\revit"; Flags: recursesubdirs createallsubdirs onlyifdoesntexist skipifsourcedoesntexist; Check: CurrentBridgeBuild
+Source: "{#HostPayloadPath}\bridges\autocad\*"; DestDir: "{app}\bridges\autocad"; Flags: recursesubdirs createallsubdirs onlyifdoesntexist skipifsourcedoesntexist; Check: CurrentBridgeBuild
 Source: "{#HostPayloadPath}\HOST_ARTIFACTS.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\colleague_setup.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -203,6 +203,11 @@ Filename: "{app}\{#AppExe}"; Description: "Open ArchHub now (the first open inst
 
 var
   RuntimeRetiredFrom, RuntimeRetiredTo: TStringList;
+
+function CurrentBridgeBuild(): Boolean;
+begin
+  Result := Pos('\{#BuildId}\', ExpandConstant(CurrentFileName)) > 0;
+end;
 
 procedure StageLockedRuntimeBinary();
 var
@@ -637,11 +642,16 @@ begin
 end;
 { END connector admission }
 
+var SetupCompleted: Boolean;
+
 procedure DeinitializeSetup();
+var RecoveryCode: Integer;
 begin
   RestoreRetiredRuntimeBinaries();
   { An unfinished setup puts back every host file it set aside. }
   RestoreRetiredHostFiles();
+  if (not SetupCompleted) and FileExists(ExpandConstant('{app}\.setup-recovery\transaction.json')) then
+    Exec(FindPython(), '-E -s -B "' + ExpandConstant('{app}\.setup-recovery\recover.py') + '" --restore-transaction "' + ExpandConstant('{app}') + '"', '', SW_HIDE, ewWaitUntilTerminated, RecoveryCode);
   { Connectors come back whether setup finished or not. }
   DeleteFile(ExpandConstant('{app}\.archhub-installing'));
   ReleaseSetupDrain(ExtractFileDir(ExpandConstant('{app}')) + '\ArchHub-Runtime');
@@ -681,6 +691,13 @@ var
   ConnectorCode: Integer;
   PrunePython: String;
 begin
+  if CurStep = ssDone then
+  begin
+    if not PostInstallFailed then
+      if not Exec(FindPython(), '-E -s -B "' + ExpandConstant('{app}\.setup-recovery\recover.py') + '" --finish-setup "' + ExpandConstant('{app}') + '"', '', SW_HIDE, ewWaitUntilTerminated, ConnectorCode) or (ConnectorCode <> 0) then
+        RaiseException('Setup recovery cleanup failed; previous version retained.');
+    SetupCompleted := not PostInstallFailed;
+  end;
   { Match the private-environment receipt schema used by colleague_setup.py.
     Preserve a same-build receipt; invalidate older setup BEFORE replacing
     application files. The launcher independently validates the environment. }

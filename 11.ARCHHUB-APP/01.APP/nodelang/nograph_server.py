@@ -21,6 +21,7 @@ import hmac
 import json
 import mimetypes
 import os
+import re
 import secrets
 import logging
 import threading
@@ -961,12 +962,31 @@ class NoGraphServer:
     # -- page, assets, session ---------------------------------------------
     def _studio(self, handler, parsed):
         name = parsed.path[len('/studio'):].lstrip('/') if parsed.path.startswith('/studio') else ''
+        from .quiet_update import _hotfix_state, hotfix_bytes
+        app_dir = STUDIO_DIR.parent.parent
+        generation = ''
+        if name.startswith('~'):
+            snapshot, separator, name = name.partition('/')
+            generation = '' if snapshot == '~base' else snapshot[1:]
+            if not separator or (generation and not re.fullmatch(r'[0-9a-f]{64}', generation)):
+                raise Refused('invalid Studio snapshot', 404)
+        if not name or Path(name).suffix == '.html':
+            # A new window always rechecks disk and the updater's selection.
+            # Only assets belonging to an existing window use its pinned URL.
+            generation = _hotfix_state(Path(self.state_dir) / 'updates', app_dir).get('generation', '')
+        elif not parsed.path.startswith('/studio/~'):
+            generation = _hotfix_state(Path(self.state_dir) / 'updates', app_dir).get('generation', '')
         target = (STUDIO_DIR / (name or 'studio.html')).resolve()
-        if STUDIO_DIR not in target.parents or not target.is_file():
+        if STUDIO_DIR not in target.parents:
             raise Refused('no such file', 404)
+        try:
+            raw = hotfix_bytes(self.state_dir, app_dir, 'nodelang/studio/' + (name or 'studio.html'), generation=generation)
+        except FileNotFoundError:
+            raise Refused('no such file', 404) from None
         headers = []
-        raw = target.read_bytes()
         if target.suffix == '.html':
+            # Pin every asset in this window, including subsequent compiled/source fetches.
+            raw = raw.replace(b'/studio/', ('/studio/~' + (generation or 'base') + '/').encode('ascii'))
             bootstrap = (parse_qs(parsed.query).get('bootstrap') or [''])[0]
             known = hmac.compare_digest(handler.cookie(), self._cookie_token)
             if bootstrap and not self._bootstrap_used and hmac.compare_digest(bootstrap, self.browser_bootstrap_token):

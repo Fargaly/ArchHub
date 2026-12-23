@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import sys
 import re
+import stat
 import subprocess
 import tempfile
 import threading
@@ -24,6 +25,7 @@ import urllib.request
 import zipfile
 
 RELEASE_API = "https://api.github.com/repos/Fargaly/ArchHub/releases/latest"
+RELEASE_LIST_API = RELEASE_API.rsplit('/', 1)[0] + '?per_page=20'
 # Kept current by release propagation; redirects to the latest release's own release.json asset.
 OFFER_URL = "https://archhub.io/download.json"
 RELEASE_RECORD = "https://github.com/Fargaly/ArchHub/releases/download/%s/release.json"
@@ -425,7 +427,7 @@ def _installed_inventory_matches(app_dir):
     if len(raw) > _RELEASE_BYTES or len(installed) > _RELEASE_BYTES:
         return False
     evidence = json.loads(installed, object_pairs_hook=_unique_object)
-    if (type(evidence) is not dict or evidence.get("manifest") != raw.decode("utf-8")
+    if (type(evidence) is not dict or evidence.get('owned_manifest', evidence.get("manifest")) != raw.decode("utf-8")
             or type(evidence.get("installed_at_ns")) is not int
             or not 0 < evidence["installed_at_ns"] <= (app_dir / "BUILD_ID").stat().st_mtime_ns):
         return False
@@ -439,6 +441,8 @@ def _installed_inventory_matches(app_dir):
 
 
 def _ordering_refusal(app_dir, data, current):
+    if data.get('deliberate_rollback') is True:
+        return None
     if not current:
         return "Installed build identity is missing; update ordering is unavailable."
     try:
@@ -523,7 +527,7 @@ def read_latest_release(opener=urllib.request.urlopen, *, channel="stable") -> d
     try:
         if channel not in ("stable", "preview"):
             raise ValueError("update channel must be stable or preview")
-        url = release_feed_url() if channel == "stable" else RELEASE_API.rsplit("/", 1)[0] + "?per_page=20"
+        url = release_feed_url() if channel == "stable" else RELEASE_LIST_API
         request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "ArchHub"})
         token = _github_token() if url.startswith("https://api.github.com/") else ""
         if token:
@@ -665,8 +669,16 @@ def _release_identity(data, channel):
     if (not _asset_url_allowed(url, tag, stable_feed=stable_feed)
             or (size is not None and (type(size) is not int or not 0 < size <= _INSTALLER_BYTES))):
         return None
-    return {"build_id": builds[0], "built_at": built_at,
-            "sha256": hashes[0].lower(), "url": url, "tag": tag}
+    found = {"build_id": builds[0], "built_at": built_at,
+             "sha256": hashes[0].lower(), "url": url, "tag": tag}
+    # The patch is an asset of this same release, never a second feed.
+    patches = [a for a in data.get("assets", []) if isinstance(a, dict) and a.get("name") == HOTFIX_ASSET]
+    digests = re.findall(r"(?m)^SHA256 " + re.escape(HOTFIX_ASSET) + r": ([0-9a-f]{64})\s*$", body)
+    patch_url = url.rsplit("/", 1)[0] + "/" + HOTFIX_ASSET
+    # An unfinished or damaged fix offer is left out; the full release beside it stays available.
+    if len(patches) == len(digests) == 1 and patches[0].get("browser_download_url") == patch_url:
+        found["hotfix"] = {"url": patch_url, "sha256": digests[0]}
+    return found
 
 
 def _published_prerelease(opener, channel="stable") -> bool:
@@ -674,12 +686,15 @@ def _published_prerelease(opener, channel="stable") -> bool:
     return read_latest_release.saw_prerelease is True
 
 
-def _plain(path):
-    for item in (path, *path.parents):
-        if item.exists() or item.is_symlink():
-            stat = item.lstat()
-            if item.is_symlink() or getattr(stat, "st_file_attributes", 0) & 0x400:
-                raise ValueError("update paths must not contain links or reparse points")
+def _plain(*paths):
+    """No link on the way to any of these paths. Each folder is asked once: one question costs 3 ms on a busy PC."""
+    for item in {item for path in paths for item in (path, *path.parents)}:
+        try:
+            found = item.lstat()
+        except OSError:
+            continue  # not there (yet)
+        if stat.S_ISLNK(found.st_mode) or getattr(found, "st_file_attributes", 0) & 0x400:
+            raise ValueError("update paths must not contain links or reparse points")
 
 
 @contextmanager
@@ -938,13 +953,15 @@ def _keep_held_stage(held, latest) -> bool:
     return False
 
 
-def stage_if_newer(state_dir: Path, app_dir: Path, opener=urllib.request.urlopen, *, cancellation_event=None, channel="stable") -> dict:
+def stage_if_newer(state_dir: Path, app_dir: Path, opener=urllib.request.urlopen, *, cancellation_event=None, channel="stable",
+                   install_hotfix=False) -> dict:
     """Download bounded bytes under exclusive staging ownership; never install.
 
     ``source`` names where the release identity came from; ``fallback`` why the website offer was refused.
+    ``install_hotfix`` is his own press: with "Ask me first" a fix is only reported without it.
     """
     seen = {}
-    result = _stage_if_newer(state_dir, app_dir, opener, cancellation_event, channel, seen)
+    result = _stage_if_newer(state_dir, app_dir, opener, cancellation_event, channel, seen, install_hotfix)
     return {**result, **seen}
 
 
@@ -966,7 +983,7 @@ def _boot_wait_over(updates, app_dir, held) -> bool:
     return age >= UPDATE_INSTALL_NODE["params"]["boot_confirm_timeout_minutes"] * 60
 
 
-def _stage_if_newer(state_dir, app_dir, opener, cancellation_event, channel, seen):
+def _stage_if_newer(state_dir, app_dir, opener, cancellation_event, channel, seen, install_hotfix=False):
     partial = None
     def check_cancelled():
         if cancellation_event is not None and cancellation_event.is_set():
@@ -976,6 +993,8 @@ def _stage_if_newer(state_dir, app_dir, opener, cancellation_event, channel, see
         with _locked(state_dir) as updates:
             check_cancelled()
             held = _status(updates, app_dir)
+            if held.get('deliberate_rollback') and held.get('status') == 'staged':
+                return held  # An explicit version selection is not replaced by an automatic check.
             # A build waiting to prove boot, or an install in progress, is not
             # replaced and is not a reason to call the release feed.
             if held["staged"] and held["status"] in ("applying", "awaiting_boot") and not _boot_wait_over(updates, app_dir, held):
@@ -1012,7 +1031,13 @@ def _stage_if_newer(state_dir, app_dir, opener, cancellation_event, channel, see
             if held.get("status") == "rolled_back" and latest["build_id"] == held["build_id"]:
                 return {**held, "staged": False}
             if latest["build_id"] == current:
+                if latest.get("hotfix"):
+                    return _stage_hotfix(updates, app_dir, latest["hotfix"], opener, check_cancelled,
+                                         asked=install_hotfix)
                 return {"staged": False, "reason": "up to date", "build_id": current}
+            choice = version_choice_refusal(state_dir, latest, automatic=False)
+            if choice:
+                return {'staged': False, 'status': 'ignored', 'reason': choice, 'build_id': latest['build_id']}
             refusal = _ordering_refusal(app_dir, latest, current)
             if refusal:
                 return {"staged": False, "status": "not_ready", "reason": refusal,
@@ -1539,7 +1564,7 @@ def setup_admission(app_dir: Path, build_id: str, *, expected: str | None = None
 
 
 def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, before_apply=None,
-                 stop_runtime=stop_runtime_processes, drain=drain_connectors, expect=None) -> dict:
+                 stop_runtime=stop_runtime_processes, drain=drain_connectors, expect=None, automatic=True) -> dict:
     """Call before_apply() under staging ownership, then attempt once; retain package.
 
     The trusted callback raises to refuse recovery admission. It must not call
@@ -1549,6 +1574,9 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
     try:
         with _locked(state_dir) as updates:
             data = _status(updates, app_dir, verify_confirmed=True)
+            choice = version_choice_refusal(state_dir, data, automatic=automatic)
+            if choice and not data.get('deliberate_rollback') and not _repair_of_installed(data, installed_build_id(app_dir)):
+                return {**data, 'staged': False, 'applied': False, 'reason': choice}
             if expect is not None and (data.get("build_id"), str(data.get("sha256", "")).lower()) != (
                     expect[0], str(expect[1]).lower()):
                 # The staged package is not the one the caller selected (replaced at the handoff): touch nothing.
@@ -1597,6 +1625,12 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                             _marker(updates, {**data, "phase": "staged", "auto_held": str(exc)[:512]})
                         return {**data, "applied": False, "status": "failed", "reason": str(exc)}
                 data.pop("auto_held", None)
+                inventory = import_module('nodelang.host_addin_retarget')
+                if (Path(app_dir) / '.setup-recovery/transaction.json').exists():
+                    inventory.restore_install_transaction(Path(app_dir))
+                    inventory.finish_install_transaction(Path(app_dir))
+                inventory.begin_install_transaction(Path(app_dir), {}, external=True)
+                inventory.project_legacy_receipt(Path(app_dir))
                 _discard_rollback_copy(updates)
                 _marker(updates, {**data, "phase": "applying"})
                 attempted_build = data["build_id"]
@@ -1625,6 +1659,8 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                         # supervisors ignore an attempt whose build is installed (mcp_supervisor._drain_attempt).
                         append_update_log(state_dir, "update: %s" % held)
             exit_code = getattr(result, "returncode", 1)
+            if exit_code == 0 and data.get('deliberate_rollback'):
+                inventory.retain_updater_for_rollback(Path(app_dir))
             launcher_ok = True
             if exit_code == 0 and data.get("hook_launcher_sha256"):
                 # The release's own hook launcher digest, re-read from the installed file (release.json, B9a).
@@ -1633,6 +1669,7 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                 except (OSError, ValueError):
                     launcher_ok = False
             if exit_code != 0 or not _installed_matches_target(app_dir, data) or not launcher_ok:
+                restored = inventory.restore_install_transaction(Path(app_dir))
                 reason = (("installer failed (exit %s)" % exit_code) if exit_code != 0
                           else "the installed hook launcher does not match this build's release" if not launcher_ok
                           else "installer did not confirm its outcome")
@@ -1654,13 +1691,22 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                 # Recorded as failed for this build: the next start opens the installed build
                 # instead of running the same installer again; a newer release replaces it.
                 _marker(updates, {**data, "phase": "rolled_back", "rollback_reason": reason})
-                return {"staged": False, "applied": False, "rolled_back": False, "status": "failed",
+                return {"staged": False, "applied": False, "rolled_back": restored, "status": "failed",
                         "build_id": data["build_id"], "reason": reason}
             _marker(updates, {**data, "phase": "awaiting_boot"})
+            inventory.finish_install_transaction(Path(app_dir))
             return {"applied": True, "build_id": data["build_id"], "status": "awaiting_boot",
                     "reason": "installer completed; successful new boot acknowledgment required"}
     except Exception as exc:
         if attempted_build is not None:
+            try:
+                if inventory.restore_install_transaction(Path(app_dir)):
+                    _marker(Path(state_dir) / 'updates', {**data, 'phase': 'rolled_back', 'rollback_reason': str(exc)})
+                    return {'staged': False, 'applied': False, 'rolled_back': True,
+                            'build_id': attempted_build, 'status': 'failed', 'reason': str(exc)}
+            except (OSError, ValueError) as recovery:  # the durable recovery package remains for the bootstrap
+                return {"staged": True, "applied": False, "build_id": attempted_build, "status": "applying",
+                        "reason": "installer outcome requires reconciliation: %s; previous version not restored yet: %s" % (exc, recovery)}
             return {"staged": True, "applied": False, "build_id": attempted_build,
                     "status": "applying", "reason": "installer outcome requires reconciliation: " + str(exc)}
         return _failure(exc, applied=False)
@@ -1831,13 +1877,15 @@ def _profile_instance(state_dir=None):
 
 def recover_failed_launch(state_dir: Path, app_dir: Path, *, lock_factory=None) -> dict:
     """Recover only while holding the same profile mutex as the desktop."""
-    if not (Path(state_dir) / "updates" / "staged.json").is_file():
+    if not any((Path(state_dir) / "updates" / name).is_file() for name in ("staged.json", HOTFIX_STATE)):
         return {"rolled_back": False, "reason": "no pending update"}
     lock = None
     try:
         lock = lock_factory() if lock_factory is not None else _profile_instance(state_dir)
         if lock.handle is None:
             return {"rolled_back": False, "reason": "existing desktop owns the profile"}
+        if _give_up_hotfix(state_dir, app_dir):
+            return {"rolled_back": True, "reason": "the last fix did not start"}
         return rollback_staged(state_dir, app_dir)
     except (OSError, ValueError) as exc:
         return _failure(exc, rolled_back=False)
@@ -2217,6 +2265,12 @@ def _reopen_after_update(state: Path, app_dir: Path, build_id: str, *, sleep, tr
 DEFERRED_RETRY_SECONDS = UPDATE_INSTALL_NODE["params"]["deferred_retry_seconds"]
 
 
+def automatic_updates(state_dir: Path) -> bool:
+    """Settings > Updates. False ("Ask me first"): nothing is downloaded or installed until he asks."""
+    from nodelang.application_update import default_update_policy
+    return default_update_policy(state_dir)["auto_apply_on_quit"] is True
+
+
 def maintain(app_dir: Path, opener=urllib.request.urlopen, *, sleep=time.sleep) -> int:
     """Check on start and every N minutes. Install when the desktop is not open.
 
@@ -2308,6 +2362,524 @@ def hand_off(app_dir: Path, *, relaunch: bool, tray: bool = False, expect=None, 
         except OSError as error:
             append_update_log(state, "update: error relaunch failed (%s)" % type(error).__name__)
     return 0 if applied.get("status") != "failed" else 1
+
+
+HOTFIX_ASSET = "ArchHub-Hotfix.zip"
+VERSION_CHOICE = 'version-choice.json'
+
+
+def version_choice(state_dir):
+    path = Path(state_dir) / 'updates' / VERSION_CHOICE
+    _plain(path)
+    try:
+        return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_object)
+    except FileNotFoundError:
+        return {}
+
+
+def record_version_choice(state_dir, app_dir, left):
+    _hotfix_write(Path(state_dir) / 'updates' / VERSION_CHOICE,
+                  {'chosen_build': installed_build_id(app_dir), 'left_build': left['build_id'],
+                   'left_built_at': left.get('built_at'), 'manual_update_required': True})
+
+
+def accept_version_update(state_dir):
+    choice = version_choice(state_dir)
+    if choice:
+        _hotfix_write(Path(state_dir) / 'updates' / VERSION_CHOICE, {**choice, 'manual_update_required': False})
+
+
+def version_choice_refusal(state_dir, target, *, automatic):
+    choice = version_choice(state_dir)
+    if not choice:
+        return None
+    if target.get('build_id') == choice.get('chosen_build'):
+        return None
+    offered, left = _utc_build_time(target.get('built_at')), _utc_build_time(choice.get('left_built_at'))
+    if target.get('build_id') == choice.get('left_build') or offered is None or left is None or offered <= left:
+        return 'The selected version is kept; this release was left or is older.'
+    if automatic and choice.get('manual_update_required'):
+        return 'A newer release is offered; press Update to leave the selected version.'
+    return None
+
+
+def stage_chosen_release(state_dir, app_dir, build, opener=urllib.request.urlopen):
+    if not re.fullmatch(r'[A-Za-z0-9._-]{1,128}', build):
+        raise ValueError('invalid published build')
+    current = installed_build_id(app_dir)
+    if build == current:
+        raise ValueError('that build is already installed')
+    record = _release_record(opener, RELEASE_RECORD % urllib.parse.quote('build-' + build, safe=''))
+    target = _build_release_identity(record, build)
+    installed_time = _installed_build_time(app_dir, current)
+    if installed_time is None or _utc_build_time(target['built_at']) >= installed_time:
+        raise ValueError('Go back requires an older published release')
+    with _locked(state_dir) as updates:
+        held = _status(updates, app_dir)
+        if held.get('status') in ('applying', 'awaiting_boot'):
+            raise ValueError('an installation is unresolved')
+        partial = _download(opener, target, updates, lambda: None)
+        try:
+            os.replace(partial, updates / ASSET_NAME)
+        finally:
+            partial.unlink(missing_ok=True)
+        # Persist the choice before a launch can consume any previously staged build.
+        _hotfix_write(updates / VERSION_CHOICE, {'chosen_build': build, 'left_build': current,
+            'left_built_at': installed_time.isoformat(), 'manual_update_required': True})
+        _marker(updates, {**target, 'phase': 'staged', 'deliberate_rollback': True})
+        return {**_status(updates, app_dir), 'status': 'staged'}
+def published_previous_versions(app_dir, opener=urllib.request.urlopen):
+    url, rows = RELEASE_LIST_API, []
+    while url:
+        request = urllib.request.Request(url, headers={'User-Agent': 'ArchHub'})
+        with opener(request, timeout=UPDATE_FEED_NODE['params']['request_seconds']) as response:
+            raw = response.read(_RELEASE_BYTES + 1)
+            link = getattr(response, 'headers', {}).get('Link', '')
+        if len(raw) > _RELEASE_BYTES:
+            raise ValueError('release list exceeds update feed budget')
+        page = json.loads(raw, object_pairs_hook=_unique_object)
+        if not isinstance(page, list):
+            raise ValueError('invalid release list')
+        rows.extend(page)
+        more = re.search(r'<([^>]+)>;\s*rel="next"', link)
+        url = more[1] if more else ''
+        if url and not url.startswith(RELEASE_API.rsplit('/', 1)[0] + '?'):
+            raise ValueError('unexpected release pagination origin')
+    installed = _installed_build_time(app_dir, installed_build_id(app_dir))
+    if not isinstance(rows, list) or installed is None:
+        raise ValueError('published version ordering unavailable')
+    return [{'build_id': found['build_id'], 'built_at': found['built_at']} for row in rows
+            if isinstance(row, dict) and not row.get('draft') and not row.get('prerelease')
+            for found in [_release_identity(row, 'stable')] if found is not None
+            and _utc_build_time(found['built_at']) is not None and _utc_build_time(found['built_at']) < installed]
+
+
+HOTFIX_STATE = "hotfix.json"
+_HOTFIX_REFUSAL = ""
+_HOTFIX_PYTHON_GENERATION = None
+
+
+def hotfix_path(name):
+    """Code/Studio only. Bootstrap, dependencies, bridges and formats require Setup."""
+    from pathlib import PurePosixPath
+    path = PurePosixPath(name)
+    if (not isinstance(name, str) or str(path) != name or "\\" in name or ":" in name
+            or ".." in path.parts or not name.startswith("nodelang/")
+            or any(part.startswith(".") or part == "__pycache__" or part.endswith((".", " "))
+                   or not re.fullmatch(r"[A-Za-z0-9_.-]+", part)
+                   or re.fullmatch(r"(?i)(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", part)
+                   for part in path.parts)):
+        raise ValueError("invalid hotfix path")
+    if (name.casefold() in {"nodelang/__init__.py", "nodelang/launcher.py", "nodelang/quiet_update.py",
+                 "nodelang/host_addin_retarget.py", "nodelang/application_update.py", "nodelang/hotfix_security.py",
+                 "nodelang/nograph_server.py", "nodelang/http_server.py", "nodelang/settings_owner.py",
+                 "nodelang/studio/studio.html", "nodelang/studio/api.js",
+                 "nodelang/studio/compiled/api.js",
+                 "nodelang/user_paths.py", "nodelang/hidden_children.py", "nodelang/log_rotation.py",
+                 "nodelang/library_engines.py", "nodelang/profile_instance.py", "nodelang/baboom_native_companion.py"}
+            or re.search(r"bridge|broker|runtime|dependenc|schema|migrat|format|launcher|worker|process|setup|secur|trust|policy|permission|approval|auth|secret|account|admission|enforc|compiler|hook", name, re.I)
+            or (not name.startswith("nodelang/studio/") and path.suffix != ".py")
+            or (name.startswith("nodelang/studio/") and
+                ("vendor" in path.parts or path.suffix not in {".js", ".jsx", ".css", ".html", ".json"}))):
+        raise ValueError("change requires a full update: " + name)
+    return name
+
+
+def _hotfix_write(path, data):
+    _plain(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".hotfix-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(data, stream, separators=(",", ":"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _hotfix_state(updates, app_dir, *, reread=True):
+    global _HOTFIX_REFUSAL
+    path = Path(updates) / HOTFIX_STATE
+    try:
+        from nodelang import hotfix_security as security
+        if not security.ledger_path(updates, installed_build_id(app_dir)).exists():
+            _HOTFIX_REFUSAL = ""
+            return {}  # no fix was ever selected for this build
+        _plain(path)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+        except FileNotFoundError:
+            data = {}
+        checked = security.checked_state(updates, app_dir, data, reread=reread)
+        _HOTFIX_REFUSAL = "" if checked == data else "Hotfix verification failed; previous signed fix or installed code retained."
+        return checked
+    except Exception:
+        _HOTFIX_REFUSAL = "Hotfix security verification failed; installed code retained."
+        return {}
+
+
+def _failed_generation(updates):
+    """The fix the recovery gave up on, until the next start records it in the protected ledger."""
+    selection = Path(updates) / HOTFIX_STATE
+    if not selection.exists():
+        return None
+    try:
+        data = json.loads(selection.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+    except ValueError as error:
+        append_update_log(Path(updates).parent, "update: fix selection file unreadable, the protected ledger decides (%s)" % error)
+        return None
+    return data.get("failed") if isinstance(data, dict) else None
+
+
+def _give_up_hotfix(state_dir, app_dir):
+    """Recovery runs on the base Python, without the vault or the verifier: it only names the fix that did not start.
+
+    A selection that differs from the ledger loads the previous code, so the next start is already safe.
+    """
+    with _locked(state_dir) as updates:
+        path = updates / HOTFIX_STATE
+        _plain(path)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+        except (FileNotFoundError, ValueError):
+            return False
+        if (not isinstance(data, dict) or data.get("phase") not in ("pending", "booting")
+                or data.get("build_id") != installed_build_id(app_dir)):
+            return False
+        _hotfix_write(path, {"failed": data.get("generation")})
+        return True
+
+
+def _commit_hotfix(updates, app_dir, data, *, manifest=None):
+    from nodelang import hotfix_security as security
+    security.commit(updates, app_dir, data, manifest=manifest)
+    _hotfix_write(Path(updates) / HOTFIX_STATE, data)
+
+
+def hotfix_status(state_dir, app_dir):
+    data = _hotfix_state(Path(state_dir) / "updates", app_dir, reread=False)
+    return {"hotfix_number": data.get("number", 0), "hotfix_phase": data.get("phase", "none"), "hotfix_refusal": _HOTFIX_REFUSAL}
+
+
+def hotfix_unconfirmed(state_dir):
+    """One small read for the window's pulse; the protected ledger decides everything that follows from it."""
+    try:
+        data = json.loads((Path(state_dir) / "updates" / HOTFIX_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("phase") in ("booting", "pending")
+
+
+def _hotfix_files(updates, app_dir, generation):
+    if not generation:
+        return {}
+    from nodelang import hotfix_security as security
+    manifest, _ = security.snapshot(updates, app_dir, generation)
+    return {name: row['after'] for name, row in manifest['files'].items()}
+
+
+def hotfix_bytes(state_dir, app_dir, name, *, generation=None):
+    from nodelang import hotfix_security as security
+    updates = Path(state_dir) / 'updates'
+    if generation is None:
+        generation = _hotfix_state(updates, app_dir).get('generation', '')
+    if generation:
+        manifest, payload = security.snapshot(updates, app_dir, generation)
+        if name in manifest['files']:
+            if manifest['files'][name]['after'] is None:
+                raise FileNotFoundError(name)
+            return payload[name]
+    return (Path(app_dir) / name).read_bytes()
+
+
+def hotfix_file(state_dir, app_dir, name, *, generation=None):
+    # Path projection only; execution and HTTP serving consume verified byte buffers.
+    updates = Path(state_dir) / 'updates'
+    if generation is None:
+        generation = _hotfix_state(updates, app_dir).get('generation', '')
+    files = _hotfix_files(updates, app_dir, generation)
+    hotfix_bytes(state_dir, app_dir, name, generation=generation)
+    return updates / 'hotfixes' / generation / name if name in files else Path(app_dir) / name
+
+
+def _stage_hotfix(updates, app_dir, offer, opener, check_cancelled, *, asked=False):
+    """Called under the existing update lock; HTTPS+release SHA, like Setup (not a signature)."""
+    check_cancelled()
+    current = _hotfix_state(updates, app_dir)
+    answer = {"staged": False, "build_id": installed_build_id(app_dir)}
+    if current.get("package_sha256") == offer["sha256"]:
+        return {**answer, "reason": "up to date"}
+    if current.get("rejected_sha256") == offer["sha256"]:
+        return {**answer, "status": "ignored", "reason": "This fix was undone or did not start; waiting for a newer one."}
+    if current.get("phase") == "booting":
+        return {**answer, "status": "ignored", "reason": "The last fix is still being confirmed; the newer one follows."}
+    if not asked and not automatic_updates(updates.parent):
+        return {**answer, "status": "hotfix_available", "reason": "A fix is available. Press Install fix to get it."}
+    fd, temporary = tempfile.mkstemp(dir=updates, suffix=".hotfix.zip")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            request = urllib.request.Request(offer["url"], headers={"User-Agent": "ArchHub"})
+            with opener(request, timeout=UPDATE_FEED_NODE["params"]["request_seconds"]) as response:
+                count = 0
+                for chunk in iter(lambda: response.read(65536), b""):
+                    check_cancelled()
+                    count += len(chunk)
+                    if count > _INSTALLER_BYTES:
+                        raise ValueError("hotfix exceeds existing update byte budget")
+                    stream.write(chunk)
+        if _digest(Path(temporary)) != offer["sha256"]:
+            raise ValueError("hotfix package SHA-256 mismatch")
+        result = apply_hotfix_package(updates, app_dir, Path(temporary), check_cancelled=check_cancelled)
+        return {**answer, "status": "hotfixed",
+                "reason": "Hotfix %s ready. Studio: next window load; Python: next ArchHub start." % result["number"]}
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def apply_hotfix_package(updates, app_dir, package, *, check_cancelled=lambda: None):
+    """Prepare changed bytes then select the whole generation with one atomic replace.
+
+    Original installer bytes never change. A killed preparation is unselected; a killed
+    selection leaves the entire old or new snapshot. No running interpreter is reloaded.
+    Caller holds _locked. Local package admission is also used by the isolated tests.
+    """
+    import shutil
+    updates, app_dir = Path(updates), Path(app_dir)
+    from nodelang import hotfix_security as security
+    import io
+    _plain(Path(package))
+    package_bytes = Path(package).read_bytes()
+    signed = security.verify(package_bytes, installed_build_id(app_dir))[0]
+    generation = hashlib.sha256(package_bytes).hexdigest()
+    security.refuse_replay(security.ledger(updates, installed_build_id(app_dir)), signed['number'], generation)
+    if _failed_generation(updates) == generation:
+        raise ValueError('Hotfix sequence refused: this package did not start.')
+    current = _hotfix_state(updates, app_dir)
+    with zipfile.ZipFile(io.BytesIO(package_bytes)) as archive:
+        names = archive.namelist()
+        if len(names) != len({name.casefold() for name in names}) or "hotfix.json" not in names:
+            raise ValueError("invalid hotfix archive inventory")
+        if sum(row.file_size for row in archive.infolist()) > _INSTALLER_BYTES:
+            raise ValueError("expanded hotfix exceeds update byte budget")
+        manifest = json.loads(archive.read("hotfix.json"), object_pairs_hook=_unique_object)
+        if not isinstance(manifest, dict):
+            raise ValueError('invalid hotfix manifest')
+        number = manifest.get("number")
+        builds = manifest.get('build_ids')
+        build = installed_build_id(app_dir)
+        if (type(manifest.get("format")) is not int or manifest["format"] != 1
+                or not isinstance(builds, list) or any(not isinstance(b, str) for b in builds) or build not in builds
+                or type(number) is not int or number <= 0):
+            raise ValueError("hotfix build or sequence mismatch")
+        if current.get("number") == number and current.get("package_sha256") == _digest(package):
+            return current
+        if (number <= max(current.get("number", 0), current.get("rejected", 0))
+                or current.get("phase") == "booting"):
+            raise ValueError("hotfix sequence mismatch or boot not confirmed")
+        changes = manifest.get("files")
+        if not isinstance(changes, dict) or not changes or len(changes) != len({name.casefold() for name in changes}):
+            raise ValueError("empty hotfix")
+        expected = {"hotfix.json", "hotfix.sig"}
+        old_files = _hotfix_files(updates, app_dir, current.get("generation", ""))
+        for name, digest in old_files.items():
+            if digest is not None:
+                hotfix_file(updates.parent, app_dir, name)  # verify the active overlay before replacing it
+        contents = {}
+        for name, row in changes.items():
+            hotfix_path(name)
+            if not isinstance(row, dict) or set(row) != {"before", "after"}:
+                raise ValueError("invalid hotfix hashes")
+            if row['before'] == row['after']:
+                raise ValueError('hotfix contains an unchanged file')
+            for digest in row.values():
+                if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                    raise ValueError("invalid hotfix hash")
+            try:
+                baseline = app_dir / name
+                _plain(baseline)
+                before = baseline.read_bytes()
+            except FileNotFoundError:
+                before = None
+            if (hashlib.sha256(before).hexdigest() if before is not None else None) != row["before"]:
+                raise ValueError("installed before hash mismatch: " + name)
+            if row["after"] is not None:
+                expected.add(name)
+                contents[name] = archive.read(name)
+                if hashlib.sha256(contents[name]).hexdigest() != row["after"]:
+                    raise ValueError("hotfix after hash mismatch: " + name)
+        if set(names) != expected:
+            raise ValueError("unexpected hotfix archive file")
+        root = updates / "hotfixes"
+        _plain(root)
+        root.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(dir=root, prefix=".prepare-"))
+        target = root / generation
+        try:
+            # Every offer is cumulative from the full build, so offline clients can skip numbers.
+            selected = {name: row["after"] for name, row in changes.items()}
+            for name, digest in selected.items():
+                check_cancelled()
+                if digest is None:
+                    continue
+                raw = contents[name]
+                path = stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("wb") as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            (stage / "package.zip").write_bytes(package_bytes)
+            _hotfix_write(stage / "files.json", selected)
+            _plain(target)
+            if not target.exists():
+                os.replace(stage, target)
+            check_cancelled()
+            # Recheck the baseline at commit, after staging may have taken time.
+            for name, row in changes.items():
+                path = app_dir / name
+                _plain(path)
+                actual = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+                if actual != row['before']:
+                    raise ValueError('installed before hash changed while staging: ' + name)
+            if installed_build_id(app_dir) != build:
+                raise ValueError('installed build changed while staging')
+            security.generation(updates, app_dir, generation)
+            # A fix that never started is not something to go back to.
+            previous = current.get("previous", {}) if current.get("phase") == "pending" else current
+            result = {"build_id": build, "number": number, "generation": generation,
+                      "package_sha256": generation, "phase": "pending", "previous": previous}
+            _commit_hotfix(updates, app_dir, result, manifest=signed)
+            return result
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage)
+
+
+def hotfix_boot(state_dir, app_dir, *, action="begin"):
+    try:
+        return _hotfix_boot(state_dir, app_dir, action=action)
+    except (OSError, ValueError) as error:
+        if isinstance(error, OSError) or str(error) == 'update operation busy':
+            # The maintainer may be checking the feed, or another program holds a file. Startup never waits
+            # for it; the existing Qt pulse observes this boot again when it is free.
+            return _hotfix_state(Path(state_dir) / 'updates', app_dir)
+        try:
+            _commit_hotfix(Path(state_dir) / 'updates', app_dir,
+                           {'build_id': installed_build_id(app_dir), 'phase': 'confirmed', 'number': 0})
+        except (OSError, ValueError) as ledger:  # an unusable ledger selects no hotfix code either
+            append_update_log(state_dir, 'update: fix selection not recorded (%s)' % ledger)
+        return {'rolled_back': True, 'reason': str(error)}
+
+
+def _hotfix_boot(state_dir, app_dir, *, action="begin"):
+    """Use the existing launch/health/recovery lifecycle, without another watchdog."""
+    import shutil
+    with _locked(state_dir) as updates:
+        data = _hotfix_state(updates, app_dir)
+        failed = _failed_generation(updates) if action == 'begin' else None
+        if failed:
+            from nodelang import hotfix_security as security
+            selected = security.ledger(updates, installed_build_id(app_dir)).get('state', {})
+            if selected.get('generation') == failed:
+                data, action = selected, 'rollback'
+        if action == 'begin' and not data.get('generation'):
+            # Full Setup changed BUILD_ID, or preparation died before selection.
+            root = updates / 'hotfixes'
+            _plain(root)
+            if root.exists():
+                for entry in root.rglob('*'):
+                    _plain(entry)
+                shutil.rmtree(root)
+            if not data:
+                (updates / HOTFIX_STATE).unlink(missing_ok=True)
+        if action == "rollback" or (action == "begin" and data.get("phase") == "booting"):
+            if data.get("phase") not in ("booting", "pending", "confirmed") or not data.get('number'):
+                return {"rolled_back": False}
+            restored = {**data.get("previous", {}), "build_id": installed_build_id(app_dir),
+                        "rejected": data["number"], "rejected_sha256": data['package_sha256'], "phase": "confirmed"}
+            _commit_hotfix(updates, app_dir, restored)
+            return {"rolled_back": True}
+        if action == "begin" and data.get("phase") == "pending":
+            data = {**data, "phase": "booting", "boot_started_at": time.time()}
+        elif action == "confirm" and data.get("phase") == "booting":
+            # Retain only this patch and the immediately previous patch for rollback.
+            previous = {key: value for key, value in data.get("previous", {}).items() if key != "previous"}
+            data = {**data, "phase": "confirmed", "previous": previous}
+        else:
+            return data
+        _commit_hotfix(updates, app_dir, data)
+        if action == "confirm":
+            root = updates / "hotfixes"
+            keep = {data.get("generation"), data.get("previous", {}).get("generation")}
+            _plain(root)
+            for entry in root.iterdir() if root.exists() else ():
+                _plain(entry)
+                if entry.name not in keep:
+                    shutil.rmtree(entry)
+        return data
+
+
+def observe_hotfix_window(state_dir, app_dir, *, ready, failed, now=None):
+    """Called by the existing Qt update pulse; never close/reload a running window."""
+    data = _hotfix_state(Path(state_dir) / "updates", app_dir, reread=False)
+    if data.get('phase') == 'pending' and data.get('generation') == _HOTFIX_PYTHON_GENERATION:
+        data = hotfix_boot(state_dir, app_dir)
+    if data.get("phase") != "booting":
+        return data
+    age = (time.time() if now is None else now) - data["boot_started_at"]
+    if failed or age >= UPDATE_INSTALL_NODE['params']['boot_confirm_timeout_minutes'] * 60:
+        return hotfix_boot(state_dir, app_dir, action="rollback")
+    if ready:
+        return hotfix_boot(state_dir, app_dir, action="confirm")
+    return data
+
+
+def install_hotfix_imports(state_dir, app_dir, *, recover_unconfirmed=False):
+    """Pin Python to the boot snapshot; preserve original __file__ for resources."""
+    from importlib.abc import MetaPathFinder, SourceLoader
+    from importlib.util import spec_from_file_location
+    global _HOTFIX_PYTHON_GENERATION, _HOTFIX_REFUSAL
+    updates = Path(state_dir) / "updates"
+    data = _hotfix_state(updates, app_dir)
+    if recover_unconfirmed and data.get("phase") == "booting":
+        data = data.get("previous", {})
+    generation = data.get("generation", "")
+    try:
+        files = _hotfix_files(updates, app_dir, generation)
+        pinned = {name: hotfix_bytes(state_dir, app_dir, name, generation=generation) for name, digest in files.items() if digest is not None}
+    except (OSError, ValueError) as error:
+        # A withdrawn or damaged earlier fix: the app starts on its installed code.
+        generation, files, pinned = "", {}, {}
+        _HOTFIX_REFUSAL = "Hotfix verification failed; installed code retained (%s)" % error
+    _HOTFIX_PYTHON_GENERATION = generation
+    class Loader(SourceLoader):
+        """Python's own source import over the verified buffer: the disk and the bytecode cache are never read."""
+        def __init__(self, relative):
+            self.relative = relative
+        def get_filename(self, fullname):
+            return str(Path(app_dir) / self.relative)
+        def get_data(self, path):
+            if path != self.get_filename(''):
+                raise OSError("only the verified source is available")
+            return pinned[self.relative]
+    class Finder(MetaPathFinder):
+        def find_spec(self, fullname, path=None, target=None):
+            if not fullname.startswith("nodelang."):
+                return None
+            relative = fullname.replace(".", "/")
+            for candidate in (relative + ".py", relative + "/__init__.py"):
+                if candidate in files:
+                    if files[candidate] is None:
+                        raise ImportError("removed by the installed fix: " + fullname, name=fullname)
+                    path = Path(app_dir) / candidate
+                    return spec_from_file_location(fullname, path, loader=Loader(candidate),
+                        submodule_search_locations=[str(path.parent)] if path.name == "__init__.py" else None)
+            return None
+    finder = Finder()
+    sys.meta_path.insert(0, finder)
+    return finder
 
 
 def main(argv=None):

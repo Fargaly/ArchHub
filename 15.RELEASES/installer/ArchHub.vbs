@@ -78,6 +78,13 @@ sh.Environment("PROCESS").Remove "PYTHONHOME"
 sh.Environment("PROCESS")("PYTHONNOUSERSITE") = "1"
 py = FindPython("python")
 basePy = py
+If fso.FileExists(here & "\.setup-recovery\transaction.json") Then
+    If py = "" Then WScript.Quit 1
+    rc = RunAndWait(QuoteArgument(py) & " -E -s -B " & QuoteArgument(here & "\.setup-recovery\recover.py") & " --restore-transaction " & QuoteArgument(here), 0)
+    If rc <> 0 Then WScript.Quit rc
+    rc = RunAndWait(QuoteArgument(py) & " -E -s -B " & QuoteArgument(here & "\.setup-recovery\recover.py") & " --finish-transaction " & QuoteArgument(here), 0)
+    If rc <> 0 Then WScript.Quit rc
+End If
 rc = 1
 ' The desktop's update timer never runs while setup is still in this process.
 ' Start the existing updater now: it checks GitHub Latest, writes launcher.log,
@@ -271,7 +278,7 @@ Function RecoverFailedUpdate()
     RecoverFailedUpdate = False
     If basePy = "" Then Exit Function
     stateDir = launcherState
-    If Not fso.FileExists(stateDir & "\updates\staged.json") Then Exit Function
+    If Not fso.FileExists(stateDir & "\updates\staged.json") And Not fso.FileExists(stateDir & "\updates\hotfix.json") Then Exit Function
     ' File entry, not -m: recovery imports no application package or failed setup dependency.
     result = RunAndWait(QuoteArgument(basePy) & " -E -s " & QuoteArgument(here & "\nodelang\quiet_update.py") _
         & " --recover-failed-launch " & QuoteArgument(here) & " --state-dir " & QuoteArgument(stateDir), 0)

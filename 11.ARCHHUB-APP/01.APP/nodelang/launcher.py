@@ -8,6 +8,18 @@ machine's active pointer. Closing keeps it in the tray by default; Quit exits.
 import faulthandler
 import os, sys, time, traceback
 from pathlib import Path
+_recovery_root = Path(__file__).resolve().parents[1]
+if (_recovery_root / '.setup-recovery/transaction.json').is_file():
+    import importlib.util
+    _recovery_spec = importlib.util.spec_from_file_location('archhub_setup_recovery', _recovery_root / '.setup-recovery/recover.py')
+    _recovery = importlib.util.module_from_spec(_recovery_spec)
+    _recovery_spec.loader.exec_module(_recovery)
+    _recovery.restore_install_transaction(_recovery_root)
+    _recovery.finish_install_transaction(_recovery_root)
+    from subprocess import list2cmdline  # Windows execv joins arguments unquoted: a folder with a space would split
+    # The form _desktop_launch_is_admitted knows, so a later launch finds this window.
+    os.execv(sys.executable, [list2cmdline([part]) for part in (
+        sys.executable, '-E', '-s', str(Path(__file__).resolve()), *sys.argv[1:])])
 
 # This machine's documented QtWebEngine failure: GPU compositing
 # collapses the render process and takes the whole window down with no
@@ -23,6 +35,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nodelang.hidden_children import install as _hide_children
 _hide_children()
 from nodelang.user_paths import state_directory
+from nodelang.quiet_update import install_hotfix_imports as _install_hotfix_imports
+_hotfix_imports = _install_hotfix_imports(state_directory(), Path(__file__).resolve().parents[1],
+                                           recover_unconfirmed=True)
 
 # pythonw has no console: stdout/stderr vanish and a crash is invisible.
 # Everything this launcher says goes to a file the founder can open.
@@ -792,6 +807,10 @@ _require_complete_local_update(Path(__file__).resolve().parents[1])
 
 # NOGRAPH (founder 2026-10-28): the app is files + nodes. Only the file server starts;
 # the graph journal stays on disk untouched and its server is never imported.
+from nodelang.quiet_update import hotfix_boot, install_hotfix_imports
+hotfix_boot(state_dir, Path(__file__).resolve().parents[1])
+sys.meta_path.remove(_hotfix_imports)
+install_hotfix_imports(state_dir, Path(__file__).resolve().parents[1])
 from nodelang.nograph_launcher import run as _run_nograph
 # Founder rule 33: the quiet window watchdog (no process, no window; logs + one Workshop line per new source).
 try:

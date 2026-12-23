@@ -13,8 +13,20 @@ on:
         description: 'release (build and publish) and build (installer and Goose artifacts) need every supported Autodesk SDK and stop at once on a runner without them (build the full installer with 15.RELEASES/installer/build_release.ps1 on the CAD-capable Windows host); on hosted windows-2025 use goose (engine only) or check (Goose cargo check only); verify-published installs the pinned public release'
         required: false
         type: choice
-        options: [release, check, build, goose, verify-published]
+        options: [release, check, build, goose, verify-published, hotfix]
         default: release
+      hotfix_before:
+        description: 'Hotfix only: exact original full-build source revision (patches are cumulative)'
+        type: string
+      hotfix_build:
+        description: 'Hotfix only: exact installed BUILD_ID of the existing latest release'
+        type: string
+      hotfix_expires_at:
+        description: "Hotfix only: explicit UTC expiry for the signed manifest"
+        type: string
+      hotfix_number:
+        description: 'Hotfix only: increasing patch number'
+        type: string
       published_candidate:
         description: 'Optional exact installer JSON: build_id, bytes (integer), sha256; empty uses the pinned release'
         required: false
@@ -57,6 +69,78 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  hotfix:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'hotfix' && github.ref == 'refs/heads/main' }}
+    runs-on: windows-2025
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Use the existing manifest verifier dependency
+        shell: pwsh
+        run: |
+          $dependency = @(Get-Content 11.ARCHHUB-APP/requirements.txt | Where-Object { $_ -match '^(cryptography|sigstore)(?:[<=>!~]|$)' })
+          if ($dependency.Count -ne 2) { throw 'Manifest verifier dependencies are ambiguous or missing.' }
+          python -m pip install --disable-pip-version-check @dependency
+          if ($LASTEXITCODE -ne 0) { throw 'Manifest verifier dependency unavailable; nothing published.' }
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.13.0'
+          package-manager-cache: false
+      - name: Install the existing locked Studio compiler inputs
+        working-directory: 11.ARCHHUB-APP
+        # This job can sign: no package's install script runs in it.
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build changed files from main and attach to the existing release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOTFIX_BEFORE: ${{ inputs.hotfix_before }}
+          HOTFIX_BUILD: ${{ inputs.hotfix_build }}
+          HOTFIX_NUMBER: ${{ inputs.hotfix_number }}
+          HOTFIX_EXPIRES_AT: ${{ inputs.hotfix_expires_at }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA) { throw 'Main moved; dispatch again on current main.' }
+          if ($env:HOTFIX_BUILD -cnotmatch '^[A-Za-z0-9._-]{1,128}$') { throw 'Exact BUILD_ID required.' }
+          $release = gh release view --repo Fargaly/ArchHub --json tagName,body,isDraft,isPrerelease | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $release.tagName -cne ('build-' + $env:HOTFIX_BUILD) -or $release.isDraft -or $release.isPrerelease) { throw 'Hotfix must extend the existing latest stable release.' }
+          if ($env:HOTFIX_NUMBER -cnotmatch '^[1-9][0-9]*$') { throw 'Positive hotfix number required.' }
+          $oldNumber = [regex]::Match($release.body, '(?m)^HOTFIX_NUMBER: ([0-9]+)\s*$')
+          if ($oldNumber.Success -and [bigint]$env:HOTFIX_NUMBER -le [bigint]$oldNumber.Groups[1].Value) { throw 'Hotfix number must increase.' }
+          gh release download $release.tagName --repo Fargaly/ArchHub --pattern release.json --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Original release identity unavailable.' }
+          $original = Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'release.json') | ConvertFrom-Json
+          if ($original.build_id -cne $env:HOTFIX_BUILD -or $original.source_revision -cne $env:HOTFIX_BEFORE) { throw 'Before revision must be the original full release source.' }
+          $asset = Join-Path $env:RUNNER_TEMP 'ArchHub-Hotfix.zip'
+          $manifest = Join-Path $env:RUNNER_TEMP 'hotfix.json'
+          $created = [DateTime]::UtcNow.ToString('o')
+          python -B 11.ARCHHUB-APP/03.TOOLS/tools/build_hotfix.py $env:HOTFIX_BEFORE $env:GITHUB_SHA --build-id $env:HOTFIX_BUILD --number $env:HOTFIX_NUMBER --output $asset --manifest-output $manifest --created-at $created --expires-at $env:HOTFIX_EXPIRES_AT
+          if ($LASTEXITCODE -ne 0) { throw 'Hotfix package refused.' }
+          $signature = Join-Path $env:RUNNER_TEMP 'hotfix.sig'
+          # Ambient GitHub OIDC; only the public bundle survives the ephemeral signer.
+          python -m sigstore sign --bundle $signature $manifest
+          if ($LASTEXITCODE -ne 0) { throw 'Keyless manifest signing failed; nothing published.' }
+          python -B 11.ARCHHUB-APP/03.TOOLS/tools/build_hotfix.py --seal $asset $signature
+          if ($LASTEXITCODE -ne 0) { throw 'Release identity verification failed; nothing published.' }
+          $digest = (Get-FileHash -Algorithm SHA256 $asset).Hash.ToLowerInvariant()
+          $notes = Join-Path $env:RUNNER_TEMP 'hotfix-notes.md'
+          $body = [regex]::Replace($release.body, '(?m)^SHA256 ArchHub-Hotfix\.zip:.*\r?\n?', '')
+          $body = [regex]::Replace($body, '(?m)^HOTFIX_NUMBER:.*\r?\n?', '')
+          [IO.File]::WriteAllText($notes, $body.TrimEnd() + "`nHOTFIX_NUMBER: $env:HOTFIX_NUMBER`nSHA256 ArchHub-Hotfix.zip: $digest`n", [Text.UTF8Encoding]::new($false))
+          gh release upload $release.tagName $asset --repo Fargaly/ArchHub --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Hotfix asset upload failed; release notes unchanged.' }
+          gh release edit $release.tagName --repo Fargaly/ArchHub --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { throw 'Hotfix release metadata not published.' }
+
   # Check-only candidate run: read-only token, no installer, no artifact or cache upload, no publish.
   # Its upper bound is the goose.source node's check_timeout_minutes (the measured 120-minute release-run budget).
   goose-check-budget:

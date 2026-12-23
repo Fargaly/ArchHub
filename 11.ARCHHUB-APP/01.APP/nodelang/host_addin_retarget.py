@@ -218,14 +218,17 @@ def check_bridges(source, manifest):
         raise ValueError("bridges missing from the installed payload: " + ", ".join(missing))
 
 
-def manifest_rows(raw):
+def manifest_rows(raw, *, previous=False):
     lines = raw.decode("utf-8").splitlines()
     if lines[:2] != [HEADER, "path\tsha256"]:
         raise ValueError("unsupported installed source manifest")
     rows = {}
     for line in lines[2:]:
         relative, digest = line.split("\t")
-        if not valid_row(relative, digest) or relative.casefold() in rows:
+        safe = (bool(PurePosixPath(relative).parts) and not PurePosixPath(relative).is_absolute() and PurePosixPath(relative).as_posix() == relative
+                and not any(p in {'.', '..'} or ':' in p or '\\' in p or p.endswith(('.', ' ')) for p in PurePosixPath(relative).parts)
+                and bool(re.fullmatch('[0-9a-f]{64}', digest)))
+        if not (safe if previous else valid_row(relative, digest)) or relative.casefold() in rows:
             raise ValueError("invalid installed source manifest row")
         rows[relative.casefold()] = digest
     # Validate the complete manifest and copied payload before deleting anything.
@@ -234,9 +237,9 @@ def manifest_rows(raw):
     return rows
 
 
-def valid_row(relative, digest):
+def valid_row(relative, digest, *, previous=False):
     path = PurePosixPath(relative)
-    return (bool(path.parts) and (path.parts[0] in ROOTS or relative.casefold() in ("license.md", HOOK_LAUNCHER))
+    return (bool(path.parts) and (previous or path.parts[0] in ROOTS or relative.casefold() in ("license.md", HOOK_LAUNCHER))
             and not path.is_absolute()
             and not any(part in {".", ".."} or ":" in part or "\\" in part
                         or part.endswith((".", " ")) for part in path.parts)
@@ -251,8 +254,13 @@ def legacy_program(relative, years):
 
 
 def save_receipt(root, raw, pending, years):
-    state = {"manifest": raw.decode("utf-8"), "installed_at_ns": time.time_ns(),
-             "pending_prune": pending, "bridge_years": sorted(years)}
+    rows = manifest_rows(raw)
+    legacy = HEADER + '\npath\tsha256\n' + ''.join(name + '\t' + digest + '\n' for name, digest in rows.items() if name.split('/')[0] in ROOTS or name == 'license.md')
+    state = {"manifest": legacy, "owned_manifest": raw.decode('utf-8'), "installed_at_ns": time.time_ns(),
+             "pending_prune": {name: row for name, row in pending.items() if name.split('/')[0] in ROOTS},
+             "bridge_years": sorted(years),
+             "installed_files": {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+                                 for name in rows.keys() | pending.keys() if _plain(root / name) and (root / name).is_file()}}
     save_state(root, state)
 
 
@@ -275,6 +283,7 @@ def prepare(root, manifest, expected):
         raise ValueError("installed source manifest digest mismatch")
     rows = manifest_rows(raw)
     root.mkdir(parents=True, exist_ok=True)
+    begin_install_transaction(root, rows)
     if not all(plain(root / name) for name in (RECEIPT, "source-manifest.tsv", "BUILD_ID")):
         raise ValueError("PRUNE prepare refused: redirected install metadata")
     if (root / RECEIPT).exists():
@@ -291,7 +300,7 @@ def prepare(root, manifest, expected):
                 raise ValueError("Setup kept a redirected or non-regular LICENSE.md")
             current = hashlib.sha256(license_path.read_bytes()).hexdigest()
             if current != rows["license.md"]:
-                prior = manifest_rows(state["manifest"].encode()) if state["manifest"] else {}
+                prior = manifest_rows(state["manifest"].encode(), previous=True) if state["manifest"] else {}
                 if prior.get("license.md") != current:
                     raise ValueError("Setup kept a modified LICENSE.md")
     years = set(state["bridge_years"])
@@ -433,7 +442,7 @@ def prune(root, expected):
             state = json.loads((root / RECEIPT).read_text(encoding="utf-8"))
             has_previous = state["manifest"] is not None
             if has_previous:
-                previous = manifest_rows(state["manifest"].encode("utf-8"))
+                previous = manifest_rows(state.get('owned_manifest', state['manifest']).encode("utf-8"), previous=True)
             cutoff = state["installed_at_ns"]
             if type(cutoff) is not int or cutoff < 0:
                 raise ValueError("invalid previous install time")
@@ -442,13 +451,14 @@ def prune(root, expected):
             if any(not re.fullmatch(r"bridges/(revit|autocad)/20[0-9]{2}", year) for year in years):
                 raise ValueError("invalid installer-created bridge year")
             for name, row in pending.items():
-                if (not valid_row(name, row["sha256"] or "0" * 64)
+                if (not valid_row(name, row["sha256"] or "0" * 64, previous=True)
                         or type(row["mtime_ns"]) is not int):
                     raise ValueError("invalid deferred modification time")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ValueError("PRUNE refused: invalid previous installed manifest/pending-prune list") from exc
     candidates = {name: digest for name, digest in previous.items() if name not in keep}
     candidates.update({name: row["sha256"] for name, row in pending.items() if name not in keep})
+    candidates = {name: digest for name, digest in candidates.items() if valid_row(name, digest or '0' * 64)}
     if not has_previous and cutoff:
         for name in sorted(ROOTS):
             for path in files(root / name):
@@ -608,8 +618,171 @@ def retarget(root, setup, environment):
             raise RuntimeError("third-party Revit manifests changed: " + ", ".join(changed))
 
 
+def begin_install_transaction(root, incoming, *, external=False):
+    """A verified, bounded-to-owned-files preimage, independent of Inno's undo list."""
+    import shutil
+    import zipfile
+    root = Path(root)
+    recovery = root / '.setup-recovery'
+    if (recovery / 'transaction.json').exists():
+        record = json.loads((recovery / 'transaction.json').read_text(encoding='utf-8'))
+        for name in incoming:
+            if name not in record['files']:
+                if (root / name).exists():
+                    raise ValueError('unrecorded existing Setup destination')
+                record['files'][name] = None
+        (recovery / 'transaction.json').write_text(json.dumps(record), encoding='utf-8')
+        return
+    names = set(incoming)
+    # Include files prune can remove, and the non-manifest bootstrap files Setup replaces.
+    for area in ROOTS | {'packed', 'tools', 'licenses', 'docs', 'runtime'}:
+        base = root / area
+        if base.exists():
+            for path in base.rglob('*'):
+                if (_plain(path) and path.is_file() and '__pycache__' not in path.parts
+                        and path.name not in {'cloud.json', '.env'} and path.suffix not in {'.pem', '.key'}):
+                    names.add(path.relative_to(root).as_posix())
+    names.update({'BUILD_ID', 'BUILD_METADATA.json', 'source-manifest.tsv', RECEIPT,
+                  'ArchHub.vbs', 'ArchHub.bat', 'colleague_setup.py', 'requirements.txt',
+                  'LICENSE.md', 'NOTICE', '.archhub-ready', '.assistant-hooks-consent'})
+    names = {name for name in names if name.split('/')[0] not in STATE_DIRS}
+    if any(not _plain(root / name) for name in names):
+        raise ValueError('redirected Setup transaction path')
+    needed = sum((root / name).stat().st_size for name in names if (root / name).is_file())
+    if shutil.disk_usage(root).free < needed:
+        raise ValueError('insufficient space for previous installed files; nothing replaced')
+    recovery.mkdir(exist_ok=True)
+    shutil.copyfile(__file__, recovery / 'recover.py')
+    rows = {}
+    with zipfile.ZipFile(recovery / 'previous.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(names):
+            path = root / name
+            rows[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+            if rows[name] is not None:
+                archive.write(path, name)
+    with (recovery / 'previous.zip').open('rb') as stream:
+        package_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    record = {'files': rows, 'sha256': package_digest, 'external': external,
+              'mtime_ns': {name: (root / name).stat().st_mtime_ns for name, digest in rows.items() if digest is not None}}
+    with (recovery / 'transaction.tmp').open('w', encoding='utf-8') as stream:
+        json.dump(record, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(recovery / 'transaction.tmp', recovery / 'transaction.json')
+
+
+def restore_install_transaction(root, *, selected=None):
+    import zipfile
+    root = Path(root)
+    recovery = root / '.setup-recovery'
+    marker = recovery / 'transaction.json'
+    if not marker.exists():
+        return False
+    record = json.loads(marker.read_text(encoding='utf-8'))
+    archive_path = recovery / 'previous.zip'
+    if not _plain(archive_path):
+        raise ValueError('redirected Setup recovery package')
+    with archive_path.open('rb') as stream:
+        verified = hashlib.file_digest(stream, 'sha256').hexdigest() == record['sha256']
+    if not verified:
+        raise ValueError('Setup recovery package digest mismatch')
+    with zipfile.ZipFile(archive_path) as archive:
+        for name, digest in record['files'].items():
+            if selected is not None and name not in selected:
+                continue
+            path = root / name
+            parts = PurePosixPath(name).parts
+            if not parts or PurePosixPath(name).is_absolute() or any(p in {'.', '..'} or ':' in p or '\\' in p for p in parts) or not _plain(path):
+                raise ValueError('unsafe Setup recovery path')
+            if digest is None:
+                path.unlink(missing_ok=True)
+                continue
+            raw = archive.read(name)
+            if hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError('Setup recovery file digest mismatch')
+            if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+                continue  # In particular, never write the old bridge a host still holds.
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(dir=path.parent)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, path)
+                if name in record.get('mtime_ns', {}):
+                    os.utime(path, ns=(path.stat().st_atime_ns, record['mtime_ns'][name]))
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+    return True
+
+
+def retain_updater_for_rollback(root):
+    """Roll back the application, keeping its one update owner and bootstrap current."""
+    root = Path(root)
+    selected = {'nodelang/quiet_update.py', 'nodelang/application_update.py',
+                'nodelang/host_addin_retarget.py', 'nodelang/hotfix_security.py', 'nodelang/hotfix-trust.json', 'ArchHub.vbs'}
+    record = json.loads((root / '.setup-recovery/transaction.json').read_text(encoding='utf-8'))
+    if any(record['files'].get(name) is None for name in selected):
+        raise ValueError('current updater recovery inventory is incomplete')
+    restore_install_transaction(root, selected=selected)
+    rows = manifest_rows((root / 'source-manifest.tsv').read_bytes())
+    hashes = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in selected}
+    rows.update({name: sha for name, sha in hashes.items() if name.startswith('nodelang/')})
+    raw = (HEADER + '\npath\tsha256\n' + ''.join(name + '\t' + sha + '\n' for name, sha in sorted(rows.items()))).encode()
+    fd, temporary = tempfile.mkstemp(dir=root)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, root / 'source-manifest.tsv')
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    prior = json.loads((root / RECEIPT).read_text(encoding='utf-8')) if (root / RECEIPT).exists() else {}
+    save_receipt(root, raw, prior.get('pending_prune', {}), prior.get('bridge_years', []))
+    receipt = json.loads((root / RECEIPT).read_text(encoding='utf-8'))
+    save_state(root, {**receipt, 'updater_files': hashes})
+    # BUILD_ID remains the chosen app's identity; publish its timestamp after the receipt.
+    identity = root / 'BUILD_ID'
+    if identity.exists():
+        data = identity.read_bytes()
+        with identity.open('wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
+def project_legacy_receipt(root):
+    path = Path(root) / RECEIPT
+    if not path.exists():
+        return
+    state = json.loads(path.read_text(encoding='utf-8'))
+    if state.get('manifest'):
+        rows = manifest_rows(state['manifest'].encode(), previous=True)
+        state['manifest'] = HEADER + '\npath\tsha256\n' + ''.join(name + '\t' + digest + '\n' for name, digest in rows.items() if name.split('/')[0] in ROOTS or name == 'license.md')
+    state['pending_prune'] = {name: row for name, row in state.get('pending_prune', {}).items() if name.split('/')[0] in ROOTS}
+    save_state(Path(root), state)
+
+
+def finish_install_transaction(root):
+    import shutil
+    recovery = Path(root) / '.setup-recovery'
+    if recovery.exists() and _plain(recovery):
+        shutil.rmtree(recovery)
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) == 2 and argv[0] in ('--restore-transaction', '--finish-transaction', '--finish-setup'):
+        root = Path(argv[1])
+        if argv[0] == '--restore-transaction':
+            restore_install_transaction(root)
+        elif argv[0] == '--finish-transaction':
+            finish_install_transaction(root)
+        elif not json.loads((root / '.setup-recovery/transaction.json').read_text(encoding='utf-8')).get('external'):
+            finish_install_transaction(root)
+        return 0
     if len(argv) == 4 and argv[0] == "--manifest":
         write_manifest(Path(argv[1]), Path(argv[2]), Path(argv[3]))
         return 0

@@ -1389,3 +1389,67 @@ Builder: Claude Code (Darwish lane), branch darwish-meeting.
 ETA: on the darwish-meeting branch with this record (2026-12-16); in force with the next release; done when Darwish holds a conversation in the founder's own meeting on the installed app (meeting record attached).
 
 Implemented: partial; nodes, tools, runtime pins and tests on this branch; the release and the proof in the founder's own meeting on the installed app are pending.
+
+## D-103 — Signed in-place fixes: only our own release workflow can get code into an installed app (2026-12-23, Codex; reviewed and corrected by Claude)
+
+Request: F415 (updates must work) and the founder's 2026-12-23 order: small fixes reach installed apps, his and everyone's, without a full release; users accept only signed fixes and stay safe.
+
+Prior art: Sigstore / GitHub artifact attestations (https://docs.github.com/en/actions/concepts/security/artifact-attestations) -> short-lived workflow identity instead of a stored signing key; TUF (https://theupdateframework.github.io/specification/latest/index.html) -> expiry, monotonic numbers, signed withdrawals, exact file binding (not its full role protocol); Shorebird (https://docs.shorebird.dev/code-push/rollback/) -> patches bound to one exact release, undone when a start fails; Sparkle (https://sparkle-project.org/documentation/) -> a pinned identity inside the app, full update as the fallback.
+
+Replaces: nothing exists; quiet_update and ApplicationUpdate stay the one updater and GitHub Latest the one feed.
+
+Implementation: the exact UTF-8 manifest bytes are signed, including product, build IDs,
+number, complete before/after inventory, creation, expiry and withdrawals. hotfix.sig is
+the public Sigstore bundle; its certificate must match the installed identity policy.
+Signature and payload bytes are checked before any
+selection, at every start and new window load. Python and existing windows keep verified
+immutable buffers; HTTP never reopens unchecked code paths. Core verifier,
+trust, updater, bootstrap and known security owners are not patchable.
+
+The selection and monotonic ledger are DPAPI-protected and anchored by a digest in
+Windows Credential Manager, with no plaintext fallback or hotfix environment override.
+Changed or missing state fails closed to previous valid signed code or installed code.
+There is one ledger per installed build, because a package names its exact build: a lost or
+damaged ledger stops fixes for that build only, and the next full release starts clean.
+The vault holds the old and the new digest while a ledger is written, so a power cut leaves
+one valid selection, and the next check finishes an unfinished swap with the same package.
+Offline undo retains the observed high-water mark and refuses known signed withdrawals.
+No offline client can learn a withdrawal it has not received. Expiry and the clock decide
+whether an offer may be taken, never whether an installed fix keeps working: dropping a fix
+on a date would put the fault it repaired back on the user's PC.
+"Ask me first" also covers fixes: the check only reports one; Install fix downloads and
+selects it. Failed-start recovery runs on the base Python, without vault or verifier: it
+names the fix that did not start, and the next start loads the previous code and records it.
+
+Enrollment is automatic in the full release: the workflow signs with its ambient GitHub
+OIDC identity and an ephemeral Sigstore signing key, retaining only the public bundle.
+The builder only seals/verifies that bundle; it never reads a private key. No real private
+key was created or accessed during this run, and no repository signing secret is needed.
+There is no runtime identity/environment override. Optional Ed25519 public pins remain
+empty in production; isolated tests inject throwaway public keys without persisting keys.
+The pinned public root data in hotfix-trust.json comes unchanged from sigstore-python
+v4.6.0, commit c2e3f93e0cbc27afdc2a52ed002e16a164c03c48 (Apache-2.0), path
+sigstore/_store/https%3A%2F%2Ftuf-repo-cdn.sigstore.dev/trusted_root.json.
+Its installed SHA-256 is 6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66.
+This pins local trust data against replacement; it is not substituted for bundle signatures.
+Trust-root rotation requires a full release. Verification uses checked root bytes, never
+the local Sigstore/TUF cache or online root refresh. Missing verifier dependencies refuse
+hotfixes without downloading anything or stopping the application.
+
+Boundary: a program already running as the user can replace any user-owned file,
+including this Python verifier/public pin, call internal Python, change the clock or
+use/delete the user's OS credentials. This is not an OS sandbox or protection from
+same-user execution, a malicious authorized signer, or a compromised full installer.
+Signed ordinary Python remains trusted application code; path restrictions are not
+a proof of its semantics. Initial/full-release distribution retains its existing trust.
+Proved 2026-12-23 with sigstore 4.6.0 and cryptography 50.0.2 in a separate environment, offline and
+with these roots: a genuine public bundle of another repository's workflow is refused by this policy,
+accepted when the policy names that workflow, and refused again when the workflow, branch, repository,
+owner, revision, artifact or signature is changed. Not proved until one real run: signing by our own
+workflow, the packaged runtime and the visible window. Package admission tests use throwaway in-memory keys.
+
+Builder: Codex (first version), Claude (independent review, corrections and tests), branch feat/hotfix-channel.
+
+ETA: with the next full release, which carries the verifier and the trust roots; the first fix can follow it.
+
+Implemented: partial; source and tests on this branch. Pending: one real signing run of release.yml, and a fix taken and undone on the installed app.

@@ -229,7 +229,16 @@ def test_a_held_release_keeps_the_website_on_the_announced_one_until_a_newer_rel
     monkeypatch.setattr(rs.sync_changelog, "CHANGELOG", tmp_path / "CHANGELOG.md")
     with pytest.raises(SystemExit, match="build-20261124-1422-7a222b2 names no SHA-256"):
         rs.site(rel, tmp_path / "web", run=run)  # a preview is built for the announced release, not the held one
+
+    def download(release, serves):
+        found = {rs.SITE + "/download.json": json.dumps({"build_id": serves})}
+        return next((ok, detail) for s, ok, detail in rs.check(release, get=found.get, notion=lambda: None) if s == "website download")
+    assert download(rel, "20261124-1422-7a222b2") == (True, "serves 20261124-1422-7a222b2")
+    ok, detail = download(rel, rel["build_id"])
+    assert not ok and "held back but still public" in detail
+    assert download(rel, "20261101-0000-ccccccc") == (False, "serves 20261101-0000-ccccccc")
     newer = dict(rel, build_id="20261126-0900-bbbbbbb")
+    assert download(newer, newer["build_id"])[0] and not download(newer, "20261124-1422-7a222b2")[0]
     assert rs.announced(newer) is newer and not changelog(newer)
     pages.clear()
     assert not changelog(rel)

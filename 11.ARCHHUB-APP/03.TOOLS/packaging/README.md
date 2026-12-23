@@ -70,8 +70,9 @@ To hold a published release back from the website, name it in
 check then compares the website pages with that build and `--deploy` refuses. The next
 newer release ends the hold by itself. Builds after the announced
 one, up to the held one, stay out of the website changelog, both the built page and the
-live GitHub list, for as long as the file names them. The hold does not change the Download button:
-that always serves GitHub's latest release.
+live GitHub list, for as long as the file names them. The hold does not change
+the Download button: that always serves GitHub's latest release. While it still serves the
+held build, the check fails with "held back but still public".
 
 After publication, read back Home, Docs, Community and Changelog on the public
 site, check their build line, that Download and `/download.json` lead to the

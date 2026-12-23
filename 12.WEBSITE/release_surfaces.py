@@ -21,7 +21,7 @@ creates) Research Library rows for R&D mirrors, skipping res ids already there. 
 that disagrees with the released BUILD_ID and notes; an unreadable surface fails too.
 
 data/held_release.json is the one place that holds a published release back from the website: while the newest
-release is its held_back build, the website pages must show its announce build. Any newer release ends the hold; the
+release is its held_back build, the website pages and the download must show its announce build. Any newer release ends the hold; the
 builds after announce up to held_back stay out of the website changelog for as long as the file names them.
 """
 from __future__ import annotations
@@ -232,7 +232,10 @@ def check(rel: dict, get=fetch, notion=notion_page) -> list[tuple[str, bool, str
         live_build = json.loads(download or "{}").get("build_id")
     except ValueError:
         live_build = None
-    court("website download", live_build == build, f"serves {live_build}")
+    # The download follows GitHub's latest release, so a held build stays public until that mark moves back.
+    held_public = live_build == build != shown["build_id"]
+    court("website download", live_build == shown["build_id"],
+          f"{build} is held back but still public: should serve {shown['build_id']}" if held_public else f"serves {live_build}")
     page = get(SITE + "/changelog/") or ""
     court("website changelog", heading in page, f"heading {heading!r} " + ("found" if heading in page else "absent"))
     docs_page = get(SITE + "/docs/getting-started/")

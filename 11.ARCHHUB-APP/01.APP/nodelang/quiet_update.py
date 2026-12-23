@@ -1579,6 +1579,10 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
             if refusal:
                 return {**data, "staged": False, "applied": False, "status": "not_ready", "reason": refusal}
             attempt = "%s-%d-%d" % (data["build_id"], os.getpid(), time.time_ns())
+            # The launcher's startup watchdog (faulthandler exit=True) ended this process mid-Setup on
+            # 2026-12-01: no finally ran, so the drain request stayed and nothing relaunched. It stops
+            # before the request is written; closing the runtime and Setup have no deadline.
+            faulthandler.cancel_dump_traceback_later()
             if drain is not None:
                 try:
                     waited = drain(Path(app_dir), attempt)  # admission closed, idle or past its bound, before any stop
@@ -1605,9 +1609,6 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                 # Setup may hash/copy several large closed journals. Wait for its
                 # real exit rather than killing it on an arbitrary 600s deadline.
                 options = {"timeout": None, "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
-                # The launcher's startup watchdog (faulthandler exit=True) ended this process mid-Setup on
-                # 2026-12-01: no finally ran, so the drain request stayed and nothing relaunched. Setup has no deadline.
-                faulthandler.cancel_dump_traceback_later()
                 setup_log = updates / 'setup.log'
                 setup_log.unlink(missing_ok=True)
                 # /NOCLOSEAPPLICATIONS wins over the script default. /CLOSEAPPLICATIONS

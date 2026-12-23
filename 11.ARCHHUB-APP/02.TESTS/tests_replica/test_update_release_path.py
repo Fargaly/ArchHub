@@ -483,10 +483,12 @@ def test_a_startup_watchdog_cannot_end_setup_and_strand_the_drain_request(tmp_pa
             folder = qu._runtime_connectors(directory)
             folder.mkdir(parents=True, exist_ok=True)
             (folder / qu.DRAIN_REQUEST).write_text(json.dumps({"attempt": attempt}), encoding="utf-8")
+            time.sleep(3)  # connectors finishing their calls outlast it too
 
-        faulthandler.dump_traceback_later(1.0, exit=True)  # the launcher's boot deadline, armed
+        # The launcher's boot deadline, still armed when the update is about to begin.
+        boot_deadline = lambda: faulthandler.dump_traceback_later(2.0, exit=True)
         setup = lambda argv, **options: (time.sleep(3), SimpleNamespace(returncode=1))[1]  # Setup outlasts it
-        qu.apply_staged(state, app, runner=setup, stop_runtime=None, drain=drain)
+        qu.apply_staged(state, app, runner=setup, before_apply=boot_deadline, stop_runtime=None, drain=drain)
         print("apply_staged returned")
     """)
     done = subprocess.run([sys.executable, "-I", "-c", script, str(ROOT / "01.APP"), str(state), str(app)],

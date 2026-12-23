@@ -279,3 +279,108 @@ def test_half_an_app_says_what_to_do_and_the_next_setup_repairs_it(owners, tmp_p
     _setup(inventory, tmp_path, installed, NEW)
     _start(inventory, installed)
     _whole(installed, NEW)
+
+
+DAMAGE = {'not text': lambda raw: raw[:150] + b'\xff\xfe\x81' + raw[153:], 'cut': lambda raw: raw[:len(raw) // 2],
+          'zeros': lambda raw: b'\0' * len(raw), 'empty': lambda raw: b''}
+
+
+@pytest.mark.parametrize('receipt', ['kept', 'missing'])
+@pytest.mark.parametrize('damage', DAMAGE)
+def test_a_damaged_manifest_does_not_block_setup(owners, tmp_path, installed, damage, receipt):
+    _, inventory = owners
+    manifest, own = installed / 'source-manifest.tsv', installed / 'nodelang/own.py'
+    manifest.write_bytes(DAMAGE[damage](manifest.read_bytes()))
+    own.write_bytes(b'his own')
+    os.utime(own, ns=(MADE, MADE))
+    if receipt == 'missing':
+        (installed / inventory.RECEIPT).unlink()
+    _setup(inventory, tmp_path, installed, NEW)
+    left = _whole(installed, NEW)
+    assert 'nodelang/own.py' in left
+    assert len(left) == (1 if receipt == 'kept' else 4)  # without any readable list nothing is removed
+
+
+@pytest.mark.parametrize('damage', [*DAMAGE, 'list', 'no rows', 'bad pending'])
+def test_a_damaged_receipt_does_not_block_setup(owners, tmp_path, installed, damage):
+    _, inventory = owners
+    receipt, own = installed / inventory.RECEIPT, installed / 'nodelang/own.py'
+    own.write_bytes(b'his own')
+    os.utime(own, ns=(MADE, MADE))
+    other = {'list': b'[]', 'no rows': b'{"manifest": "x"}',
+             'bad pending': json.dumps({**json.loads(receipt.read_bytes()), 'pending_prune': {'../x': {}}}).encode()}
+    receipt.write_bytes(other[damage] if damage in other else DAMAGE[damage](receipt.read_bytes()))
+    _setup(inventory, tmp_path, installed, NEW)
+    assert _whole(installed, NEW) == {'nodelang/own.py'}  # the manifest on disk names the exact bytes of the rest
+
+
+def test_a_damaged_receipt_and_manifest_remove_nothing(owners, tmp_path, installed):
+    _, inventory = owners
+    (installed / inventory.RECEIPT).write_bytes(b'\0' * 90)
+    (installed / 'source-manifest.tsv').write_bytes(b'\0' * 90)
+    (installed / 'LICENSE.md').write_bytes(b'the licence of an older version')
+    _setup(inventory, tmp_path, installed, NEW)
+    assert _whole(installed, NEW) == set(_names(OLD)) - set(_names(NEW))
+
+
+def test_a_damaged_receipt_does_not_stop_the_updater(owners, tmp_path, installed):
+    updater, inventory = owners
+    (installed / inventory.RECEIPT).write_bytes(b'\0' * 90)
+
+    def setup(argv, **_options):
+        _setup(inventory, tmp_path, installed, NEW)
+        return SimpleNamespace(returncode=0)
+    assert _update(updater, _staged(updater, tmp_path / 'state'), installed, setup)['applied']
+    assert _whole(installed, NEW) == set()
+
+
+def test_files_of_a_stopped_upgrade_are_removed_by_the_next_setup(owners, tmp_path, installed):
+    _, inventory = owners
+    receipt = installed / inventory.RECEIPT
+    receipt.write_text(json.dumps({**json.loads(receipt.read_bytes()), 'installed_at_ns': MADE - SECOND}))
+    os.utime(installed / 'BUILD_ID', ns=(MADE - SECOND, MADE - SECOND))
+    stopped = '20261215-0900-ccccccc'  # a published Setup without a recovery record, newer than the installed build
+    _copy(installed, inventory, stopped)
+    changed = installed / 'bridges/autocad/2025' / stopped / 'AcadMCP.dll'
+    changed.write_bytes(b'changed on this machine')
+    for name in _names(OLD):
+        if (installed / name).exists():
+            os.utime(installed / name, ns=(MADE - 2 * SECOND, MADE - 2 * SECOND))
+    _setup(inventory, tmp_path, installed, NEW)
+    assert _whole(installed, NEW) == {changed.relative_to(installed).as_posix()}
+
+
+def test_one_user_file_in_the_manifest_does_not_stop_the_clean_up(owners, tmp_path, installed):
+    _, inventory = owners
+    canvas = installed / 'nodelang/mine.archhub'
+    canvas.write_bytes(b'his canvas')
+    manifest = installed / 'source-manifest.tsv'
+    manifest.write_bytes(manifest.read_bytes() + ('nodelang/mine.archhub\t%s\n' % hashlib.sha256(b'his canvas').hexdigest()).encode())
+    _setup(inventory, tmp_path, installed, NEW)
+    assert _whole(installed, NEW) == {'nodelang/mine.archhub'}
+    assert canvas.read_bytes() == b'his canvas'
+
+
+def test_a_short_name_in_the_manifest_never_removes_a_new_file(owners, tmp_path, installed):
+    _, inventory = owners
+    longer = installed / 'nodelang/a_file_with_a_long_name.py'
+    longer.write_bytes(b'new')
+    short = ctypes.create_unicode_buffer(500)
+    ctypes.windll.kernel32.GetShortPathNameW(str(longer), short, 500)
+    alias = Path(short.value).name.lower()
+    if alias == longer.name:
+        pytest.skip('this disk keeps no short names')
+    digest = hashlib.sha256(b'new').hexdigest()
+
+    def row(name):
+        return ('nodelang/%s\t%s\n' % (name, digest)).encode()
+    manifest = installed / 'source-manifest.tsv'
+    before = manifest.read_bytes()
+    manifest.write_bytes(before + row(alias))  # what a stopped Setup left
+    payload = tmp_path / 'next.tsv'
+    payload.write_bytes(before + row(longer.name))
+    build = hashlib.sha256(payload.read_bytes()).hexdigest()
+    inventory.prepare(installed, payload, build)
+    manifest.write_bytes(payload.read_bytes())
+    inventory.prune(installed, build)
+    assert longer.read_bytes() == b'new'

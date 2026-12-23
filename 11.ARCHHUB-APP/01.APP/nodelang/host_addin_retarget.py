@@ -295,6 +295,59 @@ def copied_rows(state):
         return {}
 
 
+def installed_state(state):
+    """(previous rows, deferred files, install time, bridge years) of a receipt; ValueError when any of it is damaged."""
+    try:
+        previous = {}
+        if state["manifest"] is not None:
+            previous = manifest_rows(state.get('owned_manifest', state['manifest']).encode("utf-8"), previous=True)
+            manifest_rows(state["manifest"].encode("utf-8"), previous=True)
+        cutoff = state["installed_at_ns"]
+        if type(cutoff) is not int or cutoff < 0:
+            raise ValueError("invalid previous install time")
+        pending = state["pending_prune"]
+        years = set(state["bridge_years"])
+        if any(not re.fullmatch(r"bridges/(revit|autocad)/20[0-9]{2}", year) for year in years):
+            raise ValueError("invalid installer-created bridge year")
+        for name, row in pending.items():
+            if (not valid_row(name, row["sha256"] or "0" * 64, previous=True)
+                    or type(row["mtime_ns"]) is not int):
+                raise ValueError("invalid deferred modification time")
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("incomplete install receipt") from exc
+    return previous, pending, cutoff, years
+
+
+def previous_state(root):
+    """What the last Setup left, and whether part of it was unreadable. Damage never widens what is removed."""
+    nothing = {"manifest": None, "installed_at_ns": 0, "pending_prune": {}, "bridge_years": []}
+    text, damaged = None, False
+    if (root / "source-manifest.tsv").is_file():
+        try:
+            text = (root / "source-manifest.tsv").read_bytes().decode("utf-8")
+            manifest_rows(text.encode("utf-8"), previous=True)
+        except ValueError as exc:
+            text, damaged = None, True
+            print("PRUNE kept: files of the manifest on disk, it is unreadable: " + str(exc), flush=True)
+    if (root / RECEIPT).exists():
+        try:
+            state = json.loads((root / RECEIPT).read_bytes())
+            installed_state(state)
+        except ValueError as exc:
+            state, damaged = nothing, True
+            print("PRUNE receipt is unreadable, treated as missing: " + str(exc), flush=True)
+        # A Setup that stopped after copying left its own files and manifest beside an earlier receipt.
+        state.pop("copied_manifest", None)
+        if text is not None:
+            state["copied_manifest"] = text
+    elif damaged:
+        state = nothing
+    else:
+        state = {**nothing, "manifest": text,
+                 "installed_at_ns": (root / "BUILD_ID").stat().st_mtime_ns if (root / "BUILD_ID").is_file() else 0}
+    return state, damaged
+
+
 def prepare(root, manifest, expected):
     """Record directory creation authority before Inno copies any host payload."""
     if root.absolute() != (Path(os.environ["LOCALAPPDATA"]) / "ArchHub").absolute() or not _plain(root):
@@ -307,27 +360,17 @@ def prepare(root, manifest, expected):
     begin_install_transaction(root, rows)
     if not all(plain(root / name) for name in (RECEIPT, "source-manifest.tsv", "BUILD_ID")):
         raise ValueError("PRUNE prepare refused: redirected install metadata")
-    if (root / RECEIPT).exists():
-        state = json.loads((root / RECEIPT).read_text(encoding="utf-8"))
-        # A Setup that stopped after copying left its own files and manifest beside an earlier receipt.
-        copied = root / "source-manifest.tsv"
-        if copied.is_file():
-            state["copied_manifest"] = copied.read_text(encoding="utf-8")
-    else:
-        old = root / "source-manifest.tsv"
-        state = {"manifest": old.read_text(encoding="utf-8") if old.is_file() else None,
-                 "installed_at_ns": (root / "BUILD_ID").stat().st_mtime_ns if (root / "BUILD_ID").is_file() else 0,
-                 "pending_prune": {}, "bridge_years": []}
+    state, damaged = previous_state(root)
     if "license.md" in rows:
         license_path = root / "LICENSE.md"
         if os.path.lexists(license_path):
             if not plain_license(license_path):
                 raise ValueError("Setup kept a redirected or non-regular LICENSE.md")
             current = hashlib.sha256(license_path.read_bytes()).hexdigest()
-            if current != rows["license.md"]:
-                prior = manifest_rows(state["manifest"].encode(), previous=True) if state["manifest"] else {}
-                if prior.get("license.md") != current:
-                    raise ValueError("Setup kept a modified LICENSE.md")
+            # With a damaged list nobody can tell an older licence from a modified one: Setup goes on.
+            if not damaged and current not in (rows["license.md"], installed_state(state)[0].get("license.md"),
+                                               copied_rows(state).get("license.md")):
+                raise ValueError("Setup kept a modified LICENSE.md")
     years = set(state["bridge_years"])
     for name in rows:
         if re.match(r"^bridges/(revit|autocad)/20[0-9]{2}/", name):
@@ -375,7 +418,7 @@ def _reserve_bridge_files(paths):
             kernel.CloseHandle(handle)
 
 
-def _prune_revit_builds(root, candidates, keep, pending, cutoff, deferred):
+def _prune_revit_builds(root, candidates, keep, pending, cutoff, deferred, copied):
     """Versioned builds are indivisible; unknown contents retain the whole build."""
     builds = {PurePosixPath(*PurePosixPath(name).parts[:4]) for name in candidates
               if re.match(r'^bridges/revit/20[0-9]{2}/[^/]+/', name)}
@@ -396,7 +439,7 @@ def _prune_revit_builds(root, candidates, keep, pending, cutoff, deferred):
                 continue
             info = path.stat()
             stamp = info.st_mtime_ns
-            if (stamp > cutoff or name in pending and stamp != pending[name]['mtime_ns']
+            if (stamp > cutoff and name not in copied or name in pending and stamp != pending[name]['mtime_ns']
                     or names[name] is not None and hashlib.sha256(path.read_bytes()).hexdigest() != names[name]):
                 eligible = False
                 continue
@@ -459,31 +502,26 @@ def prune(root, expected):
                     print("PRUNE replaced historical product LICENSE", flush=True)
         except OSError as exc:
             print("PRUNE kept historical LICENSE for next Setup: " + str(exc), flush=True)
-    previous, pending, years = {}, {}, set()
+    previous, pending, years, copied = {}, {}, set(), set()
     cutoff = (root / "BUILD_ID").stat().st_mtime_ns if (root / "BUILD_ID").is_file() else 0
     has_previous = (root / RECEIPT).exists()
     try:
         if has_previous:
             state = json.loads((root / RECEIPT).read_text(encoding="utf-8"))
+            previous, pending, cutoff, years = installed_state(state)
             has_previous = state["manifest"] is not None
-            if has_previous:
-                previous = manifest_rows(state.get('owned_manifest', state['manifest']).encode("utf-8"), previous=True)
             for name, digest in copied_rows(state).items():
                 path = root / name
-                if name not in keep and _plain(path) and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+                if name in keep or not _plain(path) or not path.is_file():
+                    continue
+                if os.path.realpath(path).casefold() != os.path.join(os.path.realpath(root), *name.split("/")).casefold():
+                    continue  # a short (8.3) name of another file, which may belong to the new build
+                if protected(PurePosixPath(name)):
+                    print("PRUNE kept: never-delete file of a stopped Setup " + name, flush=True)
+                elif hashlib.sha256(path.read_bytes()).hexdigest() == digest:
                     previous[name] = digest  # exactly the bytes that Setup copied, so they are ours to remove
-            cutoff = state["installed_at_ns"]
-            if type(cutoff) is not int or cutoff < 0:
-                raise ValueError("invalid previous install time")
-            pending = state["pending_prune"]
-            years = set(state["bridge_years"])
-            if any(not re.fullmatch(r"bridges/(revit|autocad)/20[0-9]{2}", year) for year in years):
-                raise ValueError("invalid installer-created bridge year")
-            for name, row in pending.items():
-                if (not valid_row(name, row["sha256"] or "0" * 64, previous=True)
-                        or type(row["mtime_ns"]) is not int):
-                    raise ValueError("invalid deferred modification time")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                    copied.add(name)  # also when they are newer than the last finished Setup
+    except (OSError, ValueError) as exc:
         raise ValueError("PRUNE refused: invalid previous installed manifest/pending-prune list") from exc
     candidates = {name: digest for name, digest in previous.items() if name not in keep}
     candidates.update({name: row["sha256"] for name, row in pending.items() if name not in keep})
@@ -521,13 +559,13 @@ def prune(root, expected):
                                                     "mtime_ns": path.stat().st_mtime_ns})
             candidates.pop(name)
             print("PRUNE kept: existing Revit registration references " + name, flush=True)
-    removed = _prune_revit_builds(root, candidates, keep, pending, cutoff, deferred)
+    removed = _prune_revit_builds(root, candidates, keep, pending, cutoff, deferred, copied)
     for name, digest in sorted(candidates.items()):
         path = root / name
         if not _plain(path) or not path.is_file():
             continue
         stamp = path.stat().st_mtime_ns
-        if stamp > cutoff or name in pending and stamp != pending[name]["mtime_ns"]:
+        if stamp > cutoff and name not in copied or name in pending and stamp != pending[name]["mtime_ns"]:
             print("PRUNE kept: newer/changed file " + name, flush=True)
             continue
         try:
@@ -843,9 +881,9 @@ def project_legacy_receipt(root):
     path = Path(root) / RECEIPT
     if not path.exists():
         return
-    state = json.loads(path.read_text(encoding='utf-8'))
-    if state.get('manifest'):
-        manifest_rows(state['manifest'].encode(), previous=True)
+    state, _ = previous_state(Path(root))
+    state.pop('copied_manifest', None)
+    if state['manifest']:
         state['manifest'] = published_manifest(state['manifest'])
     state['pending_prune'] = {name: row for name, row in state.get('pending_prune', {}).items() if name.split('/')[0] in ROOTS}
     save_state(Path(root), state)

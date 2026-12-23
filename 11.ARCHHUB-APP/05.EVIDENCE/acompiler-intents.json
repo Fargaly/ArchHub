@@ -15470,6 +15470,14 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "CARDPROBE": {
+      "source": "Release broker review of 51cb0714b, 2026-12-23, items 1 and 2: a failed read-only check before an approved script marked the approval used although nothing was sent. The founder reports the same thing: he approves and nothing runs. A check whose connection fails is repeated for up to ten seconds, a check that Revit cannot answer names the reason the bridge gives (an open dialog, for example), and the approval is marked used only when the check succeeded. A failed check still needs a new card.",
+      "scope": [
+        "01.APP/nodelang/host_brokers.py",
+        "02.TESTS/tests_replica/test_native_host_tools.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "CARDVERSION": {
       "source": "Second release broker review of 82456d9eb, 2026-12-23, item 3: the model version read for the approval card is not compared when the approval is used. The card now keeps that version, and a model saved or reloaded since the card refuses before anything runs. Unsaved edits do not change the version; the card already says they are included.",
       "scope": [

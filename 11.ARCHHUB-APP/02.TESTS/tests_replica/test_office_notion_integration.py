@@ -98,6 +98,20 @@ def test_notion_rows_are_broker_actions_every_agent_gets(monkeypatch):
     assert out['ok'] is False and 'Sign in to Notion' in said and 'token' not in said
 
 
+def test_meeting_notes_keep_only_new_notes_and_their_open_action_items(monkeypatch):
+    """F231 MEETNOTES: only "- [ ]" lines under "## Action Items" are actions (citations dropped); older notes are left."""
+    listing = {'content': [{'type': 'text', 'text': '{"results": ['
+                            '{"Title": "New", "url": "https://app.notion.com/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Created time": "2026-12-15T09:00:00Z"},'
+                            '{"Title": "Old", "url": "https://app.notion.com/p/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Created time": "2026-12-01T09:00:00Z"}]}'}]}
+    body = {'content': [{'type': 'text', 'text': '## Action Items\n- [ ] Ahmed: send the brief [^https://x#1]\n- [x] closed\n'
+                                                  '## Decisions\n- [ ] not an action'}]}
+    monkeypatch.setattr(N, 'call_tool', lambda name, args, **kw: listing if name == 'notion-query-meeting-notes' else body)
+    notes = N.meeting_notes('2026-12-10T00:00:00Z')
+    assert [n['title'] for n in notes] == ['New']
+    assert notes[0]['actions'] == ['Ahmed: send the brief']
+    assert N.meeting_notes('2026-12-16T00:00:00Z') == []
+
+
 def test_settings_never_asks_for_a_notion_token():
     for op in ('notion.search', 'notion.connect', 'notion.add_row', 'notion.update_row'):
         text = E.EVIDENCE[op]['unavailable']

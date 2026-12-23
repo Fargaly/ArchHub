@@ -1454,6 +1454,25 @@ def notion_update_row(params: Mapping[str, object], feeds: Mapping[str, object])
                          "row change")
 
 
+def notion_fetch_page(params: Mapping[str, object], feeds: Mapping[str, object]):
+    """Read one existing Notion page body as Markdown."""
+    out, label = _notion_write(lambda n: n.fetch_page(str(params.get("page") or "")), "page")
+    return out, label.replace("saved", "read")
+
+
+def notion_meeting_notes(params: Mapping[str, object], feeds: Mapping[str, object]):
+    """His Notion meeting notes since a time, each with its open action items (F231 MEETNOTES). Read only."""
+    out, label = _notion_write(lambda n: n.meeting_notes(str(params.get("since") or "")), "meeting notes")
+    return out, label.replace("saved", "read")
+
+
+def notion_edit_page(params: Mapping[str, object], feeds: Mapping[str, object]):
+    """Change the body of one existing Notion page (replace, search-and-replace, or insert). Never creates pages."""
+    return _notion_write(lambda n: n.edit_page(str(params.get("page") or ""), replace=str(params.get("replace") or ""),
+                                               updates=params.get("updates") or None, insert=str(params.get("insert") or ""),
+                                               position=params.get("position") or None), "page edit")
+
+
 def dropbox_list(params: Mapping[str, object], feeds: Mapping[str, object]):
     """Files under the Dropbox folder of this profile."""
     root = _dropbox_root()
@@ -1509,6 +1528,8 @@ ENGINES = {
     "blender.exec": blender_exec, "blender.render_scene": blender_render_scene,
     "office.read": office_read, "excel.write_range": excel_write_range, "outlook.inbox": outlook_inbox, "notion.search": notion_search,
     "notion.connect": notion_connect, "notion.add_row": notion_add_row, "notion.update_row": notion_update_row,
+    "notion.fetch_page": notion_fetch_page, "notion.edit_page": notion_edit_page,
+    "notion.meeting_notes": notion_meeting_notes,
     "dropbox.list": dropbox_list, "connector.rows": connector_rows,
     "revit.verb": revit_verb,
     "outlook.graph.inbox": _graph_inbox, "outlook.graph.status": _graph_status,
@@ -1703,6 +1724,24 @@ def broker_actions():
         "notion.update_row", "Change a Notion row",
         "Change properties of one existing Notion database row (its page id or link).",
         "notion.update_row", "write", {"page": "", "properties": {}}, {"page": "text", "properties": "object"},
+    ))
+    add(_broker_spec(
+        "notion.fetch_page", "Read a Notion page",
+        "Read one existing Notion page (its id or link) as Markdown: body, properties and child pages.",
+        "notion.fetch_page", "read", {"page": ""}, {"page": "text"},
+    ))
+    add(_broker_spec(
+        "notion.meeting_notes", "Notion meeting notes",
+        "His Notion meeting notes created after `since` (ISO time; empty = all), newest first, with each note's open "
+        "action items. Read only; wire the actions to task.create and the summary to whatsapp.tell_founder.",
+        "notion.meeting_notes", "read", {"since": ""}, {"since": "text"},
+    ))
+    add(_broker_spec(
+        "notion.edit_page", "Edit a Notion page",
+        "Change the body of one existing Notion page: replace (whole body), updates [{old_str, new_str}] or insert "
+        "(position {type: start|end|after_content|before_content, anchor}). Child pages are never deleted.",
+        "notion.edit_page", "write", {"page": "", "replace": "", "updates": [], "insert": "", "position": {}},
+        {"page": "text", "replace": "text", "updates": "list", "insert": "text", "position": "object"},
     ))
     add(_broker_spec(
         "max.render_view", "Render a view",

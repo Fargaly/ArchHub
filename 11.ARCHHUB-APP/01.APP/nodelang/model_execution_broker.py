@@ -636,6 +636,7 @@ class ModelExecutionBroker:
         self._max_output_tokens = max_output_tokens
 
     def _executable(self, location: str) -> str | None:
+        from .agent_runtime_registry import RUNTIMES
         configured = self._executables.get(location)
         if configured:
             return configured
@@ -644,7 +645,8 @@ class ModelExecutionBroker:
             "local-cli:codex": (str(Path.home() / ".codex" / ".sandbox-bin" / "codex.exe"), "codex.exe", "codex"),
             "local-cli:claude": (str(Path.home() / ".local" / "bin" / "claude.exe"), "claude.exe", "claude"),
             "local-cli:gemini": (str(Path(os.environ.get("APPDATA", "")) / "npm" / "gemini.cmd"), "gemini.exe", "gemini.cmd", "gemini"),
-            "local-cli:opencode": (str(Path(os.environ.get("APPDATA", "")) / "npm" / "opencode.cmd"), "opencode.exe", "opencode.cmd", "opencode"),
+            "local-cli:opencode": (str(Path(os.environ.get("APPDATA", "")) / "npm" / "opencode.cmd"),
+                                   *(name + '.exe' for name in RUNTIMES['opencode']['executables']), "opencode.cmd", "opencode"),
         }.get(location, ())
         for candidate in candidates:
             path = Path(candidate)

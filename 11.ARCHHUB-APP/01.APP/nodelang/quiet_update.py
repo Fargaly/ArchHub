@@ -1173,7 +1173,7 @@ _AGENT_BUSY_NOTICE = "Agents were busy, so the update waits. It stays downloaded
 # The supervisor script under any interpreter (python, pythonw, py, the install's venv), never test_mcp_supervisor.py.
 _SUPERVISOR_SCRIPT = re.compile(r"(?:^|[\\/\s\"'])mcp_supervisor\.py", re.IGNORECASE)
 # Programs that host agent connectors. A process below one of them is that agent's work, never ArchHub's to stop.
-_AGENT_HOSTS = frozenset(("cursor.exe", "claude.exe", "codex.exe", "opencode.exe", "node.exe", "code.exe",
+_AGENT_HOSTS = frozenset(("cursor.exe", "claude.exe", "codex.exe", "node.exe", "code.exe",
                           "gemini.exe", "goose.exe", "windsurf.exe", "antigravity.exe"))
 
 
@@ -1202,9 +1202,11 @@ def _agent_transport(chain, root=None):
     tool call, or the agent's own script) is not a connection: with several agents one was almost always
     alive, and deferring on it held build 20261203-1323 staged for hours. It gets a bounded wait, then stops.
     """
+    from nodelang.agent_runtime_registry import RUNTIMES
+    hosts = _AGENT_HOSTS | {name + '.exe' for name in RUNTIMES['opencode']['executables']}
     commands = " ".join(command for _exe, command in chain)
     # Hosts outside the install only: BABOOM's own goose.exe ships inside it and is ArchHub's.
-    hosted = any(Path(exe).name.lower() in _AGENT_HOSTS and _owned_executable(exe, root) is None
+    hosted = any(Path(exe).name.lower() in hosts and _owned_executable(exe, root) is None
                  for exe, _command in chain[1:]) if root is not None else False
     if any(_SUPERVISOR_SCRIPT.search(command) for _exe, command in chain) or any(
             "native_agent_mcp" in command for _exe, command in chain[1:]):

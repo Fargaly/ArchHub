@@ -101,12 +101,13 @@ def parent_of(process, parents):
 
 # Agent apps whose own processes run their agents' tools on this PC (desktop hosts included). A process below one of
 # them acts for that agent; anything else is a plain local process. Agent-agnostic: one row adds an app.
-AGENT_HOSTS = frozenset({'claude', 'codex', 'chatgpt', 'cursor', 'cursor-agent', 'opencode', 'antigravity',
+AGENT_HOSTS = frozenset({'claude', 'codex', 'chatgpt', 'cursor', 'cursor-agent', 'antigravity',
                          'language_server', 'goose', 'gemini', 'qwen', 'copilot', 'code', 'windsurf', 'kiro',
-                         'grok', 'grok bot'})
+                         'grok', 'grok bot', *OPENCODE['executables']})
 
 
-HOST_RUNTIMES = {'grok bot': 'grok', 'chatgpt': 'codex', 'language_server': 'antigravity', 'cursor-agent': 'cursor'}
+HOST_RUNTIMES = {'grok bot': 'grok', 'chatgpt': 'codex', 'language_server': 'antigravity', 'cursor-agent': 'cursor',
+                 **dict.fromkeys(OPENCODE['executables'], OPENCODE['id'])}
 
 
 def agent_host_process(peer, *, depth=12):

@@ -15470,6 +15470,16 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "CARDCURRENT": {
+      "source": "Coordinator decision 2026-12-23 after the release broker review refused 6db073ea6 (review 3, item 3: the model version is not compared between the card and the approval). An approved script is not refused when the model was edited while the card waited; the card says it instead: the script runs on the model as it is when it starts, including edits made while the card waits, and a save saves those edits too. The server writes that sentence last, and only a stored script binding may skip the display filters.",
+      "scope": [
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/studio/ui.jsx",
+        "01.APP/nodelang/whatsapp_approvals.py",
+        "02.TESTS/tests_replica/test_approval_store.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "STALEAPPROVAL": {
       "source": "Founder builder request 2026-12-22 and coordinator answer to stop report 7810292a: work from origin/main in fix/stale-approval. D-085 rev 2 governs restart recovery: one plain refusal then one normal card, deduplicated by asker and input. A denied request and an approval already used stay quiet for seven days (DUPNOTIFY); only an approval never used, revoked on restart or expired unused after 24 h, may ask again. Treat 24 h expiry like restart recovery and explain in the fix commit; do not edit DECISIONS.md. Reproduce first, then smallest hook_decision.py fix and focused safety tests. Separate registration commit; exact git add and git commit -F with ARCHHUB_INTENT_CONTEXT JSON. Focused tests through run-heavy.ps1 BelowNormal 1024 MB only. No push, install, host or card actions and no 01.APP/bridges edits. Stop with staged tree if hook requires another vendor review; never handwrite review records or skip hooks. Report SHA or staged tree and tests to Claude Code / 00.ARCHUB / session-3333a03fcbb6.",
       "scope": [

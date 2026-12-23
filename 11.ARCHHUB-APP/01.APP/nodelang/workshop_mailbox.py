@@ -421,12 +421,15 @@ def _deliver_to(message, identity, declaration=None, history=None):
 def _declaration(history, identity, runtime=None, known=None, *, records=None):
     """known: the caller's own read_declarations(include_archived=True), so one poll reads the table once."""
     if history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_declarations'").fetchone():
+        key, index = identity["sender_key"], getattr(known, "by_session", None)
+        found = index.get(key) if index is not None else next((value for value in (read_declarations(history._db,
+            include_archived=True, records=records, session=key) if known is None else known) if value["session"] == key), None)
+        if found is not None:
+            return found
         row = history._db.execute("SELECT record FROM workshop_declarations WHERE json_extract(record,'$.session')=?",
-            (identity["sender_key"],)).fetchone()
+            (key,)).fetchone()   # only a session the caller's list does not hold: this reads the whole table
         if row:
-            return next((value for value in (read_declarations(history._db, include_archived=True,
-                         records=records, session=identity["sender_key"]) if known is None else known)
-                         if value["session"] == identity["sender_key"]), json.loads(row[0]))
+            return json.loads(row[0])
     return {"runtime":runtime, "session":identity["sender_key"], "agent":identity["sender_label"]}
 
 
@@ -663,9 +666,9 @@ def _can_ack(history, message, identity, declaration, declarations):
     return bool(_reply_recipients(history, message, identity, declaration, declarations))
 
 
-def _reply_binding(history, reply, identity):
+def _reply_binding(history, reply, identity, known):
     sender = (_routing(reply) or {}).get("sender", {})
-    return sender if sender.get("session") == identity["sender_key"] else _declaration(history, identity)
+    return sender if sender.get("session") == identity["sender_key"] else _declaration(history, identity, known=known)
 
 
 def _receipt_recorded(history, message, recipient, event):
@@ -906,7 +909,7 @@ def claim_delivery(history, message, recipient, step, holder, *, now=None, decla
     declarations: a caller already inside a write transaction passes the ones it read before it, so process liveness
     probes never run while the Workshop's only writer is held (they stalled every sender on 0ea5038)."""
     if declarations is None:
-        declarations = read_declarations(history._db, include_archived=True)
+        declarations = _Known(_identities(history._db))   # only the addressee fields are read below; indexed once
     identity = recipient_identity(recipient, declarations)
     at = time.time() if now is None else now
     with history._transaction(write=True):
@@ -936,7 +939,7 @@ def claim_delivery(history, message, recipient, step, holder, *, now=None, decla
 def record_claim_outcome(history, message_id, recipient, step, outcome, reason="", *, declarations=None):
     """The winner's result on its claim, one of delivered / refused / uncertain; never overwritten."""
     if declarations is None:
-        declarations = read_declarations(history._db, include_archived=True)
+        declarations = _Known(_identities(history._db))
     identity = recipient_identity(recipient, declarations)
     with history._transaction(write=True):
         history._db.execute(CLAIM_SCHEMA)
@@ -1080,11 +1083,9 @@ class _StoreWatch:
     def _parsed(self):
         version = self.version()
         if getattr(self, '_records', (None,))[0] != version:
-            # The declarations change only with a commit: read once per commit counter, never on a timer; the
-            # texts go to read_declarations, which parses only rows whose text changed.
-            table = self._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_declarations'").fetchone()
-            self._records = (version, [row[0] for row in self._db.execute(
-                "SELECT record FROM workshop_declarations ORDER BY root")] if table else None)
+            # A commit is a reason to ask the declarations' own counter, not to read them: a posted message is a
+            # commit too, and it made every connector read all 28 MB of declarations again.
+            self._records = (version, _records(self._db))
         return self._records[1]
 
     def pending(self, context):
@@ -1145,6 +1146,8 @@ def close_thread_watch():
 
 def _pending(history, identity, runtime, records=None):
     snapshot = not history._db.in_transaction
+    if records is None:
+        records = _records(history._db)   # once, before the snapshot: inside it the page read the whole table three times
     if snapshot:
         history._db.execute("BEGIN")  # one read snapshot: the name match and the page see the same rows
     try:
@@ -1194,7 +1197,7 @@ def _pending_page(history, identity, runtime, records=None):
     # (0.4 s of CPU a poll on 14,660 rows, in every agent session).
     store = history._db.execute("PRAGMA database_list").fetchone()[2]
     place = (store, os.stat(store).st_ino if store else 0, identity["sender_key"])
-    spelling = (tuple(aliases), tuple(tokens), mine)
+    spelling = (tuple(aliases), tuple(tokens), mine, tuple(keys))
     last = (history._db.execute("SELECT last_sequence FROM conversations WHERE id=?", (ROOM,)).fetchone() or (0,))[0]
     held, matched, named, settled = _ROUTED.get(place, (spelling, 0, frozenset(), set()))[:4]
     if held != spelling or matched > last:
@@ -1211,6 +1214,14 @@ def _pending_page(history, identity, runtime, records=None):
         named |= {row[0] for row in history._db.execute(
             "SELECT id FROM messages WHERE conversation_id=? AND sequence>? AND " + naming,
             (ROOM, max(matched, since), *named_by))}
+        # The routing receipts also resolve aliases such as To 717; they can arrive after the note. A receipt is always
+        # newer than its note, so the ones after the last poll are the only new ones: every poll parsed all 36,000.
+        named |= {row[0] for row in history._db.execute(
+            "SELECT reply_to FROM messages WHERE conversation_id=? AND sequence>? AND author=? AND category=? "
+            "AND reply_to IS NOT NULL AND json_extract(content,'$.event')='addressed' AND (json_extract(content,'$.recipient') IN ("
+            + ",".join("?" for _ in keys) + ") OR (json_extract(content,'$.runtime')=? "
+            "AND json_extract(content,'$.native_session_id')=?))",
+            (ROOM, max(matched, since), DELIVERY_AUTHOR, DELIVERY_CATEGORY, *keys, *seat))}
     # The same two tests over only the rows after a given sequence: news_for's question between polls.
     news = ("SELECT 1 FROM messages WHERE conversation_id=? AND sequence>? AND ((" + naming + ") OR (author=? AND category=? "
             "AND json_extract(content,'$.event')='addressed' AND (json_extract(content,'$.recipient') IN ("
@@ -1218,16 +1229,11 @@ def _pending_page(history, identity, runtime, records=None):
             "AND json_extract(content,'$.native_session_id')=?)))) LIMIT 1",
             (*named_by, DELIVERY_AUTHOR, DELIVERY_CATEGORY, *keys, *seat))
     _ROUTED[place] = (spelling, max(matched, last), named, settled, news)
-    # The indexed routing receipts also resolve aliases such as To 717; they can arrive after the note, so each poll reads them.
-    cursor = history._db.execute("SELECT * FROM messages WHERE conversation_id=? AND category=? AND public=1 "
-        "AND sequence>? AND idempotency_key NOT LIKE 'workshop-escalation:%' AND ("
-        "id IN (SELECT value FROM json_each(?)) OR id IN ("
-        "SELECT reply_to FROM messages WHERE conversation_id=? AND author=? AND category=? "
-        "AND json_extract(content,'$.event')='addressed' AND (json_extract(content,'$.recipient') IN ("
-        + ",".join("?" for _ in keys) + ") OR (json_extract(content,'$.runtime')=? "
-        "AND json_extract(content,'$.native_session_id')=?)))) ORDER BY sequence",
-        (ROOM, CATEGORY, since, json.dumps(sorted(named)),
-         ROOM, DELIVERY_AUTHOR, DELIVERY_CATEGORY, *keys, *seat))
+    # Each id is looked up on its own: CROSS JOIN and the + marks keep SQLite from walking every note of the room.
+    cursor = history._db.execute("SELECT m.* FROM json_each(?) AS wanted CROSS JOIN messages AS m ON m.id=wanted.value "
+        "WHERE m.conversation_id=? AND +m.category=? AND +m.public=1 AND +m.sequence>? "
+        "AND m.idempotency_key NOT LIKE 'workshop-escalation:%' ORDER BY m.sequence",
+        (json.dumps(sorted(named - settled)), ROOM, CATEGORY, since))
     with closing(cursor):
         for raw in cursor:
             if raw["id"] in settled:
@@ -1604,7 +1610,7 @@ class WorkshopInjection:
             label, separator, session = reply["author"].removesuffix("]").rpartition(" [")
             if parent and separator:
                 identity = {"sender":reply["author"], "sender_key":session, "sender_label":label}
-                declaration = _reply_binding(history, reply, identity)
+                declaration = _reply_binding(history, reply, identity, declarations)
                 for recipient in _reply_recipients(history, parent, identity, declaration, declarations, reply):
                     with history._transaction(write=True):
                         if "answered" in receipts(history, parent, declarations)[0].get(
@@ -1613,7 +1619,9 @@ class WorkshopInjection:
                             continue   # the first answer stands; a later reply is still its own note
                         _delivery_receipt(history, parent, recipient,
                             "answered", reply_message_id=reply["id"])
-                self._replies_done.add(raw["id"])
+            # Also a reply with no session in its author (his own, a composer answer): it can never settle here, and
+            # left unmarked it kept every tick a full pass over the roster.
+            self._replies_done.add(raw["id"])
         if rows:
             self._cursor = rows[-1]["sequence"]
         if not direct and self._watch(history, now, declarations):
@@ -1687,7 +1695,7 @@ class WorkshopInjection:
                             identity = {"sender":raw["author"], "sender_key":session, "sender_label":label}
                             if separator and any(recipient_identity(row, declarations) == recipient_identity(
                                     recipient, declarations) for row in _reply_recipients(
-                                    history, message, identity, _reply_binding(history, history._message(raw), identity), declarations, history._message(raw))):
+                                    history, message, identity, _reply_binding(history, history._message(raw), identity, declarations), declarations, history._message(raw))):
                                 _delivery_receipt(history, message, recipient, "answered", now=now, reply_message_id=raw["id"])
                                 events = receipts(history, message, declarations)[0].get(recipient_identity(recipient, declarations), {})
                                 break
@@ -1802,7 +1810,7 @@ def _exact_session_alias(alias, row):
             or _session_tag(alias) != "" or re.fullmatch(r"[0-9a-f]{12}", alias.casefold()) is not None)
 
 
-# Raw record text -> that row parsed, with its sockets, as marshal bytes. A row's text changes only when it is
+# Raw record text -> that row parsed, as marshal bytes. A row's text changes only when it is
 # declared again, so 6000 unchanged rows are not re-parsed on every poll (read_declarations was over a core,
 # 2026-11-25). Each read rebuilds fully detached rows from the bytes (3x cheaper than json.loads): a caller that
 # changes a row, or anything nested in it, never changes the next read.
@@ -1826,7 +1834,6 @@ def _entries(texts):
         entry = cache.get(text)
         if entry is None:
             row = json.loads(text)
-            row["sockets"] = {field: row["root"] + ":" + field for field in row if field not in ("sockets", "root")}
             entry = (marshal.dumps(row), {field: row[field] for field in _META if field in row})
         built[text] = entry
     _BUILT = built   # only the rows of the newest read are kept: the cache never outgrows the table
@@ -1908,6 +1915,9 @@ def read_declarations(connection, *, include_archived=False, records=None, sessi
     if records is None:
         return []
     entries = _entries(records)
+    if session is not None:   # one session's rows and the rows of their roles: nobody else's process is asked about
+        held = {meta.get("role") for _blob, meta in entries if meta.get("session") == session} - {None, ""}
+        entries = [entry for entry in entries if entry[1].get("session") == session or entry[1].get("role") in held]
     alive = [_session_alive(meta) for _blob, meta in entries]
     shared = shared and include_archived and session is None
     if shared:
@@ -1922,6 +1932,8 @@ def read_declarations(connection, *, include_archived=False, records=None, sessi
     for at, (blob, meta) in enumerate(entries):
         if wanted[at] or (meta.get("role") and meta["role"] in roles):
             row = built[at] = marshal.loads(blob)
+            # Added here, not kept: twenty socket names were most of each stored row (60 MB in every connector).
+            row["sockets"] = {field: row["root"] + ":" + field for field in row if field not in ("sockets", "root")}
             row["process_alive"] = alive[at]
             row["current"] = current[at]
     rows = list(built.values())
@@ -2069,7 +2081,8 @@ def _declare(history, body, context, identity, runtime, peer, native_session):
     expired = []
     if history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_declarations'").fetchone():
         for record, in history._db.execute("SELECT record FROM workshop_declarations "
-                                          "WHERE json_extract(record,'$.updated_at')<?", (cutoff,)).fetchall():
+                                          "WHERE json_extract(record,'$.updated_at')<? "
+                                          "AND COALESCE(json_extract(record,'$.role'),'')=''", (cutoff,)).fetchall():
             archived = json.loads(record)
             if not archived.get("role") and not _session_alive(archived):
                 expired.append(archived["root"])

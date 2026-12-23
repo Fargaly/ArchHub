@@ -166,6 +166,16 @@ def test_server_files_never_go_in_under_an_open_archhub(place, program):
     assert state() == OLD and not (app / ".archhub-installing").exists() and not list((app / "updates").glob("*live-fix*"))
 
 
+def test_a_checked_server_file_goes_in_while_it_is_open_and_no_other(place, program):
+    _, call, state, _, _ = place
+    archhub = program("launcher.py")
+    with pytest.raises(SystemExit, match="while it runs: nodelang/b.py, nodelang/c.py;"):
+        call("apply", "--while-open", "nodelang/a.py")
+    assert state() == OLD
+    call("apply", *(part for name in "abc" for part in ("--while-open", "nodelang/%s.py" % name)))
+    assert state() == NEW and archhub.poll() is None
+
+
 def test_naming_the_path_is_not_running_it(place):
     tool, _, _, app, _ = place
     path = str((app / "nodelang/launcher.py").resolve())

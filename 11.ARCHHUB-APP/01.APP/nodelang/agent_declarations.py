@@ -14,7 +14,7 @@ SESSION_KEYS.update({"antigravity/sessionID": "antigravity", "antigravity-ide/se
 # Liveness per process incarnation: dead stays dead; alive is re-checked after session_poll_ms. Every connector
 # read every declaration's lineage through psutil each second (80% of an idle connector's CPU).
 _VERDICTS = {}
-_RUNNING = (None, 0, frozenset())   # (monotonic time, wall time, process ids Windows listed then)
+_RUNNING = (None, 0, frozenset(), 0)   # (monotonic, wall time, process ids Windows listed then, Windows start)
 
 
 def _was_gone(pid, created_at, recheck):
@@ -28,8 +28,21 @@ def _was_gone(pid, created_at, recheck):
     now = time.monotonic()
     if _RUNNING[0] is None or now - _RUNNING[0] >= recheck:
         wall = time.time()   # before the list: a process born while it is read is asked on its own
-        _RUNNING = (now, wall, frozenset(psutil.pids()))
-    return created_at < _RUNNING[1] and pid not in _RUNNING[2]
+        _RUNNING = (now, wall, frozenset(psutil.pids()), psutil.boot_time())
+    if pid not in _RUNNING[2]:
+        return created_at < _RUNNING[1]
+    if created_at >= _RUNNING[3] - 86400:
+        return False
+    # Born before this Windows start: almost surely an old id given to another program, but the start moves with the
+    # clock, so Windows still decides. Only the fast question: a protected process refuses it at once, where the full
+    # one costs 86 ms.
+    try:
+        born = psutil.Process(pid)._proc.create_time(fast_only=True)
+    except (AttributeError, TypeError):   # another psutil: the caller's full question answers
+        return False
+    except psutil.Error:                  # protected or ended: not the agent of this row
+        return True
+    return abs(born - created_at) >= 0.00001
 
 
 def _alive(row, *, strict=False):

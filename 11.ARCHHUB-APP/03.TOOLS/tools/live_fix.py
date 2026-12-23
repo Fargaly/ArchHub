@@ -283,7 +283,10 @@ def main():
     parser.add_argument("--screens", action="store_true")
     parser.add_argument("--when-closed", action="store_true", help="wait for the user to close ArchHub, then swap")
     parser.add_argument("--known", action="append", default=[], help="a changed file already looked at and accepted")
+    parser.add_argument("--while-open", action="append", default=[],
+                        help="a server file whose change was checked: old and new copies work together")
     args = parser.parse_args()
+    LIVE.update(args.while_open)
     app = args.app.resolve()
     while True:
         if args.when_closed:

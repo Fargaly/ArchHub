@@ -15662,6 +15662,13 @@
         "03.TOOLS/tools/live_fix.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "RELEASEWORKFLOW": {
+      "source": "Other-vendor review 2a30740afe11 (Codex, 2026-12-23) of the release branch: deleting test_goose_source.py with the Goose build also removed three checks that still matter: a build-only run may not publish, Studio dependencies come from the lock file, and the installer is built with the x64 toolchain. Restore them on their own.",
+      "scope": [
+        "02.TESTS/tests_replica/test_release_workflow.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

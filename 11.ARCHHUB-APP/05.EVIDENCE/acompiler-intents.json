@@ -13425,6 +13425,16 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "WORDCLOSED": {
+      "source": "Founder 2026-12-21: never 'ArchHub can't' for work a person needs; coordinator gap list 2026-12-23: read and edit a Word file that is not open. Two Library nodes in the existing Office adapter, standard library only, same write admission as excel.write_cells, every other part of the file kept byte for byte.",
+      "scope": [
+        "01.APP/nodelang/clean_office_adapter.py",
+        "01.APP/nodelang/host_brokers.py",
+        "01.APP/nodelang/connector_operation_evidence.py",
+        "02.TESTS/tests_replica/test_word_documents.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "PDFTEXTCACHED": {
       "source": "Founder request R193: PDF reads cache extracted text in state_directory/pdf-text keyed by path, size, mtime and pages, with non-blocking hook note.",
       "scope": [

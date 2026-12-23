@@ -915,36 +915,16 @@ def _read_xlsx_range(path: object, sheet: object, wanted_range: object) -> dict[
         raise OfficeUnreachable("Excel fixture file must be local")
     r1, c1, r2, c2 = _range_bounds(wanted_range)
     wanted_sheet = str(sheet or "Sheet1").strip() or "Sheet1"
-    cells: dict[tuple[int, int], str] = {}
-    with zipfile.ZipFile(file) as zf:
-        workbook = ET.fromstring(zf.read("xl/workbook.xml"))
-        ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
-              "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
-        sheet_id = None
-        for node in workbook.findall(".//m:sheet", ns):
-            if node.attrib.get("name") == wanted_sheet:
-                sheet_id = node.attrib.get("{%s}id" % ns["r"])
-                break
-        if sheet_id is None:
+    import openpyxl
+    book = openpyxl.load_workbook(file, read_only=True, data_only=True)
+    try:
+        if wanted_sheet not in book.sheetnames:
             raise OfficeUnreachable("worksheet not found: %s" % wanted_sheet)
-        rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
-        target = None
-        for rel in rels:
-            if rel.attrib.get("Id") == sheet_id:
-                target = rel.attrib.get("Target")
-                break
-        if not target:
-            raise OfficeUnreachable("worksheet relationship missing")
-        worksheet = ET.fromstring(zf.read("xl/" + target.lstrip("/")))
-        for cell in worksheet.findall(".//m:c", ns):
-            ref = cell.attrib.get("r", "")
-            try:
-                row, col = _a1_cell(ref)
-            except OfficeUnreachable:
-                continue
-            inline = cell.find(".//m:t", ns)
-            cells[(row, col)] = "" if inline is None or inline.text is None else inline.text
-    rows = [[cells.get((row, col), "") for col in range(c1, c2 + 1)] for row in range(r1, r2 + 1)]
+        rows = [["" if v is None else v.isoformat() if isinstance(v, (date, datetime_time)) else str(v) if isinstance(v, timedelta) else v
+                 for v in row] for row in book[wanted_sheet].iter_rows(r1, r2, c1, c2, values_only=True)]
+    finally:
+        book.close()
+    rows += [[""] * (c2 - c1 + 1) for _ in range(r2 - r1 + 1 - len(rows))]
     return {"host": "excel", "workbook": file, "sheet": wanted_sheet, "range": str(wanted_range), "rows": rows, "count": len(rows)}
 
 

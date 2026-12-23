@@ -2151,7 +2151,7 @@ def _list_messages(before=None):
     with application_history() as history:
         live = deliveries(history, [m['id'] for m in page['messages']])
         from .workshop_mailbox import read_declarations
-        names = {row['agent']: row.get('display_name') or row['agent'] for row in read_declarations(history._db, include_archived=True)}
+        names = {row['agent']: row.get('display_name') or row['agent'] for row in read_declarations(history._db, include_archived=True, shared=True)}
     from .baboom_nograph import own_session
     baboom = own_session()
     for message in page['messages']:

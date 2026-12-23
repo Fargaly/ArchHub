@@ -1666,11 +1666,12 @@ def _contexts_file():
 
 
 _CONTEXT_LISTS = frozenset(('rules', 'pinnedMessages', 'agents', 'plan', 'workflow', 'parameters', 'activity',
-                            'folders', 'references', 'checkpoints', 'fileMessages'))
-_CONTEXT_DICTS = frozenset(('handover', 'progress'))
-_CONTEXT_TEXTS = frozenset(('scope', 'sessionTitle', 'anchorTitle'))
+                            'folders', 'references', 'checkpoints', 'fileMessages', 'readOnlyAgents', 'reviews',
+                            'queuedMessages'))
+_CONTEXT_DICTS = frozenset(('handover', 'progress', 'agentAccess'))
+_CONTEXT_TEXTS = frozenset(('scope', 'sessionTitle', 'anchorTitle', 'delegate', 'planMode'))
 # What _session_context always writes; anchorTitle appears only for a task anchored on a shared canvas.
-_CONTEXT_REQUIRED = (_CONTEXT_LISTS | _CONTEXT_DICTS | _CONTEXT_TEXTS | {'homePinned'}) - {'anchorTitle'}
+_CONTEXT_REQUIRED = (_CONTEXT_LISTS | _CONTEXT_DICTS | _CONTEXT_TEXTS | {'homePinned', 'control'}) - {'anchorTitle'}
 
 
 def _json_value(value, depth=0):
@@ -1705,6 +1706,9 @@ def _context_shape_ok(context, choice):
                 return False
         elif key == 'homePinned':
             if not isinstance(value, bool):
+                return False
+        elif key == 'control':
+            if not (value is None or isinstance(value, dict)):
                 return False
         else:
             return False

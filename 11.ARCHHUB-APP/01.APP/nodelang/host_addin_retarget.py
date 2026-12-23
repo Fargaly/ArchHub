@@ -331,9 +331,10 @@ def previous_state(root):
             print("PRUNE kept: files of the manifest on disk, it is unreadable: " + str(exc), flush=True)
     if (root / RECEIPT).exists():
         try:
-            state = json.loads((root / RECEIPT).read_bytes())
+            # A field an older version did not write counts as nothing known, never as damage.
+            state = {**nothing, **json.loads((root / RECEIPT).read_bytes())}
             installed_state(state)
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             state, damaged = nothing, True
             print("PRUNE receipt is unreadable, treated as missing: " + str(exc), flush=True)
         # A Setup that stopped after copying left its own files and manifest beside an earlier receipt.

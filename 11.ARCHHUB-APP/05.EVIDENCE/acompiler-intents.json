@@ -15521,6 +15521,50 @@
         "02.TESTS/tests_js/cloud_bind_settings.test.cjs",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "SIGNEDFIXES": {
+      "source": "Founder request 2026-12-23: small fixes reach installed apps without a full release, and nobody but our own release workflow can get code in. The existing updater admits a fix only with an offline-verified signature of release.yml on main; undo, crash recovery, a chosen earlier version and \"Ask me first\" keep working. Decision: SAFE HOT FIXES in docs/DECISIONS.md.",
+      "scope": [
+        "01.APP/nodelang/hotfix_security.py",
+        "01.APP/nodelang/hotfix-trust.json",
+        "01.APP/nodelang/quiet_update.py",
+        "01.APP/nodelang/application_update.py",
+        "01.APP/nodelang/host_addin_retarget.py",
+        "01.APP/nodelang/launcher.py",
+        "01.APP/nodelang/nograph_launcher.py",
+        "01.APP/nodelang/nograph_server.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "03.TOOLS/tools/build_hotfix.py",
+        "requirements.txt",
+        "docs/DECISIONS.md",
+        ".github/workflows/release.yml",
+        "../15.RELEASES/installer/ArchHub.iss",
+        "../15.RELEASES/installer/ArchHub.vbs",
+        "../15.RELEASES/installer/README.md",
+        "../15.RELEASES/installer/build_release.ps1",
+        "../15.RELEASES/windows/publish_release.ps1",
+        "02.TESTS/tests_replica/hotfix/conftest.py",
+        "02.TESTS/tests_replica/hotfix/test_hotfix_channel.py",
+        "02.TESTS/tests_replica/hotfix/test_hotfix_faults.py",
+        "02.TESTS/tests_replica/hotfix/test_keyless_hotfix.py",
+        "02.TESTS/tests_replica/hotfix/test_signed_hotfix.py",
+        "02.TESTS/tests_replica/hotfix/test_signed_hotfix_boot.py",
+        "02.TESTS/tests_replica/hotfix/fixtures/sigstore-artifact.txt",
+        "02.TESTS/tests_replica/hotfix/fixtures/sigstore-other-workflow.json",
+        "02.TESTS/tests_replica/updater/conftest.py",
+        "02.TESTS/tests_replica/updater/test_published_rollback.py",
+        "02.TESTS/tests_replica/updater/test_setup_transaction.py",
+        "02.TESTS/tests_replica/updater/test_updater_custody.py",
+        "02.TESTS/tests_replica/updater/test_version_choice.py",
+        "02.TESTS/tests_replica/test_update_release_path.py",
+        "02.TESTS/tests_replica/test_installed_update_feed.py",
+        "02.TESTS/tests_replica/test_release_status.py",
+        "02.TESTS/tests_replica/test_release_status_court.py",
+        "02.TESTS/tests_replica/test_update_real_handoff.py",
+        "02.TESTS/tests_replica/test_install_prune.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

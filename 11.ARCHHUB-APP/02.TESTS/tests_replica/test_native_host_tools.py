@@ -221,6 +221,51 @@ def test_upfront_script_probe_on_older_core_never_dispatches_exec(monkeypatch):
         hooks._CLAIMED_ASK.reset(token)
 
 
+def test_a_dropped_check_says_nothing_was_run(monkeypatch):
+    from nodelang import host_brokers as brokers, hook_decision as hooks, clean_revit_adapter as adapter
+    body = {"code": "Doc.Save();", "transaction_name": "ArchHub"}
+    model = {"path": "A", "title": "A", "incarnation": "A", "version": "v1#1"}
+    calls = []
+    def dropped(port, route, payload, timeout):
+        calls.append(route)
+        raise TimeoutError("no answer")
+    monkeypatch.setattr(brokers, "broker_sessions", lambda *a, **k: [REVIT])
+    monkeypatch.setattr(adapter, "_call", dropped)
+    claim = {"row": {"id": "dropped", "replay": {"kind": "connector", "connector": "archhub.commands",
+        "action": "revit_execute_csharp", "arguments": body},
+        "script_binding": {"port": 48884, "pid": 1, "document": model}}}
+    token = hooks._CLAIMED_ASK.set(claim)
+    try:
+        with pytest.raises(brokers.BridgeRefused, match="nothing was run"):
+            brokers.broker_call("revit", "/exec", body)
+    finally:
+        hooks._CLAIMED_ASK.reset(token)
+    assert calls == ["/exec-binding"] and not claim.get("effects_used")
+
+
+def test_a_revit_dialog_is_named_when_it_stops_the_check(monkeypatch):
+    from nodelang import host_brokers as brokers, hook_decision as hooks, clean_revit_adapter as adapter
+    body = {"code": "Doc.Save();", "transaction_name": "ArchHub"}
+    model = {"path": "A", "title": "A", "incarnation": "A", "version": "v1#1"}
+    calls = []
+    def held(port, route, payload, timeout):
+        calls.append(route)
+        return {"status": "held", "held": "risky-action", "unverified": True, "stalled": json.dumps(
+            {"status": "error", "error": "Revit is showing dialog Unresolved References", "execution_state": "not_started"})}
+    monkeypatch.setattr(brokers, "broker_sessions", lambda *a, **k: [REVIT])
+    monkeypatch.setattr(adapter, "_call", held)
+    claim = {"row": {"id": "dialog", "replay": {"kind": "connector", "connector": "archhub.commands",
+        "action": "revit_execute_csharp", "arguments": body},
+        "script_binding": {"port": 48884, "pid": 1, "document": model}}}
+    token = hooks._CLAIMED_ASK.set(claim)
+    try:
+        with pytest.raises(brokers.BridgeRefused, match="nothing was run. Revit is showing dialog Unresolved References"):
+            brokers.broker_call("revit", "/exec", body)
+    finally:
+        hooks._CLAIMED_ASK.reset(token)
+    assert calls == ["/exec-binding"] and not claim.get("effects_used")
+
+
 @pytest.mark.parametrize("entry", ["tool", "node"])
 @pytest.mark.parametrize("cloud,keep", [(False, False), (True, False), (True, True)])
 def test_typed_open_body(monkeypatch, entry, cloud, keep):

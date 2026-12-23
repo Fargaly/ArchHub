@@ -478,11 +478,21 @@ def _upfront_script_receipt(body, probe):
     claimed = _CLAIMED_ASK.get()
     row = claimed["row"]
     replay = row["replay"]
-    claimed["effects_used"] = True  # a failed/uncertain probe must not release another dispatch
-    answer = probe({"code": body["code"], "transaction": body.get("transaction", True)})
+    try:
+        answer = probe({"code": body["code"], "transaction": body.get("transaction", True)})
+    except (OSError, ValueError) as failed:  # the check only reads: without its answer nothing was sent to run
+        raise BridgeRefused("Revit did not answer the check before the approved script; nothing was run. "
+                            "Send the script again for a new card.") from failed
     facts = answer.get("effects") if answer.get("status") == "ok" else None
     if not isinstance(facts, Mapping) or facts.get("script_scope") is not True:
-        raise BridgeRefused("The bridge could not bind the approved script; nothing was run.")
+        stalled = answer.get("stalled")  # Revit is busy: the bridge puts its reason (an open dialog, for example) here
+        try:
+            stalled = json.loads(stalled) if isinstance(stalled, str) else stalled
+        except ValueError:
+            stalled = None
+        reason = answer.get("error") or (stalled.get("error") if isinstance(stalled, Mapping) else None)
+        raise BridgeRefused("The bridge could not bind the approved script; nothing was run."
+                            + (" %s. Send the script again for a new card when it is ready." % str(reason).rstrip(". ") if reason else ""))
     approved, current = binding["document"], facts.get("document") or {}
     if any(approved.get(key) != current.get(key) for key in ("path", "title", "incarnation")):
         raise BridgeRefused('The open model "%s" (%s) is not the one you approved, "%s" (%s), '
@@ -492,6 +502,7 @@ def _upfront_script_receipt(body, probe):
     if not approved.get("version") or approved["version"] != current.get("version"):
         raise BridgeRefused('"%s" was saved or reloaded after the approval card was made; nothing was run. '
                             'Send the script again for a new card.' % approved["title"])
+    claimed["effects_used"] = True  # from here on /exec may be sent: this approval gets no second receipt
     return {**body, **signed_receipt({**facts, "approval_id": str(row["id"]), "attempt": replay["action"]})}
 
 

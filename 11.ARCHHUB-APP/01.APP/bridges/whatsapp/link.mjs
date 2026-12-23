@@ -289,16 +289,21 @@ function store(m, text) {
     m.key.fromMe ? 1 : 0, Number(m.messageTimestamp || 0), text.slice(0, 8000), quotedId(m)]);
 }
 
-// A new voice note is stored once heard (voice.mjs, D-071), so readers get "[voice] <text>", or
-// "[voice note]" if it could not be heard. One at a time; history is not heard.
+// Persist before asynchronous hearing: a crash or memory failure must not lose the incoming message.
+// The same signed row is enriched once heard; an unheard note is retried on demand by the responder.
 const WHISPER = { bin: process.env.ARCHHUB_WA_WHISPER_BIN || '', model: process.env.ARCHHUB_WA_WHISPER_MODEL || '' };
+db.exec('CREATE TABLE IF NOT EXISTS voice_jobs (id TEXT PRIMARY KEY, deadline INTEGER)');
 const voiceQueue = [];
 let voiceBusy = false;
 
 function voiceLater(m) {
+  db.prepare('INSERT OR IGNORE INTO voice_jobs (id, deadline) VALUES (?, 0)').run(m.key.id);
+  store(m, '[voice note]');
   if (voiceQueue.length >= VOICE.maxQueue) {  // a flood of notes: the oldest waiting one stays unheard, kept as text
     warn('voice queue full: oldest note stored unheard');
-    store(voiceQueue.shift(), '[voice note]');
+    const oldest = voiceQueue.shift();
+    store(oldest, '[voice note]');
+    db.prepare('DELETE FROM voice_jobs WHERE id = ? AND deadline = 0').run(oldest.key.id);
   }
   voiceQueue.push(m);
   if (!voiceBusy) drainVoice();
@@ -307,7 +312,19 @@ function voiceLater(m) {
 async function drainVoice() {
   voiceBusy = true;
   while (voiceQueue.length) {
+    db.exec('BEGIN IMMEDIATE');
+    // Python's on-demand retry reserves the same slot in this owner store.
+    if (db.prepare('SELECT 1 FROM voice_jobs WHERE deadline > ?').get(Date.now())) {
+      db.exec('COMMIT');
+      voiceBusy = false;
+      setTimeout(() => { if (!voiceBusy) drainVoice(); }, PARAMS.outboxPollMs);
+      return;
+    }
     const m = voiceQueue.shift();
+    // An on-demand reader can take a queued note before initial hearing starts.
+    const claimed = db.prepare('UPDATE voice_jobs SET deadline = ? WHERE id = ? AND deadline = 0').run(Date.now() + VOICE.budgetMs + PARAMS.busyMs, m.key.id).changes;
+    db.exec('COMMIT');
+    if (!claimed) continue;
     let text = '[voice note]';
     try {
       const audio = content(m).audioMessage;
@@ -315,7 +332,8 @@ async function drainVoice() {
       const said = await hear(audio, { bin: WHISPER.bin, model: WHISPER.model });
       if (said) text = '[voice] ' + said;
     } catch (error) { warn('voice note not transcribed:', error?.message || error); }
-    store(m, text);
+    try { store(m, text); }
+    finally { db.prepare('DELETE FROM voice_jobs WHERE id = ?').run(m.key.id); }
   }
   voiceBusy = false;
 }

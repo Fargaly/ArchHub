@@ -1389,3 +1389,19 @@ Builder: Claude Code (Darwish lane), branch darwish-meeting.
 ETA: on the darwish-meeting branch with this record (2026-12-16); in force with the next release; done when Darwish holds a conversation in the founder's own meeting on the installed app (meeting record attached).
 
 Implemented: partial; nodes, tools, runtime pins and tests on this branch; the release and the proof in the founder's own meeting on the installed app are pending.
+
+## D-092 — VOICEFIX reuses the linked-message owner and serializes hearing
+
+Request: F426 (existing WhatsApp capability), extended by the founder's VOICEFIX task: "Every incoming message the responder answers is stored in link.sqlite3 first." "If transcription still fails after retry, it sends nothing to the contact and posts one line to the founder channel naming the cause."
+
+Prior art: SQLite -> atomic transactions serialize bridge and responder hearing in the existing database; whisper.cpp -> bounded local CLI transcription with explicit CPU threads, reused from the installed runtime.
+
+Replaces: delayed initial voice persistence and the responder's missing-target fallback context; concurrent bridge/on-demand hearing is replaced by one bounded slot in the existing link.sqlite3. No new store, runtime, channel or dependency.
+
+Decision: store the incoming voice placeholder before asynchronous hearing; enrich that same signed row on success. Reuse download_media and whisper-cli for on-demand recovery with one memory-failure retry. Keep transient hearing leases in the existing owner's database. Recover absent targets from the ask reaction's history anchor and refuse composition until the incoming row exists. On hearing failure, suppress the contact reply and emit a sanitized founder notice.
+
+Builder: Codex VOICEFIX, fix/voice-always-heard.
+ETA: source commit 2026-12-21 16:55 Asia/Dubai; installation explicitly outside this task.
+Implemented: source and synthetic verification complete; not installed (founder instruction).
+Proof: focused synthetic owner checks 122 passed in 121.30 s; bridge/download/backfill checks 11 passed in 0.589 s. After compiler-directed reuse of existing timing owners, 12 focused Python checks passed with 110 deselected in 75.55 s. Independent read-only review found no remaining blocking findings. No installed-app claim.
+Budgets: hearing-slot acquisition and conversion/whisper each use the existing media owner 600 s budget; conversion and whisper including memory retry share that deadline; initial download retains its existing 130 s subprocess cap within that deadline. CPU threads 2, then 1 on memory retry; no GPU allocation. These are configured bounds, not live-message or installed-scale measurements.

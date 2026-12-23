@@ -354,13 +354,14 @@ export function reactionWriter(db, key) {
     rowSig(key, [id, chat, sender, fromMe, ts, null, target, emoji]));
 }
 // A message as WhatsApp delivered it: [id, chat, sender, name, fromMe 0/1, ts, text, quoted]. A held row keeps its
-// text (a seen media item is richer than its redelivery); it gets this key's sig only when its signed fields equal
-// what WhatsApp just delivered, so no row is ever signed for content the protocol did not carry.
+// text (a seen media item is richer than its redelivery). The bridge may enrich an unheard voice placeholder,
+// keeping its immutable identity and signing the transcript it just produced; a redelivery cannot erase it.
 export function messageWriter(db, key) {
   const put = db.prepare('INSERT INTO messages (id, chat, sender, name, from_me, ts, text, quoted, sig)'
-    + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET sig = excluded.sig'
+    + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text, sig = excluded.sig'
     + ' WHERE chat IS excluded.chat AND sender IS excluded.sender AND from_me IS excluded.from_me AND ts IS excluded.ts'
-    + ' AND text IS excluded.text AND quoted IS excluded.quoted');
+    + " AND (text IS excluded.text OR (text = '[voice note]' AND excluded.text LIKE '[voice] %'))"
+    + ' AND quoted IS excluded.quoted');
   return ([id, chat, sender, name, fromMe, ts, text, quoted]) =>
     put.run(id, chat, sender, name, fromMe, ts, text, quoted, rowSig(key, [id, chat, sender, fromMe, ts, text, quoted, null]));
 }

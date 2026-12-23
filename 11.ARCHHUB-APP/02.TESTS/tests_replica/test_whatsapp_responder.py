@@ -60,6 +60,81 @@ def _outbox(root):
         return db.execute("SELECT chat, text, ref FROM outbox ORDER BY seq").fetchall()
 
 
+def _voice_event(root, mid="voice"):
+    return {"id": "ask:voice-ask", "kind": "ask", "owner": whatsapp_link, "root": root,
+            "chat": OTHER, "message_id": mid, "trigger": "voice-ask", "context": "[voice note]"}
+
+
+def test_voicefix_unheard_ask_is_transcribed_before_composing(root, monkeypatch):
+    _say(root, "voice", "[voice note]", chat=OTHER, from_me=0)
+    calls = []
+    monkeypatch.setattr(whatsapp_link, "transcribe_voice", lambda mid, root=None: (
+        calls.append(mid) or {"ok": True, "text": "synthetic spoken request"}), raising=False)
+    monkeypatch.setattr(whatsapp_link, "send", lambda *a, **k: {"ok": True})
+    monkeypatch.setattr(whatsapp_link, "close_ask", lambda *a: True)
+    prompts = []
+    wr.handle(_voice_event(root), _store(root), composer=lambda p, **k: (
+        prompts.append(p) or ("synthetic", "synthetic answer")))
+    assert calls == ["voice"]
+    assert "synthetic spoken request" in prompts[0]
+
+
+def test_voicefix_failed_hearing_sends_nothing_to_contact_and_one_founder_cause(root, monkeypatch):
+    _say(root, "voice", "[voice note]", chat=OTHER, from_me=0)
+    notes, sends, composed = [], [], []
+    monkeypatch.setattr(whatsapp_link, "transcribe_voice", lambda *a: {
+        "ok": False, "cause": "insufficient memory"}, raising=False)
+    monkeypatch.setattr(whatsapp_link, "tell_founder", lambda text, root=None: notes.append(text))
+    monkeypatch.setattr(whatsapp_link, "send", lambda *a, **k: sends.append(a) or {"ok": True})
+    event = _voice_event(root)
+    wr.handle(event, _store(root), composer=lambda *a, **k: composed.append(a) or ("x", "send it as text"))
+    wr.handle(event, _store(root), composer=lambda *a, **k: ("x", "unused"))
+    assert sends == [] and composed == []
+    assert len(notes) == 1 and "insufficient memory" in notes[0] and "\n" not in notes[0]
+
+
+def test_voicefix_missing_chat_waits_for_storage_then_answers(root, monkeypatch):
+    sent, backfill = [], []
+    monkeypatch.setattr(whatsapp_link, "load_history", lambda chat, root=None: backfill.append(chat))
+    monkeypatch.setattr(whatsapp_link, "close_ask", lambda *a: True)
+
+    def send(*a, **k):
+        with sqlite3.connect(_store(root)) as db:
+            assert db.execute("SELECT 1 FROM messages WHERE id='new' AND chat=?", (OTHER,)).fetchone()
+        sent.append(a)
+        return {"ok": True}
+
+    monkeypatch.setattr(whatsapp_link, "send", send)
+    event = {**_voice_event(root, "new"), "context": "synthetic incoming request"}
+    wr.handle(event, _store(root), composer=lambda *a, **k: ("x", "synthetic answer"))
+    assert sent == [] and backfill == [OTHER]
+    _say(root, "new", "synthetic incoming request", chat=OTHER, from_me=0)
+    wr.handle(event, _store(root), composer=lambda *a, **k: ("x", "synthetic answer"))
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("words", ["I couldn't listen to the voice note.", "Could you send it as text?"])
+def test_voicefix_model_hearing_excuse_never_reaches_contact(root, monkeypatch, words):
+    _say(root, "voice", "[voice] synthetic words", chat=OTHER, from_me=0)
+    notes, sends = [], []
+    monkeypatch.setattr(whatsapp_link, "send", lambda *a, **k: sends.append(a))
+    monkeypatch.setattr(whatsapp_link, "tell_founder", lambda text: notes.append(text))
+    wr.handle(_voice_event(root), _store(root), composer=lambda *a, **k: ("synthetic", words))
+    assert sends == [] and len(notes) == 1
+
+
+def test_voicefix_quoted_voice_is_heard_and_channel_does_not_use_video_perception(root, monkeypatch):
+    _say(root, "voice", "[voice note]")
+    _say(root, "question", "synthetic question", quoted="voice")
+    monkeypatch.setattr(whatsapp_link, "transcribe_voice", lambda *a: {"ok": True, "text": "synthetic quoted speech"})
+    monkeypatch.setattr(wr, "perceive", lambda mid, *a: pytest.fail("voice already heard") if mid == "voice" else "")
+    monkeypatch.setattr(whatsapp_link, "send", lambda *a, **k: {"ok": True})
+    prompts = []
+    event = {**_voice_event(root, "question"), "kind": "channel", "chat": GROUP, "quoted": ("voice", "[voice note]")}
+    wr.handle(event, _store(root), composer=lambda p, **k: prompts.append(p) or ("synthetic", "synthetic answer"))
+    assert "synthetic quoted speech" in prompts[0]
+
+
 def test_first_pass_replays_nothing_then_answers_his_channel_message_once(root):
     _say(root, "old", "قديمة")
     seen = {}

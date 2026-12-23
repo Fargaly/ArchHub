@@ -225,6 +225,10 @@ def test_a_held_release_keeps_the_website_on_the_announced_one_until_a_newer_rel
     with pytest.raises(SystemExit, match="held back"):
         rs.site(rel, tmp_path / "web", deploy=True, run=run)
     assert run.ran == []
+    (tmp_path / "CHANGELOG.md").write_text("## 20261124-1422-7a222b2\n\n- Old.\n", encoding="utf-8")
+    monkeypatch.setattr(rs.sync_changelog, "CHANGELOG", tmp_path / "CHANGELOG.md")
+    with pytest.raises(SystemExit, match="build-20261124-1422-7a222b2 names no SHA-256"):
+        rs.site(rel, tmp_path / "web", run=run)  # a preview is built for the announced release, not the held one
     newer = dict(rel, build_id="20261126-0900-bbbbbbb")
     assert rs.announced(newer) is newer and not changelog(newer)
     pages.clear()

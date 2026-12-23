@@ -21,7 +21,8 @@ creates) Research Library rows for R&D mirrors, skipping res ids already there. 
 that disagrees with the released BUILD_ID and notes; an unreadable surface fails too.
 
 data/held_release.json is the one place that holds a published release back from the website: while the newest
-release is its held_back build, the website pages must show its announce build. Any newer release ends the hold.
+release is its held_back build, the website pages must show its announce build. Any newer release ends the hold; the
+builds after announce up to held_back stay out of the website changelog for as long as the file names them.
 """
 from __future__ import annotations
 
@@ -197,6 +198,7 @@ def site(rel: dict, output: Path, deploy: bool = False, run=subprocess.run) -> N
     """Build archhub.io for the published release from a clean checkout of main; deploy puts that same build live."""
     if deploy and announced(rel) is not rel:
         raise SystemExit(f"{rel['build_id']} is held back from the website by {HELD.name}; nothing was deployed")
+    rel = announced(rel)
     def git(*words):
         return run(["git", "-C", str(sync_changelog.REPO), *words], capture_output=True, text=True, check=True).stdout.strip()
     git("fetch", "origin", "main")

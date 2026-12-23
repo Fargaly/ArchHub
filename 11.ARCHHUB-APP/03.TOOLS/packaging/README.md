@@ -68,7 +68,9 @@ red until the website and the Cockpit serve it. It cannot read Notion, and says 
 To hold a published release back from the website, name it in
 `12.WEBSITE/data/held_release.json` with the build the website keeps announcing. The
 check then compares the website pages with that build and `--deploy` refuses. The next
-newer release ends the hold by itself. The hold does not change the Download button:
+newer release ends the hold by itself. Builds after the announced
+one, up to the held one, stay out of the website changelog, both the built page and the
+live GitHub list, for as long as the file names them. The hold does not change the Download button:
 that always serves GitHub's latest release.
 
 After publication, read back Home, Docs, Community and Changelog on the public

@@ -14,8 +14,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "../12.WEBSITE"))
-from build_site import LATEST_INSTALLER, build_site, prepare_deploy_context, slug, soon_chip
+from build_site import HELD, LATEST_INSTALLER, build_site, prepare_deploy_context, slug, soon_chip
 from links import load_links, readme_table
+from release_surfaces import site_heading
 import sync_changelog
 
 DATA = ROOT / "../12.WEBSITE/data"
@@ -143,10 +144,15 @@ class StaticSiteTest(unittest.TestCase):
             changes = [line[2:] for line in lines[:scope] if line.startswith("- ")]
             expected.append([*changes, "Verification scope: " + lines[scope + 2]])
 
+        between = HELD["announce"][:-1] + "~"  # sorts just after the announced build
+        for held in (HELD["held_back"], between):
+            releases.append({"tag_name": "build-" + held, "body": "## What changed\n- Held back\n"})
+        releases.append({"tag_name": "build-" + HELD["announce"], "body": "## What changed\n- Announced\n"})
+        expected.append(["Announced"])
         releases.append({"tag_name": "build-older", "body":
                          "## What changed\r\n- A & B < 5\r\n## Known gaps\r\n- More checks pending\r\n"})
         expected.append(["A & B < 5", "Known gaps: More checks pending"])
-        for release, items in zip(releases, expected):
+        for release, items in zip([row for row in releases if "Held back" not in row["body"]], expected):
             with self.subTest(tag=release["tag_name"]):
                 entry = sync_changelog.entry_from_release(release)
                 self.assertEqual([line[2:] for line in entry.splitlines() if line.startswith("- ")], items)
@@ -331,6 +337,8 @@ async function check(github,manifest,verified,expectedCalls){
             # Baked headings are dates (build identity stays on the release); the newest
             # published installer must appear before older narrative entries.
             self.assertIn("2026-11-19 · 09:04", changelog)
+            self.assertNotIn(site_heading(HELD["held_back"]), changelog)
+            self.assertIn(site_heading(HELD["announce"]), changelog)
             self.assertLess(changelog.index("2026-11-19 · 09:04"), changelog.index("2026-11-13 · 00:22"))
             self.assertFalse((output / "download.json").exists())
             account = (output / "account/index.html").read_text(encoding="utf-8")

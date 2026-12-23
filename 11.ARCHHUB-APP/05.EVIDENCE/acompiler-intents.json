@@ -15470,6 +15470,15 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "CARDVERSION": {
+      "source": "Second release broker review of 82456d9eb, 2026-12-23, item 3: the model version read for the approval card is not compared when the approval is used. The card now keeps that version, and a model saved or reloaded since the card refuses before anything runs. Unsaved edits do not change the version; the card already says they are included.",
+      "scope": [
+        "01.APP/nodelang/host_brokers.py",
+        "02.TESTS/tests_replica/test_native_host_tools.py",
+        "02.TESTS/tests_replica/test_revit_open.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "CARDCURRENT": {
       "source": "Coordinator decision 2026-12-23 after the release broker review refused 6db073ea6 (review 3, item 3: the model version is not compared between the card and the approval). An approved script is not refused when the model was edited while the card waited; the card says it instead: the script runs on the model as it is when it starts, including edits made while the card waits, and a save saves those edits too. The server writes that sentence last, and only a stored script binding may skip the display filters.",
       "scope": [

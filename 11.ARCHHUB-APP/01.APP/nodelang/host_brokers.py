@@ -443,10 +443,10 @@ def script_card_binding(replay):
             "transaction": arguments.get("transaction", True)}, port=row["port"], timeout=_PING_TIMEOUT)
         model = (answer.get("effects") or {}).get("document") or {}
         if (answer.get("status") != "ok" or not isinstance(model.get("path"), str)
-                or not model.get("title") or not model.get("incarnation")):
+                or not model.get("title") or not model.get("incarnation") or not model.get("version")):
             return None
         return {"port": row["port"], "pid": row["pid"],
-                "document": {key: model[key] for key in ("path", "title", "incarnation")}}
+                "document": {key: model[key] for key in ("path", "title", "incarnation", "version")}}
     except Exception as failed:  # discovery is optional; failure must never create an upfront authorisation
         _LOG.info("The open model could not be read when the card was made, so the bridge will ask (%s)", type(failed).__name__)
         return None
@@ -470,7 +470,7 @@ def _upfront_script_binding(body):
 
 
 def _upfront_script_receipt(body, probe):
-    """Compare the sealed card-time identity before binding the current version for one run."""
+    """Compare the sealed card-time identity and version before binding them for one run."""
     from .hook_decision import _CLAIMED_ASK
     binding = _upfront_script_binding(body)
     if not binding:
@@ -489,6 +489,9 @@ def _upfront_script_receipt(body, probe):
                             'or it was closed and reopened; nothing was run.'
                             % (current.get("title") or "unknown", current.get("path") or "unsaved",
                                approved["title"], approved["path"] or "unsaved"))
+    if not approved.get("version") or approved["version"] != current.get("version"):
+        raise BridgeRefused('"%s" was saved or reloaded after the approval card was made; nothing was run. '
+                            'Send the script again for a new card.' % approved["title"])
     return {**body, **signed_receipt({**facts, "approval_id": str(row["id"]), "attempt": replay["action"]})}
 
 

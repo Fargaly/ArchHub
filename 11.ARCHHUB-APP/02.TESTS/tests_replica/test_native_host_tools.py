@@ -31,14 +31,14 @@ REVIT = {"port": 48884, "pid": 1, "revit_version": "2025", "service_version": "1
 
 
 @pytest.mark.parametrize("path", ["C:/fixture/A.rvt", "cloud://EMEA/project-guid/model-guid"])
-@pytest.mark.parametrize("change", ["path", "title", "incarnation"])
+@pytest.mark.parametrize("change", ["path", "title", "incarnation", "version"])
 def test_card_model_switch_never_dispatches(monkeypatch, path, change):
     from nodelang import host_brokers as brokers, hook_decision as hooks, clean_revit_adapter as adapter
-    model = {"path": path, "title": "Model A", "incarnation": "open-A"}
+    model = {"path": path, "title": "Model A", "incarnation": "open-A", "version": "v1#1"}
     body = {"code": "Doc.Save();", "transaction_name": "ArchHub"}
     replay = {"kind": "connector", "connector": "archhub.commands", "action": "revit_execute_csharp",
               "arguments": body}
-    current = {**model, change: "Model B" if change != "incarnation" else "reopened-A", "version": "v2#1"}
+    current = {**model, change: {"incarnation": "reopened-A", "version": "v1#2"}.get(change, "Model B")}
     calls = []
     def call(port, route, payload, timeout):
         calls.append(route)
@@ -62,12 +62,12 @@ def test_card_receipt_stays_in_its_revit_process(monkeypatch, path):
     from nodelang import host_brokers as brokers, hook_decision as hooks, clean_revit_adapter as adapter
     from nodelang import host_bridge_auth
     body = {"code": "Doc.Save();", "transaction_name": "ArchHub"}
-    model = {"path": path, "title": "Model A", "incarnation": "open-A"}
+    model = {"path": path, "title": "Model A", "incarnation": "open-A", "version": "v2#1"}
     replay = {"kind": "connector", "connector": "archhub.commands", "action": "revit_execute_csharp", "arguments": body}
     calls = []
     def call(port, route, payload, timeout):
         calls.append((port, route, payload))
-        return {"status": "ok", "effects": {"script_scope": True, "document": {**model, "version": "v2#1"}}}
+        return {"status": "ok", "effects": {"script_scope": True, "document": model}}
     monkeypatch.setattr(brokers, "broker_sessions", lambda *a, **k: [{**REVIT, "port": 48885, "pid": 2}, REVIT])
     monkeypatch.setattr(adapter, "_call", call)
     monkeypatch.setattr(host_bridge_auth, "ensure_secret", lambda: "fixture-receipt-secret")
@@ -128,11 +128,11 @@ def test_card_model_process_fields_are_covered_by_existing_decision_seal(rig, mo
     identity = held["approvalId"]
     row = hooks._read_holds(hooks._ask_path(os.environ))["holds"][identity]
     assert row["script_binding"] == {"port": 48884, "pid": 1,
-        "document": {key: model[key] for key in ("path", "title", "incarnation")}}
+        "document": model}
     founder_decision.ask_apply(identity, row["input_digest"], "approve")
     row = hooks._read_holds(hooks._ask_path(os.environ))["holds"][identity]
     assert hooks._sealed(row)
-    for key in ("path", "title", "incarnation"):
+    for key in ("path", "title", "incarnation", "version"):
         altered = json.loads(json.dumps(row))
         altered["script_binding"]["document"][key] = "changed"
         assert not hooks._sealed(altered)
@@ -153,7 +153,7 @@ def test_upfront_script_card_attaches_one_signed_receipt(monkeypatch, transactio
     model = {"path": "cloud://EMEA/project-guid/model-guid", "title": "Fixture",
              "incarnation": "open-1", "version": "v1#0"}
     claim["row"]["script_binding"] = {"port": 48884, "pid": 1,
-        "document": {key: model[key] for key in ("path", "title", "incarnation")}}
+        "document": model}
     facts = {"code_sha256": "fixture-sha", "script_scope": True, "transaction": transaction,
              "document": model, "attempted": ["save"], "targets": [{"kind": "save", **model}],
              "bound": {"deleted": [{**model, "ids": []}]}}

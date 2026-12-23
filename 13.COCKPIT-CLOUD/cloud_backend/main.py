@@ -724,7 +724,10 @@ async def guest_chat(req: Request, x_guest_key: str | None = Header(None)):
         raise HTTPException(status_code=404, detail="not_found")
     body = await req.json()
     body["max_tokens"] = min(int(body.get("max_tokens") or 800), 1500)
-    return await proxy.chat_completions(user=db.get_or_create_user(GUEST_EMAIL), body=body)
+    guest = db.get_or_create_user(GUEST_EMAIL)
+    with db.connect() as con:  # the trial message quota never resets; the free path's daily cap is what bounds all guests
+        con.execute("UPDATE users SET msg_used = 0 WHERE id = ?", (guest["id"],))
+    return await proxy.chat_completions(user=guest, body=body)
 
 
 @app.post("/v1/memory/capture")

@@ -54,3 +54,15 @@ def test_right_key_gets_a_free_answer_with_capped_length(client, monkeypatch):
     assert r.status_code == 200 and "hi" in r.text
     assert r.headers.get("X-ArchHub-Tier") == "free-default"
     assert client.seen[-1]["max_tokens"] == 1500
+
+
+def test_guests_are_bounded_by_the_daily_free_cap_not_the_trial_quota(client, monkeypatch):
+    import main
+    monkeypatch.setenv("BABOOM_GUEST_KEY", "right-key")
+    monkeypatch.setattr("config.FREE_DAILY_CAP_PER_USER", 3)
+    guest = main.db.get_or_create_user(main.GUEST_EMAIL)
+    with main.db.connect() as con:
+        con.execute("UPDATE users SET msg_used = msg_limit WHERE id = ?", (guest["id"],))
+    codes = [client.post("/v1/guest/chat/completions", json=ASK, headers={"X-Guest-Key": "right-key"}).status_code
+             for _ in range(4)]
+    assert codes == [200, 200, 200, 402], codes

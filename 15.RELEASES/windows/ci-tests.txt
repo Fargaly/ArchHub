@@ -36,6 +36,7 @@ baseline: 6db073ea6d387ea159946644ff144ceb03e4608e
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_option_c_projection.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_portable_parameters.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_remote_agents_relay.py
+11.ARCHHUB-APP/02.TESTS/tests_replica/test_revit_open.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_run_resume.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_session_model.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_supply_air_starter.py

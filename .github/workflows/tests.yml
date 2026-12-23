@@ -40,12 +40,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: selected
+          fetch-depth: ${{ endsWith(matrix.test, 'test_revit_open.py') && '0' || '1' }}  # it compiles an older core from history
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: matrix.baseline != ''
         with:
           ref: ${{ matrix.baseline }}
           path: baseline
+          fetch-depth: ${{ endsWith(matrix.test, 'test_revit_open.py') && '0' || '1' }}  # it compiles an older core from history
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -53,8 +55,22 @@ jobs:
       - name: Install the release court runtime
         shell: pwsh
         run: |
-          python -m pip install --disable-pip-version-check -r selected/11.ARCHHUB-APP/requirements.txt pytest
+          # Some courts start the server from the environment's own Scripts folder, as on an installed PC.
+          python -m venv "$env:RUNNER_TEMP/court"
+          if ($LASTEXITCODE -ne 0) { throw 'Test environment was not created.' }
+          "$env:RUNNER_TEMP/court/Scripts" >> $env:GITHUB_PATH
+          & "$env:RUNNER_TEMP/court/Scripts/python.exe" -m pip install --disable-pip-version-check -r selected/11.ARCHHUB-APP/requirements.txt pytest
           if ($LASTEXITCODE -ne 0) { throw 'Test runtime did not install.' }
+      - name: Supply the pinned compiler of the hook launcher
+        if: endsWith(matrix.test, 'test_hook_fail_closed.py')
+        shell: pwsh
+        run: |
+          # The driver gives each test its own profile, so both homes are named explicitly.
+          rustup toolchain install 1.99.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'The pinned compiler did not install.' }
+          "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV
+          "RUSTUP_HOME=$env:USERPROFILE\.rustup" >> $env:GITHUB_ENV
+          "RUSTUP_TOOLCHAIN=1.99.1" >> $env:GITHUB_ENV
       - name: Run isolated test file and compare baseline
         shell: pwsh
         env:

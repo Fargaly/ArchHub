@@ -5,6 +5,7 @@ Network, Notion and Fly are replaced by fakes; files are written only under tmp_
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -121,6 +122,124 @@ def test_check_passes_when_every_surface_agrees_and_fails_each_that_does_not(tmp
     unreleased = dict(rel, source="")
     failed = [s for s, ok, _ in rs.check(unreleased, get=pages.get, notion=notion) if not ok]
     assert failed == ["in-app docs"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the release is built on Windows")
+def test_notes_for_the_next_build_ship_in_the_release_and_leave_the_next_build_slot(tmp_path, monkeypatch):
+    log = tmp_path / "CHANGELOG.md"
+    log.write_text("# Changelog\n\n## Next build\n\n- Phone approvals “Ask” 🤖.\n- Rails are back.\n\n## 20261124-1422-7a222b2\n\n- Old.\n",
+                   encoding="utf-8")
+    script = rs.sync_changelog.REPO / "15.RELEASES/installer/build_release.ps1"
+    function = re.search(r"(?ms)^function Get-NextBuildNotes.*?^}", script.read_text(encoding="utf-8"))[0]
+    probe = tmp_path / "probe.ps1"
+    probe.write_text("param($Log, $Out)\n$utf8 = [Text.UTF8Encoding]::new($false, $true)\n" + function
+                     + "\n$notes = @(Get-NextBuildNotes $Log) + @('## Build', 'BUILD_ID: 20261125-1227-0d3464c')\n"
+                       "[IO.File]::WriteAllText($Out, ($notes -join \"`n\"), $utf8)\n", encoding="utf-8")
+
+    def notes():
+        rs.subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe), str(log),
+                           str(tmp_path / "out.md")], check=True)
+        return (tmp_path / "out.md").read_text(encoding="utf-8")
+
+    body = notes()
+    assert body == ("## What changed\n\n- Phone approvals “Ask” 🤖.\n- Rails are back.\n\n"
+                    "## Build\nBUILD_ID: 20261125-1227-0d3464c")
+
+    log.write_text(log.read_text(encoding="utf-8").replace("- Rails are back.\n", "- Rails are back.\n- Written after the build.\n"),
+                   encoding="utf-8")
+    monkeypatch.setattr(rs.sync_changelog, "CHANGELOG", log)
+    monkeypatch.setattr(rs.sync_changelog, "fetch_releases",
+                        lambda _token=None: [{"tag_name": "build-20261125-1227-0d3464c", "body": body}])
+    text = rs.sync_changelog.sync()
+    waiting, released = text.split("## 20261125-1227-0d3464c")
+    assert "- Written after the build." in waiting and "Rails" not in waiting and "Phone" not in waiting
+    assert "- Phone approvals “Ask” 🤖.\n- Rails are back." in released.split("## 20261124")[0]
+    assert rs.sync_changelog.sync() == text
+
+    log.write_text("# Changelog\n\n## Next build\n\n## 20261124-1422-7a222b2\n\n- Old.\n", encoding="utf-8")
+    assert notes() == "## Build\nBUILD_ID: 20261125-1227-0d3464c"
+
+
+class _Commands:
+    """Records the commands the site step runs; git answers from a table, a named program can fail."""
+
+    def __init__(self, head="a1", status="", fail=""):
+        self.ran, self.answers, self.fail = [], {"HEAD": head, "origin/main": "a1", "--untracked-files=all": status}, fail
+
+    def __call__(self, words, **_options):
+        name = Path(words[0]).name if words[0] in ("git", "flyctl") else Path(words[2]).name
+        self.ran.append(name)
+        if name == self.fail:
+            raise rs.subprocess.CalledProcessError(1, words)
+        self.last = words
+        return rs.subprocess.CompletedProcess(words, 0, self.answers.get(words[-1], ""), "")
+
+
+@pytest.fixture
+def synced_release(tmp_path, monkeypatch):
+    log = tmp_path / "CHANGELOG.md"
+    log.write_text("# Changelog\n\n## 20261125-1227-0d3464c\n\n- Notes.\n", encoding="utf-8")
+    monkeypatch.setattr(rs.sync_changelog, "CHANGELOG", log)
+    return rs.released(RELEASES)
+
+
+def test_site_builds_the_released_installer_and_goes_live_only_when_asked(synced_release, tmp_path):
+    run = _Commands()
+    rs.site(synced_release, tmp_path / "web", run=run)
+    assert run.ran[-2:] == ["export_catalogue.py", "build_site.py"] and "flyctl" not in run.ran
+    values = dict(zip(run.last[3::2], run.last[4::2]))
+    assert values["--build-id"] == "20261125-1227-0d3464c" and values["--sha256"] == "b" * 64
+    assert values["--installer-url"].endswith("/download/build-20261125-1227-0d3464c/ArchHub-Setup-0.exe")
+    rs.site(synced_release, tmp_path / "web", deploy=True, run=run)
+    assert run.ran[-1] == "flyctl"
+
+
+@pytest.mark.parametrize("run", [_Commands(head="b2"), _Commands(status=" M x.py")], ids=["old checkout", "unsaved edits"])
+def test_site_refuses_anything_but_clean_current_main(synced_release, tmp_path, run):
+    with pytest.raises(SystemExit, match="clean checkout of the current main"):
+        rs.site(synced_release, tmp_path / "web", deploy=True, run=run)
+    assert set(run.ran) == {"git"}
+
+
+def test_site_waits_for_the_changelog_and_a_failed_build_never_goes_live(synced_release, tmp_path):
+    run = _Commands(fail="build_site.py")
+    with pytest.raises(rs.subprocess.CalledProcessError):
+        rs.site(synced_release, tmp_path / "web", deploy=True, run=run)
+    assert "flyctl" not in run.ran
+    rs.sync_changelog.CHANGELOG.write_text("# Changelog\n", encoding="utf-8")
+    run = _Commands()
+    with pytest.raises(SystemExit, match="no entry for 20261125-1227-0d3464c"):
+        rs.site(synced_release, tmp_path / "web", deploy=True, run=run)
+    assert set(run.ran) == {"git"}
+
+
+def test_a_held_release_keeps_the_website_on_the_announced_one_until_a_newer_release(tmp_path, monkeypatch):
+    rel, held = rs.released(RELEASES), tmp_path / "held.json"
+    held.write_text(json.dumps({"held_back": rel["build_id"], "announce": "20261124-1422-7a222b2"}), encoding="utf-8")
+    monkeypatch.setattr(rs, "HELD", held)
+    monkeypatch.setattr(rs.sync_changelog, "fetch_releases", lambda _token=None: RELEASES)
+    pages = {rs.SITE + "/changelog/": "<h2>2026-11-24 · 14:22</h2>"}
+    changelog = lambda release: dict((s, ok) for s, ok, _ in rs.check(release, get=pages.get, notion=lambda: None))["website changelog"]  # noqa: E731
+    assert changelog(rel)
+    run = _Commands()
+    with pytest.raises(SystemExit, match="held back"):
+        rs.site(rel, tmp_path / "web", deploy=True, run=run)
+    assert run.ran == []
+    newer = dict(rel, build_id="20261126-0900-bbbbbbb")
+    assert rs.announced(newer) is newer and not changelog(newer)
+    pages.clear()
+    assert not changelog(rel)
+
+
+def test_check_without_notion_still_fails_on_a_stale_website(monkeypatch, capsys):
+    monkeypatch.setattr(rs, "released", lambda: {"build_id": "b"})
+    rows = [("website changelog", True, ""), ("notion", False, "unreadable")]
+    monkeypatch.setattr(rs, "check", lambda rel, **_: rows)
+    assert rs.main(["check"]) == 1
+    assert rs.main(["check", "--without-notion"]) == 0
+    assert "NOT CHECKED  notion" in capsys.readouterr().out
+    rows[0] = ("website changelog", False, "absent")
+    assert rs.main(["check", "--without-notion"]) == 1
 
 
 def test_research_rows_skip_posted_ids_and_follow_the_library_schema(tmp_path):

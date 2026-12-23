@@ -181,7 +181,9 @@ def sync(token: str | None = None) -> str:
     for identity, block in preserved.items():
         if identity not in seen:
             written.append(block if block.endswith("\n") else block + "\n")
-    notes = next_build_notes(current)
+    # A note the release already carries moved to that build's entry; what is left waits for the next one.
+    shipped = {f"- {item}" for release in releases for item in release_bullets(release.get("body") or "")}
+    notes = "\n".join(line for line in next_build_notes(current).splitlines() if line.rstrip() not in shipped).strip()
     updated = "# Changelog\n\n## Next build\n\n" + (notes + "\n\n" if notes else "") + "\n".join(written)
     if not updated.endswith("\n"):
         updated += "\n"

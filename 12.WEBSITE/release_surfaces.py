@@ -9,13 +9,19 @@ Run from the repository root (stdlib only):
 
     python 12.WEBSITE/release_surfaces.py write
     python 12.WEBSITE/release_surfaces.py notion-status
+    python 12.WEBSITE/release_surfaces.py site [--deploy]
     python 12.WEBSITE/release_surfaces.py check
     python 12.WEBSITE/release_surfaces.py research-rows --res 075 077 078 [--publish]
 
-write rewrites the Cockpit version (13.COCKPIT-CLOUD/cloud_backend/fly.toml). notion-status prints
+write rewrites the Cockpit version (13.COCKPIT-CLOUD/cloud_backend/fly.toml). site builds archhub.io
+from a clean checkout of main for the published release; with --deploy it also puts it live and runs check, so a
+release and its website move together. notion-status prints
 the Status section the Notion refresh job pastes. research-rows prints (or with --publish
 creates) Research Library rows for R&D mirrors, skipping res ids already there. check exits 1 naming every surface
 that disagrees with the released BUILD_ID and notes; an unreadable surface fails too.
+
+data/held_release.json is the one place that holds a published release back from the website: while the newest
+release is its held_back build, the website pages must show its announce build. Any newer release ends the hold.
 """
 from __future__ import annotations
 
@@ -28,6 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -39,10 +46,12 @@ HERE = Path(__file__).resolve().parent
 FLY_TOML = sync_changelog.REPO / "13.COCKPIT-CLOUD/cloud_backend/fly.toml"
 DECISIONS = sync_changelog.REPO / "14.DOCS/DECISIONS.md"
 DESIGN = HERE / "data/design.json"
+HELD = HERE / "data/held_release.json"
 SITE = "https://archhub.io"
 CLOUD = "https://api.archhub.io"
 NOTION_ROOT = "358f57b4e72f81f99f50ffaa2cdea4be"
 REPO_URL = "https://github.com/Fargaly/ArchHub"
+INSTALLER = "ArchHub-Setup-0.exe"
 RELEASE_SURFACES_NODE = {'id': 'website.release_surfaces', 'params': {'request_seconds': 30, 'fly_seconds': 90}}
 RESEARCH = Path("30.KNOWLEDGE/32.RESEARCH/32.03-ARCHHUB-RD")
 RESEARCH_DB = "collection://02f1b178-0e65-4379-904a-387a219e8730"  # the existing Research Library
@@ -68,7 +77,18 @@ def released(releases: list[dict] | None = None) -> dict:
     body = newest.get("body") or ""
     build = sync_changelog.field(body, "BUILD_ID") or sync_changelog.build_id(newest["tag_name"])
     return {"build_id": build, "tag": newest["tag_name"], "notes": sync_changelog.release_bullets(body),
+            "installer": f"{REPO_URL}/releases/download/{newest['tag_name']}/{INSTALLER}",
+            "sha256": sync_changelog.field(body, f"SHA256 {INSTALLER}"),
             "source": sync_changelog.field(body, "SOURCE_REVISION"), "built_at": sync_changelog.field(body, "BUILT_AT")}
+
+
+def announced(rel: dict, releases: list[dict] | None = None) -> dict:
+    """The release the website is meant to show: the newest one, unless exactly that one is held back."""
+    held = json.loads(HELD.read_text(encoding="utf-8"))
+    if held["held_back"] != rel["build_id"]:
+        return rel
+    rows = sync_changelog.fetch_releases() if releases is None else releases
+    return released([row for row in rows if sync_changelog.build_id(row["tag_name"]) == held["announce"]])
 
 
 def latest_decision(text: str | None = None) -> str:
@@ -173,8 +193,29 @@ def write(rel: dict) -> list[str]:
     return changed
 
 
+def site(rel: dict, output: Path, deploy: bool = False, run=subprocess.run) -> None:
+    """Build archhub.io for the published release from a clean checkout of main; deploy puts that same build live."""
+    if deploy and announced(rel) is not rel:
+        raise SystemExit(f"{rel['build_id']} is held back from the website by {HELD.name}; nothing was deployed")
+    def git(*words):
+        return run(["git", "-C", str(sync_changelog.REPO), *words], capture_output=True, text=True, check=True).stdout.strip()
+    git("fetch", "origin", "main")
+    if git("rev-parse", "HEAD") != git("rev-parse", "origin/main") or git("status", "--porcelain", "--untracked-files=all"):
+        raise SystemExit("The website is built from a clean checkout of the current main: git worktree add --detach <folder> origin/main")
+    if f"## {rel['build_id']}\n" not in sync_changelog.CHANGELOG.read_text(encoding="utf-8"):
+        raise SystemExit(f"CHANGELOG.md on main has no entry for {rel['build_id']} yet: the 'Sync public changelog' workflow adds it")
+    if not rel["sha256"]:
+        raise SystemExit(f"Release {rel['tag']} names no SHA-256 for {INSTALLER}")
+    run([sys.executable, "-B", str(HERE / "export_catalogue.py")], check=True)
+    run([sys.executable, "-B", str(HERE / "build_site.py"), "--build-id", rel["build_id"], "--installer-url", rel["installer"],
+         "--sha256", rel["sha256"], "--output", str(output), "--deploy-context"], check=True)  # refuses a page that names a person
+    if deploy:
+        run(["flyctl", "deploy", str(output), "--config", str(output / "fly.toml")], check=True)
+
+
 def check(rel: dict, get=fetch, notion=notion_page) -> list[tuple[str, bool, str]]:
-    build, results = rel["build_id"], []
+    build, results, shown = rel["build_id"], [], announced(rel)
+    heading = site_heading(shown["build_id"])
 
     def court(surface, ok, detail):
         results.append((surface, bool(ok), detail))
@@ -191,9 +232,9 @@ def check(rel: dict, get=fetch, notion=notion_page) -> list[tuple[str, bool, str
         live_build = None
     court("website download", live_build == build, f"serves {live_build}")
     page = get(SITE + "/changelog/") or ""
-    court("website changelog", site_heading(build) in page, f"heading {site_heading(build)!r} " + ("found" if site_heading(build) in page else "absent"))
+    court("website changelog", heading in page, f"heading {heading!r} " + ("found" if heading in page else "absent"))
     docs_page = get(SITE + "/docs/getting-started/")
-    stale = docs_problems(html.unescape(re.sub(r"<[^>]+>", " ", docs_page or "")), rel)
+    stale = docs_problems(html.unescape(re.sub(r"<[^>]+>", " ", docs_page or "")), shown)
     court("website docs", docs_page and not stale, "unreadable" if docs_page is None else f"problems: {stale[:4]}")
 
     guides = docs_text(rel["source"])
@@ -300,9 +341,11 @@ def research_rows(ids: list[str], folder: Path, posted: set[str] | None) -> list
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=("write", "notion-status", "check", "research-rows"))
+    parser.add_argument("action", choices=("write", "site", "notion-status", "check", "research-rows"))
     parser.add_argument("--res", nargs="*", default=[], help="research ids for research-rows, e.g. 075 077 078")
+    parser.add_argument("--deploy", action="store_true", help="site: put the build live, then check every surface")
     parser.add_argument("--publish", action="store_true", help="research-rows: create the rows (default prints them)")
+    parser.add_argument("--without-notion", action="store_true", help="check: leave Notion out where no Notion sign-in exists (GitHub)")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
     if args.action == "research-rows":
@@ -325,11 +368,25 @@ def main(argv: list[str] | None = None) -> int:
         changed = write(rel)
         print(f"{rel['build_id']}: " + (", ".join(changed) if changed else "every written surface already current"))
         return 0
-    results = check(rel)
+    if args.action == "site":
+        output = Path(tempfile.mkdtemp(prefix="archhub-site-")) / "web"
+        site(rel, output, args.deploy)
+        if not args.deploy:
+            print(f"Preview only, nothing is live: {output}")
+            return 0
+    results = [row for row in check(rel, **({"notion": lambda: None} if args.without_notion else {}))
+               if not (args.without_notion and row[0] == "notion")]
+    if args.without_notion:
+        print("NOT CHECKED  notion: no Notion sign-in here")
     for surface, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'}  {surface}: {detail}")
     failed = [surface for surface, ok, _ in results if not ok]
+    shown = announced(rel)["build_id"]
+    if shown != rel["build_id"]:
+        print(f"HELD BACK  the website announces {shown} until a release newer than {rel['build_id']} is published")
     print(f"{rel['build_id']}: {len(results) - len(failed)}/{len(results)} surfaces agree")
+    if failed and args.action == "site":
+        print(f"The website was deployed, but this release is not everywhere yet: {', '.join(failed)}")
     return 1 if failed else 0
 
 

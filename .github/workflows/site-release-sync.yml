@@ -52,6 +52,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
+          # The check reads the in-app guides at the released revision, which a one-commit checkout does not have.
+          fetch-depth: 0
+          filter: blob:none
       - name: Use Python
         if: github.event_name != 'workflow_run' || steps.published.outputs.confirmed == 'true'
         uses: actions/setup-python@v6
@@ -81,3 +84,9 @@ jobs:
           git add 15.RELEASES/CHANGELOG.md 13.COCKPIT-CLOUD/cloud_backend/fly.toml
           git commit -m "CHANGELOG and Cockpit version: sync from the published GitHub release"
           git push origin "HEAD:$DEFAULT_BRANCH"
+      # Red until the website and the Cockpit serve this release: `release_surfaces.py site --deploy` puts the website live.
+      - name: Check that every public surface shows this release
+        if: github.event_name != 'workflow_run' || steps.published.outputs.confirmed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python 12.WEBSITE/release_surfaces.py check --without-notion

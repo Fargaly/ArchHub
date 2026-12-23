@@ -366,6 +366,11 @@ pub fn check_with_authority(
         };
         let script = matches!(language, "javascript" | "typescript");
         let bindings = conduct_bindings(tree.root_node(), source, script);
+        let conduct = &conduct_authority["machine_rules"]["conduct"]["R100"];
+        let long = if language == "python" { long_literals(tree.root_node(), source, conduct) } else { Default::default() };
+        // Each long literal becomes the empty one, so a str method on it is judged exactly like the same call on a short text.
+        let method_bindings: Vec<_> = bindings.iter().map(|(name, value, identity)|
+            (name.clone(), if long.contains(value.as_str()) { "''".into() } else { value.clone() }, *identity)).collect();
         let mut stack = vec![tree.root_node()];
         while let Some(node) = stack.pop() {
             if node.kind().contains("comment") {
@@ -373,8 +378,7 @@ pub fn check_with_authority(
             }
             let content = text(node, source);
             let mut violated = None;
-            let conduct = &conduct_authority["machine_rules"]["conduct"]["R100"];
-            if foreground_call(node, source, conduct, &bindings, script) && !away_guarded(node, source, conduct) {
+            if foreground_call(node, source, conduct, &bindings, &method_bindings, script) && !away_guarded(node, source, conduct) {
                 diagnostics.push(error("E0102", file, node.start_position().row+1, node.start_position().column+1,
                     "R100: foreground effect has no dominating idle/away guard".into(),
                     "place the effect inside the positive founder_away() or idle_or_away() branch"));
@@ -687,6 +691,45 @@ fn conduct_bindings(root: tree_sitter::Node<'_>, source: &str, script: bool) -> 
     }
     bindings
 }
+// Plain Python str literals too long for the provenance lookup. Text holding a screen,
+// launch or heavy command is left out: `run(cmd.split())` is caught by following `cmd.split`.
+fn long_literals<'a>(root: tree_sitter::Node<'_>, source: &'a str, policy: &Value) -> std::collections::BTreeSet<&'a str> {
+    let mut literals = std::collections::BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if let ("assignment", Some(right)) = (node.kind(), node.child_by_field_name("right")) {
+            let value = text(right, source);
+            let plain = right.kind() == "string" && children(right).first()
+                .is_some_and(|start| start.kind() == "string_start" && !text(*start, source).contains(['b', 'B', 'f', 'F', 't', 'T']));
+            if plain && !followable(value)
+                && !contains_any(value, &policy["source_calls"]) && !contains_any(value, &policy["launch_calls"])
+                && !contains_any(&conduct_command_tokens(value), &policy["heavy_commands"]) {
+                literals.insert(value);
+            }
+        }
+        stack.extend(children(node));
+    }
+    literals
+}
+// `NAME.method` or `NAME.method(...).method` where every method is one of Python's own str
+// methods. None is a launch or input verb; `center` is left out because pyautogui has one.
+fn string_method(callee: tree_sitter::Node<'_>, source: &str) -> bool {
+    let mut callee = Some(callee);
+    while let Some(node) = callee.filter(|node| node.kind() == "attribute") {
+        if !node.child_by_field_name("attribute").is_some_and(|method| matches!(text(method, source),
+            "capitalize" | "casefold" | "count" | "encode" | "endswith" | "expandtabs" | "find" | "format" | "format_map" | "index"
+            | "isalnum" | "isalpha" | "isascii" | "isdecimal" | "isdigit" | "isidentifier" | "islower" | "isnumeric" | "isprintable"
+            | "isspace" | "istitle" | "isupper" | "join" | "ljust" | "lower" | "lstrip" | "maketrans" | "partition" | "removeprefix"
+            | "removesuffix" | "replace" | "rfind" | "rindex" | "rjust" | "rpartition" | "rsplit" | "rstrip" | "split" | "splitlines"
+            | "startswith" | "strip" | "swapcase" | "title" | "translate" | "upper" | "zfill")) { return false; }
+        let Some(object) = node.child_by_field_name("object") else { return false; };
+        if object.kind() == "identifier" { return true; }
+        callee = object.child_by_field_name("function").filter(|_| object.kind() == "call");
+    }
+    false
+}
+// The provenance lookup follows a value only up to this length.
+fn followable(value: &str) -> bool { value.len() <= 4096 }
 fn conduct_provenance(seed: &str, bindings: &[(String, String, bool)], identity_only: bool) -> Option<std::collections::BTreeSet<String>> {
     // Preserve every possible provenance; a later unrelated binding may never
     // erase an earlier risky import. This is deliberately conservative.
@@ -702,7 +745,7 @@ fn conduct_provenance(seed: &str, bindings: &[(String, String, bool)], identity_
                 } else { None };
                 if let Some(next) = next {
                     steps += 1;
-                    if next.len() > 4096 || steps > 256 { return None; }
+                    if !followable(&next) || steps > 256 { return None; }
                     if resolved.insert(next.clone()) {
                         let mut visited = visited.clone();
                         visited.insert(index);
@@ -737,7 +780,7 @@ fn script_callee(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
     }
 }
 
-fn foreground_call(node: tree_sitter::Node<'_>, source: &str, policy: &Value, bindings: &[(String, String, bool)], script: bool) -> bool {
+fn foreground_call(node: tree_sitter::Node<'_>, source: &str, policy: &Value, bindings: &[(String, String, bool)], method_bindings: &[(String, String, bool)], script: bool) -> bool {
     if !matches!(node.kind(), "call" | "call_expression" | "command" | "invocation_expression") { return false; }
     let content = text(node, source);
     if node.kind() == "command" && strings(&policy["heavy_commands"]).iter().any(|command| {
@@ -752,7 +795,9 @@ fn foreground_call(node: tree_sitter::Node<'_>, source: &str, policy: &Value, bi
     } else {
         callee.map(|n| text(n, source)).unwrap_or(content)
     };
-    let Some(resolved) = conduct_provenance(function, bindings, script) else { return true; };
+    // For a str method a long literal counts as a short one; every other binding of the name is followed as it is.
+    let followed = if callee.is_some_and(|callee| string_method(callee, source)) { method_bindings } else { bindings };
+    let Some(resolved) = conduct_provenance(function, followed, script) else { return true; };
     if resolved.iter().any(|value| contains_any(value, &policy["source_calls"])) { return true; }
     if !resolved.iter().any(|value| contains_any(value, &policy["launch_calls"])) { return false; }
     let mut arguments = content.to_string();

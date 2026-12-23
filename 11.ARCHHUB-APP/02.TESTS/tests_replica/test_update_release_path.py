@@ -3025,3 +3025,89 @@ def test_a_running_app_stuck_on_an_unconfirmed_boot_installs_the_newer_release_w
     assert update.install_if_safe(closing=False, canvas_running=False, user_idle=True) is True
     assert installed and installed[0]["applied"] is True
     assert qu.installed_build_id(app) == "20261207-1836-0b5c1c3"
+
+
+def _save_update_choice(state, value):
+    folder = state / "settings"
+    folder.mkdir(parents=True, exist_ok=True)
+    text = value if isinstance(value, str) else json.dumps({"applicationSettings": {"update_auto_apply_on_quit": value}})
+    (folder / "settings.json").write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("saved, automatic", [(None, True), (True, True), (False, False), ("{half", False)])
+def test_ask_me_first_stops_every_unasked_install(tmp_path, monkeypatch, saved, automatic):
+    """Founder 2026-12-23: "Ask me first" was saved, yet a build was downloaded and Setup ran at the next start."""
+    import ast
+    from nodelang.application_update import APPLICATION_SETTINGS
+    assert APPLICATION_SETTINGS == "applicationSettings"
+    if saved is not None:
+        _save_update_choice(tmp_path, saved)
+    assert qu.automatic_updates(tmp_path) is automatic
+
+    class Checked(Exception):
+        pass
+
+    def stop(_seconds):
+        raise Checked
+    checks = []
+    monkeypatch.setattr(qu, "_claim_maintainer", lambda _app: True)
+    monkeypatch.setattr(qu, "state_directory", lambda: tmp_path)
+    monkeypatch.setattr(qu, "check_for_update", lambda *a: checks.append(1) or {})
+    with pytest.raises(Checked):  # it waits and looks at the choice again, so switching back needs no restart
+        qu.maintain(tmp_path, sleep=stop)
+    assert checks == [1] * automatic
+
+    # The launcher's own start-up block runs, with Setup replaced.
+    path = ROOT / "01.APP/nodelang/launcher.py"
+    block = next(n for n in ast.parse(path.read_text(encoding="utf-8")).body if isinstance(n, ast.Try)
+                 and any(isinstance(m, ast.alias) and m.name == "begin_update_boot" for m in ast.walk(n)))
+    for pressed in (False, True):  # his own press, kept on the staged build, always installs
+        installs = []
+        monkeypatch.setattr(qu, "begin_update_boot", lambda *a: {"staged": True, "status": "staged", "requested": pressed})
+        monkeypatch.setattr(qu, "apply_staged", lambda *a, **k: installs.append(1) or {"applied": False, "status": "failed"})
+        exec(compile(ast.Module([block], []), str(path), "exec"),
+             {"state_dir": tmp_path, "Path": Path, "__file__": str(path), "_start_boot_phase": lambda _name: None})
+        assert installs == [1] * (automatic or pressed)
+
+
+def test_a_press_survives_a_desktop_that_closes_too_slowly(tmp_path, monkeypatch):
+    _save_update_choice(tmp_path, False)
+    updates = tmp_path / "updates"
+    updates.mkdir()
+    (updates / "staged.json").write_text(json.dumps({"build_id": "20261224-0900-abcdef0", "sha256": "a" * 64}))
+    monkeypatch.setattr(qu, "state_directory", lambda: tmp_path)
+    monkeypatch.setattr(qu, "_desktop_running", lambda: True)
+    assert qu._release_line("20261207-1836-0b5c1c3", {"build_id": "20261224-0900-abcdef0"}, "", qu._updater_phase(tmp_path),
+                            None).endswith("press Update to install it.")
+    qu.hand_off(tmp_path / "ArchHub", relaunch=True, sleep=lambda _s: None, wait_seconds=2)
+    assert json.loads((updates / "staged.json").read_text())["requested"] is True
+
+
+def test_changing_his_mind_or_the_code_during_a_check_stops_the_background_installer(tmp_path, monkeypatch):
+    _save_update_choice(tmp_path, True)
+    code = tmp_path / "quiet_update.py"
+    code.write_text("one")
+    monkeypatch.setattr(qu, "__file__", str(code))
+    monkeypatch.setattr(qu, "_claim_maintainer", lambda _app: True)
+    monkeypatch.setattr(qu, "state_directory", lambda: tmp_path)
+    monkeypatch.setattr(qu, "_desktop_running", lambda: False)
+    monkeypatch.setattr(qu, "apply_staged", lambda *a, **k: pytest.fail("installed after he chose Ask me first"))
+
+    def check(*_args):
+        _save_update_choice(tmp_path, False)
+        return {"staged": True, "status": "staged"}
+    monkeypatch.setattr(qu, "check_for_update", check)
+    assert qu.maintain(tmp_path, sleep=lambda _seconds: code.write_text("two")) == 0
+
+
+@pytest.mark.parametrize("saved, automatic", [(True, True), (False, False), ("{half", False)])
+def test_the_background_timer_checks_only_when_updates_are_automatic(tmp_path, saved, automatic):
+    import threading
+    from nodelang.application_update import ApplicationUpdate, default_update_policy
+    _save_update_choice(tmp_path, saved)
+    update = ApplicationUpdate.__new__(ApplicationUpdate)
+    update._lock, update._closed, update._state, update._next_check = threading.RLock(), False, "idle", 0
+    update._policy, checks = (lambda: default_update_policy(tmp_path)), []
+    update.check, update.status = (lambda: checks.append(1)), (lambda: "waiting")
+    update.check_if_due()
+    assert checks == [1] * automatic

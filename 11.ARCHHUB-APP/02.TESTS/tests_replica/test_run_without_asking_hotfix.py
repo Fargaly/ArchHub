@@ -177,3 +177,8 @@ def test_agent_python_that_deploys_still_waits(tool):
 
 def test_an_approve_gate_he_placed_on_the_canvas_keeps_waiting():
     assert _canvas_node("approval.gate", {})["approvalId"]
+
+
+def test_python_sent_through_host_exec_that_deploys_still_waits():
+    data = {"engine": "blender.execute_python", "code": DEPLOYS}
+    assert _verdict("host.exec", data) == ("ask", "money-or-deploy")

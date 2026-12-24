@@ -2705,7 +2705,9 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         if founder:
             return "ask", "founder-data-delete"
         cwd = event.get("cwd") or ""
-        code = str(data.get("code") or "") if isinstance(data, dict) and "python" in tool else ""
+        held = data if isinstance(data, dict) else {}
+        engine = tool + " " + str(held.get("engine") or held.get("name") or held.get("host") or "")
+        code = str(held.get("code") or "") if re.search(r"python|blender|rhino", engine, re.I) else ""
         if not _draft_call(event["tool"], data) and (_money_or_deploy(tool, action_name, data, cwd) or
                 code and _runs(["python", "-c", code], cwd, 0, _deploy_leaf) or  # what its Python deploys or pays
                 _PAYMENT_API.search(str(data)) and _leaves_his_account(action, event["tool"], data, cwd)):

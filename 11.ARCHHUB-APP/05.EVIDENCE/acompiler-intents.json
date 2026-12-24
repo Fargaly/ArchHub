@@ -14180,7 +14180,7 @@
       ]
     },
     "HOTUPDATE1": {
-      "source": "Founder 2026-12-24 (translated): finished fixes go out as small hot updates to him and to everybody, and the last big update follows; the update comes out today. Installing it over the 7 December or the 22 December build must finish and must keep his settings, permissions and chat choices. Personal data stays masked before any model call, as in the 22 December build.",
+      "source": "Founder 2026-12-24 (translated): finished fixes go out as small hot updates to him and to everybody, and the last big update follows; the update comes out today. Installing it over the 7 December build must finish and must keep his settings, permissions and chat choices; a PC with a build from 14 to 22 December keeps that build whole and gets the next full update. Keys and passwords stay masked before any model call; personal data stays masked where the replaced build masked it.",
       "scope": [
         "01.APP/bridges/whatsapp/authorize.mjs",
         "01.APP/bridges/whatsapp/link.mjs",
@@ -14199,6 +14199,7 @@
         "02.TESTS/tests_replica/test_install_prune.py",
         "02.TESTS/tests_replica/test_redact_pii.py",
         "02.TESTS/tests_replica/test_release_status.py",
+        "02.TESTS/tests_replica/test_setup_admission.py",
         "02.TESTS/tests_replica/test_whatsapp_link.py",
         "02.TESTS/tests_replica/test_workshop_live.py"
       ]

@@ -2521,6 +2521,11 @@ def write_permissions(changes, environment=None, path: Path | None = None, capab
     changes = dict(changes)
     for key in (TOOLS_SIGNATURE, TOOLS_VERSION, STANDING_SIGNATURE):
         changes.pop(key, None)
+    if path.is_file():  # settings this build can't read are never replaced by the defaults
+        try:
+            checked_permissions(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError, AttributeError) as unread:
+            raise ValueError("Your saved permissions could not be read, so nothing was saved over them.") from unread
     raw = _json_object(path)  # the marker, once set, stays; only the settings route sets it
     migrated = raw.get(TOOLS_MIGRATED) is True or (changes.pop(TOOLS_MIGRATED, None) is True and settings_route)
     changes.pop(TOOLS_MIGRATED, None)

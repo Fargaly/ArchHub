@@ -383,6 +383,15 @@ def test_compiled_setup_refuses_malformed_or_stale_requests_untouched(court, tmp
     assert request.read_text(encoding="utf-8") == raw
 
 
+@pytest.mark.parametrize("build", ["20261207-1836-0b5c1c3", "20261214-1347-759107d", "20261222-0928-b7d895b"])
+def test_compiled_setup_installs_over_every_december_build(court, tmp_path, build):
+    """One version for everybody: no earlier build is told to wait for another update."""
+    app, runtime, _fixture = _layout(tmp_path)
+    (app / "BUILD_ID").write_text(build + "\n", encoding="utf-8")
+    code, refused, _seen = _setup(court, tmp_path, app, runtime)
+    assert (code, refused) == (0, "") and (app / "payload.txt").exists()
+
+
 def test_compiled_fresh_install_proceeds_with_an_empty_runtime_left_by_an_uninstall(court, tmp_path):
     app, runtime, _fixture = _layout(tmp_path)  # ArchHub-Runtime exists, no supervisor script, no environment
     code, refused, _seen = _setup(court, tmp_path, app, runtime, "/python=" + str(tmp_path / "missing" / "python.exe"))

@@ -1528,3 +1528,15 @@ def test_tail_tools_that_act_from_his_accounts_go_only_through_call_write(tmp_pa
     assert refused == {'ok': False, 'state': 'refused',
                        'reason': 'Delete for everyone is switched off in this build; nothing was deleted.'}
     assert events == []
+
+
+def test_home_layout_saved_before_home_finished_reading_keeps_the_rest(tmp_path):
+    from nodelang.nograph_server import JsonFile
+    from nodelang.settings_owner import home_layout
+    settings = JsonFile(tmp_path / 'settings.json', {})
+    settings.update({'homeLayout': None})
+    home_layout('setHomeLayout', [{'width': 320, 'collapsed': True, 'resume': 'a', 'order': ['a'], 'hidden': []}], settings)
+    saved = home_layout('setHomeLayout', [{'sections': ['Today']}], settings)['homeLayout']
+    assert saved == {'width': 320, 'collapsed': True, 'resume': 'a', 'order': ['a'], 'hidden': [], 'sections': ['Today']}
+    with pytest.raises(ValueError, match='could not be saved'):
+        home_layout('setHomeLayout', [{'unknown': 1}], settings)

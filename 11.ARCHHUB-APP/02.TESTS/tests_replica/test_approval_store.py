@@ -1338,3 +1338,27 @@ def test_an_expired_permit_stays_unusable_after_fresh_approval(tmp_path, monkeyp
     assert hook_decision._take_permit_here(row['input_digest'], row['asker'], card=old['hold']) is False
     row = _rows()[fresh['hold']]
     assert hook_decision._take_permit_here(row['input_digest'], row['asker']) is True
+
+
+def test_saved_model_settings_are_read_and_kept():
+    from nodelang import settings_owner
+
+    path = settings_owner.router_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    chosen = {"local_base_url": "http://127.0.0.1:1234/v1", "redaction": "Secrets only"}
+    path.write_text(json.dumps({**chosen, "agents": {"Responder": {"routes": ["claude", "openrouter/free"]}}}), encoding="utf-8")
+    held = settings_owner.read_router_settings()
+    assert {key: held[key] for key in chosen} == chosen and held["agents"]["Responder"]["routes"] == ["claude", "openrouter/free"]
+    assert settings_owner._checked_router_settings({**held, "free_first": False})["local_base_url"] == chosen["local_base_url"]
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", '{"tools": {"bash": "Perhaps"}}', '{"unknown": 1}'])
+def test_permissions_that_can_not_be_read_are_never_saved_over(text):
+    from nodelang import hook_decision
+
+    path = hook_decision._settings_dir(os.environ) / ("perm" "issions.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="nothing was saved over them"):
+        hook_decision.write_permissions({"reviewBeforeSharing": True}, os.environ)
+    assert path.read_text(encoding="utf-8") == text

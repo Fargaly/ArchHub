@@ -619,6 +619,33 @@ def test_previous_manifest_only_drops_owned_unchanged_files(install_root, capsys
     assert log.index("PRUNE DRY RUN [\"app/changed.py\"") < log.index("PRUNE nodelang/dropped.py")
 
 
+def test_a_newer_builds_receipt_names_its_hook_launcher_and_setup_still_finishes(install_root):
+    """Seen on a real PC on 2026-12-23: "PRUNE refused: invalid previous installed manifest", Setup stopped half way."""
+    root = install_root
+    _manifest(root)
+    _add_row(root, "nodelang/dropped.py")
+    digest = _add_row(root, prune.HOOK_LAUNCHER)
+    prune.prune(root, digest)
+    assert prune.HOOK_LAUNCHER in json.loads((root / prune.RECEIPT).read_text())["manifest"]
+    assert set(prune.prune(root, _manifest(root))) == {"nodelang/dropped.py"}
+    assert (root / prune.HOOK_LAUNCHER).is_file()
+    assert not prune.valid_row("runtime/hooks/other.exe", "0" * 64)
+
+
+@pytest.mark.parametrize("build, as_written", [
+    ("20261207-1836-0b5c1c3", True), ("20261120-143339-44754205914-1-7c364326cfec80539087ac8153d5616322a78955", True),
+    ("20261207-2138-9e49bf5", False), ("20261222-0928-b7d895b", False), ("20270101-1200-abcdef0", False),
+    ("previous-build", False), (None, False),
+])
+def test_setup_keeps_addresses_as_written_only_where_the_replaced_app_did(install_root, build, as_written):
+    root = install_root
+    (root / "BUILD_ID").unlink(missing_ok=True)
+    if build:
+        (root / "BUILD_ID").write_text(build, encoding="utf-8")
+    prune.prune(root, _manifest(root))
+    assert (root / "settings" / prune.ADDRESSES_MARK).is_file() is as_written
+
+
 @pytest.mark.parametrize("name", ["nodelang/user.archhub", "app/owner.db", "studio/owner.sqlite3",
                                    "bridges/owner.sqlite-wal", "app/user.json", "studio/user.yaml",
                                    "nodelang/user.toml", "app/run.log", "bridges/owner.sqlite3-shm",

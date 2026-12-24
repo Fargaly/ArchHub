@@ -11,6 +11,7 @@ import os
 import re
 import socket
 import tempfile
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -60,11 +61,45 @@ def revit_addin_years() -> list[str]:
     return sorted(years)
 
 
+class CentralSyncRefused(ValueError):
+    """The script syncs to the central model, or saves as one; it was not sent."""
+
+
+# Syncing to central changes the model for the whole team, so only his own click in Revit does it.
+_CENTRAL_SYNC = re.compile(
+    r"SynchronizeWithCentral|SynchronizeNow|SynchronizeAndModifySettings|ID_FILE_SAVE_TO_(?:MASTER|CENTRAL)|"
+    r"WriteTransmissionData|SaveAsCentral(?!\s*=\s*false\s*[;,}])", re.I)
+_CS_TOKEN = re.compile(
+    r'(?P<text>\$*"""(?s:.*?)"""|(?:@\$?|\$@)"(?:[^"]|"")*"|\$?"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])+\')|'
+    r"(?P<note>//[^\n]*|/\*(?s:.*?)\*/)")
+_CS_NESTED_TEXT = re.compile(r'\$@?"+[^"]*\{[^}"]*"')  # $"{f("//")}": where the text ends is unclear
+_CS_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{1,4}))")
+_CS_JOIN = re.compile(r'"\s*\+\s*[$@]*"')
+
+
+def _unescaped(found) -> str:
+    code = int(next(filter(None, found.groups())), 16)
+    return chr(code) if code < 0x110000 else ""
+
+
+def syncs_central(code: str) -> bool:
+    """This C# names a sync to central or a save as central. Comments do not count; escaped names and names split
+    over joined strings do. A name the script builds in another way passes: the bridge inside Revit must stop that."""
+    code = str(code or "")
+    if not _CS_NESTED_TEXT.search(code):
+        code = _CS_TOKEN.sub(lambda token: " " if token["note"] else token[0], code)
+    code = _CS_JOIN.sub("", _CS_ESCAPE.sub(_unescaped, code))
+    return bool(_CENTRAL_SYNC.search("".join(c for c in code if unicodedata.category(c) != "Cf")))
+
+
 def _call(port: int, route: str, body: Mapping[str, object] | None = None,
           timeout: float = _READ_TIMEOUT) -> dict:
     # The one authenticated client (host_bridge_auth.bridge_request): every
     # route but /ping is signed per request; /ping is identity only.
     from .host_bridge_auth import bridge_request
+    if route == "/exec" and syncs_central((body or {}).get("code")):
+        raise CentralSyncRefused("Syncing to the central model is his alone, by his own click in Revit. This script was not "
+                                 "run. Remove the sync, or the save as central, and run it again.")
     url = "http://%s:%d%s" % (BROKER_HOST, port, route)
     status, answer = bridge_request(url, body, timeout=timeout, sign=route != "/ping")
     if status != 200:

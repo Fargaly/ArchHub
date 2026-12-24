@@ -38,6 +38,8 @@ LEGACY_DIRS = ('_config_backup_2026-06-01', '_deploy_backup_20260623-002259',
 LEGACY_IDENTITY_FILE = 'nodelang/legacy_cleanup_identities.json'
 # The one runtime file in the inventory: the agents' hook launcher, so its installed bytes are verified like product code.
 HOOK_LAUNCHER = 'runtime/hooks/codex_hook_launcher.exe'
+# settings/<this file>: the app this Setup replaced sent addresses to models as written, so that stays the default here.
+ADDRESSES_MARK = 'personal-data-as-written'
 # bridges/<name> folders installed whole ([Files] "..\bridges\<name>\*" in ArchHub.iss).
 RUNTIME_BRIDGES = ("whatsapp", "telegram")
 # Compiled per host year from bridges/sources; check_host_payloads covers them.
@@ -404,6 +406,22 @@ def prepare(root, manifest, expected, attempt=""):
     save_state(root, state)
 
 
+def keep_addresses(root):
+    """This app masks personal data before a model call. Builds before 7 December 2026 21:38 did not: a PC coming from one
+    keeps its default (only secrets masked), so a mail address in a request still reaches the draft it is meant for.
+
+    BUILD_ID still names the replaced build here. One that can't be read, or a new PC, gets the masking."""
+    try:
+        build = (root / "BUILD_ID").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return
+    if re.match(r"[0-9]{8}-[0-9]{4}", build) and build[:13] < "20261207-2138":
+        if not plain(root / "settings"):
+            raise ValueError("PRUNE refused: redirected settings folder")
+        (root / "settings").mkdir(exist_ok=True)
+        (root / "settings" / ADDRESSES_MARK).write_text("1", encoding="utf-8")
+
+
 def plain_license(path):
     info = path.lstat()
     return (_plain(path) and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
@@ -505,6 +523,7 @@ def prune(root, expected):
     for name in ("source-manifest.tsv", RECEIPT, "BUILD_ID"):
         if not plain(root / name):
             raise ValueError("PRUNE refused: redirected install metadata")
+    keep_addresses(root)
     raw = (root / "source-manifest.tsv").read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected:
         raise ValueError("installed source manifest digest mismatch")
@@ -558,6 +577,7 @@ def prune(root, expected):
     candidates = {name: digest for name, digest in previous.items() if name not in keep}
     candidates.update({name: row["sha256"] for name, row in pending.items() if name not in keep})
     candidates = {name: digest for name, digest in candidates.items() if valid_row(name, digest or '0' * 64)}
+    candidates.pop(HOOK_LAUNCHER, None)
     if not has_previous and cutoff:
         for name in sorted(ROOTS):
             for path in files(root / name):

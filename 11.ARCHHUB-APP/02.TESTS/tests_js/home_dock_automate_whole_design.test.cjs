@@ -713,3 +713,44 @@ test('Needs you count stays identical across Home, header, bell, dock and tabs w
   assert.match(await page.locator('section[aria-label="Waiting for you"] .eyebrow').innerText(), /Waiting for you · 1/i);
   assert.deepEqual(errors, []);
 });
+
+// The two run lists said "Done" for every run that had not failed by name, and showed the oldest runs of a long history.
+test('Both run lists show each run with its real state, newest first', async t => {
+  const browser = await chromium.launch({headless: true, executablePath: resolveBrowserExecutable()});
+  t.after(() => browser.close());
+  const {page, errors} = await mountStudioPage(browser, {width: 1440, height: 900}, {realCanvas: true, beforeMount: () => {
+    const start = 1780000000, states = ['succeeded', 'failed', 'waiting-for-approval', 'declined', 'unconfirmed', 'running'];
+    // The file's order: oldest first. Runs 0-5 are older than the eight shown.
+    const saved = Array.from({length: 12}, (_, i) => ({id: 'r' + i, kind: i % 2 ? 'trigger.schedule' : 'manual', state: states[i % 6], start: start + i * 60, end: states[i % 6] === 'running' ? null : start + i * 60 + 5}));
+    window.ArchHubAPI.refreshProjects = async () => ({ok: true});
+    window.ArchHubAPI.sessionRuns = async (path, limit) => [null, ...saved.slice(-limit).map(row => ({...row}))];  // a damaged line must not empty the panel
+    window.ArchHubAPI.runNode = async () => { saved.push({id: 'pressed', kind: 'trigger.emit', state: 'failed', start: start + 9000, end: start + 9001}); return {succeeded: false}; };
+    window.approveWaiting = () => { saved.find(row => row.id === 'r8').state = 'succeeded'; s = {...s, graph: {...s.graph, revision: s.graph.revision + 1}}; return window.ArchHubAPI.setInspectorWidth(321); };
+    let s = window.ArchHubAPI.getSnapshot();
+    window.ArchHubAPI.getSnapshot = () => s;
+    s.graph.nodes.push({id: 'trig-0', fixed: false, type: 'trigger.schedule', category: 'Trigger', title: 'Every morning', pure: false, status: 'Idle', x: 420, y: 320, params: {}, parameterSchema: [], inputs: [], outputs: []});
+    s.runs = [{id: 'other-canvas', title: 'Another canvas', status: 'Done'}];
+  }});
+  await page.getByRole('navigation', {name: 'Main navigation'}).getByRole('button', {name: 'Canvas', exact: true}).click();
+  await page.locator('.dx-home-root[data-screen="task-file"]').waitFor({timeout: 5000});
+  await page.locator('[data-design="toolbar.automate"]').click();
+  const rows = page.locator('[data-automate-runs] .arow2');
+  await rows.first().waitFor();
+  const words = () => rows.locator('.ast').allTextContents();
+  const expected = ['Running', 'Unconfirmed · check the result', 'Ended · you rejected it', 'Waiting for approval', 'Failed', 'Succeeded', 'Running', 'Unconfirmed · check the result'];
+  assert.deepEqual(await words(), expected);
+  await page.evaluate(() => window.approveWaiting());
+  await page.waitForFunction(() => document.querySelectorAll('[data-automate-runs] .arow2 .ast')[3]?.textContent === 'Succeeded');
+  await page.locator('[data-trigger-card="trig-0"]').getByRole('button', {name: 'Run now', exact: true}).click();
+  await page.waitForFunction(() => document.querySelector('[data-automate-runs] .arow2 .ast')?.textContent === 'Failed');
+  assert.equal(await rows.count(), 8);
+  assert.doesNotMatch(await page.locator('[data-automate-runs]').innerText(), /Another canvas|Done/);
+  await page.locator('[data-graph-node="chk-1"]').first().click();
+  const list = page.locator('[data-node-runs]');
+  await list.locator('[data-run-row="pressed"]').waitFor();
+  assert.match(await list.locator('[data-run-row="pressed"]').innerText(), /Manual run\s*Failed/);
+  assert.equal(await list.locator('[data-run-row]').count(), 8);
+  assert.deepEqual((await list.locator('[data-run-row] > span:last-child').allTextContents()).slice(1), ['Running', 'Unconfirmed · check the result', 'Ended · you rejected it', 'Succeeded', 'Failed', 'Succeeded', 'Running']);
+  assert.equal(await list.locator('button[data-run-row]').count(), 0);  // a saved run has no state per card to open
+  assert.deepEqual(errors, []);
+});

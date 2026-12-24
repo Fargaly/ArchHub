@@ -25,14 +25,16 @@ def router_settings_path():
 
 def read_router_settings():
     from .model_router import DEFAULT_FREE_ROUTE, LM_STUDIO_BASE, _OPENROUTER_FREE_MODELS_DEFAULT
-    from .agent_work import PERSONAL
+    from .agent_work import PERSONAL, REDACTION_LEVELS
+    from .host_addin_retarget import ADDRESSES_MARK
+    as_written = router_settings_path().with_name(ADDRESSES_MARK).exists()  # Setup: this PC's app never masked them
     defaults = {'default_model': DEFAULT_FREE_ROUTE,
                 'fallback_models': ['openrouter/' + model for model in _OPENROUTER_FREE_MODELS_DEFAULT], 'free_first': True,
                 'providers': {'openrouter': {'credential': 'wcm://ArchHub/openrouter', 'enabled': True}},
                 'agents': {},
                 'generation': {'max_tokens': 900, 'temperature': 0.0, 'top_p': 1.0},
                 'local_base_url': LM_STUDIO_BASE,
-                'redaction': PERSONAL}
+                'redaction': REDACTION_LEVELS[1] if as_written else PERSONAL}
     try:
         path = router_settings_path()
         if path.stat().st_size > 65536:
@@ -834,7 +836,7 @@ def home_layout(function='readHomeLayout', args=(), settings=None):
             raise ValueError('Your Home layout could not be saved.')
         # Settings can publish an empty or older record before Home finishes reading.
         # A board edit preserves session preferences and fills missing defaults.
-        held = settings.read().get('homeLayout', {})
+        held = settings.read().get('homeLayout') or {}
         value = {**default, **{key: item for key, item in held.items() if key in allowed}, **value}
         if type(value['width']) is not int or not 240 <= value['width'] <= 440 or type(value['collapsed']) is not bool:
             raise ValueError('Choose a session list width from 240 to 440 pixels.')

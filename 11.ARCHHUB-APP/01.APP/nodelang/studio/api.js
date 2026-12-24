@@ -14,7 +14,7 @@ const listeners=new Set();
 let filePollTimer=null;  // the open-file poll; runs only while a screen is subscribed
 let canvas=null, session=null, commands=null, renewing=null, scopeEpoch=0, accountEpoch=0;
 let graphNavigation=Promise.resolve(), requestedGraph=null;
-let refreshTimer=null, refreshInFlight=false, taskRefreshInFlight=null, ready=false, accountSignInPending=false;
+let refreshTimer=null, refreshInFlight=false, taskRefreshInFlight=null, approvalRefreshInFlight=null, approvalReads=0, approvalReadShown=0, ready=false, accountSignInPending=false;
 const nativeReview=Boolean(window.ARCHHUB_NATIVE_APPROVAL);
 // No PC online (phone T4): the cloud serves the Studio its PC last served (offline_studio.py) with boot {offline:true}.
 // The account is checked by the cloud, chat answers on the cloud model, and everything else says it waits for a PC.
@@ -319,9 +319,9 @@ function openGraph(id) {
  graphNavigation=opened.catch(()=>{});
  return opened;
 }
-async function workshop(fn,args=[]) {
+async function workshop(fn,args=[],signal=undefined) {
  const binding=workshopBinding();if(!binding)return unavailable(fn,'Workshop owner unavailable');
- const response=await request('/api/universal/workshop',{action:'data-api',function:fn,args,...binding,request_id:window.crypto.randomUUID()});
+ const response=await request('/api/universal/workshop',{action:'data-api',function:fn,args,...binding,request_id:window.crypto.randomUUID()},true,signal);
  return response.result;
 }
 const desktopActions=['setDesktopProgram','offerDesktopAction','prepareDesktopAction','setScheduleResponsibility','reviewScheduledWork'];
@@ -329,12 +329,16 @@ const watcherActions=['setWatcherHost','setWatcherView','addDimension','editWall
 const hostSkillActions=['importHostSkill','inspectConnectorBundle','configureConnectorBundle','installConnectorBundle','setHostSkillEnabled','auditHostSkill'];
 const approvalActions=['postponeApproval','resumeApproval','contestDecision','refreshApproval','reviewProofRow','setApprovalRubric'];
 const researchActions=['runValuation','runResearchNode','setResearchReview','correctAnswerSource'];
-async function refreshApprovals() {
+const approvalOf=(task,approvals)=>approvals.findLast(card=>(card.work===task.id||card.taskIds?.includes(task.id))&&card.status!=='superseded')?.id;
+async function refreshApprovals(bounded=false) {
+ const read=++approvalReads;
  const epoch=scopeEpoch,binding=JSON.stringify(workshopBinding());
- const approvals=await workshop('listApprovals');
+ const approvals=await workshop('listApprovals',[],bounded?AbortSignal.timeout(15000):undefined);
  if(epoch!==scopeEpoch||binding!==JSON.stringify(workshopBinding()))return state.approvals;
  if(!Array.isArray(approvals))return approvals;  // same contract as refreshTasks: the owner's refusal is the answer, not a throw
- const tasks=state.tasks.map(task=>({...task,approvalId:approvals.findLast(card=>(card.work===task.id||card.taskIds?.includes(task.id))&&card.status!=='superseded')?.id}));
+ if(read<approvalReadShown)return state.approvals;  // a later read, or his own answer, is already shown
+ approvalReadShown=read;
+ const tasks=state.tasks.map(task=>({...task,approvalId:approvalOf(task,approvals)}));
  publish({approvals,tasks,approvalActionsReady:true});return approvals;
 }
 async function refreshTasks(details=true) {
@@ -349,7 +353,7 @@ async function refreshTasks(details=true) {
   : {workshopMessages:[],workshopMessagesMore:false,workshopMessagesBefore:null,workshopMessagesScope:null};
  const opened=new Map(state.tasks.map(t=>[t.id,t]));
  const fileOwned=['fileMessages','path','sessionId','parameters'];
- publish({tasks:tasks.map(t=>{const old=opened.get(t.id)||{};const projected=key=>Object.hasOwn(t,key)?t[key]:(fileOwned.includes(key)?old[key]:undefined);return {...t,messages:t.messages||[],steps:t.steps||[],reviews:t.reviews||[],queuedMessages:t.queuedMessages||[],
+ publish({tasks:tasks.map(t=>{const old=opened.get(t.id)||{};const projected=key=>Object.hasOwn(t,key)?t[key]:(fileOwned.includes(key)?old[key]:undefined);return {...t,approvalId:approvalOf(t,state.approvals),messages:t.messages||[],steps:t.steps||[],reviews:t.reviews||[],queuedMessages:t.queuedMessages||[],
   workflow:projected('workflow'),activity:projected('activity'),plan:projected('plan'),agents:projected('agents'),progress:projected('progress'),parameters:projected('parameters'),
   scope:projected('scope'),rules:projected('rules'),fileMessages:projected('fileMessages'),path:projected('path'),folders:projected('folders'),references:projected('references'),sessionId:projected('sessionId')};}),
    ...roomPage,liveAgents:Array.isArray(liveAgents)?liveAgents:[]});
@@ -490,6 +494,8 @@ window.addEventListener('archhub:update-ready',()=>{
 });
 async function refreshLive() {
  if(!ready||!desktopAdmitted()||document.hidden||listeners.size===0)return state.tasks;
+ // His approvals are read on every screen and wait for no other list: a slow session list or an open canvas hides none.
+ if(!approvalRefreshInFlight)approvalRefreshInFlight=refreshApprovals(true).catch(error=>publish({connectionNotice:error.message})).finally(()=>{approvalRefreshInFlight=null;});
  if(activeSurface==='canvas'){
   if(!canvasRefresh)canvasRefresh=(async()=>{
    await api.tickSchedules(true);
@@ -503,7 +509,7 @@ async function refreshLive() {
  refreshInFlight=true;
  try {
   await taskRefreshInFlight;
-  for(const refresh of [refreshAgents,...(Array.isArray(state.hosts)?[api.readHostAvailability]:[]),()=>refreshApplicationUpdate(true),refreshAccount,api.listProviders,refreshSettingsControls,refreshApprovals,refreshWatcher,refreshHostSkills,refreshDesktop,refreshNotifications]){
+  for(const refresh of [refreshAgents,...(Array.isArray(state.hosts)?[api.readHostAvailability]:[]),()=>refreshApplicationUpdate(true),refreshAccount,api.listProviders,refreshSettingsControls,refreshWatcher,refreshHostSkills,refreshDesktop,refreshNotifications]){
    if(activeSurface==='canvas')break;
    try{await refresh();}catch(error){publish({connectionNotice:error.message});}
   }
@@ -909,7 +915,7 @@ for(const name of hostSkillActions)api[name]=async(...args)=>{
  if(name==='inspectConnectorBundle')publish({connectorBundle:result});
  await refreshHostSkills();await refreshApprovals();return result;
 };
-const settleCard=(id,status)=>publish({approvals:state.approvals.map(c=>c.id===id?{...c,status}:c)});
+const settleCard=(id,status)=>{approvalReadShown=approvalReads+1;publish({approvals:state.approvals.map(c=>c.id===id?{...c,status}:c)});};
 async function answerHeld(card, decision, remember='') {
  try {
   const result=await workshop('answerApproval',[card.approvalKind,card.id,card.input_digest,decision,remember]);

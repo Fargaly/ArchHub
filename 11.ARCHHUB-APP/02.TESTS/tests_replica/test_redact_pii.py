@@ -203,6 +203,23 @@ def state(tmp_path, monkeypatch):
     return root
 
 
+@pytest.mark.parametrize("as_written, saved, level", [
+    (False, None, "Secrets and personal data"), (True, None, "Secrets only"),
+    (False, '{"free_first": true}', "Secrets and personal data"), (True, '{"free_first": true}', "Secrets only"),
+    (False, '{"redaction": "Secrets only"}', "Secrets only"),
+    (True, '{"redaction": "Secrets and personal data"}', "Secrets and personal data"),
+    (True, '{"redaction": "Something else"}', "Secrets and personal data"), (True, "{broken", "Secrets and personal data"),
+])
+def test_the_level_without_a_saved_choice_follows_the_app_this_pc_had(state, as_written, saved, level):
+    from nodelang.host_addin_retarget import ADDRESSES_MARK
+    from nodelang.model_router import redaction_level
+    if as_written:
+        (state / "settings" / ADDRESSES_MARK).write_text("1", encoding="utf-8")
+    if saved is not None:
+        (state / "settings" / "router.json").write_text(saved, encoding="utf-8")
+    assert redaction_level() == level
+
+
 class _Answer:
     def __init__(self, payload):
         self.raw = json.dumps(payload).encode("utf-8")

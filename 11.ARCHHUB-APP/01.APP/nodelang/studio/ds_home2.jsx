@@ -348,10 +348,10 @@
       }
       let live = true;
       setRunsLoad({status: 'waiting', rows: [], message: ''});
-      api.sessionRuns(path, 20).then(
+      api.sessionRuns(path, 1000).then(
         rows => {
           if (!live) return;
-          const list = Array.isArray(rows) ? rows : [];
+          const list = Array.isArray(rows) ? rows.filter(Boolean) : [];
           setRunsLoad({status: list.length > 0 ? 'loaded' : 'empty', rows: list, message: ''});
         },
         error => {
@@ -403,15 +403,16 @@
       u.setToast?.('Trigger removed.');
     });
     const runTriggerNow = trig => u.act(async () => {
-      let status = 'Done';
       if (trig.fromGraph && typeof api.runNode === 'function') {
-        try { const res = await api.runNode(trig.id); if (res && res.succeeded === false) status = 'Needs review'; } catch { status = 'Failed'; }
+        try { await api.runNode(trig.id); } finally { setAttempt(v => v + 1); }  // the engine saved the run and its real state: read it
+        return;
       }
-      setLocalRuns(prev => [{id: 'run-' + (prev.length + 1), kind: trig.title, status, at: 'Just now'}, ...prev]);
-      u.setToast?.('Ran ' + trig.title + '.');
+      setLocalRuns(prev => [{id: 'run-' + (prev.length + 1), kind: trig.title, status: 'Not run', at: Date.now() / 1000}, ...prev]);
+      u.setToast?.(trig.title + ': Not run');
     });
-    const combinedRuns = [...localRuns, ...runsLoad.rows, ...(s.runs || []).filter(r => !runsLoad.rows.some(x => x.id === r.id) && !localRuns.some(x => x.id === r.id)).map(r => ({id: r.id, kind: r.title || 'Workflow', status: r.status || 'Done', at: 'Recorded'}))];
-    const runsStatus = localRuns.length || (s.runs || []).length ? 'loaded' : runsLoad.status;
+    // A saved canvas: its own history only. Studio's rows have no time and may belong to another canvas.
+    const combinedRuns = [...localRuns, ...runsLoad.rows, ...(path ? [] : s.runs || [])].sort((a, b) => window.UI.runAt(b) - window.UI.runAt(a)).slice(0, 8).map(r => ({id: r.id, title: r.title, ...window.UI.runLine(r)}));
+    const runsStatus = combinedRuns.length ? 'loaded' : runsLoad.status;
     return <section className="v48-automate-inspector" data-design="inspector.automate.panel" aria-label="Automate">
       {pausedAll && <div className="abanner" role="status"><span>All automations on this PC are paused.</span><button type="button" className="dx-quiet" disabled={busy} onClick={event => executeAction('projects.automations.togglePause', {api, u, paused: pausedAll, setBusy}, event)}>Resume all</button></div>}
       {!allTriggers.length ? <div className="aempty" data-automate-empty="">
@@ -457,7 +458,7 @@
         {runsStatus === 'waiting' && <p role="status">Reading automation runs…</p>}
         {runsStatus === 'error' && <div role="alert"><span>{runsLoad.message}</span><button type="button" className="dx-link" onClick={event => executeAction('ui.select', () => setAttempt(v => v + 1), event)}>Retry</button></div>}
         {runsStatus === 'empty' && <p className="muted" data-automate-runs-empty="">No automation runs recorded yet.</p>}
-        {runsStatus === 'loaded' && <div className="aruns2" data-automate-runs="">{combinedRuns.slice(0, 8).map(run => <div className="arow2" key={run.id}><div className="arun2"><b>{run.kind || run.trigger || 'Run'}</b><span className={'ast ' + (/done|ok/i.test(run.status || '') ? 's-ok' : /fail|err/i.test(run.status || '') ? 's-err' : 's-warn')}>{run.status || 'Done'}</span><span className="muted">{run.at || run.startedAt || ''}</span></div></div>)}</div>}
+        {runsStatus === 'loaded' && <div className="aruns2" data-automate-runs="">{combinedRuns.slice(0, 8).map(run => <div className="arow2" key={run.id}><div className="arun2"><b>{run.title || run.kind}</b><span className="ast" style={{color: run.color}}>{run.word}</span><span className="muted">{run.time}</span></div></div>)}</div>}
       </div>
     </section>;
   }

@@ -457,7 +457,10 @@ def test_an_idle_connector_does_not_re_check_every_declarations_process_each_sec
         def create_time(self):
             return 1.0
     monkeypatch.setattr(psutil, 'Process', Process)
+    monkeypatch.setattr(psutil, 'pids', lambda: [1, 2])        # both ids are listed, so each is asked once
+    monkeypatch.setattr(psutil, 'boot_time', lambda: 0.0)
     monkeypatch.setattr(agent_declarations, '_VERDICTS', {})
+    monkeypatch.setattr(agent_declarations, '_RUNNING', (None, 0, frozenset(), 0))
     alive, dead = {'pid': 1, 'created_at': 1.0}, {'pid': 2, 'created_at': 1.0}
     assert [agent_declarations._alive(alive) for _ in range(5)] == [True] * 5
     assert [agent_declarations._alive(dead) for _ in range(5)] == [False] * 5

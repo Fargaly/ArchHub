@@ -346,7 +346,7 @@
       api.sessionRuns(path, 1000).then(
         rows => {
           if (!live) return;
-          const list = Array.isArray(rows) ? rows : [];
+          const list = Array.isArray(rows) ? rows.filter(Boolean) : [];
           setRunsLoad({status: list.length > 0 ? 'loaded' : 'empty', rows: list, message: ''});
         },
         error => {

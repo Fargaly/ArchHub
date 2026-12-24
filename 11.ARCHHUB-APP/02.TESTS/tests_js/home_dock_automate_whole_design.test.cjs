@@ -686,7 +686,7 @@ test('Both run lists show each run with its real state, newest first', async t =
     // The file's order: oldest first. Runs 0-5 are older than the eight shown.
     const saved = Array.from({length: 12}, (_, i) => ({id: 'r' + i, kind: i % 2 ? 'trigger.schedule' : 'manual', state: states[i % 6], start: start + i * 60, end: states[i % 6] === 'running' ? null : start + i * 60 + 5}));
     window.ArchHubAPI.refreshProjects = async () => ({ok: true});
-    window.ArchHubAPI.sessionRuns = async (path, limit) => saved.slice(-limit).map(row => ({...row}));
+    window.ArchHubAPI.sessionRuns = async (path, limit) => [null, ...saved.slice(-limit).map(row => ({...row}))];  // a damaged line must not empty the panel
     window.ArchHubAPI.runNode = async () => { saved.push({id: 'pressed', kind: 'trigger.emit', state: 'failed', start: start + 9000, end: start + 9001}); return {succeeded: false}; };
     window.approveWaiting = () => { saved.find(row => row.id === 'r8').state = 'succeeded'; s = {...s, graph: {...s.graph, revision: s.graph.revision + 1}}; return window.ArchHubAPI.setInspectorWidth(321); };
     let s = window.ArchHubAPI.getSnapshot();
@@ -713,6 +713,7 @@ test('Both run lists show each run with its real state, newest first', async t =
   await list.locator('[data-run-row="pressed"]').waitFor();
   assert.match(await list.locator('[data-run-row="pressed"]').innerText(), /Manual run\s*Failed/);
   assert.equal(await list.locator('[data-run-row]').count(), 8);
+  assert.deepEqual((await list.locator('[data-run-row] > span:last-child').allTextContents()).slice(1), ['Running', 'Unconfirmed · check the result', 'Ended · you rejected it', 'Succeeded', 'Failed', 'Succeeded', 'Running']);
   assert.equal(await list.locator('button[data-run-row]').count(), 0);  // a saved run has no state per card to open
   assert.deepEqual(errors, []);
 });

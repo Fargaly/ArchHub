@@ -15640,6 +15640,7 @@
         "02.TESTS/tests_replica/test_release_status_court.py",
         "02.TESTS/tests_replica/test_update_real_handoff.py",
         "02.TESTS/tests_replica/test_install_prune.py",
+        "02.TESTS/tests_replica/test_repair_install.py",
         "05.EVIDENCE/acompiler-intents.json",
         "../.github/workflows/release.yml",
         "../.github/workflows/site-release-sync.yml",

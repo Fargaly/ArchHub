@@ -15784,6 +15784,8 @@
       "scope": [
         "01.APP/nodelang/agent_declarations.py",
         "01.APP/nodelang/application_update.py",
+        "01.APP/nodelang/clean_revit_adapter.py",
+        "01.APP/nodelang/command_registry.py",
         "01.APP/nodelang/hook_decision.py",
         "01.APP/nodelang/launcher.py",
         "01.APP/nodelang/native_agent_hooks.py",
@@ -15792,16 +15794,50 @@
         "01.APP/nodelang/nograph_server.py",
         "01.APP/nodelang/quiet_update.py",
         "01.APP/nodelang/session_files.py",
+        "01.APP/nodelang/settings_owner.py",
         "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/ds_screens.jsx",
         "01.APP/nodelang/workshop_mailbox.py",
         "01.APP/nodelang/workshop_tasks.py",
+        "02.TESTS/tests/test_brokers_restored.py",
+        "02.TESTS/tests_js/home_dock_automate_whole_design.test.cjs",
         "02.TESTS/tests_replica/test_alive_cache_keeps_dead_verdicts.py",
+        "02.TESTS/tests_replica/test_central_sync_stop.py",
+        "02.TESTS/tests_replica/test_command_registry.py",
         "02.TESTS/tests_replica/test_live_fix.py",
         "02.TESTS/tests_replica/test_live_speed.py",
         "02.TESTS/tests_replica/test_session_files.py",
         "02.TESTS/tests_replica/test_update_release_path.py",
         "03.TOOLS/tools/live_fix.py",
-        "05.EVIDENCE/acompiler-intents.json"
+        "05.EVIDENCE/acompiler-intents.json",
+        "02.TESTS/tests_js/studio_fixcanvas.test.cjs",
+        "02.TESTS/tests_replica/test_approval_store.py"
+      ]
+    },
+    "HOTUPDATE1": {
+      "source": "Founder 2026-12-24 (translated): finished fixes go out as small hot updates to him and to everybody, and the last big update follows; the update comes out today. Installing it over the 7 December build must finish and must keep his settings, permissions and chat choices; a PC with a build from 14 to 22 December keeps that build whole and gets the next full update. Keys and passwords stay masked before any model call; personal data stays masked where the replaced build masked it.",
+      "scope": [
+        "01.APP/bridges/whatsapp/authorize.mjs",
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/nodelang/agent_work.py",
+        "01.APP/nodelang/baboom_standard.py",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/host_addin_retarget.py",
+        "01.APP/nodelang/model_execution_broker.py",
+        "01.APP/nodelang/model_router.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/whatsapp_link.py",
+        "02.TESTS/tests/test_brokers_restored.py",
+        "02.TESTS/tests_replica/test_approval_store.py",
+        "02.TESTS/tests_replica/test_command_registry.py",
+        "02.TESTS/tests_replica/test_install_prune.py",
+        "02.TESTS/tests_replica/test_redact_pii.py",
+        "02.TESTS/tests_replica/test_release_status.py",
+        "02.TESTS/tests_replica/test_setup_admission.py",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "02.TESTS/tests_replica/test_workshop_live.py"
       ]
     },
     "RELEASEWORKFLOW": {
@@ -15833,6 +15869,28 @@
         "02.TESTS/tests_replica/test_studio_window_is_one_page.py",
         "05.EVIDENCE/acompiler-intents.json",
         "../15.RELEASES/windows/ci-tests.txt"
+      ]
+    },
+    "ONEVERSION": {
+      "source": "Founder 2026-12-24 (translated): why is everything not in one version and one update? The fixes made on the 7 December line join the batch, which holds the 22 December build; nothing ships from a second line. Setup installs over every earlier build. A PC coming from a build that sent addresses to models as written keeps that default; a new PC masks them.",
+      "scope": [
+        "01.APP/nodelang/clean_revit_adapter.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/host_addin_retarget.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/ds_screens.jsx",
+        "02.TESTS/tests_js/home_dock_automate_whole_design.test.cjs",
+        "02.TESTS/tests_js/studio_fixcanvas.test.cjs",
+        "02.TESTS/tests_replica/test_approval_store.py",
+        "02.TESTS/tests_replica/test_central_sync_stop.py",
+        "02.TESTS/tests_replica/test_command_registry.py",
+        "02.TESTS/tests_replica/test_install_prune.py",
+        "02.TESTS/tests_replica/test_redact_pii.py",
+        "02.TESTS/tests_replica/test_setup_admission.py",
+        "02.TESTS/tests_replica/test_workshop_live.py",
+        "05.EVIDENCE/acompiler-intents.json"
       ]
     }
   }

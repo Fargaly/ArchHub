@@ -14198,7 +14198,9 @@
         "02.TESTS/tests_replica/test_command_registry.py",
         "02.TESTS/tests_replica/test_install_prune.py",
         "02.TESTS/tests_replica/test_redact_pii.py",
-        "02.TESTS/tests_replica/test_whatsapp_link.py"
+        "02.TESTS/tests_replica/test_release_status.py",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "02.TESTS/tests_replica/test_workshop_live.py"
       ]
     }
   }

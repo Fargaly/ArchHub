@@ -14149,6 +14149,7 @@
         "01.APP/nodelang/agent_declarations.py",
         "01.APP/nodelang/application_update.py",
         "01.APP/nodelang/clean_revit_adapter.py",
+        "01.APP/nodelang/command_registry.py",
         "01.APP/nodelang/hook_decision.py",
         "01.APP/nodelang/launcher.py",
         "01.APP/nodelang/native_agent_hooks.py",
@@ -14157,23 +14158,23 @@
         "01.APP/nodelang/nograph_server.py",
         "01.APP/nodelang/quiet_update.py",
         "01.APP/nodelang/session_files.py",
+        "01.APP/nodelang/settings_owner.py",
         "01.APP/nodelang/studio/api.js",
+        "01.APP/nodelang/studio/ds_home2.jsx",
+        "01.APP/nodelang/studio/ds_screens.jsx",
         "01.APP/nodelang/workshop_mailbox.py",
         "01.APP/nodelang/workshop_tasks.py",
+        "02.TESTS/tests/test_brokers_restored.py",
+        "02.TESTS/tests_js/home_dock_automate_whole_design.test.cjs",
         "02.TESTS/tests_replica/test_alive_cache_keeps_dead_verdicts.py",
         "02.TESTS/tests_replica/test_central_sync_stop.py",
+        "02.TESTS/tests_replica/test_command_registry.py",
         "02.TESTS/tests_replica/test_live_fix.py",
         "02.TESTS/tests_replica/test_live_speed.py",
         "02.TESTS/tests_replica/test_session_files.py",
         "02.TESTS/tests_replica/test_update_release_path.py",
         "03.TOOLS/tools/live_fix.py",
-        "05.EVIDENCE/acompiler-intents.json",
-        "01.APP/nodelang/studio/ds_screens.jsx",
-        "01.APP/nodelang/studio/ds_home2.jsx",
-        "02.TESTS/tests_js/home_dock_automate_whole_design.test.cjs",
-        "01.APP/nodelang/command_registry.py",
-        "01.APP/nodelang/settings_owner.py",
-        "02.TESTS/tests_replica/test_command_registry.py"
+        "05.EVIDENCE/acompiler-intents.json"
       ]
     }
   }

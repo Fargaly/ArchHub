@@ -17,11 +17,11 @@ const document_=(id='doc-nested',title='Nested')=>({format:'archhub',version:1,i
     {id:'c',type:'thing.agent',title:'Agent',fixed:true,params:{reference:'held'},ports:{source:[],target:[]},position:{x:600,y:20}}],
   wires:[],groups:[],notes:[],viewport:{x:0,y:0,zoom:1},properties:{revision:4}});
 
-async function mount({holdSave=null,refuseParam=false,slowDiscovery=null,cloud=null,holdValidate=null,subject=null,workshop=null}={}) {
+async function mount({holdSave=null,refuseParam=false,slowDiscovery=null,cloud=null,holdValidate=null,subject=null,workshop=null,limits=null}={}) {
   const calls=[], timers=[], files={[PATH]:document_(),[TOP]:document_('doc-top','Top')};
   let revision=4;
   const who=subject||{id:'fixcanvas-fixture'};
-  const context = vm.createContext({console,structuredClone,URLSearchParams,AbortSignal,setTimeout,clearTimeout,
+  const context = vm.createContext({console,structuredClone,URLSearchParams,AbortSignal:limits?{timeout:()=>{const stop=new AbortController();limits.push(stop);return stop.signal;}}:AbortSignal,setTimeout,clearTimeout,
     CustomEvent:class {constructor(type, options){this.type=type;this.detail=options?.detail;}},
     document:{hidden:false,addEventListener(){}},crypto:{randomUUID:()=>'id-'+calls.length},
     requestAnimationFrame:fn=>setTimeout(fn,0),cancelAnimationFrame:clearTimeout,
@@ -35,7 +35,7 @@ async function mount({holdSave=null,refuseParam=false,slowDiscovery=null,cloud=n
       if(url==='/api/universal/desktop-access')data={ok:true,admitted:true,state:'admitted',subject:who.id};
       else if(url==='/api/commands')data={commands:[]};  // The command owner serves the menu catalogue at startup (f8b5feea).
       else if(url==='/api/universal/cloud-session'&&cloud)data=await cloud;
-      else if(url==='/api/universal/workshop'&&workshop)data=await workshop(body.function);
+      else if(url==='/api/universal/workshop'&&workshop)data=await workshop(body.function,init.signal);
       else if(url==='/api/universal/application-update'&&slowDiscovery)data=await slowDiscovery;
       else if(url==='/api/session-files'){
         const action=body.action;
@@ -270,6 +270,37 @@ for(const surface of ['home','canvas'])test('an approval shows on '+surface+' wh
  failing=true;await tick();assert.equal(waiting(),'app:ask:1:pending','a failed read keeps what he sees');failing=false;
  rows=[{id:'app:ask:1',status:'approved',approvalKind:'ask'}];await tick();
  assert.equal(waiting(),'app:ask:1:approved');
+});
+
+test('an older approvals answer never brings back the card he just approved, and his task keeps its card',async()=>{
+ let status='pending',held=null;const card=()=>({id:'app:ask:1',status,approvalKind:'ask',input_digest:'d',work:'task-1'});
+ const {api,timers}=await mount({workshop:async fn=>{
+  if(fn==='listApprovals'){const result=[card()],gate=held;if(gate)await gate.promise;return {ok:true,result};}
+  if(fn==='answerApproval'){status='approved';return {ok:true,result:{status}};}
+  return {ok:true,result:fn==='listTasks'?[{id:'task-1',title:'T'}]:[]};
+ }});
+ const shown=()=>api.getSnapshot().approvals.map(row=>row.status).join(),pause=()=>new Promise(r=>setTimeout(r,40));
+ api.subscribe(()=>{});for(const timer of timers)void timer();await pause();
+ assert.equal(shown(),'pending');
+ assert.equal(api.getSnapshot().tasks[0].approvalId,'app:ask:1','a session list read after the approvals keeps the card on its task');
+ const gate=()=>{let open;const promise=new Promise(r=>{open=r;});return {promise,open};},older=gate(),after=gate();
+ held=older;for(const timer of timers)void timer();await pause();  // this read left while the card was pending
+ held=after;const approving=api.approve('app:ask:1');await pause();assert.equal(shown(),'approved');
+ const seen=[];api.subscribe(()=>seen.push(shown()));older.open();await pause();  // it lands before the re-read after his answer
+ assert.equal(shown(),'approved');after.open();await approving;await pause();
+ assert.equal(shown(),'approved');assert.ok(!seen.includes('pending'),'never pending again');
+});
+
+test('an approvals read that never answers ends, and the next one shows the card',async()=>{
+ let hang=true;const limits=[];
+ const {api,timers}=await mount({limits,workshop:async(fn,signal)=>{
+  if(fn==='listApprovals'&&hang)return new Promise((_,reject)=>signal?.addEventListener('abort',()=>reject(signal.reason)));
+  return {ok:true,result:fn==='listApprovals'?[{id:'app:ask:1',status:'pending',approvalKind:'ask'}]:[]};
+ }});
+ const pause=()=>new Promise(r=>setTimeout(r,40)),tick=async()=>{for(const timer of timers)void timer();await pause();};
+ api.subscribe(()=>{});await tick();assert.equal(api.getSnapshot().approvals.length,0);
+ hang=false;for(const limit of limits)limit.abort(Error('The approvals read took too long'));await pause();await tick();
+ assert.equal(api.getSnapshot().approvals[0].status,'pending');
 });
 
 test('visible Canvas combines scheduling and conditional freshness in one timer request',async()=>{

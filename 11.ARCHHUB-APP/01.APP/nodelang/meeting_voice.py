@@ -32,6 +32,9 @@ for _folder in JOB.get('paths', []):  # the pinned runtime first, then the app (
 for _bin in glob.glob(os.path.join(JOB.get('site', '~'), 'nvidia', '*', 'bin')):  # CUDA 12 cuBLAS + cuDNN wheels
     os.add_dll_directory(_bin)
     os.environ['PATH'] = _bin + os.pathsep + os.environ['PATH']
+if JOB:  # before faster-whisper and Silero load their native parts
+    from nodelang.daily_work_worker import vc_runtime
+    vc_runtime()
 
 NAME = 'Darwish'
 VOICE_WAIT_S = 0.05   # a free socket is looked for this often

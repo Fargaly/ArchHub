@@ -106,12 +106,9 @@ def _alive(pid: int) -> bool:
     return str(pid) in out
 
 
-# Same custody as the installer's Python: the official build, pinned by SHA-256, per user, no PATH change.
-_NODE = ("node-v24.23.0-win-x64", "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772")
-
-
 def _runtime(home: Path) -> tuple[str, list[str]]:
-    """(node, npm command): a system Node 22.5+ if present, else the pinned official build fetched once."""
+    """(node, npm command): a system Node 22.5+ if present, else the Node ArchHub brings for everything
+    (daily_work_nodes, the one pinned downloader)."""
     hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     node = shutil.which("node")
     if node and shutil.which("npm"):
@@ -124,20 +121,14 @@ def _runtime(home: Path) -> tuple[str, list[str]]:
             # An unreadable system Node falls through to the pinned build below.
             import logging
             logging.getLogger(__name__).info("system Node not usable for the WhatsApp link: %s", unusable)
-    name, digest = _NODE
-    folder = home / "runtime" / name
-    if not (folder / "node.exe").is_file():
-        import hashlib
-        import io
-        import urllib.request
-        import zipfile
-        with urllib.request.urlopen(f"https://nodejs.org/dist/{name.split('-')[1]}/{name}.zip",
-                                    timeout=_P["download_timeout"]) as response:
-            data = response.read()
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise RuntimeError("The downloaded Node.js did not match its pinned checksum")
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            archive.extractall(home / "runtime")
+    # An earlier ArchHub kept this same build beside the link: used where it is, not fetched again.
+    folder = next((node.parent for node in (home / "runtime").glob("node-*/node.exe")), None)
+    if folder is None:
+        from .daily_work_nodes import ensure_runtime
+        try:
+            folder = next(ensure_runtime("node", budget_s=_P["install_timeout"]).glob("bin/*/node.exe")).parent
+        except (ValueError, StopIteration) as refused:  # not the pinned file
+            raise RuntimeError(str(refused) or "its program is missing") from refused
     node = str(folder / "node.exe")
     return node, [node, str(folder / "node_modules" / "npm" / "bin" / "npm-cli.js")]
 
@@ -403,7 +394,9 @@ def _whisper() -> dict:
     """The app's own whisper.cpp runtime and multilingual model (daily_work_nodes, fetched and verified once),
     so the bridge hears new voice notes on this PC (D-071). Without them voice notes stay "[voice note]"."""
     try:
-        from .daily_work_nodes import ensure_runtime, ensure_whisper_model
+        from .daily_work_nodes import ensure_runtime, ensure_whisper_model, speech_lacks
+        if speech_lacks():  # nothing is fetched for a program that can't start here
+            raise RuntimeError(speech_lacks())
         binary = next(iter(sorted(ensure_runtime("whisper", budget_s=_P["install_timeout"]).glob("bin/**/whisper-cli.exe"))), None)
         model = ensure_whisper_model(_P["voice_model"])
     except Exception as failed:  # offline or refused: messages still flow, voice notes stay untranscribed
@@ -460,7 +453,8 @@ def transcribe_voice(message_id: str, root: Optional[Path] = None) -> dict:
     except Exception:  # noqa: BLE001 - runtime resolution never becomes a contact reply
         return {"ok": False, "cause": "voice runtime unavailable"}
     if not runtime or not ffmpeg:
-        return {"ok": False, "cause": "voice runtime unavailable"}
+        from .daily_work_nodes import speech_lacks
+        return {"ok": False, "cause": (not runtime and speech_lacks().rstrip(".")) or "voice runtime unavailable"}
     with _voice_slot(message_id, root) as acquired:
         if not acquired:
             return {"ok": False, "cause": "transcription slot timed out"}

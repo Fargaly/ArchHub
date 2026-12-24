@@ -1177,7 +1177,10 @@ def sign_in_launch(row_id, *, environ=None, popen=None, startfile=None):
         raise ModelRouteRefused("ArchHub has no sign-in for %s." % row_id)
     found = find_assistant(known[row_id], environ)
     if not found:
-        raise ModelRouteRefused("Install %s first, then sign in." % row_id)
+        name = next(name for row, name, _executable in SUBSCRIPTION_CLIS if row == row_id)
+        raise ModelRouteRefused("%s is not on this PC yet. Press Get in Settings › This PC › Dependencies, then sign in." % name
+                                if row_id in ("claude-code", "codex", "gemini-cli", "opencode") else
+                                "%s is not on this PC, so there is nothing to sign in to." % name)
     command = CLI_SIGN_IN.get(row_id)
     if command is None:
         (startfile or os.startfile)(found)
@@ -1497,8 +1500,7 @@ def composer_readiness(route: object, *, environ=None, secrets_loader=None,
         assistant = destination.url.split(":", 1)[1]
         if _LOCAL_CLI["broker"] is not None and not _LOCAL_CLI["broker"].local_cli_executable(assistant):
             return answer("unavailable", text,
-                          "%s is not installed on this machine. Install it, or choose another model."
-                          % destination.provider, ["choose_model"])
+                          _assistant_absent(assistant, destination.provider), ["choose_model"])
         return answer("ready", text, "", [])
     held = families[destination.family]
     return answer(held["state"], text, held["message"], held["actions"])
@@ -2607,6 +2609,14 @@ def _payload_from_event_stream(raw: bytes, *, require_complete: bool = False) ->
 _LOCAL_CLI: dict = {"broker": None}
 
 
+def _assistant_absent(assistant, provider):
+    """What to do about an assistant that isn't here: one press for the four ArchHub brings (managed_dependencies). No
+    download starts from a route: a fallback may only be trying the next model."""
+    if assistant in ("claude", "codex", "gemini", "opencode"):
+        return "%s is not on this PC yet. Press Get in Settings › This PC › Dependencies, or choose another model." % provider
+    return "%s is not on this PC. Choose another model." % provider
+
+
 def bind_local_cli_broker(broker) -> None:
     """The application names the one broker local-cli/ chats run through, and
     the assistants' versions start being read in the background at once, so
@@ -2631,9 +2641,7 @@ def _local_cli_chat(destination, messages, *, timeout, before_dispatch, session=
     assistant, _, model = destination.model.partition("/")
     executable = broker.local_cli_executable(assistant)
     if not executable:
-        raise ModelRouteRefused(
-            "%s is not installed on this machine. Install it, or choose another model."
-            % destination.provider, reason_code="provider_unavailable")
+        raise ModelRouteRefused(_assistant_absent(assistant, destination.provider), reason_code="provider_unavailable")
     if assistant in _CLI_FAIL_CLOSED:
         installed = installed_cli_version(executable) if executable else None
         if installed != _CLI_VERIFIED_VERSIONS[assistant]:
@@ -2649,9 +2657,7 @@ def _local_cli_chat(destination, messages, *, timeout, before_dispatch, session=
         partial = str(said.get("text") or said.get("partial") or "").strip()
         error_code = str(said.get("error_code") or "no answer")
         if said.get("error_code") == "provider_unavailable":
-            raise ModelRouteRefused(
-                "%s is not installed on this machine. Install it, or choose another model."
-                % destination.provider, reason_code="provider_unavailable")
+            raise ModelRouteRefused(_assistant_absent(assistant, destination.provider), reason_code="provider_unavailable")
         raise ModelRouteRefused(
             "%s did not answer (%s). Try again, or choose another model."
             % (destination.provider, error_code),

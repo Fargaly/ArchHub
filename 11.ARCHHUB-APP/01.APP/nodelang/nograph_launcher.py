@@ -241,12 +241,22 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
         app.processEvents()
     started = time.perf_counter()
 
+    def bring_programs():
+        # Git, Node, uv, GitHub and PowerShell 7 for the agents, then the large tools (REQ-d93822ef04).
+        try:
+            from .managed_dependencies import bring_at_start
+            bring_at_start()
+        except Exception as failure:  # noqa: BLE001 - the app opens whatever happens here
+            print('  programs   : not checked (%s: %s)' % (type(failure).__name__, str(failure)[:200]), flush=True)
+
     def boot_server():
         from .cloud_session import DesktopAccess
         from .nograph_server import NoGraphServer
         from .pipeline_engines import PIPELINE_ENGINES
-        return NoGraphServer(state_dir, port=int(os.environ.get('ARCHHUB_TEST_HTTP_PORT', '0')),
-                             engines=PIPELINE_ENGINES, desktop_access=DesktopAccess()).start()
+        served = NoGraphServer(state_dir, port=int(os.environ.get('ARCHHUB_TEST_HTTP_PORT', '0')),
+                               engines=PIPELINE_ENGINES, desktop_access=DesktopAccess()).start()
+        threading.Thread(target=bring_programs, name='archhub-programs-start', daemon=True).start()
+        return served
 
     if app is None:
         server = boot_server()

@@ -2620,8 +2620,9 @@ def _local_transport(env=None):
     import shutil
     import sys
     from .workshop_transport import WorkshopTransport
+    shipped = Path(__file__).resolve().parents[1] / "runtime" / "node.exe"  # Setup puts it beside nodelang
     node = (Path(sys._MEIPASS) / "runtime" / "node.exe" if getattr(sys, "frozen", False)
-        else shutil.which("node"))
+        else shipped if shipped.is_file() else shutil.which("node"))
     env = dict(env or {})
     # Agent registries (~/.claude/sessions, ~/.codex) live in the person's profile; an isolated
     # app profile names it explicitly so discovery reads where the agents really run.

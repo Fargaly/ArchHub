@@ -1964,6 +1964,7 @@ _APPLICATION_SETTING_SPECS = {
     "refusal_poll_ms": ("number", {"min": 1, "max": 3600000, "step": 1}),
     "quit_watchdog_ms": ("number", {"min": 1, "max": 3600000, "step": 1}),
     "account_http_ms": ("number", {"min": 1, "max": 3600000, "step": 1}),
+    "program_wait_ms": ("number", {"min": 500, "max": 60000, "step": 500}),
     "session_minimum_validity_seconds": ("number", {"min": 1, "max": 3600, "step": 1}),
     "session_poll_ms": ("number", {"min": 1, "max": 3600000, "step": 1}),
     "worker_join_ms": ("number", {"min": 1, "max": 3600000, "step": 1}),

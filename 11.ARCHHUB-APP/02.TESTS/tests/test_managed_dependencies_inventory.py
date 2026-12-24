@@ -22,9 +22,8 @@ def test_a_profile_without_a_global_npm_folder_reads_every_tool_as_not_installed
     from nodelang.managed_dependencies import ManagedDependencies, PACKAGES
     calls = []
     owner = ManagedDependencies(run=_npm(tmp_path / 'npm' / 'node_modules', {}, calls), find=lambda exe: None)
-    rows = owner.check()
-    assert [row['id'] for row in rows] and {row['state'] for row in rows} == {'Not installed'}
-    assert {row['id'] for row in rows} <= set(PACKAGES)
+    rows = [row for row in owner.check() if row['id'] in PACKAGES]   # the page also lists Git, Node and the local tools
+    assert {row['id'] for row in rows} == set(PACKAGES) and {row['state'] for row in rows} == {'Not installed'}
     assert 'ls' not in calls, 'npm ls is not asked about a global folder that does not exist'
 
 

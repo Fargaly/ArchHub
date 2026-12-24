@@ -137,7 +137,7 @@
     if (!chat || chat.status === 'waiting') return [row('start-waiting', 'Start a chat', 'Checking which agents this PC can start…', {})];
     if (chat.status === 'error') return [row('start-error', 'Start a chat', 'Could not check which agents can start: ' + chat.error + ' Choose to retry.', {act: api.listChatAgents})];
     if (!chat.rows.length) return [row('start-none', 'Start a chat', 'No chat agent can be started on this PC.', {})];
-    return chat.rows.map(r => r.startable ? {key: 'start:' + r.id, handle: 'start:' + r.id, start: r.id, name: r.name, detail: 'Start a new chat · it can read files, not change them'}
+    return chat.rows.map(r => r.startable ? {key: 'start:' + r.id, handle: 'start:' + r.id, start: r.id, name: r.name, detail: r.detail || 'Start a new chat · it can read files, not change them'}
       : row('start:' + r.id, r.name, r.reason || r.name + ' cannot be started on this PC.', {}));
   }
   // One composer turn: a start choice sends the plain prompt with agent=<id> (the server starts that chat agent or

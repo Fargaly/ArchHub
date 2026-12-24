@@ -1596,7 +1596,8 @@ def test_the_picker_list_has_nothing_startable_when_claude_is_not_on_path(instal
     monkeypatch.setenv('PATH', str(tmp_path / 'bin'))                    # only codex is there
     rows = _chat_agents_route()['agents']
     assert [row['startable'] for row in rows] == [False]
-    assert rows[0]['reason'] == 'Claude Code is not installed on this PC (looked for claude). Install it, then send again.'
+    assert rows[0]['reason'] == ('Claude Code is not installed on this PC (looked for claude). '
+                                 'Get it in Settings › This PC › Dependencies, then send again.')
     with pytest.raises(ValueError) as refused:                          # the same sentence a send gets
         acp_client.start_command('claude')
     assert str(refused.value) == rows[0]['reason'] and not log.exists()

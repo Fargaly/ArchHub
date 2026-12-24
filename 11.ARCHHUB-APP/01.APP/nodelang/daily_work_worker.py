@@ -13,6 +13,29 @@ import tempfile
 import traceback
 
 
+def window_folders():
+    """Where this app's window (PyQt6) keeps its copy of Microsoft's files."""
+    from importlib.util import find_spec
+    window = find_spec('PyQt6')
+    return [os.path.join(folder, 'Qt6', 'bin') for folder in (window.submodule_search_locations or [])] if window else []
+
+
+def vc_runtime():
+    """onnxruntime and ctranslate2 need Microsoft's msvcp140.dll and don't bring it. Windows' own copy wins, as before; a PC
+    without one uses the copy that came with this app's window (PyQt6), loaded by full path before they ask for it."""
+    if sys.platform != 'win32':
+        return
+    import ctypes
+    try:
+        ctypes.WinDLL('msvcp140.dll', winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+    except OSError:
+        for folder in window_folders():
+            for name in ('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll'):
+                file = os.path.join(folder, name)
+                if os.path.isfile(file):
+                    ctypes.WinDLL(file)
+
+
 def ifc_check(args):
     import numpy
     import ifcopenshell
@@ -203,6 +226,7 @@ def areas(args):
 
 
 def ocr(args):
+    vc_runtime()
     from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
     home = os.path.dirname(sys.path[0])
     models = os.path.join(home, 'models')
@@ -237,6 +261,8 @@ def whisper(args):
                                '-t', str(args['threads']), '-oj', '-of', stem, '-np'], capture_output=True, text=True,
                               encoding='utf-8', errors='replace',
                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if done.returncode & 0xFFFFFFFF == 0xC0000135:  # Windows: a file the program needs is not on this PC
+            raise RuntimeError('Speech to text does not work on this PC yet: Windows lacks a part it needs. Nothing was changed.')
         if done.returncode or not os.path.isfile(stem + '.json'):
             raise RuntimeError('whisper.cpp failed (%s): %s' % (done.returncode, (done.stderr or done.stdout)[-500:]))
         with open(stem + '.json', encoding='utf-8') as stream:

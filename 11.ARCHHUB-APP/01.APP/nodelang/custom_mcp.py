@@ -441,10 +441,31 @@ def _rpc_http_once(url, method, params, headers, opener):
     return _json_or_sse(raw)
 
 
+_STARTED_BY = {"node": "node", "npm": "node", "npx": "node", "uv": "uv", "uvx": "uv"}  # command -> the program it comes with
+
+
+def _program(row):
+    """The server's command on this PC; Node or uv still on its way is waited for, then the server starts."""
+    found = shutil.which(row["command"])
+    name = os.path.splitext(row["command"])[0].lower()
+    if found:
+        return found
+    if name == "docker":
+        raise McpRefused("%s runs in Docker. ArchHub cannot bring Docker, because it needs administrator rights and its "
+                         "own agreement with Docker." % row["name"])
+    from . import managed_dependencies as programs
+    if name in _STARTED_BY and programs.can_bring():
+        try:
+            programs.need(_STARTED_BY[name], row["name"])
+        except programs.NotReady as waited:
+            raise McpRefused(str(waited)) from waited
+    return shutil.which(row["command"])
+
+
 def _rpc_stdio(row, method, params, store):
     # shortcut: one process per call (start, initialize, one request, close); keep a live session
     # per server only when a slow-starting server makes nodes or agents wait.
-    command = shutil.which(row["command"]) or row["command"]
+    command = _program(row) or row["command"]
     env = {**os.environ, **{k: v for k, v in _secret_values(row, "env", store).items() if v}}
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:

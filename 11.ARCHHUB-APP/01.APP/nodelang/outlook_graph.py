@@ -73,8 +73,16 @@ def invoke(operation: str, params: Mapping[str, object], *, _runtime_checked: bo
     executable = shutil.which("pwsh")
     if not SCRIPT.is_file():
         return _failure("dependency-missing", "ArchHub's Microsoft Graph transport is missing; repair the ArchHub installation")
+    if not executable and operation not in ("prerequisites", "status", "disconnect"):  # a check never waits
+        from . import managed_dependencies as programs
+        if programs.can_bring():
+            try:
+                executable = programs.need("pwsh", "Your Microsoft mailbox")
+            except programs.NotReady as waited:
+                return _failure("dependency-missing", str(waited))
     if not executable:
-        return _failure("dependency-missing", "PowerShell 7 is required for Microsoft Graph; install it before connecting this mailbox")
+        return _failure("dependency-missing", "PowerShell 7 is not on this PC yet. ArchHub brings it by itself; "
+                        "Settings › This PC › Dependencies shows how far it is")
     if operation == "connect":
         category_access = params.get("category_access", False)
         meeting_access = params.get("meeting_access", False)

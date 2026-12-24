@@ -1,0 +1,49 @@
+name: Claude Code in the user folder
+
+# Does Claude Code find the Git, Node and pdftoppm that ArchHub brings into the user's folder, also when it is started in that
+# folder and when the user name is not in Latin letters? Needs no Setup, no account and no real model; it publishes nothing.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  places:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: selected
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        id: python
+        with:
+          python-version: '3.12'
+      - name: Give the check its own Python, called by full path only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item -Recurse (python -c "import sys; print(sys.base_prefix)") "$env:RUNNER_TEMP\check-python"
+          & "$env:RUNNER_TEMP\check-python\python.exe" -I -c "import ssl, ctypes"
+          if ($LASTEXITCODE -ne 0) { throw 'The copy of Python does not start.' }
+          & "$env:RUNNER_TEMP\check-python\python.exe" -m pip install --disable-pip-version-check -q -r selected/11.ARCHHUB-APP/requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw "ArchHub's packages did not install." }
+      # From here on only Windows PowerShell 5.1: PowerShell 7 is one of the programs that are put away.
+      - name: Put the programs away that a clean PC does not have
+        shell: powershell
+        run: |
+          & "$env:RUNNER_TEMP\check-python\python.exe" -E -s -B selected\11.ARCHHUB-APP\03.TOOLS\tools\clean_pc_check.py hide --scratch "$env:RUNNER_TEMP\clean-pc"
+          exit $LASTEXITCODE
+      - name: Start Claude Code in every place
+        shell: powershell
+        run: |
+          & "$env:RUNNER_TEMP\check-python\python.exe" -E -s -B selected\11.ARCHHUB-APP\03.TOOLS\tools\clean_pc_check.py places --scratch "$env:RUNNER_TEMP\clean-pc"
+          exit $LASTEXITCODE
+      - name: Put the programs back for GitHub's own last steps
+        if: always()
+        shell: powershell
+        run: |
+          & "$env:RUNNER_TEMP\check-python\python.exe" -E -s -B selected\11.ARCHHUB-APP\03.TOOLS\tools\clean_pc_check.py restore --scratch "$env:RUNNER_TEMP\clean-pc"
+          exit $LASTEXITCODE

@@ -671,7 +671,7 @@ fn ask(payload: &[u8], within: f64, vendor: &str, python: &Path, script: &Path) 
     }
     contain()?;
     let limit = Duration::from_secs_f64(within * 2.0 / 3.0);
-    let late = || format!("the hook decision gave no answer within {} s", limit.as_secs_f64());
+    let late = || format!("the hook decision gave no answer within {:.0} s", limit.as_secs_f64());
     let deadline = Instant::now() + limit;
     let mut command = Command::new(python);
     command.arg(script).args(["--vendor", vendor]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -807,7 +807,7 @@ fn run(arguments: &Arguments, payload: &[u8]) -> Result<String, String> {
     // extends the registered hook budget. ask() takes two thirds of the remaining registration allowance.
     let remaining = arguments.within - started.elapsed().as_secs_f64() * 1.5;
     if remaining <= 0.0 {
-        return Err(format!("the hook decision gave no answer within {} s", arguments.within * 2.0 / 3.0));
+        return Err(format!("the hook decision gave no answer within {:.0} s", arguments.within * 2.0 / 3.0));
     }
     let (python, script) = decision_paths()?;
     let (out, code) = ask(payload, remaining, arguments.vendor.name(), &python, &script)?;

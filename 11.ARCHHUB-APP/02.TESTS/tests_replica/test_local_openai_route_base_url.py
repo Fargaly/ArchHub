@@ -98,6 +98,12 @@ def test_a_save_checks_lmstudio_routes_against_the_new_base_not_the_old_file():
     assert resolve_model_route("lmstudio/qwen").url == "http://127.0.0.1:8081/v1/chat/completions"
 
 
+def test_an_address_written_with_v1_is_kept_and_asked_once():
+    saved = _owner().setRouterSettings({"default_model": "lmstudio/qwen", "local_base_url": "http://127.0.0.1:8080/v1/"})
+    assert saved["local_base_url"] == "http://127.0.0.1:8080/v1"
+    assert resolve_model_route("lmstudio/qwen").url == "http://127.0.0.1:8080/v1/chat/completions"
+
+
 def test_the_picker_lists_models_from_the_configured_server(stub_server):
     from nodelang.model_catalogue import local_models
     _owner().setRouterSettings({"local_base_url": "http://127.0.0.1:8090"})

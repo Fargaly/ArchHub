@@ -626,7 +626,11 @@ def test_a_newer_builds_receipt_names_its_hook_launcher_and_setup_still_finishes
     _add_row(root, "nodelang/dropped.py")
     digest = _add_row(root, prune.HOOK_LAUNCHER)
     prune.prune(root, digest)
-    assert prune.HOOK_LAUNCHER in json.loads((root / prune.RECEIPT).read_text())["manifest"]
+    receipt = json.loads((root / prune.RECEIPT).read_text())
+    assert prune.HOOK_LAUNCHER in receipt["owned_manifest"]
+    assert prune.HOOK_LAUNCHER not in receipt["manifest"], "an older Setup stops at a row it does not know"
+    receipt["manifest"] = receipt.pop("owned_manifest")   # as the builds of 22 December wrote it
+    (root / prune.RECEIPT).write_text(json.dumps(receipt), encoding="utf-8")
     assert set(prune.prune(root, _manifest(root))) == {"nodelang/dropped.py"}
     assert (root / prune.HOOK_LAUNCHER).is_file()
     assert not prune.valid_row("runtime/hooks/other.exe", "0" * 64)

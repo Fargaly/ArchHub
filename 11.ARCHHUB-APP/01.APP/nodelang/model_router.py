@@ -648,8 +648,8 @@ def checked_local_base_url(value: object) -> str:
     except ValueError:
         parts = port = None
     if (len(text) > 200 or parts is None or parts.scheme not in ("http", "https") or not parts.hostname
-            or parts.username is not None or parts.path or parts.query or parts.fragment or port == 0):
-        raise ValueError("The local model server must be an http address with no path, e.g. http://127.0.0.1:1234.")
+            or parts.username is not None or parts.path not in ("", "/v1") or parts.query or parts.fragment or port == 0):
+        raise ValueError("The local model server must be an http address with no path but /v1, e.g. http://127.0.0.1:1234.")
     host = parts.hostname
     if host != "localhost":
         try:
@@ -666,7 +666,9 @@ LOCAL_BASE_BEING_SAVED: ContextVar[Optional[str]] = ContextVar("LOCAL_BASE_BEING
 
 
 def local_openai_base() -> str:
-    """router.json's local_base_url, checked; read raw so validating router.json never recurses."""
+    """router.json's local_base_url, checked; read raw so validating router.json never recurses.
+
+    Local servers print their address with /v1. It is kept as he wrote it; every caller here adds /v1 itself."""
     base = LOCAL_BASE_BEING_SAVED.get()
     if base is None:
         from .settings_owner import router_settings_path  # noqa: PLC0415
@@ -676,7 +678,7 @@ def local_openai_base() -> str:
             held = {}  # no or unreadable router.json: the LM Studio default, as before
         base = held.get("local_base_url", LM_STUDIO_BASE) if type(held) is dict else LM_STUDIO_BASE
     try:
-        return checked_local_base_url(base)
+        return checked_local_base_url(base).removesuffix("/v1")
     except ValueError as exc:
         raise ModelRouteRefused(str(exc)) from None
 

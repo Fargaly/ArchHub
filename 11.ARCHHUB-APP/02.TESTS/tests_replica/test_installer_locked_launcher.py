@@ -161,7 +161,7 @@ def test_running_launchers_survive_replacement_and_unlocked_old_files_are_collec
         for digest, wanted in ((expected, "awaiting_boot"), ("0" * 64, "failed")):
             data["hook_launcher_sha256"] = digest
             result = qu.apply_staged(state, app, runner=lambda *a, **k: subprocess.CompletedProcess([], 0),
-                                     stop_runtime=None, drain=None)
+                                     stop_runtime=None, drain=lambda *_a: "")
             assert result["status"] == wanted, result
         print("POST-INSTALL launcher_sha256=%s hash_check=PASS mismatch_check=PASS" % expected)
     finally:

@@ -547,11 +547,26 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
         except (OSError, ValueError, RuntimeError) as refused:
             print('  logs       : prune skipped (%s)' % refused, flush=True)
     QTimer.singleShot(60_000, prune_old_logs)
+    def inspect_hotfix_window():
+        from .quiet_update import hotfix_unconfirmed, observe_hotfix_window
+        if not hotfix_unconfirmed(state_dir):
+            return
+        if observe_hotfix_window(state_dir, app_root, ready=False, failed=False).get('rolled_back'):
+            return
+        def observed(value):
+            if isinstance(value, dict):
+                def settle():
+                    ready = value.get('ready') is True and server.health_check()
+                    observe_hotfix_window(state_dir, app_root, ready=ready, failed=value.get('failed') is True)
+                threading.Thread(target=settle, name='archhub-hotfix-confirm', daemon=True).start()
+        view.page().runJavaScript("({ready:!!document.querySelector('#root > *') && !document.getElementById('studio-boot'),"
+                                 "failed:document.getElementById('studio-boot')?.dataset.bootPhase === 'error'})", observed)
     def consider_update():
         update = server.application_update
         if update is None:
             return
         try:
+            inspect_hotfix_window()
             if window.isVisible():
                 seen_open["value"] = True
             if not boot_check['done']:
@@ -612,6 +627,7 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
                 print('  router     : background provider warm skipped (%s)' % type(failure).__name__, flush=True)
         threading.Thread(target=warm, name='archhub-provider-warm', daemon=True).start()
     view.loadFinished.connect(warm_provider)
+    view.loadFinished.connect(lambda ok: inspect_hotfix_window())
     view.loadFinished.connect(lambda ok: threading.Thread(target=confirm_boot if ok else lambda: finish_app_folder(state_dir, healthy=False), name='archhub-update-confirm', daemon=True).start())
     restart['quit'] = quit_app
     code = app.exec()

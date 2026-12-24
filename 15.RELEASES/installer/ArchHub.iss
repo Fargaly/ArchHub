@@ -159,8 +159,8 @@ Source: "..\bridges\sources\max_mcp\max_mcp_startup.py"; DestDir: "{app}\bridges
 Source: "..\bridges\whatsapp\*"; DestDir: "{app}\bridges\whatsapp"; Flags: ignoreversion
 Source: "..\bridges\telegram\*"; DestDir: "{app}\bridges\telegram"; Flags: ignoreversion
 ; Compiled add-in closure per Revit / AutoCAD year the build machine carries; none when it carries none.
-Source: "{#HostPayloadPath}\bridges\revit\*"; DestDir: "{app}\bridges\revit"; Flags: recursesubdirs createallsubdirs ignoreversion skipifsourcedoesntexist
-Source: "{#HostPayloadPath}\bridges\autocad\*"; DestDir: "{app}\bridges\autocad"; Flags: recursesubdirs createallsubdirs ignoreversion skipifsourcedoesntexist
+Source: "{#HostPayloadPath}\bridges\revit\*"; DestDir: "{app}\bridges\revit"; Flags: recursesubdirs createallsubdirs onlyifdoesntexist skipifsourcedoesntexist; Check: CurrentBridgeBuild
+Source: "{#HostPayloadPath}\bridges\autocad\*"; DestDir: "{app}\bridges\autocad"; Flags: recursesubdirs createallsubdirs onlyifdoesntexist skipifsourcedoesntexist; Check: CurrentBridgeBuild
 Source: "{#HostPayloadPath}\HOST_ARTIFACTS.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\colleague_setup.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -176,6 +176,7 @@ Source: "..\archhub.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [UninstallDelete]
 ; Never recursively remove a directory that may contain user data.
+Type: files; Name: "{app}\.setup-recovery.lock"
 
 [Icons]
 Name: "{group}\ArchHub"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\archhub.ico"; AppUserModelID: "ArchHub.ArchHub"
@@ -198,6 +199,11 @@ Filename: "{app}\{#AppExe}"; Description: "Open ArchHub now (the first open inst
 
 var
   RuntimeRetiredFrom, RuntimeRetiredTo: TStringList;
+
+function CurrentBridgeBuild(): Boolean;
+begin
+  Result := Pos('\{#BuildId}\', ExpandConstant(CurrentFileName)) > 0;
+end;
 
 procedure StageLockedRuntimeBinary();
 var
@@ -393,6 +399,11 @@ function GetExitCodeProcessBounded(hProcess: Longint; var lpExitCode: Cardinal):
   external 'GetExitCodeProcess@kernel32.dll stdcall';
 function CloseHandleBounded(hObject: Longint): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
+function CreateFileBounded(lpFileName: String; dwDesiredAccess, dwShareMode: Cardinal; lpSecurityAttributes: Longint;
+  dwCreationDisposition, dwFlagsAndAttributes: Cardinal; hTemplateFile: Longint): Longint;
+  external 'CreateFileW@kernel32.dll stdcall';
+function LockFileBounded(hFile: Longint; dwFileOffsetLow, dwFileOffsetHigh, nNumberOfBytesToLockLow, nNumberOfBytesToLockHigh: Cardinal): BOOL;
+  external 'LockFile@kernel32.dll stdcall';
 
 { Runs Exe hidden and waits at most WaitMs. Returns its exit code, -1 when it
   was stopped at the limit, -2 when it could not start. }
@@ -632,13 +643,103 @@ begin
 end;
 { END connector admission }
 
+var
+  SetupCompleted: Boolean;
+  InstallAttempt: String;
+  InstallLock: Longint;
+
+{ BEGIN install lock (the court harness compiles exactly this block) }
+procedure ReleaseInstall();
+begin
+  if (InstallLock <> 0) and (InstallLock <> -1) then CloseHandleBounded(InstallLock);
+  InstallLock := 0;
+end;
+
+{ The byte of host_addin_retarget.LOCK that says "Setup is working". This process lives through the whole copy, none
+  of our Python helpers does, and Windows frees the byte when it ends in any way. A Setup run by hand also needs the
+  updater's byte. One that the updater started leaves it there, and only when the open record carries its attempt.
+  Returns '' when held, else why Setup stops before it touches a file. }
+function IsLink(Path: String): Boolean;
+var
+  Found: TFindRec;
+begin
+  Result := False;
+  if FindFirst(Path, Found) then
+  begin
+    FindClose(Found);
+    Result := Found.Attributes and $400 <> 0;
+  end;
+end;
+
+function HoldInstall(AppDir, Attempt: String): String;
+var
+  Path, Folder: String;
+  Bytes, Recorded: AnsiString;
+  Look: Integer;
+  Refused: Longint;
+begin
+  Result := 'ArchHub Setup could not use its own folder ' + AppDir + '. Your installed files were kept.';
+  ReleaseInstall();  { a second try from the same window }
+  Path := AppDir + '\.setup-recovery.lock';
+  Folder := AppDir + '\.setup-recovery';
+  if not ForceDirectories(AppDir) then Exit;
+  if IsLink(Path) then Exit;  { the lock would be written somewhere else }
+  if not FileExists(Path) then SaveStringToFile(Path, '00', False);
+  { read and write; others may open it too; it must exist; no inheritance by the programs Setup starts }
+  InstallLock := CreateFileBounded(Path, $C0000000, 3, 0, 3, 0, 0);
+  if InstallLock = -1 then Exit;
+  for Look := 1 to 20 do
+  begin
+    if LockFileBounded(InstallLock, 1, 0, 1, 0) then
+    begin
+      if LockFileBounded(InstallLock, 0, 0, 1, 0) then
+      begin
+        Result := '';
+        Exit;
+      end;
+      Refused := DLLGetLastError();
+      { A record behind a link is not read: it says nothing about this installation. }
+      if (Attempt <> '') and not IsLink(Folder) and not IsLink(Folder + '\transaction.json') and
+         LoadStringFromFile(Folder + '\transaction.json', Recorded) and
+         (Pos('"attempt": "' + Attempt + '"', String(Recorded)) > 0) then
+      begin
+        Result := '';
+        Exit;
+      end;
+      { Not ours: let go of the first byte again by closing, so that nobody waits for a Setup that will stop. }
+      ReleaseInstall();
+      InstallLock := CreateFileBounded(Path, $C0000000, 3, 0, 3, 0, 0);
+      if InstallLock = -1 then Exit;
+    end
+    else
+      Refused := DLLGetLastError();
+    { 33: another process holds the byte. Any other error is not an installation. }
+    if Refused <> 33 then Break;
+    Sleep(500);  { an app start may be putting files back; it needs a few seconds }
+  end;
+  if Refused = 33 then
+    Result := 'ArchHub is already being installed or updated. Your installed files were kept. Run this setup again in a few minutes.';
+  ReleaseInstall();
+end;
+
+{ END install lock }
+
 procedure DeinitializeSetup();
+var RecoveryCode: Integer;
 begin
   RestoreRetiredRuntimeBinaries();
   { An unfinished setup puts back every host file it set aside. }
   RestoreRetiredHostFiles();
-  { Connectors come back whether setup finished or not. }
-  DeleteFile(ExpandConstant('{app}\.archhub-installing'));
+  { Without the lock the record, the marker and the files belong to another installation. }
+  if (InstallLock <> 0) and (InstallLock <> -1) then
+  begin
+    { The reader this Setup brought, never one that lies in the app folder: that folder may lead elsewhere. }
+    if (not SetupCompleted) and FileExists(ExpandConstant('{app}\.setup-recovery\transaction.json')) then
+      Exec(FindPython(), '-E -s -B "' + ExpandConstant('{tmp}\host_addin_retarget.py') + '" --restore-transaction "' + ExpandConstant('{app}') + '" "' + InstallAttempt + '"', '', SW_HIDE, ewWaitUntilTerminated, RecoveryCode);
+    { Connectors come back whether setup finished or not. }
+    DeleteFile(ExpandConstant('{app}\.archhub-installing'));
+    ReleaseInstall();
+  end;
   ReleaseSetupDrain(ExtractFileDir(ExpandConstant('{app}')) + '\ArchHub-Runtime');
 end;
 
@@ -688,7 +789,7 @@ begin
       RaiseException('Post-install log could not be opened.');
     ExtractTemporaryFile('host_addin_retarget.py');
     ExtractTemporaryFile('source-manifest.tsv');
-    if not ExecAndLogOutput(FindPython(), '-u -E -s -B "' + ExpandConstant('{tmp}') + '\host_addin_retarget.py" --prepare "' + ExpandConstant('{app}') + '" "' + ExpandConstant('{tmp}') + '\source-manifest.tsv" {#InstalledManifestSha256}',
+    if not ExecAndLogOutput(FindPython(), '-u -E -s -B "' + ExpandConstant('{tmp}') + '\host_addin_retarget.py" --prepare "' + ExpandConstant('{app}') + '" "' + ExpandConstant('{tmp}') + '\source-manifest.tsv" {#InstalledManifestSha256} "' + InstallAttempt + '"',
         ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ConnectorCode, @OnPostInstallLog) then
       RaiseException('Product prune preparation could not start; installation refused.')
     else if ConnectorCode <> 0 then
@@ -760,7 +861,12 @@ begin
       { Publish success only after all required post-install work has completed. }
       if not SaveStringToFile(ExpandConstant('{app}\BUILD_ID'), '{#BuildId}', False) then
         RaiseException('The ArchHub build identity could not be saved. Run setup again.');
+      { The installation is complete here, not when the user leaves the last page: ArchHub may be opened from there. }
+      if not Exec(FindPython(), '-E -s -B "' + ExpandConstant('{tmp}\host_addin_retarget.py') + '" --finish-setup "' + ExpandConstant('{app}') + '" "' + InstallAttempt + '"', '', SW_HIDE, ewWaitUntilTerminated, ConnectorCode) or (ConnectorCode <> 0) then
+        RaiseException('Setup recovery cleanup failed; previous version retained.');
       PostInstallFailed := False;
+      SetupCompleted := True;
+      ReleaseInstall();
     except
       ConnectorWarnings := 'ArchHub Setup refused: Post-install failed: ' + GetExceptionMessage();
       Log(ConnectorWarnings);
@@ -785,6 +891,14 @@ begin
     if not InstallPython() then
       Result := 'ArchHub needs Python 3.14 and it could not be installed on this machine. ' +
                 'Install Python 3.14 from python.org, then run this setup again.';
+  if Result = '' then
+  begin
+    { An updater names its attempt; a Setup run by hand uses the unique name of its own temporary folder. }
+    InstallAttempt := ExpandConstant('{param:ARCHHUBDRAIN|}');
+    if InstallAttempt = '' then
+      InstallAttempt := 'setup-{#BuildId}-' + ExtractFileName(ExpandConstant('{tmp}'));
+    Result := HoldInstall(ExpandConstant('{app}'), InstallAttempt);
+  end;
   if Result = '' then
   begin
     { The new classifier checks known retired shapes before deleting old code.

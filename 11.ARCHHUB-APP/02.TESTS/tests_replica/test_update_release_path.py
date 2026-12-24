@@ -243,7 +243,7 @@ def test_an_unsupervised_agent_connector_never_holds_the_install_and_is_never_st
                                          session_zero=lambda _pid: False, chain_of=lambda p: chains[p.pid])
 
     qu.apply_staged(state, app, runner=lambda argv, **k: ran.append(argv) or SimpleNamespace(returncode=1),
-                    stop_runtime=stop, drain=None)
+                    stop_runtime=stop, drain=lambda *_a: "")
     assert ran                                    # Setup ran
     leftover.terminate.assert_called_once()       # ArchHub's own leftover is stopped
     transport.terminate.assert_not_called()       # the agent's connector is not
@@ -1248,7 +1248,7 @@ def test_real_installer_deletes_only_named_application_files_never_user_state():
     assert re.search(r"(?m)^DefaultDirName=\{localappdata\}\\ArchHub\s*$", iss)
     uninstall = iss.split('[UninstallDelete]', 1)[1].split('\n[', 1)[0]
     removed = re.findall(r'(?m)^Type:\s*(\w+);\s*Name:\s*"([^"]+)"', uninstall)
-    assert removed == [], removed
+    assert removed == [('files', '{app}\\.setup-recovery.lock')], removed  # two bytes Setup makes, no user data
     section = iss.split("[InstallDelete]", 1)[1].split("\n[", 1)[0]
     entries = re.findall(r'(?m)^Type:\s*(\w+);\s*Name:\s*"([^"]+)"', section)
     assert entries == [], entries
@@ -1467,7 +1467,7 @@ def test_api_read_sends_a_token_only_when_one_is_present(monkeypatch):
     assert sent == [(None, None), ("Bearer fixture-credential-not-real", "Bearer fixture-credential-not-real")]
 
 
-def test_review1_busy_desktop_refuses_every_restart_path(monkeypatch):
+def test_review1_busy_desktop_refuses_every_restart_path(monkeypatch, tmp_path):
     """Only the desktop's own live work holds the update: chat turns, canvas runs, running automations.
     Workshop agents work around the clock; counting them would mean the update never installs."""
     import threading
@@ -1489,11 +1489,11 @@ def test_review1_busy_desktop_refuses_every_restart_path(monkeypatch):
     update = ApplicationUpdate.__new__(ApplicationUpdate)
     update._closed, update._state, update._worker, update._lock = False, "ready", None, threading.RLock()
     update._prerelease = False
+    update.state_dir = update.app_dir = tmp_path
     update._policy = lambda: {"auto_apply_on_quit": True}
     update._request_restart = lambda: pytest.fail("restarted over live work")
     update._restart_refusal = lambda: _update_refusal(server)
     assert update.apply_on_quit() is False  # Quit and idle/tray auto-install wait too
-    update.state_dir = update.app_dir = None
     monkeypatch.setattr(qu, "staged_update", lambda _s, _a: {"staged": True, "status": "staged", "build_id": "B"})
     with pytest.raises(UpdateRestartRefused, match="chat answer"):
         update.reload()
@@ -1505,13 +1505,13 @@ def test_review1_busy_desktop_refuses_every_restart_path(monkeypatch):
     ({"staged": True, "status": "staged", "build_id": "B"}, "2 calls in flight", "refused: 2 calls"),
     ({"staged": True, "status": "staged", "build_id": "B"}, None, "restarted"),
 ])
-def test_reload_reads_the_package_before_the_busy_guard(monkeypatch, staged, busy, expected):
+def test_reload_reads_the_package_before_the_busy_guard(monkeypatch, staged, busy, expected, tmp_path):
     """e988 cc0f3cd1: an up-to-date or empty package showed the busy-agents refusal; the live guard runs last."""
     import threading
     from nodelang.application_update import ApplicationUpdate, UpdateRestartRefused
     update = ApplicationUpdate.__new__(ApplicationUpdate)
     update._closed, update._state, update._worker, update._lock = False, "ready", None, threading.RLock()
-    update.state_dir = update.app_dir = None
+    update.state_dir = update.app_dir = tmp_path
     update._available, update._detail, update._restart_reason = "B", "Restart to update", "busy before"
     update.status = lambda: {"state": update._state, "detail": update._detail, "available_build": update._available}
     restarts = []
@@ -1736,7 +1736,7 @@ def _ticking_desktop(state, app, preflight, restarts):
 
     server = SimpleNamespace(busy_reason=lambda: None)
     update = ApplicationUpdate.__new__(ApplicationUpdate)
-    update.state_dir, update.app_dir = state, app
+    update.state_dir, update.app_dir, update._hotfix_available = state, app, False
     update._closed, update._state, update._worker, update._lock = False, "ready", None, threading.RLock()
     update._prerelease, update._available, update._restart_reason = False, "20261120-0100-aaaaaaa", ""
     update._updated = None
@@ -1979,7 +1979,7 @@ def test_an_unresolved_save_conflict_holds_the_automatic_restart_until_keep_or_d
     server.busy_reason = lambda: NoGraphServer.busy_reason(server)
     restarts = []
     update = ApplicationUpdate.__new__(ApplicationUpdate)
-    update.state_dir, update.app_dir = state, app
+    update.state_dir, update.app_dir, update._hotfix_available = state, app, False
     update._closed, update._state, update._worker, update._lock = False, "ready", None, threading.RLock()
     update._prerelease, update._available, update._restart_reason = False, "20261120-0100-aaaaaaa", ""
     update._updated, update._detail, update.confirmed_build = None, "", None
@@ -2413,7 +2413,7 @@ def _evaluate(expression, context, status):
     return bool(eval(text.strip(), {"__builtins__": {}}, {}))
 
 
-def _ran(workflow, event, mode, results=None):
+def _ran(workflow, event, mode, results=None, ref="refs/heads/main"):
     """Run step guards in source order, exposing only already-completed step outputs."""
     results = results or {}
     ran, statuses = {}, {}
@@ -2423,7 +2423,7 @@ def _ran(workflow, event, mode, results=None):
     for name, job in workflow["jobs"].items():
         needs = job.get("needs", [])
         needs = [needs] if isinstance(needs, str) else needs
-        context = {**defaults, "github.event_name": event, "inputs.mode": mode}
+        context = {**defaults, "github.event_name": event, "github.ref": ref, "inputs.mode": mode}
         if not all(statuses.get(need) == "success" for need in needs) or not _evaluate(job.get("if"), context, "success"):
             continue
         ran[name], status = [], "success"
@@ -2454,9 +2454,13 @@ RELEASE_DISPATCHES = [("workflow_dispatch", "release"), ("repository_dispatch", 
 def test_a_retired_or_unexpected_mode_runs_no_job(release_workflow, mode):
     triggers = release_workflow.get("on", release_workflow.get(True))
     offered = triggers["workflow_dispatch"]["inputs"]["mode"]
-    assert offered["options"] == ["release", "build", "verify-published"] and offered["default"] == "release"
+    assert offered["options"] == ["release", "build", "verify-published", "hotfix"] and offered["default"] == "release"
     assert _ran(release_workflow, "workflow_dispatch", mode) == {}
     assert set(_ran(release_workflow, "workflow_dispatch", "verify-published")) == {"verify-published"}
+    # A signed fix is made by its own job only, on main only, and only when somebody starts it.
+    assert set(_ran(release_workflow, "workflow_dispatch", "hotfix")) == {"hotfix"}
+    assert _ran(release_workflow, "workflow_dispatch", "hotfix", ref="refs/heads/other") == {}
+    assert "hotfix" not in _ran(release_workflow, "repository_dispatch", "hotfix")
 
 
 def test_build_dispatch_reuses_packaging_with_read_only_permissions_and_no_publish(release_workflow):
@@ -2670,6 +2674,7 @@ def test_busy_agents_read_as_a_plain_wait_with_process_ids_only_in_diagnostics(t
     import threading
     from nodelang.application_update import ApplicationUpdate
     update = ApplicationUpdate.__new__(ApplicationUpdate)
+    update.state_dir = tmp_path
     update._lock, update._state, update._prerelease = threading.RLock(), "ready", False
     update._policy = lambda: {"auto_apply_on_quit": True, "idle_minutes": 15}
     update._restart_refusal, restarts = (lambda: None), []
@@ -2728,12 +2733,13 @@ def test_a_refusing_publication_check_keeps_its_diagnostic(tmp_path):
         done.stdout + done.stderr
 
 
-def test_an_active_desktop_never_runs_the_connector_scan(monkeypatch):
+def test_an_active_desktop_never_runs_the_connector_scan(monkeypatch, tmp_path):
     """e988 d95414e2: with the founder working, _auto_allowed's guard ran before the idle check, its connector-only
     answer shortened the pulse to 2 s and the process scan repeated while he worked."""
     import threading
     from nodelang.application_update import ApplicationUpdate
     update = ApplicationUpdate.__new__(ApplicationUpdate)
+    update.state_dir = tmp_path
     update._lock, update._state, update._prerelease, update._worker = threading.RLock(), "ready", False, None
     update._policy = lambda: {"auto_apply_on_quit": True, "idle_minutes": 15}
     scans, reloads = [], []

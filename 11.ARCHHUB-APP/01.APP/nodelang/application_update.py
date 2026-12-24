@@ -145,6 +145,9 @@ def update_decision(result, installed_build):
     installed = str(installed_build or "") or "unversioned build"
     reason = " ".join(str(result.get("reason") or "Update check finished.").split())[:512]
     status = result.get("status")
+    if status in ("hotfixed", "hotfix_available"):
+        return {"decision": "same", "state": "idle", "available_build": "",
+                "detail": reason, "log": "check: " + reason}
     if result.get("staged") is True and status == "staged" and build:
         return {"decision": "newer", "state": "ready", "available_build": build,
             "detail": "Build %s is downloaded and verified. Restart to update." % build,
@@ -262,6 +265,7 @@ class ApplicationUpdate:
         self._available = ""
         self._restart_reason = ""
         self._prerelease = False
+        self._hotfix_available = False
         self._closed = False
         self._stop = threading.Event()
         # The launcher already verified staging before opening the graph. Reuse
@@ -287,11 +291,13 @@ class ApplicationUpdate:
                     pass
 
     def status(self):
-        from .quiet_update import installed_build_id
+        from .quiet_update import installed_build_id, hotfix_status
         with self._lock:
+            hotfix = hotfix_status(self.state_dir, self.app_dir)
             return {"ok": True, "current_build": installed_build_id(self.app_dir) or "Unversioned build",
+                **hotfix, "hotfix_available": self._hotfix_available,
                 "state": self._state, "available_build": self._available or None,
-                "detail": self._detail,
+                "detail": hotfix["hotfix_refusal"] or self._detail,
                 "restart_refusal": self._restart_reason or None,
                 "restart_supported": callable(self._request_restart) and not self._closed,
                 "updated_from": (self._updated[0] or None) if self._updated else None,
@@ -309,14 +315,14 @@ class ApplicationUpdate:
                 self._updated = None
             return self.status()
 
-    def check(self):
+    def check(self, *, install_hotfix=False):
         with self._lock:
             if self._closed or self._state == "restarting":
                 raise ValueError("The application is closing for an update")
             if self._worker is not None and self._worker.is_alive():
                 return self.status()
             self._state, self._detail = "checking", "Checking and downloading the latest release."
-            self._worker = threading.Thread(target=self._download,
+            self._worker = threading.Thread(target=self._download, kwargs={"install_hotfix": install_hotfix},
                 name="archhub-update-download", daemon=True)
             try:
                 self._worker.start()
@@ -346,6 +352,9 @@ class ApplicationUpdate:
         return self.check()
 
     def _auto_allowed(self):
+        from .quiet_update import version_choice
+        if version_choice(self.state_dir).get('manual_update_required'):
+            return False
         policy = self._policy()
         if policy.get("auto_apply_on_quit") is not True or self._state != "ready" or self._prerelease:
             return False
@@ -415,7 +424,7 @@ class ApplicationUpdate:
             except Exception:
                 pass
 
-    def _download(self):
+    def _download(self, *, install_hotfix=False):
         from .quiet_update import installed_build_id, note_check, stage_if_newer
         try:
             if os.name == "nt":
@@ -424,6 +433,8 @@ class ApplicationUpdate:
                 ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), -1)
             channel = self._policy()["channel"]
             options = {} if channel == "stable" else {"channel": channel}
+            if install_hotfix:
+                options["install_hotfix"] = True
             result = stage_if_newer(self.state_dir, self.app_dir, cancellation_event=self._stop, **options)
         except Exception as error:
             result = {"staged": False, "build_id": "", "status": "unavailable",
@@ -434,6 +445,7 @@ class ApplicationUpdate:
         with self._lock:
             self._state, self._detail = decision["state"], decision["detail"]
             self._available = decision["available_build"]
+            self._hotfix_available = result.get("status") == "hotfix_available"
             self._prerelease = result.get("prerelease") is True or result.get("status") == "ignored"
         self._say(decision["log"])
         if decision["state"] == "ready" and callable(self._on_ready):
@@ -480,6 +492,9 @@ class ApplicationUpdate:
             # Carried to arm_update at close: the armed marker (which the next
             # boot verifies before installing) must name this build.
             self.confirmed_build = str(staged["build_id"])
+            from .quiet_update import accept_version_update
+            if not staged.get('deliberate_rollback') and staged.get('repair') is not True:
+                accept_version_update(self.state_dir)
             try:
                 self._request_restart()
             except Exception as error:
@@ -501,6 +516,40 @@ class ApplicationUpdate:
             self._state, self._detail = "checking", "Verifying this build's installer to reinstall ArchHub."
             self._worker = threading.Thread(target=self._repair, name="archhub-reinstall", daemon=True)
             self._worker.start()
+            return self.status()
+
+    def go_back(self, build):
+        from .quiet_update import append_update_log, stage_chosen_release
+        with self._lock:
+            if self._closed or self._worker is not None and self._worker.is_alive():
+                raise UpdateRestartRefused('An update operation is in progress')
+            self._state, self._detail = 'checking', 'Verifying the selected published version.'
+            def download():
+                try:
+                    result = stage_chosen_release(self.state_dir, self.app_dir, build)
+                    with self._lock:
+                        self._state, self._available = 'ready', result['build_id']
+                        self._detail = 'Selected app version verified; the updater stays current. Press Update when ready.'
+                except Exception as error:
+                    self.note_failure(error)
+                finally:
+                    self._worker = None
+                if callable(self._on_ready):
+                    try:
+                        self._on_ready()
+                    except Exception as error:  # the version stays ready; only the notice failed
+                        append_update_log(self.state_dir, 'update: ready notice not shown (%s)' % error)
+            self._worker = threading.Thread(target=download, name='archhub-selected-version', daemon=True)
+            self._worker.start()
+            return self.status()
+
+    def undo_hotfix(self):
+        from .quiet_update import hotfix_boot
+        with self._lock:
+            result = hotfix_boot(self.state_dir, self.app_dir, action='rollback')
+            if not result.get('rolled_back'):
+                raise ValueError('Nothing was undone: no fix is installed, or an update check is running. Try again.')
+            self._detail = 'Hotfix undone. Studio: next window load; Python: next start. Running work is kept.'
             return self.status()
 
     def _repair(self):
@@ -553,7 +602,23 @@ def application_update_status(owner):
 
 
 def application_update_action(owner, body):
-    if type(body) is not dict or set(body) != {"action"} or body["action"] not in ("check", "reload", "acknowledge", "repair"):
+    if body == {'action': 'undo_hotfix'}:
+        update = getattr(owner, 'application_update', None)
+        if update is None:
+            raise ValueError('Hotfix undo requires the desktop lifecycle')
+        return update.undo_hotfix()
+    if body == {'action': 'versions'}:
+        from .quiet_update import published_previous_versions
+        update = getattr(owner, 'application_update', None)
+        if update is None:
+            raise ValueError('Published versions require the desktop lifecycle')
+        return {'ok': True, 'versions': published_previous_versions(update.app_dir)}
+    if type(body) is dict and set(body) == {'action', 'build_id'} and body['action'] == 'go_back':
+        update = getattr(owner, 'application_update', None)
+        if update is None:
+            raise ValueError('Application updates require the installed desktop lifecycle')
+        return update.go_back(body['build_id'])
+    if type(body) is not dict or set(body) != {"action"} or body["action"] not in ("check", "reload", "acknowledge", "repair", "install_hotfix"):
         raise ValueError("Application update action is invalid")
     update = getattr(owner, "application_update", None)
     if update is None:
@@ -562,4 +627,6 @@ def application_update_action(owner, body):
         return update.acknowledge()
     if body["action"] == "repair":  # Home's Reinstall ArchHub: his click through the session + CSRF route only
         return update.repair()
+    if body["action"] == "install_hotfix":
+        return update.check(install_hotfix=True)
     return update.check() if body["action"] == "check" else update.reload()

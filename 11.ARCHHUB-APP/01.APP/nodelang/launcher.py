@@ -8,6 +8,45 @@ machine's active pointer. Closing keeps it in the tray by default; Quit exits.
 import faulthandler
 import os, sys, time, traceback
 from pathlib import Path
+_recovery_root = Path(__file__).resolve().parents[1]
+_recovery_record = _recovery_root / '.setup-recovery/transaction.json'
+_recovered, _recovery_refusal, _recovery_busy = False, None, False
+# The copy beside the record is complete even when an update stopped halfway; the installed one stands in when
+# that copy is missing or damaged, so a whole app still opens.
+for _recovery_name in ('.setup-recovery/recover.py', 'nodelang/host_addin_retarget.py'):
+    _recovery_reader = _recovery_root / _recovery_name
+    if (not _recovery_reader.is_file()
+            or any(_part.is_symlink() or _part.is_junction() for _part in (_recovery_reader, _recovery_reader.parent))
+            or (_recovery_reader.name == 'recover.py' and _recovery_reader.stat().st_nlink > 1)):
+        continue  # a copy that lies elsewhere, or is also a file elsewhere, is not ours to run
+    import importlib.util
+    _recovery_spec = importlib.util.spec_from_file_location('archhub_setup_recovery', _recovery_reader)
+    _recovery = importlib.util.module_from_spec(_recovery_spec)
+    try:
+        _recovery_spec.loader.exec_module(_recovery)
+        _recover_at_start = _recovery.recover_at_start
+    except Exception as _recovery_damage:  # noqa: BLE001 - half a file can fail in any way; it is told below
+        _recovery_refusal = _recovery_damage
+        continue
+    try:
+        _recovered, _recovery_refusal = _recover_at_start(_recovery_root), None
+    except (OSError, ValueError) as _recovery_error:
+        _recovery_refusal, _recovery_busy = _recovery_error, isinstance(_recovery_error, _recovery.InstallBusy)
+    break
+if _recovery_busy or (not _recovered and _recovery_record.exists()):
+    import ctypes
+    ctypes.windll.user32.MessageBoxW(
+        None, "An ArchHub update is being installed.\n\nOpen ArchHub again in a few minutes. Your work is not affected."
+        if _recovery_busy else
+        "ArchHub cannot open because an update stopped before it was finished, and the previous version is not back yet.\n\n"
+        "Restart Windows and open ArchHub again. If this message returns, run ArchHub Setup again. "
+        "Your work is not affected.\n\n" + str(_recovery_refusal or ""), "ArchHub", 0x30)
+    raise SystemExit(3 if _recovery_busy else 1)
+if _recovered:
+    from subprocess import list2cmdline  # Windows execv joins arguments unquoted: a folder with a space would split
+    # The form _desktop_launch_is_admitted knows, so a later launch finds this window.
+    os.execv(sys.executable, [list2cmdline([part]) for part in (
+        sys.executable, '-E', '-s', str(Path(__file__).resolve()), *sys.argv[1:])])
 
 # This machine's documented QtWebEngine failure: GPU compositing
 # collapses the render process and takes the whole window down with no
@@ -23,6 +62,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nodelang.hidden_children import install as _hide_children
 _hide_children()
 from nodelang.user_paths import state_directory
+from nodelang.quiet_update import install_hotfix_imports as _install_hotfix_imports
+_hotfix_imports = _install_hotfix_imports(state_directory(), Path(__file__).resolve().parents[1],
+                                           recover_unconfirmed=True)
 
 # pythonw has no console: stdout/stderr vanish and a crash is invisible.
 # Everything this launcher says goes to a file the founder can open.
@@ -793,6 +835,10 @@ _require_complete_local_update(Path(__file__).resolve().parents[1])
 
 # NOGRAPH (founder 2026-10-28): the app is files + nodes. Only the file server starts;
 # the graph journal stays on disk untouched and its server is never imported.
+from nodelang.quiet_update import hotfix_boot, install_hotfix_imports
+hotfix_boot(state_dir, Path(__file__).resolve().parents[1])
+sys.meta_path.remove(_hotfix_imports)
+install_hotfix_imports(state_dir, Path(__file__).resolve().parents[1])
 from nodelang.nograph_launcher import run as _run_nograph
 # Founder rule 33: the quiet window watchdog (no process, no window; logs + one Workshop line per new source).
 try:

@@ -78,6 +78,7 @@ sh.Environment("PROCESS").Remove "PYTHONHOME"
 sh.Environment("PROCESS")("PYTHONNOUSERSITE") = "1"
 py = FindPython("python")
 basePy = py
+RecoverStoppedSetup
 rc = 1
 ' The desktop's update timer never runs while setup is still in this process.
 ' Start the existing updater now: it checks GitHub Latest, writes launcher.log,
@@ -99,10 +100,80 @@ For Each arg In WScript.Arguments
 Next
 py = here & "\.venv\Scripts\pythonw.exe"
 rc = RunAndWait("""" & py & """ -E -s """ & here & "\nodelang\launcher.py""" & args, 0)
-If rc <> 0 Then
+If rc <> 0 And rc <> 3 Then ' 3: an update is being installed, which is no failed launch
     If RecoverFailedUpdate() Then WScript.Quit 0
 End If
 WScript.Quit rc
+
+' Windows script cannot lock a byte, so this only looks: reading a byte that another process has locked fails.
+' The recovery itself takes both bytes and looks again before it changes a file.
+Function InstallRunning()
+    Dim file, ignored
+    InstallRunning = False
+    If LeadsElsewhere(here & "\.setup-recovery.lock") Then Exit Function ' the recovery refuses it by name
+    On Error Resume Next
+    Set file = fso.OpenTextFile(here & "\.setup-recovery.lock", 1)
+    If Err.Number = 0 Then ' a file that cannot be opened says nothing about an update
+        ignored = file.Read(2)
+        InstallRunning = (Err.Number = &H80070021) ' Windows: another process has locked a part of the file
+        file.Close
+    End If
+    Err.Clear
+    On Error GoTo 0
+End Function
+
+Sub RecoverStoppedSetup()
+    Dim record, looks, reader, result
+    record = here & "\.setup-recovery\transaction.json"
+    looks = 0
+    Do While InstallRunning() ' another start may be putting files back: give it a few seconds
+        looks = looks + 1
+        If looks > 20 Then
+            RefuseStart 3
+        End If
+        WScript.Sleep 500
+    Loop
+    If Not fso.FileExists(record) Then Exit Sub
+    result = 4
+    If py <> "" Then
+        ' The copy beside the record is complete even when an update stopped halfway. The installed one stands in
+        ' when that copy is missing or damaged. Any other code means that the reader itself did not run.
+        For Each reader In Array("\.setup-recovery\recover.py", "\nodelang\host_addin_retarget.py")
+            If Not LeadsElsewhere(here & reader) Then
+                result = RunAndWait(QuoteArgument(py) & " -E -s -B " & QuoteArgument(here & reader) & " --start " & QuoteArgument(here), 0)
+                If result >= 3 And result <= 5 Then Exit For
+                result = 4
+                If Not fso.FileExists(record) Then Exit Sub ' an empty reader also ends without an error
+            End If
+        Next
+    End If
+    RefuseStart result
+End Sub
+
+' A file that is a link, or lies in a folder that is one, is not ours to read or run. 1024: Windows' mark for a link.
+Function LeadsElsewhere(path)
+    LeadsElsewhere = False
+    If fso.FileExists(path) Then
+        LeadsElsewhere = (fso.GetFile(path).Attributes And 1024) <> 0 _
+            Or (fso.GetFolder(fso.GetParentFolderName(path)).Attributes And 1024) <> 0
+    End If
+End Function
+
+Sub RefuseStart(code)
+    Dim text
+    If code = 3 Then
+        text = "An ArchHub update is being installed." & vbCrLf & vbCrLf _
+            & "Open ArchHub again in a few minutes. Your work is not affected."
+    ElseIf code = 5 Then
+        text = "ArchHub cannot open because an update stopped before it was finished, and Windows does not let ArchHub change its own folder." _
+            & vbCrLf & vbCrLf & "Run ArchHub Setup again. Your work is not affected."
+    Else
+        text = "ArchHub cannot open because an update stopped before it was finished, and the previous version is not back yet." _
+            & vbCrLf & vbCrLf & "Restart Windows and open ArchHub again. If this message returns, run ArchHub Setup again. Your work is not affected."
+    End If
+    MsgBox text, vbExclamation, "ArchHub"
+    WScript.Quit code
+End Sub
 
 Function RunAndWait(command, windowStyle)
     Dim result
@@ -271,7 +342,7 @@ Function RecoverFailedUpdate()
     RecoverFailedUpdate = False
     If basePy = "" Then Exit Function
     stateDir = launcherState
-    If Not fso.FileExists(stateDir & "\updates\staged.json") Then Exit Function
+    If Not fso.FileExists(stateDir & "\updates\staged.json") And Not fso.FileExists(stateDir & "\updates\hotfix.json") Then Exit Function
     ' File entry, not -m: recovery imports no application package or failed setup dependency.
     result = RunAndWait(QuoteArgument(basePy) & " -E -s " & QuoteArgument(here & "\nodelang\quiet_update.py") _
         & " --recover-failed-launch " & QuoteArgument(here) & " --state-dir " & QuoteArgument(stateDir), 0)

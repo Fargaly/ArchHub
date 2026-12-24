@@ -434,8 +434,8 @@ async function refreshAccount() {
  return copy(state.profile);
 }
 function projectUpdate(data) {
- const update={state:data.state||'unavailable',installed:data.current_build||'',next:data.available_build||'',
-  available:data.state==='ready'&&!!data.available_build&&data.restart_supported===true,
+ const update={state:data.state||'unavailable',installed:(data.current_build||'')+(data.hotfix_number?' · Hotfix '+data.hotfix_number:''),next:data.available_build||'',
+  hotfixNumber:Number(data.hotfix_number)||0,hotfixAvailable:data.hotfix_available===true,available:data.state==='ready'&&!!data.available_build&&data.restart_supported===true,
   restartSupported:data.restart_supported===true,restartRefusal:data.restart_refusal||'',
   detail:data.detail||'Update status unavailable',updatedFrom:data.updated_from||'',updatedTo:data.updated_to||'',
   // Release status (quiet_update.release_status), the same answer the release.status tool and node give.
@@ -464,13 +464,13 @@ async function refreshApplicationUpdate(background=false) {
   return copy(state.update);
  }finally{updateReadsPending--;}
 }
-async function updateAction(action) {
+async function updateAction(action, fields={}) {
  if(updateActionPending)throw Error('An update action is already in progress. Read status before trying again.');
  const generation=++updateGeneration;
  updateActionPending=true;
  publish({update:{...state.update,available:false,state:action==='reload'?'restarting':action==='check'?'checking':state.update.state}});
  let refused=null;
- try{return projectUpdate(await request('/api/universal/application-update',{action}));}
+ try{return projectUpdate(await request('/api/universal/application-update',{action,...fields}));}
  catch(error){
   // A refused restart (agents busy, unsaved work) is temporary: re-read the guard so the offer and its Update
   // control come back. Any other action's failure, or a status read that fails too, stays a failure.
@@ -763,6 +763,10 @@ async approve(id){const card=state.approvals.find(c=>c.id===id);if(card?.approva
  async checkConnection(id){return request('/api/universal/social-connection?provider='+encodeURIComponent(id));},
  refreshApplicationUpdate,
  checkForUpdates:()=>updateAction('check'),
+ listPublishedVersions:async()=>{const result=await request('/api/universal/application-update',{action:'versions'});return result.versions;},
+ goBackToVersion:build_id=>updateAction('go_back',{build_id}),
+ installHotfix:()=>updateAction('install_hotfix'),
+ undoHotfix:()=>updateAction('undo_hotfix'),
  acknowledgeUpdate:()=>updateAction('acknowledge'),
  // Home's Reinstall ArchHub: the installed build again, verified, through the same restart and Setup as an update.
  reinstallArchHub:()=>updateAction('repair'),

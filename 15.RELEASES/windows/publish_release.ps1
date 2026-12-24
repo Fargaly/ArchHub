@@ -42,6 +42,10 @@ $profileGuard = Join-Path $toolsRoot 'tools/real_app_check/profile_guard.py'
 $appRoot = @($toolsRoot, (Join-Path (Split-Path -Parent $toolsRoot) '01.APP')) |
     Where-Object { Test-Path -LiteralPath (Join-Path $_ 'nodelang/quiet_update.py') -PathType Leaf } | Select-Object -First 1
 if (-not $appRoot) { throw 'The installed updater parser (nodelang/quiet_update.py) is not beside this script; nothing was published.' }
+if (-not $DryRun -and -not $PreviewNotesFile) {
+    & $PythonPath -B (Join-Path $appRoot 'nodelang/hotfix_security.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Installed release identity/trust roots are invalid; nothing was published.' }
+}
 $checkProfile = Join-Path $release 'CHECK-PROFILE'
 $mode = if ($CreatePreview) { 'create' } elseif ($PromotePreview) { 'promote' }
 if (($CreatePreview -and $PromotePreview) -or

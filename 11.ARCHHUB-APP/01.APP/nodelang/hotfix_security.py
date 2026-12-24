@@ -118,6 +118,7 @@ def ledger(updates, build):
 def _save_ledger(updates, build, value):
     import os
     import tempfile
+    from nodelang.host_addin_retarget import when_free
     path = ledger_path(updates, build)
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = _protect(json.dumps(value, sort_keys=True).encode(), protect=True)
@@ -130,7 +131,7 @@ def _save_ledger(updates, build, value):
             os.fsync(stream.fileno())
         # Power can fail between the file and the vault: until both are written, the old or the new one is valid.
         _anchor(path, _ledger_digest(path) + ' ' + digest)
-        os.replace(temporary, path)
+        when_free(os.replace, temporary, path)
         _anchor(path, digest)
     finally:
         Path(temporary).unlink(missing_ok=True)

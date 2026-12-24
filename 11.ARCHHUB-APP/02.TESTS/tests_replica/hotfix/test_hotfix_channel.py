@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -49,6 +50,20 @@ def package(tmp_path, *, number=1, previous=0, build='fixture-build', files=None
 def apply(app, state, archive, **kwargs):
     with qu._locked(state) as updates:
         return qu.apply_hotfix_package(updates, app, archive, **kwargs)
+
+
+def test_a_scanner_that_reads_the_new_files_does_not_refuse_a_fix(installed, tmp_path, monkeypatch):
+    app, state = installed
+    swap, refused = os.replace, set()
+
+    def replace(source, target):
+        if target not in refused:
+            refused.add(target)
+            raise PermissionError(13, 'Access is denied', str(source), 5, str(target))
+        swap(source, target)
+    monkeypatch.setattr(os, 'replace', replace)
+    assert apply(app, state, package(tmp_path))['number'] == 1
+    assert qu.hotfix_file(state, app, 'nodelang/example.py').read_bytes() == b'value = "new"\n'
 
 
 def test_apply_is_atomic_selection_and_does_not_change_installer_bytes(installed, tmp_path):

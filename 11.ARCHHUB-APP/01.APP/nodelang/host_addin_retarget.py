@@ -7,6 +7,7 @@ take effect at the next host start. Registration failures are reported to setup.
 """
 from __future__ import annotations
 
+import errno
 import sys
 import hashlib
 import json
@@ -24,6 +25,12 @@ ROOTS = {"nodelang", "studio", "app", "bridges"}
 STATE_DIRS = {"settings", "workshop", "logs", "sessions", "recent", "checkpoints", ".venv"}
 HEADER = "ARCHHUB_INSTALLED_SOURCE_MANIFEST_V1"
 RECEIPT = "installed-source-state.json"
+# Two bytes in the app folder that Windows locks for whoever changes the installation: the updater's and Setup's.
+# A process that ends, in any way, lets go of its byte.
+LOCK = ".setup-recovery.lock"
+UPDATER_BYTE, SETUP_BYTE = 0, 1
+# A virus scanner opens a file that was just written, and Windows refuses to swap it until the scanner is done.
+SWAP_TRIES, SWAP_PAUSE = 40, 0.05
 DATA_TYPES = {".archhub", ".db", ".sqlite", ".sqlite3", ".json", ".yaml", ".yml", ".toml", ".log"}
 PROGRAM_TYPES = {".py", ".pyc", ".pyd", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".css", ".map"}
 LEGACY_DIRS = ('_config_backup_2026-06-01', '_deploy_backup_20260623-002259',
@@ -35,6 +42,18 @@ HOOK_LAUNCHER = 'runtime/hooks/codex_hook_launcher.exe'
 RUNTIME_BRIDGES = ("whatsapp", "telegram")
 # Compiled per host year from bridges/sources; check_host_payloads covers them.
 COMPILED_BRIDGES = {"revit", "autocad"}
+
+
+def when_free(change, *names, **options):
+    """Change a name on disk, trying again for about two seconds while another program holds it (WinError 5, 32)."""
+    for _ in range(SWAP_TRIES - 1):
+        try:
+            return change(*names, **options)
+        except PermissionError as exc:
+            if exc.winerror not in (5, 32):
+                raise
+        time.sleep(SWAP_PAUSE)
+    return change(*names, **options)
 
 
 def cleanup_legacy(root, expected=None):
@@ -281,7 +300,7 @@ def save_state(root, state):
         stream.flush()
         os.fsync(stream.fileno())
     try:
-        os.replace(temporary, root / RECEIPT)
+        when_free(os.replace, temporary, root / RECEIPT)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -332,7 +351,10 @@ def previous_state(root):
     if (root / RECEIPT).exists():
         try:
             # A field an older version did not write counts as nothing known, never as damage.
-            state = {**nothing, **json.loads((root / RECEIPT).read_bytes())}
+            read = json.loads((root / RECEIPT).read_bytes())
+            state = {**nothing, **read}
+            if "manifest" not in read:
+                state["installed_at_ns"] = 0  # an install time alone would make every program file look like ours
             installed_state(state)
         except (ValueError, TypeError) as exc:
             state, damaged = nothing, True
@@ -349,7 +371,7 @@ def previous_state(root):
     return state, damaged
 
 
-def prepare(root, manifest, expected):
+def prepare(root, manifest, expected, attempt=""):
     """Record directory creation authority before Inno copies any host payload."""
     if root.absolute() != (Path(os.environ["LOCALAPPDATA"]) / "ArchHub").absolute() or not _plain(root):
         raise ValueError("PRUNE prepare refused: outside plain %LOCALAPPDATA%/ArchHub")
@@ -358,7 +380,7 @@ def prepare(root, manifest, expected):
         raise ValueError("installed source manifest digest mismatch")
     rows = manifest_rows(raw)
     root.mkdir(parents=True, exist_ok=True)
-    begin_install_transaction(root, rows)
+    begin_install_transaction(root, rows, attempt=attempt)
     if not all(plain(root / name) for name in (RECEIPT, "source-manifest.tsv", "BUILD_ID")):
         raise ValueError("PRUNE prepare refused: redirected install metadata")
     state, damaged = previous_state(root)
@@ -386,6 +408,16 @@ def plain_license(path):
     info = path.lstat()
     return (_plain(path) and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
             and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _own_name(root, path):
+    """Whether this is the file's real name. A short (8.3) name may be another file, one the new build keeps."""
+    try:
+        actual = os.path.realpath(path, strict=True)
+    except OSError as exc:
+        print("PRUNE kept: its real name is unknown %s: %s" % (path, exc), flush=True)
+        return False
+    return actual.casefold() == os.path.join(os.path.realpath(root), *path.relative_to(root).parts).casefold()
 
 
 @contextmanager
@@ -448,7 +480,8 @@ def _prune_revit_builds(root, candidates, keep, pending, cutoff, deferred, copie
             if getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_READONLY:
                 eligible = False
         try:
-            if not eligible:
+            if not eligible or not all(_own_name(root, path) for path in (folder, *paths)):
+                eligible = False
                 raise OSError('build contains current, changed, redirected or unowned files')
             with _reserve_bridge_files(paths):
                 for path in paths:
@@ -515,8 +548,6 @@ def prune(root, expected):
                 path = root / name
                 if name in keep or not _plain(path) or not path.is_file():
                     continue
-                if os.path.realpath(path).casefold() != os.path.join(os.path.realpath(root), *name.split("/")).casefold():
-                    continue  # a short (8.3) name of another file, which may belong to the new build
                 if protected(PurePosixPath(name)):
                     print("PRUNE kept: never-delete file of a stopped Setup " + name, flush=True)
                 elif hashlib.sha256(path.read_bytes()).hexdigest() == digest:
@@ -573,6 +604,9 @@ def prune(root, expected):
             actual = hashlib.sha256(path.read_bytes()).hexdigest()
             if digest is not None and actual != digest:
                 print("PRUNE kept: modified installed file " + name, flush=True)
+                continue
+            if not _own_name(root, path):
+                print("PRUNE kept: other name of an installed file " + name, flush=True)
                 continue
             path.unlink()
         except PermissionError:
@@ -686,35 +720,186 @@ def retarget(root, setup, environment):
             raise RuntimeError("third-party Revit manifests changed: " + ", ".join(changed))
 
 
+def _ours(*paths):
+    """Refuse a path that leads out of the app folder, before anything is written, read or removed through it."""
+    for path in paths:
+        if not _plain(path):
+            raise ValueError('%s is a link to another place. Nothing was changed. Remove that link, then try again.' % path)
+
+
+def _shares_its_bytes(path):
+    """Whether a file elsewhere is this same file under a second name (a hard link)."""
+    return path.is_file() and path.stat().st_nlink > 1
+
+
+def _recovery(root):
+    """The recovery folder, once nothing in it is a link and no file in it is also a file elsewhere."""
+    import shutil
+    recovery = Path(root) / '.setup-recovery'
+    _ours(recovery)
+    if recovery.is_dir():
+        files, copy = [*recovery.iterdir()], recovery / 'own.tmp'
+        _ours(*files)
+        for path in files:
+            if path != copy and _shares_its_bytes(path):
+                when_free(copy.unlink, missing_ok=True)
+                shutil.copyfile(path, copy)
+                _flush(copy)
+                when_free(os.replace, copy, path)
+    return recovery
+
+
+class InstallBusy(ValueError):
+    """Another process that is still alive is changing this installation."""
+
+
+class LockRefused(OSError):
+    """Windows does not let us use the lock file; that says nothing about another process."""
+
+
+class InstallLock:
+    """The bytes of LOCK this process holds. Python's msvcrt and Setup's LockFile call see each other's locks."""
+
+    def __init__(self, root):
+        self.stream, self.held = None, set()
+        try:
+            _ours(Path(root) / LOCK)
+            if _shares_its_bytes(Path(root) / LOCK):
+                self._drop_shared(Path(root) / LOCK)
+            self.stream = (Path(root) / LOCK).open('a+b')
+            if self.stream.seek(0, 2) < 2:  # two real bytes: ArchHub.vbs sees a lock because reading them fails
+                self.stream.write(b'00')
+                self.stream.flush()
+        except InstallBusy:
+            raise
+        except (OSError, ValueError) as exc:
+            self.close()
+            raise LockRefused('ArchHub cannot use %s in its own folder: %s' % (LOCK, exc)) from exc
+
+    @staticmethod
+    def _drop_shared(path):
+        """Remove our name of the shared file. Windows refuses that (32) while a process has the lock open."""
+        try:
+            when_free(path.unlink, missing_ok=True)
+        except PermissionError as exc:
+            if exc.winerror == 32:
+                raise InstallBusy('An update is being installed.') from exc
+            raise
+
+    def take(self, *parts, wait=False):
+        """Hold these bytes. wait: Windows tries for about ten seconds before it gives up."""
+        import msvcrt
+        for part in parts:
+            if part in self.held:
+                continue
+            os.lseek(self.stream.fileno(), part, os.SEEK_SET)
+            try:
+                msvcrt.locking(self.stream.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                if exc.errno in (errno.EACCES, errno.EDEADLK, errno.EDEADLOCK):
+                    raise InstallBusy('An update is being installed.') from exc
+                raise LockRefused('Windows refused the lock on %s: %s' % (LOCK, exc)) from exc
+            self.held.add(part)
+
+    def release(self, part):
+        import msvcrt
+        os.lseek(self.stream.fileno(), part, os.SEEK_SET)
+        msvcrt.locking(self.stream.fileno(), msvcrt.LK_UNLCK, 1)
+        self.held.discard(part)
+
+    def close(self):
+        if self.stream is not None:
+            self.stream.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        self.close()
+
+
 def _flush(path):
     with path.open('r+b') as stream:
         os.fsync(stream.fileno())
 
 
+def _seal(record):
+    """Digest over everything else in the record, so a changed name, digest, owner or starting state shows."""
+    rest = {key: value for key, value in record.items() if key != 'seal'}
+    return hashlib.sha256(json.dumps(rest, sort_keys=True).encode('utf-8')).hexdigest()
+
+
 def _write_record(recovery, record):
+    when_free((recovery / 'transaction.tmp').unlink, missing_ok=True)  # it may share its bytes with a file elsewhere
     with (recovery / 'transaction.tmp').open('w', encoding='utf-8') as stream:
-        json.dump(record, stream)
+        json.dump({**record, 'seal': _seal(record)}, stream)
         stream.flush()
         os.fsync(stream.fileno())
-    os.replace(recovery / 'transaction.tmp', recovery / 'transaction.json')
+    when_free(os.replace, recovery / 'transaction.tmp', recovery / 'transaction.json')
 
 
-def _open_record(recovery):
-    """(record, whether its package can put the previous files back)."""
+def _write_reader(recovery):
+    """The record is read by the code that wrote it, never by an older version's."""
+    import shutil
+    when_free((recovery / 'recover.tmp').unlink, missing_ok=True)
+    shutil.copyfile(__file__, recovery / 'recover.tmp')
+    _flush(recovery / 'recover.tmp')
+    when_free(os.replace, recovery / 'recover.tmp', recovery / 'recover.py')
+
+
+def _read_record(recovery):
+    """The record as it was written; {} when any of it changed since."""
     try:
         record = json.loads((recovery / 'transaction.json').read_bytes())
-        if type(record['files']) is not dict or type(record['sha256']) is not str:
-            raise ValueError('invalid recovery record')
-    except (ValueError, KeyError, TypeError) as exc:
+        if record['seal'] != _seal(record):
+            raise ValueError('its contents changed after it was written')
+        return record
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
         print('RECOVERY record is unreadable: ' + str(exc), flush=True)
-        return {}, False
+        return {}
+
+
+def _package_complete(root, recovery, record):
+    """Every previous file the record names is in the package with its exact bytes, and nothing else is."""
+    import zipfile
     package = recovery / 'previous.zip'
-    if not _plain(package):
-        raise ValueError('redirected Setup recovery package')
-    if not package.is_file():
-        return record, False
-    with package.open('rb') as stream:
-        return record, hashlib.file_digest(stream, 'sha256').hexdigest() == record['sha256']
+    if not record or not package.is_file():
+        return False
+    for name in record['files']:
+        parts = PurePosixPath(name).parts
+        if (not parts or PurePosixPath(name).is_absolute() or not _plain(root / name)
+                or any(p in {'.', '..'} or ':' in p or '\\' in p for p in parts)):
+            raise ValueError('unsafe Setup recovery path')
+    try:
+        with package.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != record['sha256']:
+                return False
+        kept = {name: digest for name, digest in record['files'].items() if digest is not None}
+        with zipfile.ZipFile(package) as archive:
+            return (sorted(archive.namelist()) == sorted(kept)
+                    and all(hashlib.sha256(archive.read(name)).hexdigest() == digest for name, digest in kept.items()))
+    except zipfile.BadZipFile as exc:
+        print('RECOVERY package is unreadable: ' + str(exc), flush=True)
+        return False
+
+
+def _copied(root, raw):
+    """Every file that this manifest names is installed with its exact bytes."""
+    return all((root / name).is_file() and hashlib.sha256((root / name).read_bytes()).hexdigest() == digest
+               for name, digest in manifest_rows(raw, previous=True).items())
+
+
+def _half_copied(root):
+    """An earlier Setup stopped while copying: its manifest, which it copies first, lies beside the receipt of the
+    version before it, and its files are not all there. One that stopped after the last file left an app that opens."""
+    try:
+        state = json.loads((root / RECEIPT).read_bytes())
+        raw = (root / 'source-manifest.tsv').read_bytes()
+        return (published_manifest(state.get('owned_manifest', state['manifest'])) != published_manifest(raw.decode('utf-8'))
+                and not _copied(root, raw))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print('RECOVERY no complete receipt to compare: ' + str(exc), flush=True)
+        return False
 
 
 def installed_whole(root):
@@ -724,34 +909,14 @@ def installed_whole(root):
         state = json.loads((root / RECEIPT).read_bytes())
         return (state.get('owned_manifest', state['manifest']).encode('utf-8') == raw
                 and 0 < state['installed_at_ns'] <= (root / 'BUILD_ID').stat().st_mtime_ns
-                and all(hashlib.sha256((root / name).read_bytes()).hexdigest() == digest
-                        for name, digest in manifest_rows(raw, previous=True).items()))
+                and _copied(root, raw))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print('RECOVERY installed files are not whole: ' + str(exc), flush=True)
         return False
 
 
-def begin_install_transaction(root, incoming, *, external=False):
-    """A verified, bounded-to-owned-files preimage, independent of Inno's undo list."""
-    import shutil
-    import zipfile
-    root = Path(root)
-    recovery = root / '.setup-recovery'
-    if (recovery / 'transaction.json').exists():
-        record, usable = _open_record(recovery)
-        if usable and not record.get('finished'):
-            # Manifest names are lower case, names read from the disk keep their own spelling.
-            known = {name.casefold() for name in record['files']}
-            for name in incoming:
-                if name.casefold() not in known:
-                    if (root / name).exists():
-                        raise ValueError('unrecorded existing Setup destination')
-                    record['files'][name] = None
-            _write_record(recovery, record)
-            return
-        # That Setup finished, or nothing can be put back from it: what is installed now is the state to keep.
-        external = external or record.get('external') is True
-        finish_install_transaction(root)
+def _transaction_names(root, incoming):
+    """Every file an installation can replace or remove, in the disk's own spelling."""
     names = set(incoming)
     # Include files prune can remove, and the non-manifest bootstrap files Setup replaces.
     for area in ROOTS | {'packed', 'tools', 'licenses', 'docs', 'runtime'}:
@@ -768,14 +933,48 @@ def begin_install_transaction(root, incoming, *, external=False):
     spelled = {}
     for name in sorted(names):
         spelled.setdefault(name.casefold(), name)
-    names = {name for name in spelled.values() if name.split('/')[0] not in STATE_DIRS}
+    return {name for name in spelled.values() if name.split('/')[0] not in STATE_DIRS}
+
+
+def begin_install_transaction(root, incoming, *, attempt='', external=False):
+    """A verified, bounded-to-owned-files preimage, independent of Inno's undo list.
+
+    The caller holds the install lock, so whoever left an earlier record is gone, or is the updater of this attempt.
+    """
+    import shutil
+    import zipfile
+    root = Path(root)
+    recovery = _recovery(root)
+    whole = not _half_copied(root)
+    if (recovery / 'transaction.json').exists():
+        record = _read_record(recovery)
+        # The updater that started this Setup may still refuse its result.
+        external = external or record.get('external') is True and record['attempt'] == attempt
+        usable = _package_complete(root, recovery, record)
+        if usable and not record.get('finished'):
+            # Manifest names are lower case, names read from the disk keep their own spelling.
+            known = {name.casefold() for name in record['files']}
+            for name in incoming:
+                if name.casefold() not in known:
+                    if (root / name).exists():
+                        raise ValueError('unrecorded existing Setup destination')
+                    record['files'][name] = None
+            _write_reader(recovery)
+            _write_record(recovery, {**record, 'attempt': attempt, 'external': external})
+            return
+        # That Setup finished, or nothing can be put back from it: what is installed now is the state to keep.
+        if not record.get('finished'):
+            whole = installed_whole(root)
+        finish_install_transaction(root)
+    names = _transaction_names(root, incoming)
     if any(not _plain(root / name) for name in names):
         raise ValueError('redirected Setup transaction path')
     needed = sum((root / name).stat().st_size for name in names if (root / name).is_file())
     if shutil.disk_usage(root).free < needed:
         raise ValueError('insufficient space for previous installed files; nothing replaced')
     recovery.mkdir(exist_ok=True)
-    shutil.copyfile(__file__, recovery / 'recover.py')
+    _write_reader(recovery)
+    when_free((recovery / 'previous.zip').unlink, missing_ok=True)
     rows = {}
     with zipfile.ZipFile(recovery / 'previous.zip', 'w', compression=zipfile.ZIP_DEFLATED, strict_timestamps=False) as archive:
         for name in sorted(names):
@@ -785,26 +984,31 @@ def begin_install_transaction(root, incoming, *, external=False):
                 archive.write(path, name)
     with (recovery / 'previous.zip').open('rb') as stream:
         package_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-    _flush(recovery / 'recover.py')
     _flush(recovery / 'previous.zip')
     _write_record(recovery, {
-        'files': rows, 'sha256': package_digest, 'external': external,
+        'files': rows, 'sha256': package_digest, 'external': external, 'attempt': attempt, 'whole': whole,
         'mtime_ns': {name: (root / name).stat().st_mtime_ns for name, digest in rows.items() if digest is not None}})
 
 
-def restore_install_transaction(root, *, selected=None, finished=False):
-    """Put the previous files back. A finished Setup stays, unless the updater that started it asks (finished=True)."""
+def restore_install_transaction(root, *, attempt=None, selected=None, finished=False):
+    """Put the previous files back. A finished Setup stays, unless the updater that started it asks (finished=True).
+
+    attempt: act on that attempt's own record only. A start names none: it holds the whole lock, so the owner is gone.
+    """
     import zipfile
     root = Path(root)
-    recovery = root / '.setup-recovery'
+    recovery = _recovery(root)
     marker = recovery / 'transaction.json'
     if not marker.exists():
         return False
-    record, usable = _open_record(recovery)
+    record = _read_record(recovery)
+    if record and attempt is not None and record['attempt'] != attempt:
+        print('RECOVERY record belongs to another installation; nothing changed', flush=True)
+        return False
     at_start = selected is None and not finished
     if at_start and record.get('finished'):
         return False
-    if not usable:
+    if not _package_complete(root, recovery, record) or not record['whole']:
         if at_start and installed_whole(root):
             return False
         raise ValueError('the previous files cannot be put back and the installed ones are not whole; run ArchHub Setup again')
@@ -815,42 +1019,35 @@ def restore_install_transaction(root, *, selected=None, finished=False):
             if selected is not None and name not in selected:
                 continue
             path = root / name
-            parts = PurePosixPath(name).parts
-            if not parts or PurePosixPath(name).is_absolute() or any(p in {'.', '..'} or ':' in p or '\\' in p for p in parts) or not _plain(path):
-                raise ValueError('unsafe Setup recovery path')
             if digest is None:
-                path.unlink(missing_ok=True)
+                when_free(path.unlink, missing_ok=True)
                 continue
-            raw = archive.read(name)
-            if hashlib.sha256(raw).hexdigest() != digest:
-                raise ValueError('Setup recovery file digest mismatch')
             if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
                 continue  # In particular, never write the old bridge a host still holds.
             path.parent.mkdir(parents=True, exist_ok=True)
             fd, temporary = tempfile.mkstemp(dir=path.parent)
             try:
                 with os.fdopen(fd, 'wb') as stream:
-                    stream.write(raw)
+                    stream.write(archive.read(name))
                     stream.flush()
                     os.fsync(stream.fileno())
-                os.replace(temporary, path)
-                if name in record.get('mtime_ns', {}):
-                    os.utime(path, ns=(path.stat().st_atime_ns, record['mtime_ns'][name]))
+                when_free(os.replace, temporary, path)
+                os.utime(path, ns=(path.stat().st_atime_ns, record['mtime_ns'][name]))
             finally:
                 Path(temporary).unlink(missing_ok=True)
     return True
 
 
-def retain_updater_for_rollback(root):
+def retain_updater_for_rollback(root, *, attempt=None):
     """Roll back the application, keeping its one update owner and bootstrap current."""
     root = Path(root)
     selected = {'nodelang/quiet_update.py', 'nodelang/application_update.py',
                 'nodelang/host_addin_retarget.py', 'nodelang/hotfix_security.py', 'nodelang/hotfix-trust.json', 'ArchHub.vbs'}
-    record = json.loads((root / '.setup-recovery/transaction.json').read_text(encoding='utf-8'))
-    recorded = {name.casefold(): name for name, digest in record['files'].items() if digest is not None}
+    record = _read_record(_recovery(root))
+    recorded = {name.casefold(): name for name, digest in record.get('files', {}).items() if digest is not None}
     if any(name.casefold() not in recorded for name in selected):
         raise ValueError('current updater recovery inventory is incomplete')
-    restore_install_transaction(root, selected={recorded[name.casefold()] for name in selected})
+    restore_install_transaction(root, attempt=attempt, selected={recorded[name.casefold()] for name in selected})
     rows = manifest_rows((root / 'source-manifest.tsv').read_bytes())
     hashes = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in selected}
     rows.update({name: sha for name, sha in hashes.items() if name.startswith('nodelang/')})
@@ -861,7 +1058,7 @@ def retain_updater_for_rollback(root):
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, root / 'source-manifest.tsv')
+        when_free(os.replace, temporary, root / 'source-manifest.tsv')
     finally:
         Path(temporary).unlink(missing_ok=True)
     prior = json.loads((root / RECEIPT).read_text(encoding='utf-8')) if (root / RECEIPT).exists() else {}
@@ -890,35 +1087,92 @@ def project_legacy_receipt(root):
     save_state(Path(root), state)
 
 
-def finish_install_transaction(root):
+def _flush_installed(root):
+    """The installed files reach the disk before the package of the previous ones goes."""
+    for name in sorted(_transaction_names(root, ())):
+        path = root / name
+        if path.is_file():
+            try:
+                _flush(path)
+            except OSError as exc:  # read-only, or a program holds it: Windows writes it on its own time
+                print('RECOVERY not flushed: %s: %s' % (name, exc), flush=True)
+
+
+def finish_install_transaction(root, *, attempt=None):
     import shutil
-    recovery = Path(root) / '.setup-recovery'
-    if recovery.exists() and _plain(recovery):
-        # The record goes first: a power loss after it leaves files nobody reads, never a restore without a package.
-        (recovery / 'transaction.json').unlink(missing_ok=True)
+    root = Path(root)
+    recovery = _recovery(root)
+    if recovery.exists():
+        if (recovery / 'transaction.json').exists():
+            record = _read_record(recovery)
+            if record and attempt is not None and record['attempt'] != attempt:
+                print('RECOVERY record belongs to another installation; it stays', flush=True)
+                return
+            _flush_installed(root)
+            # The record goes first: a power loss after it leaves files nobody reads, never a restore without a package.
+            when_free((recovery / 'transaction.json').unlink)
         shutil.rmtree(recovery, ignore_errors=True)
 
 
-def finish_setup(root):
+def finish_setup(root, attempt):
     """A finished Setup closes its record. The updater that started it may still refuse the result, so its package stays."""
-    recovery = Path(root) / '.setup-recovery'
-    record, _ = _open_record(recovery)
-    if record.get('external'):
-        _write_record(recovery, {**record, 'finished': True})
+    root = Path(root)
+    record = _read_record(_recovery(root))
+    if record.get('external') and record['attempt'] == attempt:
+        _flush_installed(root)
+        _write_record(root / '.setup-recovery', {**record, 'finished': True})
     else:
-        finish_install_transaction(root)
+        finish_install_transaction(root, attempt=attempt)
+
+
+def recover_at_start(root):
+    """Before the app opens: finish what a stopped installation left. True when there was a record.
+
+    InstallBusy: an installation is running, do not open. Any other error: the app is not whole, do not open.
+    """
+    root = Path(root)
+    record = root / '.setup-recovery/transaction.json'
+    if not record.exists() and not (root / LOCK).exists():
+        return False
+    try:
+        with InstallLock(root) as lock:
+            lock.take(UPDATER_BYTE, SETUP_BYTE, wait=True)
+            if not record.exists():  # looked at again: another start may have finished it while we waited
+                return False
+            restore_install_transaction(root)
+            finish_install_transaction(root)
+            return True
+    except LockRefused as exc:
+        if record.exists():
+            raise
+        print('RECOVERY nothing to recover, lock not used: ' + str(exc), flush=True)
+        return False
+
+
+def _start(root):
+    """ArchHub.vbs reads the exit code: 0 open, 3 an installation is running, 4 not whole, 5 the lock is not usable."""
+    try:
+        recover_at_start(root)
+    except InstallBusy:
+        return 3
+    except LockRefused as exc:
+        print('RECOVERY ' + str(exc), flush=True)
+        return 5
+    except (OSError, ValueError) as exc:
+        print('RECOVERY ' + str(exc), flush=True)
+        return 4
+    return 0
 
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if len(argv) == 2 and argv[0] in ('--restore-transaction', '--finish-transaction', '--finish-setup'):
-        root = Path(argv[1])
-        if argv[0] == '--restore-transaction':
-            restore_install_transaction(root)
-        elif argv[0] == '--finish-transaction':
-            finish_install_transaction(root)
-        else:
-            finish_setup(root)
+    if len(argv) == 2 and argv[0] == '--start':
+        return _start(argv[1])
+    if len(argv) == 3 and argv[0] == '--restore-transaction':
+        restore_install_transaction(argv[1], attempt=argv[2])
+        return 0
+    if len(argv) == 3 and argv[0] == '--finish-setup':
+        finish_setup(argv[1], argv[2])
         return 0
     if len(argv) == 4 and argv[0] == "--manifest":
         write_manifest(Path(argv[1]), Path(argv[2]), Path(argv[3]))
@@ -926,8 +1180,8 @@ def main(argv=None) -> int:
     if len(argv) == 3 and argv[0] == "--check-bridges":
         check_bridges(Path(argv[1]), Path(argv[2]))
         return 0
-    if len(argv) == 4 and argv[0] == "--prepare":
-        prepare(Path(argv[1]), Path(argv[2]), argv[3])
+    if len(argv) == 5 and argv[0] == "--prepare":
+        prepare(Path(argv[1]), Path(argv[2]), argv[3], argv[4])
         return 0
     if len(argv) == 3 and argv[0] == "--prune":
         # Inno runs this file by path with isolated Python flags; the installed

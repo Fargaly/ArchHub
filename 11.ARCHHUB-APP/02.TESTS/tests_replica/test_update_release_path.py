@@ -243,7 +243,7 @@ def test_an_unsupervised_agent_connector_never_holds_the_install_and_is_never_st
                                          session_zero=lambda _pid: False, chain_of=lambda p: chains[p.pid])
 
     qu.apply_staged(state, app, runner=lambda argv, **k: ran.append(argv) or SimpleNamespace(returncode=1),
-                    stop_runtime=stop, drain=None)
+                    stop_runtime=stop, drain=lambda *_a: "")
     assert ran                                    # Setup ran
     leftover.terminate.assert_called_once()       # ArchHub's own leftover is stopped
     transport.terminate.assert_not_called()       # the agent's connector is not
@@ -1248,7 +1248,7 @@ def test_real_installer_deletes_only_named_application_files_never_user_state():
     assert re.search(r"(?m)^DefaultDirName=\{localappdata\}\\ArchHub\s*$", iss)
     uninstall = iss.split('[UninstallDelete]', 1)[1].split('\n[', 1)[0]
     removed = re.findall(r'(?m)^Type:\s*(\w+);\s*Name:\s*"([^"]+)"', uninstall)
-    assert removed == [], removed
+    assert removed == [('files', '{app}\\.setup-recovery.lock')], removed  # two bytes Setup makes, no user data
     section = iss.split("[InstallDelete]", 1)[1].split("\n[", 1)[0]
     entries = re.findall(r'(?m)^Type:\s*(\w+);\s*Name:\s*"([^"]+)"', section)
     assert entries == [], entries

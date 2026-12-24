@@ -14,8 +14,12 @@ import pytest
 LAUNCHER = Path(__file__).resolve().parents[3] / '01.APP/nodelang/launcher.py'
 NAMES = {'MachinePipePeer', '_desktop_launch_is_admitted'}
 RECOVER = '''from pathlib import Path
-def restore_install_transaction(root): pass
-def finish_install_transaction(root): (Path(root) / '.setup-recovery/transaction.json').unlink()
+def recover_at_start(root):
+    record = Path(root) / '.setup-recovery/transaction.json'
+    if not record.exists():
+        return False
+    record.unlink()
+    return True
 '''
 # The first module the launcher imports after the recovery: it records the real command line and ends there.
 SEEN = '''import json, os, sys

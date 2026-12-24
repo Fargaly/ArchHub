@@ -18,11 +18,31 @@ The former failure path reported Setup's exit without restoring product bytes, r
 on Inno undo while post-install prune also removed files. Setup and the updater now use
 the same host_addin_retarget transaction: a SHA-256-verified local recovery package of
 the previous owned files, retained across failure, including nodelang and the receipt.
-The bootstrap restores this package before application imports. A finished Setup marks the
-record finished: the next start keeps the new build, and only the updater that started that
-Setup may still put the previous files back after its own identity check. The record is
-written after its package and removed before it. When the package is damaged, a start still
-opens an app whose files match its receipt; otherwise it says to run Setup again.
+The bootstrap restores this package before application imports.
+Who may touch the record: `.setup-recovery.lock` in the app folder has two bytes that Windows locks. The updater
+holds the first from before it opens the record until it has closed or restored it; Setup holds the second from
+before its first check until BUILD_ID is written. Windows frees a byte when its process ends in any way. A Setup run
+by hand needs both, so it never works beside an updater. A start needs both: when it gets them the owner is gone
+and it restores; when it does not within a few seconds it says that an update is being installed. The record
+carries the attempt that opened it, and an updater or Setup acts on its own attempt only. No part of the running
+app holds the lock. Published Setups (0b5c1c3, b7d895b) know no lock: run by hand they are as unprotected as before.
+Setup marks the record finished right after BUILD_ID, not on its last page: the next start keeps the new build, and
+only the updater that started that Setup may still put the previous files back after its own identity check.
+The record is written after its package and removed before it. It has a digest over its own contents, and every
+name and digest is compared with the package before a file is changed. When either is damaged, a start still
+opens an app whose files match its receipt; otherwise it says to run Setup again. It says the same when
+the files were already half replaced before the stopped Setup began, because putting those back repairs nothing.
+Neither the recovery folder, any file in it, nor the lock file may be a link: Setup, the updater and a start refuse it
+by name and touch nothing behind it, and a start never runs a reader that lies elsewhere.
+A hard link (one file under two names) is not refused: the updater, a start and Setup's own Python steps give the
+recovery file or the lock its own copy first and never write into the shared one, and launcher.py skips such a
+recover.py. A lock that another process has open is not replaced; that counts as a running installation.
+Known limit: ArchHub.vbs and the Setup script itself do not notice a hard link. They read a shared lock or record,
+and ArchHub.vbs would run a shared recover.py.
+Power loss: the installed files, the receipt and the record are flushed (FlushFileBuffers) before the package of the
+previous files is deleted. Windows offers no such flush for a file's name in its folder, a drive may answer
+before it has written, and a file that another program holds open cannot be flushed by us. After a power cut in
+those last moments the app can be damaged with no package left; running Setup again repairs it.
 Versioned bridge destinations are immutable and filtered to the selected build; old
 mapped DLLs stay untouched and the existing deferred-prune mechanism reclaims them later.
 

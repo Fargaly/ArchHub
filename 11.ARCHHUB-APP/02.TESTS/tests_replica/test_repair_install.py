@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -88,8 +89,15 @@ class _Setup:
 
 def _reinstall(state, app, net, setup):
     staged = qu.stage_repair(state, app, opener=net)
-    applied = qu.apply_staged(state, app, runner=setup, stop_runtime=None, drain=None)
+    applied = qu.apply_staged(state, app, runner=setup, stop_runtime=None, drain=lambda *_a: "")
     return staged, applied
+
+
+def _calls(setup):
+    """What Setup was started with; the updater also always names its attempt, last."""
+    for argv, _package in setup.calls:
+        assert re.fullmatch(r"/ARCHHUBDRAIN=%s-\d+-\d+" % re.escape(CURRENT), argv[-1]), argv
+    return [(argv[:-1], package) for argv, package in setup.calls]
 
 
 def _quiet_argv(state, app):
@@ -105,7 +113,7 @@ def test_a_verified_cached_installer_of_the_installed_build_is_rerun_once_with_t
     staged, applied = _reinstall(state, app, net, setup)
     assert staged["staged"] and staged["status"] == "staged" and staged["cached"] is True, staged
     assert applied["applied"] is True and applied["build_id"] == CURRENT, applied
-    assert setup.calls == [(_quiet_argv(state, app), SETUP[CURRENT])]
+    assert _calls(setup) == [(_quiet_argv(state, app), SETUP[CURRENT])]
     assert net.asked == [BASE % CURRENT + "release.json"]
     # The restart's boot confirms it the same way as an update.
     assert qu.staged_update(state, app)["status"] == "awaiting_boot"
@@ -116,7 +124,7 @@ def test_a_missing_cache_downloads_that_builds_asset_and_verifies_it_first(tmp_p
     net, setup = _Net(_routes()), _Setup(app)
     staged, applied = _reinstall(state, app, net, setup)
     assert staged["staged"] and staged["cached"] is False and applied["applied"] is True, (staged, applied)
-    assert setup.calls == [(_quiet_argv(state, app), SETUP[CURRENT])]
+    assert _calls(setup) == [(_quiet_argv(state, app), SETUP[CURRENT])]
     assert net.asked == [BASE % CURRENT + "release.json", BASE % CURRENT + qu.ASSET_NAME]
 
 

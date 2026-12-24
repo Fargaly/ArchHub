@@ -411,11 +411,14 @@ def _installed_matches_target(app_dir, data):
     return target is not None and _installed_build_time(app_dir, current) == target
 
 
+def _inventory():
+    # ArchHub.vbs also starts this module by file path.
+    return import_module(".host_addin_retarget", __package__) if __package__ else import_module("host_addin_retarget")
+
+
 def _installed_inventory_matches(app_dir):
     """The same manifest Setup verified against its embedded digest before publishing BUILD_ID."""
-    # ArchHub.vbs also starts this module by file path.
-    inventory = import_module(".host_addin_retarget", __package__) if __package__ else import_module("host_addin_retarget")
-
+    inventory = _inventory()
     app_dir = Path(app_dir)
     manifest, receipt = app_dir / "source-manifest.tsv", app_dir / inventory.RECEIPT
     for path in (manifest, receipt, app_dir / "BUILD_ID"):
@@ -759,7 +762,7 @@ def _marker(updates, data):
             stream.flush()
             os.fsync(stream.fileno())
         _plain(updates / "staged.json")
-        os.replace(temporary, updates / "staged.json")
+        _inventory().when_free(os.replace, temporary, updates / "staged.json")
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1491,8 +1494,9 @@ def drain_connectors(app_dir: Path, attempt: str, *, acknowledgements=connector_
     from nodelang.canvas_triggers import TRIGGER_NODE
 
     folder = _runtime_connectors(app_dir)
-    folder.mkdir(parents=True, exist_ok=True)
     temporary = folder / (DRAIN_REQUEST + ".tmp")
+    _plain(temporary)
+    folder.mkdir(parents=True, exist_ok=True)
     temporary.write_text(json.dumps({"attempt": attempt}), encoding="utf-8")
     os.replace(temporary, folder / DRAIN_REQUEST)
     poll = TRIGGER_NODE["params"]["file_poll_floor_seconds"]
@@ -1572,7 +1576,7 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
     The trusted callback raises to refuse recovery admission. It must not call
     staging APIs recursively; this operation holds their exclusive lock.
     """
-    attempted_build = None
+    attempted_build, own = None, None
     try:
         with _locked(state_dir) as updates:
             data = _status(updates, app_dir, verify_confirmed=True)
@@ -1611,16 +1615,20 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
             # 2026-12-01: no finally ran, so the drain request stayed and nothing relaunched. It stops
             # before the request is written; closing the runtime and Setup have no deadline.
             faulthandler.cancel_dump_traceback_later()
-            if drain is not None:
-                try:
-                    waited = drain(Path(app_dir), attempt)  # admission closed, idle or past its bound, before any stop
-                    if waited:
-                        append_update_log(state_dir, "update: " + waited)
-                except (OSError, ValueError) as exc:
-                    return {**data, "applied": False, "status": "failed", "reason": str(exc)}
+            try:
+                waited = drain(Path(app_dir), attempt)  # admission closed, idle or past its bound, before any stop
+                if waited:
+                    append_update_log(state_dir, "update: " + waited)
+            except (OSError, ValueError) as exc:
+                return {**data, "applied": False, "status": "failed", "reason": str(exc)}
             # Whatever happens from here to Setup's exit (a refusal, or Setup failing to launch at all),
             # this attempt's drain request is removed, or every connector and the next Setup refuse forever.
             try:
+                inventory = import_module('nodelang.host_addin_retarget')
+                # Held until this function returns. Setup's byte too, until Setup itself needs it: a Setup whose
+                # updater died may still be copying.
+                own = inventory.InstallLock(app_dir)
+                own.take(inventory.UPDATER_BYTE, inventory.SETUP_BYTE)
                 if stop_runtime is not None:
                     try:
                         stop_runtime(Path(app_dir))
@@ -1631,15 +1639,15 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                             _marker(updates, {**data, "phase": "staged", "auto_held": str(exc)[:512]})
                         return {**data, "applied": False, "status": "failed", "reason": str(exc)}
                 data.pop("auto_held", None)
-                inventory = import_module('nodelang.host_addin_retarget')
                 if (Path(app_dir) / '.setup-recovery/transaction.json').exists():
                     inventory.restore_install_transaction(Path(app_dir))
                     inventory.finish_install_transaction(Path(app_dir))
-                inventory.begin_install_transaction(Path(app_dir), {}, external=True)
+                inventory.begin_install_transaction(Path(app_dir), {}, attempt=attempt, external=True)
                 inventory.project_legacy_receipt(Path(app_dir))
                 _discard_rollback_copy(updates)
                 _marker(updates, {**data, "phase": "applying"})
                 attempted_build = data["build_id"]
+                own.release(inventory.SETUP_BYTE)
                 # Setup may hash/copy several large closed journals. Wait for its
                 # real exit rather than killing it on an arbitrary 600s deadline.
                 options = {"timeout": None, "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
@@ -1652,18 +1660,18 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                 result = runner([data["installer"], "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
                                  "/NOCLOSEAPPLICATIONS", "/NORESTARTAPPLICATIONS",
                                  "/SP-", "/LOG=" + str(setup_log), "/DIR=" + str(app_dir),
-                                 *(["/ARCHHUBDRAIN=" + attempt] if drain is not None else [])], **options)
+                                 "/ARCHHUBDRAIN=" + attempt], **options)
             finally:
-                if drain is not None:
-                    try:
-                        reopen_connectors(Path(app_dir), attempt)  # Setup has ended or never started: calls flow again
-                    except OSError as held:
-                        # A request held open past the retries never turns a finished Setup into "unresolved":
-                        # supervisors ignore an attempt whose build is installed (mcp_supervisor._drain_attempt).
-                        append_update_log(state_dir, "update: %s" % held)
+                try:
+                    reopen_connectors(Path(app_dir), attempt)  # Setup has ended or never started: calls flow again
+                except OSError as held:
+                    # A request held open past the retries never turns a finished Setup into "unresolved":
+                    # supervisors ignore an attempt whose build is installed (mcp_supervisor._drain_attempt).
+                    append_update_log(state_dir, "update: %s" % held)
             exit_code = getattr(result, "returncode", 1)
+            own.take(inventory.SETUP_BYTE, wait=True)  # refused while a part of Setup still works on the files
             if exit_code == 0 and data.get('deliberate_rollback'):
-                inventory.retain_updater_for_rollback(Path(app_dir))
+                inventory.retain_updater_for_rollback(Path(app_dir), attempt=attempt)
             launcher_ok = True
             if exit_code == 0 and data.get("hook_launcher_sha256"):
                 # The release's own hook launcher digest, re-read from the installed file (release.json, B9a).
@@ -1672,7 +1680,7 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                 except (OSError, ValueError):
                     launcher_ok = False
             if exit_code != 0 or not _installed_matches_target(app_dir, data) or not launcher_ok:
-                restored = inventory.restore_install_transaction(Path(app_dir), finished=True)
+                restored = inventory.restore_install_transaction(Path(app_dir), attempt=attempt, finished=True)
                 reason = (("installer failed (exit %s)" % exit_code) if exit_code != 0
                           else "the installed hook launcher does not match this build's release" if not launcher_ok
                           else "installer did not confirm its outcome")
@@ -1697,13 +1705,14 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
                 return {"staged": False, "applied": False, "rolled_back": restored, "status": "failed",
                         "build_id": data["build_id"], "reason": reason}
             _marker(updates, {**data, "phase": "awaiting_boot"})
-            inventory.finish_install_transaction(Path(app_dir))
+            inventory.finish_install_transaction(Path(app_dir), attempt=attempt)
             return {"applied": True, "build_id": data["build_id"], "status": "awaiting_boot",
                     "reason": "installer completed; successful new boot acknowledgment required"}
     except Exception as exc:
         if attempted_build is not None:
             try:
-                if inventory.restore_install_transaction(Path(app_dir), finished=True):
+                own.take(inventory.SETUP_BYTE, wait=True)
+                if inventory.restore_install_transaction(Path(app_dir), attempt=attempt, finished=True):
                     _marker(Path(state_dir) / 'updates', {**data, 'phase': 'rolled_back', 'rollback_reason': str(exc)})
                     return {'staged': False, 'applied': False, 'rolled_back': True,
                             'build_id': attempted_build, 'status': 'failed', 'reason': str(exc)}
@@ -1713,6 +1722,9 @@ def apply_staged(state_dir: Path, app_dir: Path, runner=subprocess.run, *, befor
             return {"staged": True, "applied": False, "build_id": attempted_build,
                     "status": "applying", "reason": "installer outcome requires reconciliation: " + str(exc)}
         return _failure(exc, applied=False)
+    finally:
+        if own is not None:
+            own.close()
 
 
 def rollback_staged(state_dir: Path, app_dir: Path) -> dict:
@@ -1767,22 +1779,50 @@ def _cleanup_retired_runtime_binaries(app_dir: Path) -> None:
         logging.getLogger(__name__).debug("Runtime cleanup deferred until the next start: %s", exc)
 
 
+def _settle_complete_install(updates, app_dir):
+    """A complete installation settles an open marker by itself, whether or not the cached installer still matches."""
+    data = _read_stage_marker(updates)
+    if (Path(app_dir) / ".setup-recovery/transaction.json").exists() or not _installed_inventory_matches(app_dir):
+        return False
+    if installed_build_id(app_dir) == data["build_id"]:
+        if not _installed_matches_target(app_dir, data):
+            return False
+        settled = {"phase": "confirmed"}  # no installer is left to run again or to compare it with
+    elif data.get("phase") in ("applying", "awaiting_boot"):
+        # The updater died. The start put the previous build back, or another Setup finished since.
+        settled = {"phase": "rolled_back", "rollback_reason": "the update was interrupted"}
+    else:
+        return False
+    _marker(updates, {**data, **settled})
+    return True
+
+
+def _status_at_start(updates, app_dir):
+    """The installer may be gone or changed after a Setup run by hand; that never blocks a complete app."""
+    try:
+        data = _status(updates, app_dir, reconcile=True)
+    except (OSError, ValueError):
+        if not _settle_complete_install(updates, app_dir):
+            raise
+        return _status(updates, app_dir)
+    open_marker = data.get("status") in ("applying", "awaiting_boot")
+    if (open_marker and (installed_build_id(app_dir) != data["build_id"] or not data.get("bytes_verified"))
+            and _settle_complete_install(updates, app_dir)):
+        return _status(updates, app_dir)
+    return data
+
+
 def _begin_update_boot(state_dir: Path, app_dir: Path) -> dict:
     try:
         with _locked(state_dir) as updates:
             _cleanup_retired_runtime_binaries(app_dir)
             _discard_rollback_copy(updates)
-            data = _status(updates, app_dir, reconcile=True)
+            data = _status_at_start(updates, app_dir)
             # Setup wrote BUILD_ID after copying; the owner may have exited
             # before recording its result. Let the matching new app prove boot.
             # There is no product-sized rollback copy, so an unconfirmed boot
             # stays on the installed build instead of restoring one.
             if data.get("status") in ("applying", "awaiting_boot"):
-                if (installed_build_id(app_dir) != data["build_id"] and _installed_inventory_matches(app_dir)
-                        and not (Path(app_dir) / ".setup-recovery/transaction.json").exists()):
-                    # The updater died. The start put the previous build back, or another Setup finished since.
-                    _marker(updates, {**data, "phase": "rolled_back", "rollback_reason": "the update was interrupted"})
-                    return _status(updates, app_dir)
                 if not (data.get("bytes_verified") and _installed_matches_target(app_dir, data)
                         and _installed_inventory_matches(app_dir)):
                     return {**data, "status": "applying", "reason": "installed payload requires reconciliation"}
@@ -2515,6 +2555,7 @@ def hotfix_path(name):
 
 
 def _hotfix_write(path, data):
+    from nodelang.host_addin_retarget import when_free
     _plain(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".hotfix-")
@@ -2523,7 +2564,7 @@ def _hotfix_write(path, data):
             json.dump(data, stream, separators=(",", ":"))
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        when_free(os.replace, temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -2677,6 +2718,7 @@ def apply_hotfix_package(updates, app_dir, package, *, check_cancelled=lambda: N
     import shutil
     updates, app_dir = Path(updates), Path(app_dir)
     from nodelang import hotfix_security as security
+    from nodelang.host_addin_retarget import when_free
     import io
     _plain(Path(package))
     package_bytes = Path(package).read_bytes()
@@ -2763,7 +2805,7 @@ def apply_hotfix_package(updates, app_dir, package, *, check_cancelled=lambda: N
             _hotfix_write(stage / "files.json", selected)
             _plain(target)
             if not target.exists():
-                os.replace(stage, target)
+                when_free(os.replace, stage, target)
             check_cancelled()
             # Recheck the baseline at commit, after staging may have taken time.
             for name, row in changes.items():

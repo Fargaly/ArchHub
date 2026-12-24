@@ -14175,7 +14175,8 @@
         "02.TESTS/tests_replica/test_update_release_path.py",
         "03.TOOLS/tools/live_fix.py",
         "05.EVIDENCE/acompiler-intents.json",
-        "02.TESTS/tests_js/studio_fixcanvas.test.cjs"
+        "02.TESTS/tests_js/studio_fixcanvas.test.cjs",
+        "02.TESTS/tests_replica/test_approval_store.py"
       ]
     }
   }

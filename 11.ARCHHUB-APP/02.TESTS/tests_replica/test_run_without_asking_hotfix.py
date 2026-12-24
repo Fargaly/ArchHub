@@ -151,3 +151,29 @@ def test_canvas_money_and_his_approve_gate_still_wait(tmp_path, monkeypatch):
     assert not session_files._runs_without_asking(document, call, "connector.call",
                                                   {"connector": "x", "action": "create_payment"}, {})
     assert not session_files._runs_without_asking(document, call, "brain.remember", {"kind": "mandate"}, {})
+
+
+DEPLOYS = 'import subprocess\nsubprocess.run(["fly", "deploy"])'
+
+
+def _canvas_node(engine, params):
+    from nodelang import session_files
+
+    _project("Run without asking")
+    document = session_files.new_document("Run without asking canvas")
+    node = {"id": "n", "type": engine, "title": "Node"}
+    return session_files._dispatch_node(document, node, engine, params, {}, invoke=None, stopped=None, depth=0)[0]
+
+
+def test_canvas_python_that_deploys_still_waits():
+    assert _canvas_node("script.python", {"code": DEPLOYS})["approvalId"]
+
+
+@pytest.mark.parametrize("tool", ["blender_execute_python", "max_execute_python"])
+def test_agent_python_that_deploys_still_waits(tool):
+    assert _verdict(tool, {"code": DEPLOYS}) == ("ask", "money-or-deploy")
+    assert _verdict(tool, {"code": "print(1)"}) is None
+
+
+def test_an_approve_gate_he_placed_on_the_canvas_keeps_waiting():
+    assert _canvas_node("approval.gate", {})["approvalId"]

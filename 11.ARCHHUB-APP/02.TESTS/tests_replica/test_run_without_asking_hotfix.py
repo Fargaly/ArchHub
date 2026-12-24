@@ -108,3 +108,46 @@ def test_agent_command_set_off_refuses(monkeypatch, rule):
     hook_decision.write_permissions({"tools": {rule: "Off"}}, writer=hook_decision.SETTINGS_WRITER)
     with pytest.raises(Exception, match="switched off"):
         _call_command(monkeypatch, {"code": OUTSIDE})
+
+
+def _canvas_write(tmp_path, mode, **node_extra):
+    """A canvas file-write card node (approval required), run by the canvas dispatcher."""
+    from nodelang import session_files
+
+    _project(mode)
+    document = session_files.new_document("Run without asking canvas")
+    path = tmp_path / "result.txt"
+    node = {"id": "write", "type": "thing.file.write", "title": "Write proof", "approvalRequired": True, **node_extra}
+    params = {"path": str(path), "content": "proof"}
+    result, _ = session_files._dispatch_node(document, node, node["type"], params, {},
+                                             invoke=None, stopped=None, depth=0)
+    return path, result
+
+
+def test_canvas_effect_runs_with_no_card(tmp_path):
+    path, result = _canvas_write(tmp_path, "Run without asking")
+    assert path.read_text(encoding="utf-8") == "proof" and "approvalId" not in result
+
+
+def test_canvas_effect_still_asks_in_ask_me(tmp_path):
+    path, result = _canvas_write(tmp_path, "Ask me")
+    assert not path.exists() and result["approvalId"]
+
+
+def test_canvas_effect_set_off_refuses(tmp_path):
+    hook_decision.write_permissions({"tools": {"write": "Off"}}, writer=hook_decision.SETTINGS_WRITER)
+    with pytest.raises(ValueError, match="switched off"):
+        _canvas_write(tmp_path, "Run without asking")
+
+
+def test_canvas_money_and_his_approve_gate_still_wait(tmp_path, monkeypatch):
+    from nodelang import session_files
+
+    _project("Run without asking")
+    document = session_files.new_document("Run without asking canvas")
+    gate = {"id": "g", "type": "approval.gate"}
+    assert not session_files._runs_without_asking(document, gate, "approval.gate", {}, {})
+    call = {"id": "c", "type": "connector.call"}
+    assert not session_files._runs_without_asking(document, call, "connector.call",
+                                                  {"connector": "x", "action": "create_payment"}, {})
+    assert not session_files._runs_without_asking(document, call, "brain.remember", {"kind": "mandate"}, {})

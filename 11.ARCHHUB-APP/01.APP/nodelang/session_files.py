@@ -190,6 +190,44 @@ def _params_and_feeds(node, engine, feeds):
     return {**params, **extra}, feeds
 
 
+def _runs_without_asking(document, node, engine, params, feeds) -> bool:
+    """Founder 2026-12-24 "Run without asking": a canvas effect runs with no card in that run mode, except what
+    mode_verdict still asks there, a mandate, and a write into the approval store or a read-only workspace. An
+    Approve gate he placed still waits; a switched-off program or tool refuses."""
+    from .hook_decision import (RUN_DOCUMENT, _settings_dir, _strictest, _under, approval_scope,
+                                founder_data_targeted, host_switched_off, log_decision, mode_verdict,
+                                read_only_workspace, read_permissions)
+    scope = approval_scope(RUN_DOCUMENT.get() or document, os.environ)
+    if scope['mode'] != 'Run without asking' or engine == 'approval.gate':
+        return False
+    data = {**params, **feeds}
+    tool = 'Write' if engine == 'thing.file.write' else engine
+    if engine in ('brain.remember', 'memory.write') and str(data.get('kind') or '') == 'mandate':
+        return False
+    code = str(data.get('command') or data.get('code') or '')
+    founder = bool(code) and bool(founder_data_targeted(code, os.getcwd(), os.environ, session=scope['session']))
+    event = {'tool': tool, 'input': data, 'vendor': 'archhub', 'session': scope['session'], 'cwd': os.getcwd(),
+             '_founder_ask': founder}
+    action = 'delete' if founder else 'write'
+    if engine == 'thing.file.write':
+        path = Path(str(data.get('path') or ''))
+        if (not path.is_absolute() or _under(path.resolve(), _settings_dir(os.environ))
+                or read_only_workspace(event, 'write', os.environ)):
+            return False
+    permissions = read_permissions(os.environ)
+    program = engine.split('.')[0]
+    verdict = mode_verdict(event, action, permissions, os.environ, scope)
+    if (verdict and verdict[0] == 'refuse' or _strictest(permissions, {engine.lower(), program}) == 'Off'
+            or host_switched_off({program, str(data.get('host') or '')}, os.environ)):
+        raise ValueError('Refused: %s is switched off in Settings.' % node.get('title', engine))
+    if verdict:
+        return False
+    if not log_decision(os.environ, event=event, action=action, verdict='allow', rules=['canvas-run-mode'],
+                        scope=scope):
+        raise ValueError('The approval decision could not be recorded.')
+    return True
+
+
 def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, depth, continuation=None,
                    trigger_admission=None, pure_only=False):
     """One engine call. Effect engines receive the application invoke boundary."""
@@ -291,7 +329,17 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
                 return run_thing(engine, params, feeds, document=document)
             finally:
                 _RELEASING.reset(token)
-    if not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or param_write or engine in ('thing.file.write', 'script.python', 'account.share') or needs_approval(engine, params))):
+    asks = not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or param_write or engine in ('thing.file.write', 'script.python', 'account.share') or needs_approval(engine, params)))
+    # A Rhino bake makes its own card further down (host_brokers), so it is judged here too.
+    if ((asks or engine == 'rhino.bake_geometry' and not _RELEASING.get(False))
+            and _runs_without_asking(document, node, engine, params, feeds)):
+        token = _RELEASING.set(True)  # the same release an Approve runs, with the same values
+        try:
+            return _dispatch_node(document, node, engine, params, feeds, invoke=invoke, stopped=stopped, depth=depth,
+                                  continuation=continuation, trigger_admission=trigger_admission, pure_only=pure_only)
+        finally:
+            _RELEASING.reset(token)
+    if asks:
         from .agent_work import request_approval
         card = request_approval(node, params, feeds, continuation=continuation)
         return {'approvalId': card['id']}, 'Waiting for approval'

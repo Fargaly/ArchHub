@@ -684,14 +684,24 @@
       {load.status === 'loaded' && <div data-embed-update="" className="spread nodrag" style={{padding: '6px 10px', background: A.bgSoft, borderBottom: '1px solid ' + A.lineSoft, color: A.warn, fontSize: 'calc(11px * var(--text-scale,1))'}}><span>Its outputs changed in its file</span><button type="button" className="button-reset nodrag" style={{color: A.accent, fontWeight: 600}} onClick={event => executeAction('projects.controls.activate', {handler: updateEmbedNow}, event)}>Update</button></div>}
     </>;
   }
+  // The engine's run states in the design's words; a state not listed is shown as it is, never as Done.
+  const RUN_STATES = {queued: ['Queued', A.inkSoft], running: ['Running', A.accent], 'waiting-for-approval': ['Waiting for approval', A.warn], asking: ['Waiting for approval', A.warn], approved: ['Approved', A.inkSoft],
+    succeeded: ['Succeeded', A.ok], failed: ['Failed', A.err], skipped: ['Skipped', A.inkSoft], declined: ['Ended · you rejected it', A.inkSoft], unconfirmed: ['Unconfirmed · check the result', A.warn]};
+  const RUN_KINDS = {manual: 'Manual run', 'trigger.emit': 'Manual run', 'trigger.schedule': 'On a schedule', 'trigger.file': 'When a file changes', 'trigger.host': 'When a program event happens'};
+  // A plain Run keeps the id and start of the run it goes on with, and has no end while it waits: then its last written line counts.
+  const runAt = run => run.end || (typeof run.at === 'number' ? run.at : 0) || run.start || 0;
+  const runLine = run => ({at: runAt(run), word: (RUN_STATES[run.state] || [])[0] || run.status || run.state || 'Unknown', color: (RUN_STATES[run.state] || [])[1] || A.inkSoft,
+    kind: RUN_KINDS[run.kind] || run.triggerKind || run.kind || 'Manual run', time: runAt(run) ? new Date(runAt(run) * 1000).toLocaleString([], window.UI.zoned()) : run.time || 'Unavailable'});
+  window.UI.runLine = runLine;
+  window.UI.runAt = runAt;
   function NodeRunsList({n, s}) {
     const activeRun = useCanvasRunView();
     const [attempt, setAttempt] = React.useState(0);
     const sessionPath = api.getSessionPath?.() || '';
     const inlineRuns = React.useMemo(() => [
       ...(n.runs || []),
-      ...((s.runs || []).filter(row => !row.nodeId || row.nodeId === n.id || (row.results && n.id in row.results)))
-    ], [n.id, n.runs, s.runs]);
+      ...((sessionPath ? [] : s.runs || []).filter(row => !row.nodeId || row.nodeId === n.id || (row.results && n.id in row.results)))
+    ], [n.id, n.runs, s.runs, sessionPath]);
     const [load, setLoad] = React.useState(() => (!sessionPath || typeof api.sessionRuns !== 'function')
       ? {status: inlineRuns.length ? 'loaded' : 'empty', rows: [], message: ''}
       : {status: 'waiting', rows: [], message: ''});
@@ -702,7 +712,7 @@
         return () => { live = false; };
       }
       setLoad(cur => ({...cur, status: 'waiting', message: ''}));
-      api.sessionRuns(sessionPath, 20).then(rows => {
+      api.sessionRuns(sessionPath, 1000).then(rows => {
         if (!live) return;
         const list = Array.isArray(rows) ? rows : [];
         setLoad({status: (list.length || inlineRuns.length) ? 'loaded' : 'empty', rows: list, message: ''});
@@ -710,7 +720,7 @@
         if (live) setLoad({status: 'error', rows: [], message: error?.message || 'Could not read runs.'});
       });
       return () => { live = false; };
-    }, [attempt, sessionPath, s.revision, n.id, inlineRuns.length]);
+    }, [attempt, sessionPath, s.graph?.revision, n.id, inlineRuns.length]);
     const merged = React.useMemo(() => {
       const seen = new Set(), out = [];
       for (const r of [...(n.runs || []), ...load.rows, ...inlineRuns]) {
@@ -718,22 +728,20 @@
         seen.add(r.id);
         out.push(r);
       }
-      return out.slice(0, 8);
+      return out.sort((a, b) => runAt(b) - runAt(a)).slice(0, 8);  // the file lists the oldest first
     }, [n.runs, load.rows, inlineRuns]);
     return <div data-node-runs="" style={{display: 'grid', gap: 4}}>
       {load.status === 'waiting' && <span role="status" style={{color: SPEC.label, fontSize: 'calc(12px * var(--text-scale,1))'}}>Reading runs…</span>}
       {load.status === 'empty' && <span style={{color: SPEC.label, fontSize: 'calc(12px * var(--text-scale,1))'}}>No runs yet</span>}
       {load.status === 'error' && <span role="alert" style={{color: A.err, fontSize: 'calc(12px * var(--text-scale,1))'}}>{load.message} <button type="button" className="button-reset" onClick={event => executeAction('projects.controls.activate', {handler: () => setAttempt(v => v + 1)}, event)}>Retry</button></span>}
       {load.status === 'loaded' && merged.map(run => {
-        const runStatus = /retried/i.test(run.status || '') || run.retried ? 'Retried' : /fail|error/i.test(run.status || '') ? 'Failed' : 'Done';
-        const runKind = run.triggerKind || run.kind || run.trigger || 'Manual';
-        const runTime = run.at || run.startedAt || run.finishedAt || run.time || 'Recent';
+        const {word: runStatus, color: runColor, kind: runKind, time: runTime} = runLine(run);
+        const words = <><span>{String(runTime)} · {String(runKind)}</span><span style={{color: runColor}}>{runStatus}</span></>;
+        // A saved run holds no state per card: opening it would show today's cards as that day's.
+        if (!run.results) return <div key={run.id} data-run-row={run.id} className="spread" style={{padding: '5px 8px', fontSize: 'calc(12px * var(--text-scale,1))'}}>{words}</div>;
         const picked = activeRun?.id === run.id;
         return <button key={run.id} type="button" data-run-row={run.id} aria-pressed={picked} className="listbutton spread" style={{padding: '5px 8px', fontSize: 'calc(12px * var(--text-scale,1))'}}
-          onClick={event => executeAction('projects.controls.activate', {handler: () => setCanvasRunView(picked ? null : {id: run.id, time: runTime, kind: runKind, status: runStatus, results: run.results || {}})}, event)}>
-          <span>{String(runTime)} · {String(runKind)}</span>
-          <span style={{color: runStatus === 'Failed' ? A.err : A.ok}}>{runStatus}</span>
-        </button>;
+          onClick={event => executeAction('projects.controls.activate', {handler: () => setCanvasRunView(picked ? null : {id: run.id, time: runTime, kind: runKind, status: runStatus, color: runColor, results: run.results})}, event)}>{words}</button>;
       })}
     </div>;
   }
@@ -1692,7 +1700,7 @@
             : <button type="button" className="button-reset nodrag v22g-note-body" aria-label="Edit note" title="Edit note" onClick={event => executeAction('projects.controls.activate', {handler: () => setEditingNote({id: n.id, text: n.params.text || ''})}, event)}>{n.params.text || n.title}</button>}
         </div>;
       }
-      const cardNode = runView && n.id in (runView.results || {}) ? {...n, status: runView.status === 'Failed' ? 'Error' : 'Done', output: runView.results[n.id]} : n;
+      const cardNode = runView && n.id in (runView.results || {}) ? {...n, status: ({Failed: 'Error', Succeeded: 'Done'})[runView.status] || runView.status, output: runView.results[n.id]} : n;
       return <FlowCard onOpen={()=>openNode(n)} n={cardNode} s={s} u={u} selected={isSelected} refusal={rejected?.to.id === n.id ? rejected : null} onConvert={insertConverter} onDismissRefusal={() => setRejected(null)} members={members} socket={(p, side = 'in') => socket(n, p, side)}
         onMember={m=>{if (s.graph.nodes.some(row => row.id === m.id)) {setParent(n.id);setSelected([m.id]);} else {setParent(null);u.act(async()=>{await api.selectGraph(n.id);setSelected([m.id]);});}}}
         onDetach={(m, event) => { const under = document.elementFromPoint(event.clientX, event.clientY); if (under && under.closest && under.closest('[data-graph-node="' + n.id + '"]')) return; u.act(() => api.detachMember(n.id, {id: m.id, title: m.title, agent: m.agent || m.id}, toFlow(event))); }}
@@ -2124,7 +2132,7 @@
           });
         }}>
     {!preview && runView && <div data-canvas-overlay="" data-run-view-bar="" role="region" aria-label="Run view" className="spread" style={{position:'absolute',top:embedded ? 10 : 54,left:16,right:16,zIndex:16,padding:'6px 12px',borderRadius:6,background:A.bgPanel,border:'1px solid '+A.line,fontSize:12}}>
-      <span className="flex" style={{gap:8}}><window.AHIcon name="clock" size={13}/><span>Run view · <b>{runView.time || 'Recent'}</b> · {runView.kind || 'Manual'} · <b style={{color:runView.status==='Failed'?A.err:A.ok}}>{runView.status || 'Done'}</b></span></span>
+      <span className="flex" style={{gap:8}}><window.AHIcon name="clock" size={13}/><span>Run view · <b>{runView.time}</b> · {runView.kind} · <b style={{color:runView.color}}>{runView.status}</b></span></span>
       <Btn sm ghost onClick={event => executeAction('projects.controls.activate', {handler: () => setCanvasRunView(null)}, event)}>Exit run view</Btn>
     </div>}
     {!preview && findOpen && <div data-canvas-overlay="" data-find-bar="" role="search" aria-label="Find a node" style={{position:'absolute',top:embedded ? 12 : 56,left:'50%',transform:'translateX(-50%)',width:'min(360px, calc(100% - 32px))',zIndex:18,background:A.bgPanel,border:'1px solid '+A.line,borderRadius:8,padding:8,boxShadow:'0 10px 28px rgba(0,0,0,0.45)',display:'grid',gap:6}}>

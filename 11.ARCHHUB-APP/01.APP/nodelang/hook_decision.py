@@ -2570,6 +2570,19 @@ def _publish_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
     return False
 
 
+def _ships_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
+    """Deploys Run without asking still holds: copying to a server, pushing gh-pages, a release through gh api."""
+    low = [arg.lower() for arg in args]
+    if "--dry-run" in low:
+        return False
+    if name in ("rsync", "scp"):
+        plain = [arg for arg in args if not arg.startswith("-")]
+        return len(plain) > 1 and bool(_REMOTE_PATH.match(plain[-1]))  # up to a server, not a download
+    if name == "git":
+        return _publish_leaf(name, args, cwd, depth) and any("gh-pages" in arg for arg in low)
+    return name == "gh" and _gh_writes(low) and any(re.search(r"repos/[^/]+/[^/]+/releases", arg) for arg in low)
+
+
 def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
     """Some command this shell text runs does what leaf judges, at any depth of shell wrappers, through variables,
     aliases, command substitution, and text (or base64) piped or redirected into a shell, iex or xargs."""
@@ -2708,7 +2721,10 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         held = data if isinstance(data, dict) else {}
         engine = tool + " " + str(held.get("engine") or held.get("name") or held.get("host") or "")
         code = str(held.get("code") or "") if re.search(r"python|blender|rhino", engine, re.I) else ""
+        held = data if isinstance(data, dict) else {}
+        command = str(held.get("command") or held.get("cmd") or "")
         if not _draft_call(event["tool"], data) and (_money_or_deploy(tool, action_name, data, cwd) or
+                command and _text_runs(command, cwd, 0, _ships_leaf) or
                 code and _runs(["python", "-c", code], cwd, 0, _deploy_leaf) or  # what its Python deploys or pays
                 _PAYMENT_API.search(str(data)) and _leaves_his_account(action, event["tool"], data, cwd)):
             return "ask", "money-or-deploy"  # a payment sent straight to the payment service is money too

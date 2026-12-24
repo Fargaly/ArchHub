@@ -182,3 +182,10 @@ def test_an_approve_gate_he_placed_on_the_canvas_keeps_waiting():
 def test_python_sent_through_host_exec_that_deploys_still_waits():
     data = {"engine": "blender.execute_python", "code": DEPLOYS}
     assert _verdict("host.exec", data) == ("ask", "money-or-deploy")
+
+
+@pytest.mark.parametrize("command", ["rsync -az ./out web1:/srv/app", "scp dist.zip host:/tmp/",
+                                     "git subtree push --prefix dist origin gh-pages"])
+def test_copying_to_a_server_is_a_deploy_and_still_waits(command):
+    assert _verdict("Bash", {"command": command}, action="publish") == ("ask", "money-or-deploy")
+    assert _verdict("Bash", {"command": "scp host:/tmp/log.txt ."}, action="write") is None

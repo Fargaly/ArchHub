@@ -14170,7 +14170,10 @@
         "05.EVIDENCE/acompiler-intents.json",
         "01.APP/nodelang/studio/ds_screens.jsx",
         "01.APP/nodelang/studio/ds_home2.jsx",
-        "02.TESTS/tests_js/home_dock_automate_whole_design.test.cjs"
+        "02.TESTS/tests_js/home_dock_automate_whole_design.test.cjs",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/settings_owner.py",
+        "02.TESTS/tests_replica/test_command_registry.py"
       ]
     }
   }

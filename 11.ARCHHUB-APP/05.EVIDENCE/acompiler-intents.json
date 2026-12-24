@@ -14178,6 +14178,28 @@
         "02.TESTS/tests_js/studio_fixcanvas.test.cjs",
         "02.TESTS/tests_replica/test_approval_store.py"
       ]
+    },
+    "HOTUPDATE1": {
+      "source": "Founder 2026-12-24 (translated): finished fixes go out as small hot updates to him and to everybody, and the last big update follows; the update comes out today. Installing it over the 7 December or the 22 December build must finish and must keep his settings, permissions and chat choices. Personal data stays masked before any model call, as in the 22 December build.",
+      "scope": [
+        "01.APP/bridges/whatsapp/authorize.mjs",
+        "01.APP/bridges/whatsapp/link.mjs",
+        "01.APP/nodelang/agent_work.py",
+        "01.APP/nodelang/baboom_standard.py",
+        "01.APP/nodelang/command_registry.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/host_addin_retarget.py",
+        "01.APP/nodelang/model_execution_broker.py",
+        "01.APP/nodelang/model_router.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/whatsapp_link.py",
+        "02.TESTS/tests/test_brokers_restored.py",
+        "02.TESTS/tests_replica/test_approval_store.py",
+        "02.TESTS/tests_replica/test_command_registry.py",
+        "02.TESTS/tests_replica/test_install_prune.py",
+        "02.TESTS/tests_replica/test_redact_pii.py",
+        "02.TESTS/tests_replica/test_whatsapp_link.py"
+      ]
     }
   }
 }

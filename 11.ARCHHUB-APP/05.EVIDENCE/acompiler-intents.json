@@ -14156,6 +14156,7 @@
         "01.APP/nodelang/native_host_tools.py",
         "01.APP/nodelang/nograph_server.py",
         "01.APP/nodelang/quiet_update.py",
+        "01.APP/nodelang/session_files.py",
         "01.APP/nodelang/studio/api.js",
         "01.APP/nodelang/workshop_mailbox.py",
         "01.APP/nodelang/workshop_tasks.py",
@@ -14163,6 +14164,7 @@
         "02.TESTS/tests_replica/test_central_sync_stop.py",
         "02.TESTS/tests_replica/test_live_fix.py",
         "02.TESTS/tests_replica/test_live_speed.py",
+        "02.TESTS/tests_replica/test_session_files.py",
         "02.TESTS/tests_replica/test_update_release_path.py",
         "03.TOOLS/tools/live_fix.py",
         "05.EVIDENCE/acompiler-intents.json"

@@ -2628,6 +2628,7 @@ def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
     command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
     return bool(command) and _deploy_text(command, cwd or (str(data.get("cwd") or data.get("workdir") or "")
                                                           if isinstance(data, dict) else ""))
+_PAYMENT_API = re.compile(r"(?i)\bapi(?:-m)?\.(?:stripe|paypal)\.com\b")
 # Ask verdicts an "Always allow in this project / session" may remember. Never the always-ask classes.
 REMEMBERABLE = frozenset({"ask-first", "tool-ask", "canvas"})
 # Canvas nodes that always ask: an Approve gate or Approval-required node he placed, and raw Python (SPEC 9.4).
@@ -2697,12 +2698,16 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         rule_names = names
         if tool == "connector.call" and isinstance(data, dict) and str(data.get("connector") or "").startswith("mcp:"):
             rule_names = {str(data.get("mcp_tool") or "").lower()} - {""}  # his MCP server's tool, as judged below
+        elif isinstance(data, dict):  # a program set Off refuses too
+            rule_names = names | {str(data.get("host") or data.get("connector") or "").lower()} - {""}
         if _strictest(permissions, rule_names) == "Off":
             return "refuse", "tool-off"
         if founder:
             return "ask", "founder-data-delete"
-        if not _draft_call(event["tool"], data) and _money_or_deploy(tool, action_name, data, event.get("cwd") or ""):
-            return "ask", "money-or-deploy"
+        cwd = event.get("cwd") or ""
+        if not _draft_call(event["tool"], data) and (_money_or_deploy(tool, action_name, data, cwd) or
+                _PAYMENT_API.search(str(data)) and _leaves_his_account(action, event["tool"], data, cwd)):
+            return "ask", "money-or-deploy"  # a payment sent straight to the payment service is money too
         return None
     if run == APPROVED_UP_FRONT and action != "read":
         if any(mode == "Off" and any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)

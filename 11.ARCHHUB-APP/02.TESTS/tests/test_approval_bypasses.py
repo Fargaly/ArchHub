@@ -130,22 +130,73 @@ MCP += [
 ]
 
 
-@pytest.mark.parametrize("command", BASH)
-def test_a_bash_spelling_of_a_deploy_payment_or_public_send_asks_in_every_mode(tmp_path, command):
-    verdicts = _verdicts("Bash", {"command": command}, tmp_path)
+# Founder 2026-12-24: in "Run without asking" a public send or post with no money in it runs with no card. These are
+# those calls; every other call here still asks in every mode, and all of them still ask in the other modes.
+RUNS_IN_RUN_WITHOUT_ASKING = {
+    'git --no-pager push https://github.com/torvalds/linux.git main',
+    'git -c core.x=1 --git-dir=.git push https://github.com/torvalds/linux.git',
+    'G=git; $G push https://github.com/someoneelse/repo main',
+    'curl -dx=1 https://hooks.example.com/post',
+    'curl -sd x=1 https://hooks.example.com/post',
+    'curl --json \'{"a":1}\' https://hooks.example.com/post',
+    'curl --json \'{"text":"hi"}\' https://hooks.slack.com/services/x',
+    'curl --request POST https://hooks.example.com/post',
+    'wget --post-data=x=1 https://hooks.example.com/post',
+    'gh api repos/torvalds/linux/issues -f title=hi',
+    'gh api --method POST repos/torvalds/linux/issues',
+    'gh api --method PATCH repos/me/r -f visibility=public',
+    'gh api repos/me/r/releases -f tag_name=v1',
+    'gh pr review 1 --comment -b hi -R torvalds/linux',
+    'python -c "import urllib.request as u; u.urlopen(\'https://hooks.example.com/post\', data=b\'x\')"',
+    'rsync -av dist/ me@example.com:/var/www/site',
+    'rsync -az ./out web1:/srv/app',
+    'scp dist.zip host:/tmp/',
+    'git subtree push --prefix dist origin gh-pages',
+    'git send-pack https://github.com/torvalds/linux.git main',
+    'git -c alias.p=push p https://github.com/torvalds/linux.git',
+    "git -c alias.x='!git push' x",
+    'curl --data-binary @body.json https://hooks.example.com/post',
+    'curl --config req.cfg https://hooks.slack.com/services/x',
+    'wget --post-file=body.json https://hooks.example.com/post',
+    'pwsh –c "Invoke-RestMethod -Method Post -Uri https://hooks.example.com/post"',
+    'cmd /c "curl -d x=1 https://hooks.example.com/post"',
+    'irm -Method Post -Uri https://hooks.example.com/post',
+    'Invoke-RestMethod -Method:Post -Uri https://hooks.example.com/post',
+    "irm https://hooks.slack.com/services/x -Method Post -Body '{}'",
+    'iwr https://api.sendgrid.com/v3/mail/send -Method POST -Body $mail',
+    'Invoke-RestMethod -Uri https://slack.com/api/chat.postMessage -Method:Post -ContentType application/json',
+    'Invoke-RestMethod -Method Post -Uri https://hooks.example.com/post',
+    'Invoke-WebRequest -Uri https://hooks.example.com/post -Method Post',
+    'Invoke-RestMethod –Method Post -Uri https://hooks.example.com/post',
+    "$p = @{Uri='https://hooks.example.com/post'; Method='Post'}; Invoke-RestMethod @p",
+    'Send-MailMessage -To x@example.com -From me@example.com -Subject hi -SmtpServer smtp.example.com',
+    "(New-Object Net.WebClient).UploadString('https://hooks.example.com/post', 'x=1')",
+    "$wc = New-Object System.Net.WebClient; $wc.UploadFile('https://hooks.example.com/post', 'a.zip')",
+    'mcp__slack__slack_schedule_message',
+    'mcp__gmail__forward',
+    'mcp__calendar__create_event',
+}
+
+
+def _check(verdicts, call):
+    if call in RUNS_IN_RUN_WITHOUT_ASKING:
+        assert verdicts.pop("Run without asking") is None, call
     assert all(v and v[0] == "ask" for v in verdicts.values()), verdicts
+
+
+@pytest.mark.parametrize("command", BASH)
+def test_a_bash_spelling_of_a_deploy_payment_or_public_send_asks_where_it_must(tmp_path, command):
+    _check(_verdicts("Bash", {"command": command}, tmp_path), command)
 
 
 @pytest.mark.parametrize("command", POWERSHELL)
-def test_a_powershell_spelling_of_a_deploy_payment_or_public_send_asks_in_every_mode(tmp_path, command):
-    verdicts = _verdicts("PowerShell", {"command": command}, tmp_path)
-    assert all(v and v[0] == "ask" for v in verdicts.values()), verdicts
+def test_a_powershell_spelling_of_a_deploy_payment_or_public_send_asks_where_it_must(tmp_path, command):
+    _check(_verdicts("PowerShell", {"command": command}, tmp_path), command)
 
 
 @pytest.mark.parametrize("tool, data", MCP, ids=[tool.split("__")[-1] for tool, _ in MCP])
-def test_an_mcp_tool_that_spends_or_reaches_someone_asks_in_every_mode(tmp_path, tool, data):
-    verdicts = _verdicts(tool, data, tmp_path)
-    assert all(v and v[0] == "ask" for v in verdicts.values()), verdicts
+def test_an_mcp_tool_that_spends_or_reaches_someone_asks_where_it_must(tmp_path, tool, data):
+    _check(_verdicts(tool, data, tmp_path), tool)
 
 
 ROUTINE = ["npm run build", "git status", "fly status", "vercel whoami", "git --no-pager log -1",

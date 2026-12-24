@@ -150,7 +150,7 @@ def test_plan_only_and_risky_modes_apply_to_effects():
 
 
 @pytest.mark.parametrize("host", ["revit", "autocad", "max"])
-def test_host_write_always_asks_even_with_host_effects_enabled(host):
+def test_host_write_in_run_without_asking_waits_for_nothing_and_off_refuses(host):
     from nodelang import hook_decision
 
     settings = hook_decision.state_directory(os.environ) / "settings.json"
@@ -161,7 +161,7 @@ def test_host_write_always_asks_even_with_host_effects_enabled(host):
     for tools in ({}, {"host.exec": "Ask"}, {host: "Off", "host.exec": "Allowed"}):
         permissions["tools"] = tools
         verdict = hook_decision.mode_verdict(event, "write", permissions, os.environ, {"mode": "Run without asking"})
-        assert verdict in (("ask", "host-effect-approval"), ("ask", "tool-ask"), ("refuse", "tool-off")), (tools, verdict)
+        assert verdict == (("refuse", "tool-off") if "Off" in tools.values() else None), (tools, verdict)
     # Founder 2026-12-01: his own Allowed for the tool or for the program is his decision: no card.
     for tools in ({"host.exec": "Allowed"}, {host: "Allowed"}):
         permissions["tools"] = tools

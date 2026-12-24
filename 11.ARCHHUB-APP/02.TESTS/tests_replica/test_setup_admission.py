@@ -275,8 +275,10 @@ Source: "{#PayloadPath}\payload.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  Result := AdmitConnectors(ExpandConstant('{app}'), ExpandConstant('{param:runtime}'), ExpandConstant('{param:python}'),
-    ExpandConstant('{param:code}'), 'HB', ExpandConstant('{param:ARCHHUBDRAIN|}'));
+  Result := KeepsNewerApp(ExpandConstant('{app}'));
+  if Result = '' then
+    Result := AdmitConnectors(ExpandConstant('{app}'), ExpandConstant('{param:runtime}'), ExpandConstant('{param:python}'),
+      ExpandConstant('{param:code}'), 'HB', ExpandConstant('{param:ARCHHUBDRAIN|}'));
   if Result <> '' then
     SaveStringToFile(ExpandConstant('{param:refused}'), Result, False);
 end;
@@ -381,6 +383,36 @@ def test_compiled_setup_refuses_malformed_or_stale_requests_untouched(court, tmp
     code, refused, seen = _setup(court, tmp_path, app, runtime)
     assert code != 0 and refused and seen is None and not (app / "payload.txt").exists()
     assert request.read_text(encoding="utf-8") == raw
+
+
+@pytest.mark.parametrize("build, kept", [
+    ("20261207-1836-0b5c1c3", False), ("20261207-2137-abcdef0", False), ("20261207-2138-abcdef0", True),
+    ("20261214-1347-759107d", True), ("20261222-0928-b7d895b", True), ("20261222-2359-abcdef0", True),
+    ("20261223-0000-abcdef0", False), ("20261224-2200-abcdef0", False),
+    ("20261120-143339-44754205914-1-7c364326cfec80539087ac8153d5616322a78955", False), ("", False)])
+def test_compiled_setup_leaves_a_pc_with_a_later_december_build_untouched(court, tmp_path, build, kept):
+    app, runtime, _fixture = _layout(tmp_path)
+    (app / "BUILD_ID").write_text(build + "\n", encoding="utf-8")
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    code, refused, seen = _setup(court, tmp_path, app, runtime)
+    assert (app / "payload.txt").exists() is not kept
+    if kept:
+        assert code != 0 and "newer ArchHub" in refused and seen is None
+        assert not ("installer failed: " + refused).startswith(qu._SETUP_AGENT_BUSY), "the updater never retries it"
+        (tmp_path / "refused.txt").unlink()
+        assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
+    else:
+        assert (code, refused) == (0, "")
+
+
+def test_compiled_setup_stops_when_the_installed_build_cannot_be_read(court, tmp_path):
+    import msvcrt
+    app, runtime, _fixture = _layout(tmp_path)
+    (app / "BUILD_ID").write_text("20261222-0928-b7d895b", encoding="utf-8")
+    with (app / "BUILD_ID").open("r+b") as held:
+        msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+        code, refused, seen = _setup(court, tmp_path, app, runtime)
+    assert code != 0 and "could not be read" in refused and seen is None and not (app / "payload.txt").exists()
 
 
 def test_compiled_fresh_install_proceeds_with_an_empty_runtime_left_by_an_uninstall(court, tmp_path):

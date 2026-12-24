@@ -543,6 +543,27 @@ begin
     AdmissionHeld := Trim(Copy(S, 35, Length(S)));
 end;
 
+function KeepsNewerApp(AppDir: String): String;
+var
+  Raw: AnsiString;
+  Installed: String;
+begin
+  { This build continues 7 December 2026 (20261207-1836). A PC with one of the later builds, up to 22 December, has
+    host bridges and protections this build lacks: Setup stops before it touches anything there. The build that
+    contains those builds drops this check. }
+  Result := '';
+  if not FileExists(AppDir + '\BUILD_ID') then
+    Exit;
+  if not LoadStringFromFile(AppDir + '\BUILD_ID', Raw) then
+  begin
+    Result := 'The installed ArchHub version could not be read. Your installed files were kept. Run Setup again.';
+    Exit;
+  end;
+  Installed := Copy(Trim(String(Raw)), 1, 13);
+  if (CompareStr(Installed, '20261207-2138') >= 0) and (CompareStr(Installed, '20261223') < 0) then
+    Result := 'This small update is for older ArchHub versions. This PC has a newer ArchHub, so it stays as it is. The next full update will install normally.';
+end;
+
 function AdmitConnectors(AppDir, Runtime, Python, CodeDir, BuildId, Expected: String): String;
 var
   AdmissionCode: Integer;
@@ -715,8 +736,8 @@ begin
     gets the pinned 3.14.7. If it still has none, the reason is returned: Inno
     then stops Setup showing it, with a dedicated exit code, so the quiet
     updater can tell a missing Python from any other failure. }
-  Result := '';
-  if PythonWanted and (not PythonPresent()) then
+  Result := KeepsNewerApp(ExpandConstant('{app}'));
+  if (Result = '') and PythonWanted and (not PythonPresent()) then
     if not InstallPython() then
       Result := 'ArchHub needs Python 3.14 and it could not be installed on this machine. ' +
                 'Install Python 3.14 from python.org, then run this setup again.';

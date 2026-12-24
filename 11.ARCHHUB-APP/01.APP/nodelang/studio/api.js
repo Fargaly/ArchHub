@@ -14,7 +14,7 @@ const listeners=new Set();
 let filePollTimer=null;  // the open-file poll; runs only while a screen is subscribed
 let canvas=null, session=null, commands=null, renewing=null, scopeEpoch=0, accountEpoch=0;
 let graphNavigation=Promise.resolve(), requestedGraph=null;
-let refreshTimer=null, refreshInFlight=false, taskRefreshInFlight=null, ready=false, accountSignInPending=false;
+let refreshTimer=null, refreshInFlight=false, taskRefreshInFlight=null,approvalRefreshInFlight=null, ready=false, accountSignInPending=false;
 const nativeReview=Boolean(window.ARCHHUB_NATIVE_APPROVAL);
 // No PC online (phone T4): the cloud serves the Studio its PC last served (offline_studio.py) with boot {offline:true}.
 // The account is checked by the cloud, chat answers on the cloud model, and everything else says it waits for a PC.
@@ -490,6 +490,8 @@ window.addEventListener('archhub:update-ready',()=>{
 });
 async function refreshLive() {
  if(!ready||!desktopAdmitted()||document.hidden||listeners.size===0)return state.tasks;
+ // His approvals are read on every screen and wait for no other list: a slow session list or an open canvas hides none.
+ if(!approvalRefreshInFlight)approvalRefreshInFlight=refreshApprovals().catch(error=>publish({connectionNotice:error.message})).finally(()=>{approvalRefreshInFlight=null;});
  if(activeSurface==='canvas'){
   if(!canvasRefresh)canvasRefresh=(async()=>{
    await api.tickSchedules(true);
@@ -503,7 +505,7 @@ async function refreshLive() {
  refreshInFlight=true;
  try {
   await taskRefreshInFlight;
-  for(const refresh of [refreshAgents,...(Array.isArray(state.hosts)?[api.readHostAvailability]:[]),()=>refreshApplicationUpdate(true),refreshAccount,api.listProviders,refreshSettingsControls,refreshApprovals,refreshWatcher,refreshHostSkills,refreshDesktop,refreshNotifications]){
+  for(const refresh of [refreshAgents,...(Array.isArray(state.hosts)?[api.readHostAvailability]:[]),()=>refreshApplicationUpdate(true),refreshAccount,api.listProviders,refreshSettingsControls,refreshWatcher,refreshHostSkills,refreshDesktop,refreshNotifications]){
    if(activeSurface==='canvas')break;
    try{await refresh();}catch(error){publish({connectionNotice:error.message});}
   }

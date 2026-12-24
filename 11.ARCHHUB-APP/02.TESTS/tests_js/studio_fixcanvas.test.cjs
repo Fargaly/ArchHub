@@ -17,7 +17,7 @@ const document_=(id='doc-nested',title='Nested')=>({format:'archhub',version:1,i
     {id:'c',type:'thing.agent',title:'Agent',fixed:true,params:{reference:'held'},ports:{source:[],target:[]},position:{x:600,y:20}}],
   wires:[],groups:[],notes:[],viewport:{x:0,y:0,zoom:1},properties:{revision:4}});
 
-async function mount({holdSave=null,refuseParam=false,slowDiscovery=null,cloud=null,holdValidate=null,subject=null}={}) {
+async function mount({holdSave=null,refuseParam=false,slowDiscovery=null,cloud=null,holdValidate=null,subject=null,workshop=null}={}) {
   const calls=[], timers=[], files={[PATH]:document_(),[TOP]:document_('doc-top','Top')};
   let revision=4;
   const who=subject||{id:'fixcanvas-fixture'};
@@ -35,6 +35,7 @@ async function mount({holdSave=null,refuseParam=false,slowDiscovery=null,cloud=n
       if(url==='/api/universal/desktop-access')data={ok:true,admitted:true,state:'admitted',subject:who.id};
       else if(url==='/api/commands')data={commands:[]};  // The command owner serves the menu catalogue at startup (f8b5feea).
       else if(url==='/api/universal/cloud-session'&&cloud)data=await cloud;
+      else if(url==='/api/universal/workshop'&&workshop)data=await workshop(body.function);
       else if(url==='/api/universal/application-update'&&slowDiscovery)data=await slowDiscovery;
       else if(url==='/api/session-files'){
         const action=body.action;
@@ -252,6 +253,24 @@ test('native wire resolves the exact dropped socket from the shared scoped targe
  assert.equal(reads(calls).length,0);
 });
 
+
+for(const surface of ['home','canvas'])test('an approval shows on '+surface+' while the session list hangs, and leaves once decided',async()=>{
+ const never=new Promise(()=>{});let rows=[],hang=false,failing=false;
+ const {api,calls,timers}=await mount({workshop:fn=>{
+  if(fn==='listApprovals'){if(failing)throw Error('busy');return {ok:true,result:rows};}
+  return hang?never:{ok:true,result:[]};
+ }});
+ const waiting=()=>api.getSnapshot().approvals.map(card=>card.id+':'+card.status).join();
+ const tick=async()=>{for(const timer of timers)void timer();await new Promise(r=>setTimeout(r,40));};
+ const reads=()=>calls.filter(c=>c.body?.function==='listApprovals').length;
+ api.subscribe(()=>{});api.setActiveSurface(surface);hang=true;
+ rows=[{id:'app:ask:1',status:'pending',approvalKind:'ask'}];await tick();
+ assert.equal(waiting(),'app:ask:1:pending');
+ calls.length=0;await tick();assert.equal(reads(),1,'one read for one tick');
+ failing=true;await tick();assert.equal(waiting(),'app:ask:1:pending','a failed read keeps what he sees');failing=false;
+ rows=[{id:'app:ask:1',status:'approved',approvalKind:'ask'}];await tick();
+ assert.equal(waiting(),'app:ask:1:approved');
+});
 
 test('visible Canvas combines scheduling and conditional freshness in one timer request',async()=>{
  const {api,calls,timers,bump}=await mount();api.subscribe(()=>{});api.setActiveSurface('canvas');

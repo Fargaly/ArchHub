@@ -1987,9 +1987,9 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
     incoming = {key: [] for key in nodes}
     outgoing = {key: [] for key in nodes}
     known = {row['id']: row for row in catalogue()}
-    wires = execution_wires(document, known, strict=True)
+    all_wires = execution_wires(document, known, strict=True)
     connected_inputs = set()
-    for wire in wires:
+    for wire in all_wires:
         if wire.get('inferred') or wire.get('enabled') is False:
             continue
         target = wire['to']['node'], wire['to']['socket']
@@ -2062,17 +2062,17 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
     if only is None and not pure_only:
         signatures = {key: input_signature(nodes[key], incoming[key], path) for key in nodes}
         previous = document.get('properties', {}).get('canvasRun', {})
-        invalid = canvas_documents.downstream(document, [key for key in nodes if signatures[key] != previous.get('inputs', {}).get(key)], wires=wires)
+        invalid = canvas_documents.downstream(document, [key for key in nodes if signatures[key] != previous.get('inputs', {}).get(key)], wires=all_wires)
         if previous and _resume is None:
             from .hook_decision import approval_status
             closed = [key for key in nodes if nodes[key].get('result', {}).get('status') == 'Waiting for approval'
                       and approval_status(os.environ, nodes[key]['result'].get('output', {}).get('approvalId')) not in ('pending', 'releasing')]
-            invalid.update(canvas_documents.downstream(document, closed, wires=wires))
+            invalid.update(canvas_documents.downstream(document, closed, wires=all_wires))
         if previous and (invalid or again) and _resume is None:
             from .hook_decision import ask_reviews, withdraw_approval
             pending = {c['id'] for c in ask_reviews() if c['status'] == 'pending'}
             waiting_nodes = [key for key in nodes if nodes[key].get('result', {}).get('status') == 'Waiting for approval']
-            invalid.update(canvas_documents.downstream(document, waiting_nodes, wires=wires))
+            invalid.update(canvas_documents.downstream(document, waiting_nodes, wires=all_wires))
             for key in waiting_nodes:
                 identity = nodes[key]['result'].get('output', {}).get('approvalId')
                 if identity in pending:

@@ -256,6 +256,46 @@ def test_cycles_and_missing_sockets_refuse_before_effect():
     with pytest.raises(ValueError,match='socket'):run_document(doc)
 
 
+def _four_in_a_row():
+    doc = definition()
+    last = copy.deepcopy(doc['nodes'][2])
+    last['id'], last['position'] = '3', {'x': 980, 'y': 100}
+    doc['nodes'].append(last)
+    doc['wires'].append({'id': 'c', 'from': {'node': '2', 'socket': 'out'}, 'to': {'node': '3', 'socket': 'in'}})
+    return doc
+
+
+def test_a_new_value_runs_every_later_step_again_and_an_unchanged_run_repeats_nothing():
+    """The whole chain follows the first card, not only the card wired straight to it."""
+    ran = []
+
+    def invoke(engine, effect, params, feeds):
+        ran.append(engine)
+        return effect(params, feeds)
+    doc = _four_in_a_row()
+    first = run_document(doc, invoke=invoke)
+    assert [first['results'][key]['output']['out'] for key in '123'] == ['hello'] * 3
+    ran.clear()
+    run_document(doc, invoke=invoke)
+    assert ran == []
+    doc['nodes'][0]['params']['value'] = 'world'          # as a file changed outside Studio: no step was marked
+    second = run_document(doc, invoke=invoke)
+    assert second['succeeded'] and ran
+    assert [second['results'][key]['output']['out'] for key in '123'] == ['world'] * 3
+
+
+def test_a_saved_skill_called_with_a_new_value_answers_with_that_value(tmp_path):
+    from nodelang.session_files import run_skill
+    doc = _four_in_a_row()
+    doc['nodes'][0].update(type='param.value', item='param.value', params={'type': 'text', 'value': ''})
+    path = tmp_path / 'skill.archhub'
+    write_document(path, doc)
+    for value in ('Tower A', 'Tower B'):
+        run_skill({'session_file': str(path), 'skill': doc['id']}, feeds={'in:0': value}, stopped=None, depth=0,
+                  invoke=lambda engine, effect, params, feeds: effect(params, feeds))
+        assert [node['result']['output'].get('out') for node in read_document(path)['nodes'][1:]] == [value] * 3
+
+
 def test_errors_and_rules_preserve_per_node_results():
     doc=definition();doc['nodes'][1]['params']['target_type']='number'
     from nodelang.enforce import guard_effect

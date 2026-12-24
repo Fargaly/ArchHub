@@ -306,6 +306,23 @@ def _answered(digest, may_run, repeats):
             'approvedRunNote': 'This is the answer of the run he approved at that time. ' + note}, None
 
 
+def _run_mode_scope(name, params, context):
+    """(event, scope) of this agent's call: the run mode of its session, else its project, else Everywhere, read by
+    the one resolver the hook uses. None when it cannot be read: the call then asks as before."""
+    import os
+    import sqlite3
+    from .hook_decision import _call_path, approval_scope, normalize, session_document
+    from .native_agent_mcp import _caller_context, _default_context
+    try:
+        caller = _default_context() if context is None else _caller_context(context)
+        event = normalize({'tool_name': name, 'tool_input': params,
+                           'session_id': next(iter(caller.values()), '')}, 'archhub')
+        return event, approval_scope(session_document(event)[0], os.environ, _call_path(event))
+    except (OSError, ValueError, sqlite3.Error) as unreadable:
+        _LOG.warning('Run mode not read for %s: %s', name, unreadable)
+        return None
+
+
 def _guard_agent_effects(server, commands):
     """Hold exact arguments in the existing Approve owner before calling the original tool."""
     from .native_host_tools import HOST_TOOLS, _allow_effect, _valid_argument_type
@@ -410,6 +427,19 @@ def _guard_agent_effects(server, commands):
                     name, 'revit_execute_csharp' if host == 'revit' else 'acad_execute_csharp'))
             chosen = _strictest(permissions, {name.casefold(), host, HOST_EFFECT_PROGRAMS.get(host, '').casefold()})
             may_run = permissions['runMode'] != 'Plan only' and chosen not in ('Off', 'Ask')
+            # Founder 2026-12-24: "stop the approvals and make Run without asking work": these commands follow the
+            # effective run mode too. Only what mode_verdict still asks there makes a card below.
+            resolved = _run_mode_scope(name, params, context)
+            if resolved and resolved[1]['mode'] == 'Run without asking':
+                from .hook_decision import mode_verdict
+                verdict = mode_verdict(resolved[0], 'write', permissions, os.environ, resolved[1])
+                if chosen == 'Off' or verdict and verdict[0] == 'refuse':  # his program or tool Off stays a refusal
+                    raise ToolError('Refused: %s is switched off in Settings.' % name)
+                if verdict is None:
+                    answer, again = _answered(digest, True, True)
+                    if answer is None:  # else he approved this call before: that run's answer comes first
+                        return run_now(again)
+                    return tool.fn_metadata.convert_result(answer) if convert_result else answer
 
             from .session_files import new_document, validate
             node = {'id': 'command:' + name, 'type': spec['engine'], 'title': spec['title'],

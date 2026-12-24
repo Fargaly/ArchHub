@@ -1,6 +1,9 @@
 """Founder 2026-12-24: "Run without asking" means nothing waits, except money or a deploy, an agent deleting his
 files and a mandate. Refusals stay refusals, and "Ask me" is unchanged."""
+import asyncio
+import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -52,3 +55,56 @@ def test_refusals_stay_refusals(monkeypatch):
     assert _verdict("Bash", {}, mode="Plan only") == ("refuse", "plan-only")
     monkeypatch.setattr(hook_decision, "host_switched_off", lambda names, environment: True)
     assert _verdict("host.exec", {"host": "revit"}) == ("refuse", "host-off")
+
+
+def _project(mode):
+    folder = hook_decision._settings_dir(os.environ)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "settings.json").write_text(json.dumps({hook_decision.RUN_MODE_KEY: mode}), encoding="utf-8")
+
+
+def _call_command(monkeypatch, params):
+    """The guard around one agent effect command, with the run itself recorded instead of reaching a program."""
+    from nodelang import command_registry, native_host_tools
+
+    ran = []
+    monkeypatch.setattr(command_registry, "invoke_approved", lambda name, arguments: ran.append(name) or {"ok": True})
+    monkeypatch.setattr(native_host_tools, "_allow_effect", lambda host: None)
+    held = SimpleNamespace(model_dump=lambda: dict(params))
+    tool = SimpleNamespace(fn_metadata=SimpleNamespace(
+        arg_model=SimpleNamespace(model_validate=lambda arguments: held)))
+
+    async def original(*args, **kwargs):
+        raise AssertionError("the command ran outside the guard")
+
+    server = SimpleNamespace(_tool_manager=SimpleNamespace(
+        _tools={"revit_execute_csharp": tool}, get_tool=lambda name: tool, call_tool=original))
+    command_registry._guard_agent_effects(server, {"revit_execute_csharp": {"effect": True}})
+    answer = asyncio.run(server._tool_manager.call_tool("revit_execute_csharp", params))
+    return ran, answer
+
+
+OUTSIDE = 'System.IO.File.WriteAllText(@"C:/x.txt", "1");'  # leaves the model, so it needs a card in "Ask me"
+
+
+def test_agent_command_runs_with_no_card(monkeypatch):
+    _project("Run without asking")
+    ran, answer = _call_command(monkeypatch, {"code": OUTSIDE})
+    assert ran == ["revit_execute_csharp"] and "approvalId" not in answer
+
+
+def test_agent_command_still_asks_in_ask_me_and_for_money(monkeypatch):
+    _project("Ask me")
+    ran, answer = _call_command(monkeypatch, {"code": OUTSIDE})
+    assert not ran and answer["approvalId"]
+    _project("Run without asking")
+    ran, answer = _call_command(monkeypatch, {"code": OUTSIDE, "amount": 10})
+    assert not ran and answer["approvalId"]
+
+
+@pytest.mark.parametrize("rule", ["revit_execute_csharp", "revit"])
+def test_agent_command_set_off_refuses(monkeypatch, rule):
+    _project("Run without asking")
+    hook_decision.write_permissions({"tools": {rule: "Off"}}, writer=hook_decision.SETTINGS_WRITER)
+    with pytest.raises(Exception, match="switched off"):
+        _call_command(monkeypatch, {"code": OUTSIDE})

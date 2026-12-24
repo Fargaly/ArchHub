@@ -463,3 +463,554 @@ def test_preparing_a_tool_leaves_the_other_windows_file_untouched(state):
 
     placed = nograph_server._mcp_op("import_mcp_tool", ["office", "xlsx_tool"])
     assert [n["id"] for n in session_files.read_document(path)["nodes"]] == [placed["id"]]
+
+
+# ---- a sign-in service that registers nobody by itself: his provider's client ID and secret ----------------------
+CLIENT_SECRET = "s3cr+t/with:signs%"
+
+
+class _SignInService:
+    """A real local token address: checks how the client is sent, answers once, can redirect."""
+
+    def __init__(self, method, redirect_to=None):
+        import http.server
+        import threading
+        self.method, self.redirect_to, self.asked, self.secret = method, redirect_to, [], CLIENT_SECRET
+        self.refusal = 401, {"error": "invalid_client"}   # how a wrong client is answered
+        self.gives = {"expires_in": 3600}
+        service = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                from urllib.parse import parse_qsl
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+                service.asked.append((dict(parse_qsl(body)), self.headers.get("Authorization")))
+                if service.redirect_to:
+                    self.send_response(302)
+                    self.send_header("Location", service.redirect_to)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                ok = service.client_of(*service.asked[-1]) == ("app-1", service.secret)
+                answer = json.dumps({"access_token": "live-%d" % len(service.asked), "refresh_token": "again", **service.gives}
+                                    if ok else {**service.refusal[1], "error_description": "no " + body}).encode()
+                self.send_response(200 if ok else service.refusal[0])
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            do_GET = do_POST
+
+            def log_message(self, *args):
+                return
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d/token" % self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def client_of(self, form, header):
+        import base64
+        from urllib.parse import unquote_plus
+        if self.method == "client_secret_post":
+            assert header is None
+            return form.get("client_id"), form.get("client_secret")
+        assert "client_id" not in form and "client_secret" not in form
+        return tuple(unquote_plus(part) for part in base64.b64decode(header.split(" ", 1)[1]).decode().split(":", 1))
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(5)
+
+
+def _free_port():
+    import socket
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.fixture
+def unregistered(state, monkeypatch):
+    """One added server whose sign-in service has no registration address; sign_in(service) runs the whole sign-in."""
+    from urllib import parse, request as web
+    _tmp, store, _script = state
+    monkeypatch.setattr(custom_mcp, "RETURN_PORT", _free_port())
+    [row] = custom_mcp.add("https://mcp.example.com/mcp")
+    found = {"authorize": "https://auth.example.com/authorize", "token": "", "register": "", "methods": []}
+    monkeypatch.setattr(custom_mcp, "discover", lambda url, opener=None: dict(found))
+    opened, answers = [], {}
+
+    def browser(url):
+        opened.append(url)
+        query = dict(parse.parse_qsl(parse.urlparse(url).query))
+        assert query["redirect_uri"] == custom_mcp.return_address() and query["code_challenge_method"] == "S256"
+        web.urlopen(query["redirect_uri"] + "?" + parse.urlencode(
+            {"code": "code-1", "state": query["state"], **answers}), timeout=5).read()
+
+    def sign_in(service, secret=CLIENT_SECRET, listed=None):
+        found.update(token=service.url, methods=[service.method] if listed is None else listed)
+        custom_mcp.set_client(row["id"], "app-1", secret, parse.urlparse(service.url).netloc)
+        return custom_mcp.sign_in(row["id"], open_browser=browser)
+    sign_in.answers = answers   # what the service adds to its answer in the browser
+    return row["id"], store, found, sign_in, opened
+
+
+def test_a_service_without_registration_asks_for_a_client_and_shows_the_return_address(unregistered, monkeypatch):
+    from nodelang import nograph_server
+    server_id, store, found, _sign_in, opened = unregistered
+    found["token"] = "https://auth.example.com/token"
+    assert nograph_server._mcp_rows()[0]["client"] is None                    # nothing new until a sign-in finds it out
+    with pytest.raises(custom_mcp.McpRefused, match="Enter the client ID and client secret"):
+        custom_mcp.sign_in(server_id, open_browser=opened.append)
+    assert opened == [] and store.keys == {}
+    [row] = nograph_server._mcp_rows()
+    assert row["client"] == {"id": "", "saved": False, "returnTo": custom_mcp.return_address(), "sendsTo": "auth.example.com"}
+    monkeypatch.setattr(nograph_server, "_mcp_sign_in", lambda _id, _stop: None)
+    with pytest.raises(nograph_server.Refused, match="without spaces") as refused:
+        nograph_server._mcp_op("set_mcp_client", [server_id, "app-1", "two words", "auth.example.com"])
+    assert "two words" not in str(refused.value)
+    with pytest.raises(nograph_server.Refused, match="in Settings"):           # no address shown: nothing is kept
+        nograph_server._mcp_op("set_mcp_client", [server_id, "app-1", CLIENT_SECRET])
+    assert store.keys == {}
+    [row] = nograph_server._mcp_op("set_mcp_client", [server_id, "app-1", CLIENT_SECRET, "auth.example.com"])
+    assert row["client"]["saved"] is True and row["client"]["id"] == "app-1" and CLIENT_SECRET not in json.dumps(row)
+
+
+@pytest.mark.parametrize("method, listed", (("client_secret_basic", None), ("client_secret_post", None),
+                                            ("client_secret_basic", []),
+                                            ("client_secret_basic", ["client_secret_post", "client_secret_basic"])))
+def test_the_first_sign_in_and_every_refresh_send_the_client_as_the_service_lists(unregistered, method, listed):
+    server_id, store, _found, sign_in, opened = unregistered
+    with _SignInService(method) as service:
+        assert sign_in(service, listed=listed) == {"id": server_id, "signedIn": True}
+        key = "mcp-%s-oauth-grant" % server_id
+        store.keys[key] = json.dumps({**json.loads(store.keys[key]), "expires_at": 0})
+        assert custom_mcp._grant_header(custom_mcp._find(server_id), store) == {"Authorization": "Bearer live-2"}
+    assert [form["grant_type"] for form, _header in service.asked] == ["authorization_code", "refresh_token"]
+    assert service.asked[0][0]["code_verifier"] and service.asked[1][0]["refresh_token"] == "again"
+    kept = (custom_mcp._file().path).read_text(encoding="utf-8")
+    for place in (kept, opened[0], json.dumps(custom_mcp.agent_tools()), json.dumps(custom_mcp.servers()), store.keys[key]):
+        assert CLIENT_SECRET not in place and "s3cr" not in place
+    custom_mcp.remove(server_id)
+    assert store.keys == {}
+
+
+def test_a_wrong_secret_is_said_plainly_and_never_repeated(unregistered):
+    server_id, store, _found, sign_in, _opened = unregistered
+    with _SignInService("client_secret_post") as service:
+        with pytest.raises(custom_mcp.McpRefused, match="refused the client ID or the client secret") as refused:
+            sign_in(service, "wrong-secret")
+        assert "wrong-secret" not in str(refused.value) and "mcp-%s-oauth-grant" % server_id not in store.keys
+        sign_in(service)                                                       # the right one works at once
+        service.secret = "changed at the provider"
+        key = "mcp-%s-oauth-grant" % server_id
+        store.keys[key] = json.dumps({**json.loads(store.keys[key]), "expires_at": 0})
+        with pytest.raises(custom_mcp.McpRefused, match=custom_mcp.SIGN_IN_NEEDED) as refused:
+            custom_mcp._grant_header(custom_mcp._find(server_id), store)
+        assert CLIENT_SECRET not in str(refused.value)
+
+
+@pytest.mark.parametrize("status, error", ((400, "invalid_client"), (401, "invalid_client"), (200, "invalid_client"),
+                                           (200, "incorrect_client_credentials"), (200, "bad_client_secret")))
+def test_a_wrong_client_is_named_whatever_status_it_comes_with(unregistered, status, error):
+    server_id, store, _found, sign_in, _opened = unregistered
+    with _SignInService("client_secret_post") as service:
+        service.refusal = status, {"error": error}
+        with pytest.raises(custom_mcp.McpRefused, match="refused the client ID or the client secret") as refused:
+            sign_in(service, "wrong-secret")
+    assert "wrong-secret" not in str(refused.value) and "mcp-%s-oauth-grant" % server_id not in store.keys
+
+
+@pytest.mark.parametrize("status", (400, 200))
+def test_another_refusal_does_not_blame_the_client_nor_repeat_the_service(unregistered, status):
+    _id, _store, _found, sign_in, _opened = unregistered
+    with _SignInService("client_secret_post") as service:
+        service.refusal = status, {"error": "wrong-secret"}
+        with pytest.raises(custom_mcp.McpRefused) as refused:
+            sign_in(service, "wrong-secret")
+    assert "client ID" not in str(refused.value) and "wrong-secret" not in str(refused.value)
+
+
+# ---- Cancel: the return address is free at once ---------------------------------------------------------------------
+def _signing_threads():
+    import threading
+    return [thread for thread in threading.enumerate() if thread.name == "archhub-mcp-sign-in"]
+
+
+def _waits_for(check, seconds=10):
+    import time
+    ends = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < ends, "it did not happen in time"
+        time.sleep(0.02)
+
+
+@pytest.fixture
+def pressed(unregistered, monkeypatch):
+    """The window's own buttons, with a browser in which nobody answers."""
+    import webbrowser
+    from nodelang import nograph_server
+    server_id, store, found, _sign_in, _opened = unregistered
+    found.update(token="https://auth.example.com/token", methods=["client_secret_post"])
+    tabs = []
+    monkeypatch.setattr(webbrowser, "open", tabs.append)
+    yield server_id, store, found, tabs, nograph_server._mcp_op
+    nograph_server._mcp_end_sign_in(server_id)
+    nograph_server._MCP_SEEN.pop(server_id, None)
+
+
+def _address_is_free():
+    import socket
+    with socket.socket() as probe:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            probe.bind(("127.0.0.1", custom_mcp.RETURN_PORT))
+        except OSError:
+            return False
+        return True
+
+
+def test_cancel_frees_the_return_address_at_once_and_he_can_start_again(pressed):
+    import time
+    server_id, store, _found, tabs, op = pressed
+    [row] = op("set_mcp_client", [server_id, "wrong-id", CLIENT_SECRET, "auth.example.com"])
+    assert row["status"].startswith("Signing in")
+    _waits_for(lambda: tabs)
+    assert not _address_is_free()
+    began = time.monotonic()
+    [row] = op("cancel_mcp_sign_in", [server_id])
+    assert time.monotonic() - began < 3 and row["status"] == "Sign in needed" and _address_is_free()
+    assert not _signing_threads() and "mcp-%s-oauth-grant" % server_id not in store.keys
+    [row] = op("set_mcp_client", [server_id, "app-1", CLIENT_SECRET, "auth.example.com"])
+    _waits_for(lambda: len(tabs) == 2)
+    assert row["status"].startswith("Signing in") and "client_id=app-1" in tabs[1]
+
+
+def test_a_second_press_takes_the_place_of_the_first(pressed):
+    server_id, _store, _found, tabs, op = pressed
+    op("set_mcp_client", [server_id, "app-1", CLIENT_SECRET, "auth.example.com"])
+    _waits_for(lambda: tabs)
+    [row] = op("sign_in_mcp_server", [server_id])
+    _waits_for(lambda: len(tabs) == 2)
+    assert row["status"].startswith("Signing in") and len(_signing_threads()) == 1
+
+
+@pytest.mark.parametrize("op_name, more", (("remove_mcp_server", []), ("set_mcp_server_enabled", [False])))
+def test_removing_or_switching_off_ends_the_waiting_sign_in(pressed, op_name, more):
+    server_id, _store, _found, tabs, op = pressed
+    op("set_mcp_client", [server_id, "app-1", CLIENT_SECRET, "auth.example.com"])
+    _waits_for(lambda: tabs)
+    op(op_name, [server_id, *more])
+    assert _address_is_free() and not _signing_threads()
+
+
+def test_an_answer_that_comes_while_he_cancels_keeps_nothing(unregistered):
+    import threading
+    server_id, store, _found, sign_in, _opened = unregistered
+    stop = threading.Event()
+
+    class Late(_SignInService):
+        def client_of(self, form, header):   # the service is answering when he presses Cancel
+            stop.set()
+            return super().client_of(form, header)
+    with Late("client_secret_post") as service:
+        original = custom_mcp.sign_in
+        try:
+            custom_mcp.sign_in = lambda sid, **kw: original(sid, stopped=stop.is_set, **kw)
+            with pytest.raises(custom_mcp.McpRefused, match="was cancelled"):
+                sign_in(service)
+        finally:
+            custom_mcp.sign_in = original
+        assert len(service.asked) == 1
+    assert "mcp-%s-oauth-grant" % server_id not in store.keys
+
+
+# ---- a service that does not say when its access key ends -----------------------------------------------------------
+class _ToolServer:
+    """The tool server itself: takes one key, answers 401 to any other."""
+
+    def __init__(self, takes):
+        self.takes, self.asked = takes, []
+
+    def __call__(self, request, timeout):
+        from urllib import error, request as web
+        if "127.0.0.1" in request.full_url:   # the token address of the test
+            return web.urlopen(request, timeout=timeout)
+        self.asked.append(request.get_header("Authorization"))
+        if self.asked[-1] != "Bearer " + self.takes:
+            raise error.HTTPError(request.full_url, 401, "sign in", {}, None)
+        body = json.loads(request.data)
+        return _Answer(json.dumps({"jsonrpc": "2.0", "id": body.get("id"), "result": {"tools": []}}).encode())
+
+
+@pytest.mark.parametrize("gives", ({}, {"expires_in": 0}, {"expires_in": None}, {"refresh_token": ""}))
+def test_a_key_without_an_end_is_used_until_the_server_refuses_it(unregistered, monkeypatch, gives):
+    import time
+    server_id, store, _found, sign_in, _opened = unregistered
+    key, now = "mcp-%s-oauth-grant" % server_id, time.time()
+    with _SignInService("client_secret_post") as service:
+        service.gives = gives
+        sign_in(service)
+        assert json.loads(store.keys[key])["expires_at"] is None
+        server, row = _ToolServer("live-1"), custom_mcp._find(server_id)
+        monkeypatch.setattr(time, "time", lambda: now + 90 * 24 * 3600)   # months later
+        assert custom_mcp.list_tools(row, store=store, opener=server) == [] and len(service.asked) == 1
+        server.takes = "live-2"   # the server refuses the old key
+        if gives.get("refresh_token") == "":   # nothing to renew it with: now, and only now, he signs in again
+            with pytest.raises(custom_mcp.McpRefused, match=custom_mcp.SIGN_IN_NEEDED):
+                custom_mcp.list_tools(row, store=store, opener=server)
+            assert len(service.asked) == 1
+        else:
+            assert custom_mcp.list_tools(row, store=store, opener=server) == []
+            assert [form["grant_type"] for form, _header in service.asked] == ["authorization_code", "refresh_token"]
+
+
+def test_a_key_the_server_refuses_after_its_renewal_asks_for_a_sign_in_and_does_not_go_round(unregistered):
+    server_id, store, _found, sign_in, _opened = unregistered
+    with _SignInService("client_secret_post") as service:
+        sign_in(service)
+        server = _ToolServer("another")
+        with pytest.raises(custom_mcp.McpRefused, match=custom_mcp.SIGN_IN_NEEDED):
+            custom_mcp.list_tools(custom_mcp._find(server_id), store=store, opener=server)
+        assert len(service.asked) == 2 and server.asked == ["Bearer live-1", "Bearer live-2"]
+
+
+def test_two_calls_refused_together_renew_once(unregistered):
+    """A renewal key works once at many services: the second call uses what the first one brought."""
+    server_id, store, _found, sign_in, _opened = unregistered
+    with _SignInService("client_secret_post") as service:
+        sign_in(service)
+        row, old = custom_mcp._find(server_id), {"Authorization": "Bearer live-1"}
+        assert custom_mcp._grant_header(row, store, refused=old) == {"Authorization": "Bearer live-2"}
+        assert custom_mcp._grant_header(row, store, refused=old) == {"Authorization": "Bearer live-2"}
+        assert len(service.asked) == 2
+
+
+@pytest.mark.parametrize("down", ("no network", "a 503"))
+def test_a_renewal_nobody_refused_keeps_the_sign_in(unregistered, down):
+    import urllib.error
+    server_id, store, _found, sign_in, _opened = unregistered
+    key = "mcp-%s-oauth-grant" % server_id
+    with _SignInService("client_secret_post") as service:
+        sign_in(service)
+        before = store.keys[key] = json.dumps({**json.loads(store.keys[key]), "expires_at": 0})
+
+        def opener(request, timeout):
+            if down == "a 503":
+                raise urllib.error.HTTPError(request.full_url, 503, "busy", {}, None)
+            raise urllib.error.URLError("no network")
+        with pytest.raises(custom_mcp.McpRefused, match="Try again") as refused:
+            custom_mcp._grant_header(custom_mcp._find(server_id), store, opener)
+        assert custom_mcp.SIGN_IN_NEEDED not in str(refused.value) and store.keys[key] == before
+        assert custom_mcp._grant_header(custom_mcp._find(server_id), store) == {"Authorization": "Bearer live-2"}
+
+
+# ---- what Windows' credential store cannot hold ---------------------------------------------------------------------
+def test_a_secret_too_long_for_windows_is_said_plainly_and_nothing_is_kept(unregistered):
+    server_id, store, found, _sign_in, _opened = unregistered
+    found.update(token="https://auth.example.com/token", methods=["client_secret_post"])
+    secret = "k" * 1024
+    with pytest.raises(custom_mcp.McpRefused, match="too long for Windows' credential store") as refused:
+        custom_mcp.set_client(server_id, "i" * 400, secret, "auth.example.com")
+    assert "1280" in str(refused.value) and "Nothing was saved" in str(refused.value) and "kkk" not in str(refused.value)
+    assert store.keys == {}
+    custom_mcp.set_client(server_id, "app-1", secret, "auth.example.com")   # the longest secret the form takes fits by itself
+    assert custom_mcp.client_status(custom_mcp._find(server_id), store=store)["saved"] is True
+
+
+def test_an_access_key_too_long_for_windows_is_said_plainly(unregistered):
+    server_id, store, _found, sign_in, _opened = unregistered
+    with _SignInService("client_secret_post") as service:
+        service.gives = {"access_token": "k" * 2000}
+        with pytest.raises(custom_mcp.McpRefused, match="too long for Windows' credential store") as refused:
+            sign_in(service)
+    assert "kkk" not in str(refused.value) and "mcp-%s-oauth-grant" % server_id not in store.keys
+
+
+def test_a_key_too_long_for_windows_adds_no_server(state):
+    _tmp, store, _script = state
+    spec = {"mcpServers": {"short": {"command": "x", "env": {"A": "1"}}, "long": {"command": "x", "env": {"TOKEN": "k" * 1281}}}}
+    with pytest.raises(custom_mcp.McpRefused, match="TOKEN of long: too long") as refused:
+        custom_mcp.add(json.dumps(spec))
+    assert "kkk" not in str(refused.value) and store.keys == {} and custom_mcp.servers() == []
+
+
+@pytest.mark.parametrize("method", ("client_secret_basic", "client_secret_post"))
+def test_the_secret_never_follows_a_redirect(unregistered, method):
+    server_id, store, _found, sign_in, _opened = unregistered
+    with _SignInService(method) as other, _SignInService(method, redirect_to=other.url) as service:
+        with pytest.raises(custom_mcp.McpRefused, match="did not follow it"):
+            sign_in(service)
+        assert len(service.asked) == 1 and other.asked == []
+        service.redirect_to = None
+        sign_in(service)
+        service.redirect_to = other.url
+        key = "mcp-%s-oauth-grant" % server_id
+        store.keys[key] = json.dumps({**json.loads(store.keys[key]), "expires_at": 0})
+        with pytest.raises(custom_mcp.McpRefused, match=custom_mcp.SIGN_IN_NEEDED):
+            custom_mcp._grant_header(custom_mcp._find(server_id), store)
+    assert other.asked == []
+
+
+def test_the_secret_stays_with_the_token_address_it_was_entered_for(unregistered):
+    server_id, _store, found, sign_in, opened = unregistered
+    with _SignInService("client_secret_post") as service, _SignInService("client_secret_post") as other:
+        sign_in(service)
+        found["token"] = other.url                                             # the server now names another one
+        with pytest.raises(custom_mcp.McpRefused, match="another address"):
+            custom_mcp.sign_in(server_id, open_browser=opened.append)
+    assert other.asked == [] and len(opened) == 1
+
+
+def test_a_server_removed_during_its_sign_in_leaves_nothing(unregistered):
+    server_id, store, found, _sign_in, _opened = unregistered
+    found.update(token="https://auth.example.com/token", methods=["client_secret_post"])
+    custom_mcp.set_client(server_id, "app-1", CLIENT_SECRET, "auth.example.com")
+
+    def connect(**kw):
+        custom_mcp.remove(server_id)
+        kw["save"](kw["grant_key"], "{}")
+        return {"ok": True}
+    with pytest.raises(custom_mcp.McpRefused, match="No such"):
+        custom_mcp.sign_in(server_id, connect=connect)
+    assert store.keys == {} and custom_mcp.servers() == []
+
+
+def test_a_method_archhub_does_not_have_is_refused_before_anything_is_kept(unregistered):
+    server_id, store, found, _sign_in, _opened = unregistered
+    found.update(token="https://auth.example.com/token", methods=["private_key_jwt"])
+    with pytest.raises(custom_mcp.McpRefused, match="private_key_jwt"):
+        custom_mcp.set_client(server_id, "app-1", CLIENT_SECRET, "auth.example.com")
+    found["methods"] = ["client_secret_post"]
+    with pytest.raises(custom_mcp.McpRefused, match="client secret too"):
+        custom_mcp.set_client(server_id, "app-1", "", "auth.example.com")
+    assert store.keys == {}
+
+
+# ---- where the secret goes, and who answers -------------------------------------------------------------------------
+def _published(meta, issuer="https://login.other.test:8443"):
+    """An opener for a server whose sign-in lives at issuer; anything else is not there."""
+    import urllib.error
+    pages = {"https://mcp.example.com/.well-known/oauth-protected-resource/mcp": {"authorization_servers": [issuer]},
+             issuer + "/.well-known/oauth-authorization-server": {
+                 "issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token", **meta}}
+
+    def opener(request, timeout):
+        if request.full_url not in pages:
+            raise urllib.error.HTTPError(request.full_url, 404, "no", {}, None)
+        return _Answer(json.dumps(pages[request.full_url]).encode())
+    return opener
+
+
+def test_a_foreign_sign_in_host_is_shown_before_he_enters_the_secret(state):
+    _tmp, store, _script = state
+    [row] = custom_mcp.add("https://mcp.example.com/mcp")
+    with pytest.raises(custom_mcp.McpRefused, match="Enter the client ID and client secret"):
+        custom_mcp.sign_in(row["id"], opener=_published({}), open_browser=lambda url: pytest.fail("opened " + url))
+    shown = custom_mcp.client_status(custom_mcp._find(row["id"]))
+    assert shown["sendsTo"] == "login.other.test:8443" and store.keys == {}
+
+
+@pytest.mark.parametrize("address", ("https://good.example.com@evil.test/token", "https://evil.test\\.good.example.com/token",
+                                     "https://g\u043eod.example.com/token", "https:///token", "https://a.test:99999/token"))
+def test_an_address_that_cannot_be_shown_plainly_is_refused(address):
+    with pytest.raises(custom_mcp.McpRefused, match="cannot show you plainly"):
+        custom_mcp._token_host(address)
+
+
+def test_a_host_that_changed_after_it_was_shown_keeps_nothing(unregistered):
+    server_id, store, found, _sign_in, _opened = unregistered
+    found.update(token="https://elsewhere.test/token", methods=["client_secret_post"])
+    with pytest.raises(custom_mcp.McpRefused, match="elsewhere.test. Nothing was saved") as refused:
+        custom_mcp.set_client(server_id, "app-1", CLIENT_SECRET, "auth.example.com")
+    assert CLIENT_SECRET not in str(refused.value) and store.keys == {}
+    assert custom_mcp.client_status(custom_mcp._find(server_id))["sendsTo"] == "elsewhere.test"   # the form now shows it
+
+
+@pytest.mark.parametrize("added_again", (None, "https://mcp.example.com/other"))
+def test_a_server_removed_while_its_metadata_is_read_keeps_nothing(unregistered, monkeypatch, added_again):
+    server_id, store, found, _sign_in, _opened = unregistered
+    found.update(token="https://auth.example.com/token", methods=["client_secret_post"])
+
+    def slow(url, opener=None):
+        custom_mcp.remove(server_id)
+        if added_again:                                                        # another server under the same id
+            assert custom_mcp.add(added_again)[0]["id"] == server_id
+        return dict(found)
+    monkeypatch.setattr(custom_mcp, "discover", slow)
+    with pytest.raises(custom_mcp.McpRefused, match="No such"):
+        custom_mcp.set_client(server_id, "app-1", CLIENT_SECRET, "auth.example.com")
+    assert store.keys == {} and not any(row.get("needsClient") for row in custom_mcp.servers())
+
+
+def test_a_grant_from_its_own_registration_still_renews_without_the_secret(unregistered):
+    from urllib.parse import parse_qsl
+    server_id, store, found, _sign_in, _opened = unregistered
+    found.update(token="https://auth.example.com/token", methods=["client_secret_post"])
+    custom_mcp.set_client(server_id, "app-1", CLIENT_SECRET, "auth.example.com")
+    store.keys["mcp-%s-oauth-grant" % server_id] = json.dumps(
+        {"client_id": "registered", "access_token": "old", "refresh_token": "r", "expires_at": 0,
+         "token_url": "https://auth.example.com/token"})
+    asked = []
+
+    def opener(request, timeout):
+        asked.append((dict(parse_qsl(request.data.decode())), request.get_header("Authorization")))
+        return _Answer(b'{"access_token": "new", "expires_in": 3600}')
+    assert custom_mcp._grant_header(custom_mcp._find(server_id), store, opener) == {"Authorization": "Bearer new"}
+    assert asked == [({"grant_type": "refresh_token", "refresh_token": "r", "client_id": "registered"}, None)]
+
+
+def test_details_naming_another_service_are_not_used(state):
+    with pytest.raises(custom_mcp.McpRefused, match="name another service"):
+        custom_mcp.discover("https://mcp.example.com/mcp", _published({"issuer": "https://evil.test"}))
+    found = custom_mcp.discover("https://mcp.example.com/mcp",
+                                _published({"authorization_response_iss_parameter_supported": True}))
+    assert found["issuer"] == "https://login.other.test:8443" and found["iss"] is True
+
+
+@pytest.mark.parametrize("promised, answers, works", (
+    (True, {"iss": "https://auth.example.com"}, True), (True, {}, False), (True, {"iss": "https://evil.test"}, False),
+    (False, {}, True), (False, {"iss": "https://evil.test"}, False)))
+def test_only_the_service_he_signed_in_at_may_answer(unregistered, promised, answers, works):
+    server_id, store, found, sign_in, _opened = unregistered
+    found.update(issuer="https://auth.example.com", iss=promised)
+    sign_in.answers.update(answers)
+    with _SignInService("client_secret_post") as service:
+        if works:
+            assert sign_in(service)["signedIn"] is True
+        else:
+            with pytest.raises(custom_mcp.McpRefused, match="answered by another service"):
+                sign_in(service)
+            assert service.asked == [] and "mcp-%s-oauth-grant" % server_id not in store.keys
+
+
+def test_a_return_address_in_use_is_said_and_not_shared(unregistered):
+    import socket
+    _id, _store, _found, sign_in, opened = unregistered
+    with socket.socket() as busy, _SignInService("client_secret_post") as service:
+        busy.bind(("127.0.0.1", custom_mcp.RETURN_PORT))
+        busy.listen(1)
+        with pytest.raises(custom_mcp.McpRefused, match="in use on this PC"):
+            sign_in(service)
+    assert opened == []
+
+
+@pytest.mark.parametrize("failed", (OSError("no network"), ValueError("token live-1"), KeyError("live-1"), RuntimeError("live-1")))
+def test_a_sign_in_that_breaks_says_its_kind_only_and_never_signing_in_for_good(unregistered, monkeypatch, failed):
+    from nodelang import nograph_server
+    server_id = unregistered[0]
+
+    def down(_id, stopped):
+        raise failed
+    monkeypatch.setattr(custom_mcp, "sign_in", down)
+    nograph_server._MCP_SEEN[server_id] = ("Signing in", [])
+    nograph_server._mcp_sign_in(server_id)
+    assert nograph_server._mcp_rows()[0]["status"] == \
+        "Sign-in failed: the sign-in service gave no usable answer (%s)" % type(failed).__name__
+    nograph_server._MCP_SEEN.pop(server_id)

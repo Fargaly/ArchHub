@@ -6,8 +6,15 @@ import sys
 from http.server import HTTPServer, ThreadingHTTPServer
 
 
-def create_http_server(address, handler, *, threaded=False):
-    """Construct local transport, preserving each caller's concurrency policy."""
+class _OwnPortServer(HTTPServer):
+    allow_reuse_address = False
+
+
+def create_http_server(address, handler, *, threaded=False, exclusive=False):
+    """Construct local transport, preserving each caller's concurrency policy. exclusive: a fixed port that is already
+    in use is refused; Windows would otherwise let two servers share it."""
+    if exclusive:
+        return _OwnPortServer(address, handler)
     if threaded:
         return ThreadingHTTPServer(address, handler)
     return HTTPServer(address, handler)

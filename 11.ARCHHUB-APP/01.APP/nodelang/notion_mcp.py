@@ -71,6 +71,40 @@ def _json_or_sse(raw: str) -> dict:
     raise ValueError("Notion MCP answered with no JSON body")
 
 
+def _fields(raw: str) -> dict:
+    answer = json.loads(raw)
+    if not isinstance(answer, dict):
+        raise ValueError("the token address answered with no fields")
+    return answer
+
+
+def _ends(token: Mapping[str, object]) -> float | None:
+    """When a grant ends, or None when the service does not say: it is then used until a server refuses it."""
+    said = str(token.get("expires_in") or "")
+    seconds = float(said) if re.fullmatch(r"[0-9]{1,12}(\.[0-9]+)?", said) else 0
+    return time.time() + seconds if seconds > 0 else None
+
+
+def _expired(grant: Mapping[str, object]) -> bool:
+    ends = grant.get("expires_at")
+    return ends is not None and float(ends) < time.time() + 30
+
+
+# What a token address answers when the client itself is wrong (RFC 6749, 5.2; GitHub; Slack), with HTTP 400, 401 or 200.
+_WRONG_CLIENT = {"invalid_client", "incorrect_client_credentials", "invalid_client_id", "bad_client_secret"}
+_TOKEN_ERRORS = _WRONG_CLIENT | {"invalid_request", "invalid_grant", "unauthorized_client", "unsupported_grant_type",
+                                 "invalid_scope"}
+
+
+def _token_error(raw: str) -> str:
+    """The error a token address names, when it is a known one; its other words could repeat what was sent."""
+    try:
+        named = _fields(raw).get("error")
+    except ValueError:
+        return ""
+    return named if isinstance(named, str) and named in _TOKEN_ERRORS else ""
+
+
 def _load_grant(load: Callable[[str], str | None], grant_key: str = GRANT_KEY) -> dict | None:
     raw = load(grant_key)
     if not raw:
@@ -81,7 +115,7 @@ def _load_grant(load: Callable[[str], str | None], grant_key: str = GRANT_KEY) -
         return None
     if not isinstance(grant, dict) or not grant.get("access_token") or grant.get("refused"):
         return None
-    if float(grant.get("expires_at") or 0) < time.time() + 30 and not grant.get("refresh_token"):
+    if _expired(grant) and not grant.get("refresh_token"):
         return None
     return grant
 
@@ -107,20 +141,43 @@ def _pkce() -> tuple[str, str]:
     return verifier, challenge
 
 
+def _token_answer(url: str, fields: Mapping[str, str], client: Mapping[str, str] | None, opener: Callable | None) -> str:
+    """Ask the token address. client (id, secret, method) is one his provider gave him, sent the way the service lists:
+    basic, post, or none. No redirect is followed with it, so the secret reaches this address only."""
+    headers = {}
+    if client:
+        from .cloud_session import open_cloud_request
+        opener = opener or open_cloud_request
+        if client["method"] == "client_secret_basic":   # RFC 6749, 2.3.1: each part form-encoded, then Basic
+            pair = "%s:%s" % (urllib.parse.quote_plus(client["id"]), urllib.parse.quote_plus(client["secret"]))
+            headers["Authorization"] = "Basic " + base64.b64encode(pair.encode("ascii")).decode("ascii")
+        else:
+            fields = {**fields, "client_id": client["id"],
+                      **({"client_secret": client["secret"]} if client["method"] == "client_secret_post" else {})}
+    raw, _ = _post(url, urllib.parse.urlencode(fields), headers, opener=opener)
+    return raw
+
+
 NOTION_ENDPOINTS = {"register": REGISTER_URL, "authorize": AUTHORIZE_URL, "token": TOKEN_URL}
 
 
 def connect(*, timeout: float = 300.0, open_browser: Callable[[str], object] = webbrowser.open,
             opener: Callable | None = None, load: Callable | None = None, save: Callable | None = None,
             endpoints: Mapping[str, str] | None = None, grant_key: str = GRANT_KEY, label: str = "Notion",
-            resource: str | None = None) -> dict:
+            resource: str | None = None, client: Mapping[str, str] | None = None, return_to: str | None = None,
+            stopped: Callable[[], bool] | None = None) -> dict:
     """Run the service's consent once and keep the grant (Notion unless endpoints name another MCP server).
 
+    client and return_to: a service that registers nobody by itself; the client ID its provider gave him and the
+    return address he registered there, instead of the registration.
+    stopped: he pressed Cancel; the return address is free again at once and nothing is kept.
     ``resource`` is the MCP server URL (RFC 8707), sent when the endpoints came from discovery."""
     if load is None or save is None:
         load, save = _secrets()
     ep = dict(endpoints or NOTION_ENDPOINTS)
     extra = {"resource": resource} if resource else {}
+    stopped = stopped or (lambda: False)
+    cancelled = {"ok": False, "error": "%s sign-in was cancelled" % label}
     received: dict[str, str] = {}
     done = threading.Event()
     state = secrets.token_urlsafe(24)
@@ -134,7 +191,7 @@ def connect(*, timeout: float = 300.0, open_browser: Callable[[str], object] = w
 
         def do_GET(self):  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
-            if parsed.path != CALLBACK_PATH:
+            if parsed.path != path:
                 self._page(404, "Not found."); return
             query = dict(urllib.parse.parse_qsl(parsed.query))
             # Only the pending sign-in's own answer counts, and only once; a stray or
@@ -150,50 +207,76 @@ def connect(*, timeout: float = 300.0, open_browser: Callable[[str], object] = w
         def log_message(self, *args):  # silence
             return
 
-    server = create_http_server(("127.0.0.1", 0), Callback)
-    redirect_uri = "http://127.0.0.1:%d%s" % (server.server_address[1], CALLBACK_PATH)
+    back = urllib.parse.urlparse(return_to or "")
+    path = back.path or CALLBACK_PATH
+    try:
+        server = create_http_server(("127.0.0.1", back.port or 0), Callback, exclusive=bool(return_to))
+    except OSError:
+        if not return_to:
+            raise
+        return {"ok": False, "error": "The return address %s is in use on this PC. Finish or cancel the other sign-in, "
+                                      "then try again" % return_to}
+    redirect_uri = "http://127.0.0.1:%d%s" % (server.server_address[1], path)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        if not ep.get("register"):
+        if client:
+            client_id = client["id"]
+        elif not ep.get("register"):
             return {"ok": False, "error": "%s does not let ArchHub register itself; it cannot sign in from here" % label}
-        raw, _ = _post(ep["register"], {
-            "client_name": "ArchHub",
-            "redirect_uris": [redirect_uri],
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-            "token_endpoint_auth_method": "none",
-        }, opener=opener)
-        client = json.loads(raw)
-        client_id = str(client.get("client_id") or "")
-        if not client_id:
-            return {"ok": False, "error": "%s did not register ArchHub as a client" % label}
+        else:
+            raw, _ = _post(ep["register"], {
+                "client_name": "ArchHub",
+                "redirect_uris": [redirect_uri],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+            }, opener=opener)
+            client_id = str(json.loads(raw).get("client_id") or "")
+            if not client_id:
+                return {"ok": False, "error": "%s did not register ArchHub as a client" % label}
         verifier, challenge = _pkce()
+        if stopped():
+            return cancelled
         open_browser(ep["authorize"] + "?" + urllib.parse.urlencode({
             "response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri,
             "code_challenge": challenge, "code_challenge_method": "S256", "state": state, **extra,
         }))
-        if not done.wait(timeout):
-            return {"ok": False, "error": "%s sign-in was not completed in time" % label}
+        ends = time.monotonic() + timeout
+        while not done.wait(0.2):
+            if stopped():
+                return cancelled
+            if time.monotonic() > ends:
+                return {"ok": False, "error": "%s sign-in was not completed in time" % label}
+        named = received.get("iss", "" if ep.get("iss") else ep.get("issuer"))
+        if ep.get("issuer") and named.rstrip("/") != ep["issuer"].rstrip("/"):   # RFC 9207: another service's code is not used
+            return {"ok": False, "error": "%s sign-in was answered by another service; ArchHub did not use the answer" % label}
         if "code" not in received:
             return {"ok": False, "error": received.get("error_description") or received.get("error")
                     or "%s sign-in answered without a code" % label}
         try:
-            raw, _ = _post(ep["token"], urllib.parse.urlencode({
+            raw = _token_answer(ep["token"], {
                 "grant_type": "authorization_code", "code": received["code"], "redirect_uri": redirect_uri,
-                "client_id": client_id, "code_verifier": verifier, **extra,
-            }), opener=opener)
-            token = json.loads(raw)
+                **({} if client else {"client_id": client_id}), "code_verifier": verifier, **extra}, client, opener)
+            token, wrong = _fields(raw), _token_error(raw)
         except urllib.error.HTTPError as exc:
+            wrong = _token_error(exc.read(65536).decode("utf-8", "replace")) if exc.fp else ""
+            if client and (exc.code == 401 or wrong in _WRONG_CLIENT):
+                return {"ok": False, "error": "%s refused the client ID or the client secret (HTTP %s)" % (label, exc.code)}
+            if client and 300 <= exc.code < 400:
+                return {"ok": False, "error": "%s sent the sign-in on to another address; ArchHub did not follow it" % label}
             return {"ok": False, "error": "%s refused the sign-in code (HTTP %s)" % (label, exc.code)}
         except ValueError:
             return {"ok": False, "error": "%s answered the sign-in with no readable grant" % label}
+        if client and wrong in _WRONG_CLIENT:   # some services say it with HTTP 200
+            return {"ok": False, "error": "%s refused the client ID or the client secret (%s)" % (label, wrong)}
         if not token.get("access_token"):
-            return {"ok": False, "error": "%s returned no access grant" % label}
+            return {"ok": False, "error": "%s returned no access grant%s" % (label, wrong and " (%s)" % wrong)}
         grant = {"client_id": client_id, "access_token": token["access_token"],
                  **({"token_url": ep["token"]} if endpoints else {}), **extra,
-                 "refresh_token": token.get("refresh_token") or "",
-                 "expires_at": time.time() + float(token.get("expires_in") or 3600)}
+                 "refresh_token": token.get("refresh_token") or "", "expires_at": _ends(token)}
+        if stopped():
+            return cancelled
         save(grant_key, json.dumps(grant))
         return {"ok": True}
     finally:
@@ -202,20 +285,19 @@ def connect(*, timeout: float = 300.0, open_browser: Callable[[str], object] = w
 
 
 def _refused(grant: dict, save: Callable, why: str, grant_key: str = GRANT_KEY):
-    save(grant_key, json.dumps({**grant, "refused": True}))
+    save(grant_key, json.dumps({"client_id": grant.get("client_id"), "refused": True}))   # its keys are of no use any more
     return NotionNotConnected(why)
 
 
-def _refresh(grant: dict, save: Callable, opener: Callable | None, grant_key: str = GRANT_KEY) -> dict:
+def _refresh(grant: dict, save: Callable, opener: Callable | None, grant_key: str = GRANT_KEY,
+             client: Mapping[str, str] | None = None) -> dict:
     if not grant.get("refresh_token"):
         raise _refused(grant, save, "the Notion sign-in expired; connect Notion again", grant_key)
     extra = {"resource": grant["resource"]} if grant.get("resource") else {}
     try:
-        raw, _ = _post(grant.get("token_url") or TOKEN_URL, urllib.parse.urlencode({
-            "grant_type": "refresh_token", "refresh_token": grant["refresh_token"], "client_id": grant["client_id"],
-            **extra,
-        }), opener=opener)
-        token = json.loads(raw)
+        token = _fields(_token_answer(grant.get("token_url") or TOKEN_URL, {
+            "grant_type": "refresh_token", "refresh_token": grant["refresh_token"],
+            **({} if client else {"client_id": grant["client_id"]}), **extra}, client, opener))
     except urllib.error.HTTPError as exc:
         if exc.code in (400, 401, 403):
             raise _refused(grant, save, "Notion refused the saved sign-in; connect Notion again", grant_key) from exc
@@ -225,8 +307,7 @@ def _refresh(grant: dict, save: Callable, opener: Callable | None, grant_key: st
     if not token.get("access_token"):
         raise _refused(grant, save, "the Notion sign-in expired; connect Notion again", grant_key)
     grant = {**grant, "access_token": token["access_token"],
-             "refresh_token": token.get("refresh_token") or grant["refresh_token"],
-             "expires_at": time.time() + float(token.get("expires_in") or 3600)}
+             "refresh_token": token.get("refresh_token") or grant["refresh_token"], "expires_at": _ends(token)}
     save(grant_key, json.dumps(grant))
     return grant
 
@@ -239,7 +320,7 @@ def _mcp(method: str, rpc_params: Mapping[str, object], *, name: str, opener: Ca
     grant = _load_grant(load)
     if grant is None:
         raise NotionNotConnected("Notion is not connected")
-    if float(grant.get("expires_at") or 0) < time.time() + 30:
+    if _expired(grant):
         grant = _refresh(grant, save, opener)
     for attempt in range(2):
         auth = {"Authorization": "Bearer " + grant["access_token"]}

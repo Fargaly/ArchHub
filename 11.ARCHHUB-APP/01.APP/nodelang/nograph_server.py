@@ -1844,8 +1844,23 @@ def r_hosts(s, req):
 # -- Custom MCP servers: owner custom_mcp, file settings/mcp_servers.json, secrets in Credential Manager --
 _MCP_OPS = ('mcp_servers', 'add_mcp_server', 'remove_mcp_server', 'set_mcp_server_enabled',
             'discover_mcp_tools', 'reconnect_mcp', 'prepare_mcp_tool', 'import_mcp_tool', 'sign_in_mcp_server',
+            'set_mcp_client', 'cancel_mcp_sign_in',
             'open_cockpit')
 _MCP_SEEN = {}  # id -> (status, tools) from the last Discover; a view cache, the file stays the truth
+_MCP_SIGNING = {}  # id -> (stop, thread): each server's one sign-in, which may still wait for his browser
+_MCP_SIGNING_LOCK = threading.RLock()
+
+
+def _mcp_end_sign_in(server_id):
+    """End a sign-in that waits for his browser. When this answers, its return address is free for the next one."""
+    with _MCP_SIGNING_LOCK:
+        stop, thread = _MCP_SIGNING.pop(server_id, (None, None))
+        if stop is None:
+            return
+        stop.set()
+        thread.join(5)
+        if _MCP_SEEN.get(server_id, ('',))[0].startswith('Signing in'):
+            _MCP_SEEN[server_id] = ('Sign in needed', [])
 
 
 def _mcp_rows():
@@ -1856,6 +1871,7 @@ def _mcp_rows():
         rows.append({'id': row['id'], 'name': row['name'], 'transport': row['transport'],
                      'where': row.get('url') or ' '.join([row.get('command', ''), *row.get('args', [])]),
                      'enabled': row.get('enabled', True), 'secrets': len(row.get('env', [])) + len(row.get('headers', [])),
+                     'client': custom_mcp.client_status(row),   # its provider's client ID, never the secret
                      'signedIn': row.get('auth') in ('oauth', 'account'), 'builtin': bool(row.get('builtin')),
                      'status': status if row.get('enabled', True) else 'Off', 'tools': tools})
     return rows
@@ -1874,11 +1890,17 @@ def _mcp_op(op, args, *, current_path=None):
                 except custom_mcp.McpRefused as failed:
                     checks[row['id']] = str(failed)
             return {'added': [row['id'] for row in added], 'checks': checks, 'servers': _mcp_rows()}
-        if op == 'remove_mcp_server':
+        if op == 'cancel_mcp_sign_in':
+            _mcp_end_sign_in(str(args[0] if args else ''))
+        elif op == 'remove_mcp_server':
+            _mcp_end_sign_in(str(args[0] if args else ''))
             custom_mcp.remove(str(args[0] if args else ''))
             _MCP_SEEN.pop(str(args[0] if args else ''), None)
         elif op == 'set_mcp_server_enabled':
-            custom_mcp.set_enabled(str(args[0]), bool(args[1]) if len(args) > 1 else True)
+            on = bool(args[1]) if len(args) > 1 else True
+            if not on:
+                _mcp_end_sign_in(str(args[0]))
+            custom_mcp.set_enabled(str(args[0]), on)
         elif op in ('discover_mcp_tools', 'reconnect_mcp'):
             if len(args) > 1 and args[1] not in ('Tools', None, ''):
                 raise custom_mcp.McpRefused('Only tools become nodes. Resources and prompts are not imported yet.')
@@ -1890,10 +1912,19 @@ def _mcp_op(op, args, *, current_path=None):
             import webbrowser
             from .cloud_relay import cockpit_url
             webbrowser.open(cockpit_url())
-        elif op == 'sign_in_mcp_server':
+        elif op in ('sign_in_mcp_server', 'set_mcp_client'):
             server_id = str(args[0] if args else '')
-            _MCP_SEEN[server_id] = ('Signing in… finish it in your browser', [])
-            threading.Thread(target=_mcp_sign_in, args=(server_id,), name='archhub-mcp-sign-in', daemon=True).start()
+            if op == 'set_mcp_client':   # kept in Credential Manager, then the same sign-in
+                if len(args) != 4:   # with the address his form showed him
+                    raise custom_mcp.McpRefused('Enter the client ID and the client secret in Settings, Connections.')
+                custom_mcp.set_client(server_id, *args[1:])
+            with _MCP_SIGNING_LOCK:
+                _mcp_end_sign_in(server_id)   # a second press takes the place of the first
+                _MCP_SEEN[server_id] = ('Signing in… finish it in your browser', [])
+                stop = threading.Event()
+                thread = threading.Thread(target=_mcp_sign_in, args=(server_id, stop), name='archhub-mcp-sign-in', daemon=True)
+                _MCP_SIGNING[server_id] = (stop, thread)
+                thread.start()
     except (custom_mcp.McpRefused, IndexError) as refused:
         raise Refused(str(refused) or 'Name the tool server.')
     return _mcp_rows()
@@ -1914,15 +1945,19 @@ def _mcp_discover(server_id):
         raise custom_mcp.McpRefused(str(failed) if needs else 'Connection failed: %s' % failed)
 
 
-def _mcp_sign_in(server_id):
+def _mcp_sign_in(server_id, stop=None):
     """Browser sign-in off the request path (it waits for the person); the status row tells the outcome."""
     from . import custom_mcp
+    stop = stop or threading.Event()
     try:
-        custom_mcp.sign_in(server_id)
+        custom_mcp.sign_in(server_id, stopped=stop.is_set)
         _mcp_discover(server_id)
     except custom_mcp.McpRefused as failed:
-        if _MCP_SEEN.get(server_id, ('',))[0].startswith('Signing in'):
+        if not stop.is_set() and _MCP_SEEN.get(server_id, ('',))[0].startswith('Signing in'):
             _MCP_SEEN[server_id] = ('Sign-in failed: %s' % failed, [])
+    except Exception as failed:   # whatever it was, the row says it by its kind only: never "Signing in" for good, no answer repeated
+        if not stop.is_set():   # cancelled: the row already says what is next
+            _MCP_SEEN[server_id] = ('Sign-in failed: the sign-in service gave no usable answer (%s)' % type(failed).__name__, [])
 
 
 def _mcp_import(server_id, tool, *, prepare=False, current_path=None):

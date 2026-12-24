@@ -27,13 +27,19 @@ import shutil
 import subprocess
 import threading
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from urllib.parse import urlparse
 
 from .user_paths import state_directory
 
 PREFIX = "mcp:"
-MCP_NODE = {"id": "mcp.servers", "params": {"timeout_seconds": 20.0}}  # one request to a tool server
+# timeout_seconds: one request to a tool server.
+MCP_NODE = {"id": "mcp.servers", "params": {"timeout_seconds": 20.0}}
+# This PC's fixed address for a sign-in service that registers nobody by itself. No choice: its provider is told it once,
+# so it cannot change from one sign-in to the next.
+RETURN_PORT = 41957
 SIGN_IN_NEEDED = "needs you to sign in"
+STORE_HOLDS = 1280  # characters of one entry in Windows' credential store (CRED_MAX_CREDENTIAL_BLOB_SIZE, 2560 bytes)
 _SLUG = re.compile(r"[^a-z0-9]+")
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_\-]{0,63}$")
 
@@ -50,6 +56,15 @@ def _file():
 def _secrets():
     from app import secrets_store  # noqa: PLC0415
     return secrets_store
+
+
+def _fits(value, what):
+    """Refuse plainly what Windows would not keep; the value itself is never named."""
+    size = len(value.encode("utf-16-le", "surrogatepass")) // 2
+    if size > STORE_HOLDS:
+        raise McpRefused("%s: too long for Windows' credential store. It keeps %d characters in one entry and this needs %d. "
+                         "Nothing was saved." % (what, STORE_HOLDS, size))
+    return value
 
 
 def _slug(text):
@@ -186,23 +201,27 @@ def add(text, *, store=None):
     """Save each server in ``text``; secret values go to the credential store. Returns the new rows."""
     store = store or _secrets()
     parsed = parse(text)
-    rows = _saved()
-    taken = {row["id"] for row in rows} | {COCKPIT_ID}
-    added = []
     for entry, secrets in parsed:
-        base = _slug(entry["name"])
-        server_id, n = base, 2
-        while server_id in taken:
-            server_id, n = "%s-%d" % (base, n), n + 1
-        taken.add(server_id)
-        for (kind, name), value in secrets.items():
-            store.save_api_key(_secret_key(server_id, kind, name), value)
-        row = {**entry, "id": server_id, "enabled": True,
-               "env": sorted(n for k, n in secrets if k == "env"),
-               "headers": sorted(n for k, n in secrets if k == "header")}
-        rows.append(row)
-        added.append(row)
-    _file().write({"servers": rows})
+        for (_kind, name), value in secrets.items():
+            _fits(value, "%s of %s" % (name, entry["name"]))
+    added = []
+    with _rows_held():
+        rows = _saved()
+        taken = {row["id"] for row in rows} | {COCKPIT_ID}
+        for entry, secrets in parsed:
+            base = _slug(entry["name"])
+            server_id, n = base, 2
+            while server_id in taken:
+                server_id, n = "%s-%d" % (base, n), n + 1
+            taken.add(server_id)
+            for (kind, name), value in secrets.items():
+                store.save_api_key(_secret_key(server_id, kind, name), value)
+            row = {**entry, "id": server_id, "enabled": True,
+                   "env": sorted(n for k, n in secrets if k == "env"),
+                   "headers": sorted(n for k, n in secrets if k == "header")}
+            rows.append(row)
+            added.append(row)
+        _file().write({"servers": rows})
     register_all()
     return added
 
@@ -211,15 +230,17 @@ def remove(server_id, *, store=None):
     store = store or _secrets()
     if server_id == COCKPIT_ID:
         raise McpRefused("The Cockpit server comes with your account; it cannot be removed.")
-    rows = _saved()
-    row = next((r for r in rows if r["id"] == server_id), None)
-    if row is None:
-        raise McpRefused("No such tool server.")
-    for kind, names in (("env", row.get("env") or []), ("header", row.get("headers") or []),
-                        ("oauth", ["grant"] if row.get("auth") == "oauth" else [])):
-        for name in names:
-            store.delete_api_key(_secret_key(server_id, kind, name))
-    _file().write({"servers": [r for r in rows if r["id"] != server_id]})
+    with _rows_held():
+        rows = _saved()
+        row = next((r for r in rows if r["id"] == server_id), None)
+        if row is None:
+            raise McpRefused("No such tool server.")
+        for kind, names in (("env", row.get("env") or []), ("header", row.get("headers") or []),
+                            ("oauth", [*(["grant"] if row.get("auth") == "oauth" else []),
+                                       *(["client"] if row.get("transport") == "http" else [])])):
+            for name in names:
+                store.delete_api_key(_secret_key(server_id, kind, name))
+        _file().write({"servers": [r for r in rows if r["id"] != server_id]})
     register_all()
     return {"removed": server_id}
 
@@ -227,13 +248,9 @@ def remove(server_id, *, store=None):
 def set_enabled(server_id, enabled):
     if server_id == COCKPIT_ID:
         raise McpRefused("The Cockpit server comes with your account; it cannot be switched off here.")
-    rows = _saved()
-    if not any(r["id"] == server_id for r in rows):
+    row = next((r for r in _saved() if r["id"] == server_id), None)
+    if row is None or not _mark(row, enabled=bool(enabled)):
         raise McpRefused("No such tool server.")
-    for r in rows:
-        if r["id"] == server_id:
-            r["enabled"] = bool(enabled)
-    _file().write({"servers": rows})
     register_all()
     return {"id": server_id, "enabled": bool(enabled)}
 
@@ -243,26 +260,152 @@ def _secret_values(row, kind, store):
     return {name: store.load_api_key(_secret_key(row["id"], kind, name)) or "" for name in names}
 
 
-def _grant_header(row, store, opener=None):
-    from .notion_mcp import _load_grant, _refresh
-    import time
-    key = _secret_key(row["id"], "oauth", "grant")
-    grant = _load_grant(store.load_api_key, key)
-    if grant is None:
-        raise McpRefused("%s %s." % (row["name"], SIGN_IN_NEEDED))
-    if float(grant.get("expires_at") or 0) < time.time() + 30:
+def return_address():
+    return "http://127.0.0.1:%d/mcp/callback" % RETURN_PORT
+
+
+def _client(server_id, store):
+    """The client his provider gave him for this server (id, secret, method, token), or None. Credential store only."""
+    try:
+        held = json.loads(store.load_api_key(_secret_key(server_id, "oauth", "client")) or "null")
+    except ValueError as exc:
+        raise McpRefused("The saved client ID and secret cannot be read. Enter them again.") from exc
+    return held if isinstance(held, dict) and {"id", "secret", "method", "token"} <= set(held) else None
+
+
+def client_status(row, *, store=None):
+    """What the row in Settings shows for a server whose sign-in service registers nobody by itself; never the secret."""
+    if not row.get("needsClient"):
+        return None
+    held, problem = None, {}
+    try:
+        held = _client(row["id"], store or _secrets())
+    except McpRefused as exc:
+        problem = {"problem": str(exc)}
+    return {"id": held["id"] if held else "", "saved": held is not None, "returnTo": return_address(),
+            "sendsTo": str(row.get("tokenHost") or ""), **problem}
+
+
+def _token_host(address):
+    """Where a client secret would go: the host, and the port when it names one. Its form shows this before he enters it."""
+    try:
+        parsed = urlparse(str(address))
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        host = None
+    if not host or parsed.username or parsed.password or any(not 33 <= ord(c) <= 126 or c == "\\" for c in str(address)):
+        raise McpRefused("This server names a sign-in address ArchHub cannot show you plainly; nothing was sent to it.")
+    return host + (":%d" % port if port else "")
+
+
+def set_client(server_id, client_id, secret, sends_to, *, store=None, opener=None):
+    """Keep the client ID and secret for one server, bound to the token address its own metadata names now.
+
+    sends_to is the host his form showed him: the server naming another one by now keeps nothing."""
+    store = store or _secrets()
+    row = next((r for r in _saved() if r["id"] == server_id), None)
+    if row is None or row.get("transport") != "http":
+        raise McpRefused("Only a tool server with a web address signs in.")
+    for text, name, least in ((client_id, "client ID", 1), (secret, "client secret", 0)):
+        if type(text) is not str or not least <= len(text) <= 1024 or any(not 33 <= ord(c) <= 126 for c in text):
+            raise McpRefused("Enter the %s exactly as the provider shows it, without spaces." % name)
+    endpoints = discover(row["url"], opener)
+    host = _token_host(endpoints["token"])
+    if host != sends_to:
+        if not _mark(row, needsClient=True, tokenHost=host):
+            raise McpRefused("No such tool server.")
+        raise McpRefused("%s now wants the client secret at %s. Nothing was saved. Check that address, then enter it again."
+                         % (row["name"], host))
+    listed = endpoints.get("methods") or ["client_secret_basic"]   # RFC 8414: not listed means basic
+    wanted = ("client_secret_basic", "client_secret_post") if secret else ("none",)
+    method = next((name for name in wanted if name in listed), None)
+    if method is None:
+        raise McpRefused("Enter the client secret too." if not secret and {"client_secret_basic", "client_secret_post"} & set(listed)
+                         else "This server's sign-in accepts no client secret." if listed == ["none"]
+                         else "This server's sign-in uses a method ArchHub does not have (%s)." % ", ".join(listed)[:120])
+    kept = _fits(json.dumps({"id": client_id, "secret": secret, "method": method, "token": endpoints["token"]}),
+                 "The client ID and client secret of %s, kept with the address they go to" % row["name"])
+    with _rows_held():   # the row first: a server removed while its metadata was read gets nothing kept
+        if not _mark(row, needsClient=True, tokenHost=host):
+            raise McpRefused("No such tool server.")
+        store.save_api_key(_secret_key(server_id, "oauth", "client"), kept)
+    return {"id": server_id, "saved": True}
+
+
+@contextmanager
+def _rows_held():
+    """One change at a time to the saved servers and their entries in the credential store, across threads and processes."""
+    from .canvas_documents import locked
+    held = _file()
+    with held.lock, locked(held.path):
+        yield
+
+
+def _mark(seen, **changes):
+    """Change one saved row, read at this moment: a sign-in waits minutes for him. False when the server he saw was
+    removed, also when another address was added under its id since."""
+    with _rows_held():
+        rows = _saved()
+        row = next((r for r in rows if r["id"] == seen["id"] and r.get("url") == seen.get("url")), None)
+        if row is None:
+            return False
+        row.update(changes)
+        _file().update({"servers": rows})
+        return True
+
+
+def _keeps_grant(row, store):
+    """Save a grant, or say plainly that Windows cannot hold the access key this service gives."""
+    return lambda key, value: store.save_api_key(key, _fits(value, "The access key %s gave" % row["name"]))
+
+
+def _grant_header(row, store, opener=None, refused=None):
+    """The access key for one call, renewed when its time is over or when the server answered 401 to `refused`.
+
+    One renewal at a time, across threads and agent processes: many services accept a renewal key once only."""
+    import urllib.error
+    from .canvas_documents import locked
+    from .notion_mcp import NotionNotConnected, _expired, _load_grant, _refresh
+    key, needed = _secret_key(row["id"], "oauth", "grant"), "%s %s." % (row["name"], SIGN_IN_NEEDED)
+
+    def current():
+        grant = _load_grant(store.load_api_key, key)
+        if grant is None:
+            raise McpRefused(needed)
+        header = {"Authorization": "Bearer " + grant["access_token"]}
+        return grant, header, _expired(grant) or header == refused
+    _grant, header, renew = current()
+    if not renew:
+        return header
+    with locked(_file().path.with_name("mcp_sign_in_renewal"), timeout=2 * MCP_NODE["params"]["timeout_seconds"]):
+        grant, header, renew = current()
+        if not renew:   # another call renewed it meanwhile
+            return header
+        client = _client(row["id"], store) if row.get("needsClient") else None
+        if client and client["id"] != grant.get("client_id"):   # a grant from its own registration renews as before
+            client = None
+        if client and client["token"] != grant.get("token_url"):
+            raise McpRefused(needed)
         try:
-            grant = _refresh(grant, store.save_api_key, opener, key)
-        except Exception as exc:  # refused or expired: the person signs in again
-            raise McpRefused("%s %s." % (row["name"], SIGN_IN_NEEDED)) from exc
+            grant = _refresh(grant, _keeps_grant(row, store), opener, key, **({"client": client} if client else {}))
+        except McpRefused:
+            raise
+        except NotionNotConnected as exc:  # refused, or nothing to renew it with: the person signs in again
+            raise McpRefused(needed) from exc
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 and exc.code != 429:
+                raise McpRefused(needed) from exc
+            raise McpRefused("%s could not renew its sign-in now (HTTP %s). Try again." % (row["name"], exc.code)) from exc
+        except Exception as exc:  # no network, no readable answer: nobody refused him, the sign-in stays
+            raise McpRefused("%s could not renew its sign-in now (%s). Try again." % (row["name"], type(exc).__name__)) from exc
     return {"Authorization": "Bearer " + grant["access_token"]}
 
 
 def _rpc_http(row, method, params, store, opener=None):
     import urllib.error
     headers = {k: v for k, v in _secret_values(row, "header", store).items() if v}
-    if row.get("auth") == "oauth":
-        headers.update(_grant_header(row, store, opener))
+    grant = _grant_header(row, store, opener) if row.get("auth") == "oauth" else {}
+    headers.update(grant)
     if row.get("auth") == "account":  # the built-in Cockpit server: the account's own session, read per call
         from .cloud_signin import read_cloud_session
         from .cloud_session import cloud_session_path
@@ -272,6 +415,13 @@ def _rpc_http(row, method, params, store, opener=None):
         headers["Authorization"] = "Bearer " + token
     url = row["url"]
     try:
+        try:
+            return _rpc_http_once(url, method, params, headers, opener)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 401 or not grant:
+                raise
+        # Refused: the key ran out sooner than said, or its service never said when. Renewed once, asked once more.
+        headers.update(_grant_header(row, store, opener, refused=grant))
         return _rpc_http_once(url, method, params, headers, opener)
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
@@ -481,30 +631,48 @@ def discover(url, opener=None):
         value = meta.get(key)
         if value and urlparse(str(value)).scheme != "https":
             raise McpRefused("The sign-in address is not https.")
-    return {"authorize": meta["authorization_endpoint"], "token": meta["token_endpoint"],
-            "register": meta.get("registration_endpoint") or ""}
+    found = {"authorize": meta["authorization_endpoint"], "token": meta["token_endpoint"],
+             "register": meta.get("registration_endpoint") or ""}
+    if not found["register"]:   # he brings the client his provider gave him; this is how the service wants it sent
+        listed = meta.get("token_endpoint_auth_methods_supported")
+        found["methods"] = [str(name) for name in listed] if isinstance(listed, list) else []
+        named = str(meta.get("issuer") or issuer)
+        if named.rstrip("/") != issuer.rstrip("/"):   # RFC 8414, 3.3
+            raise McpRefused("This server's sign-in details name another service (%s); ArchHub does not use them." % named[:120])
+        found.update(issuer=named, iss=meta.get("authorization_response_iss_parameter_supported") is True)
+    return found
 
 
-def sign_in(server_id, *, store=None, opener=None, open_browser=None, connect=None):
-    """Sign in to a remote server in the browser; the grant goes to the credential store, never the file."""
+def sign_in(server_id, *, store=None, opener=None, open_browser=None, connect=None, stopped=None):
+    """Sign in to a remote server in the browser; the grant goes to the credential store, never the file.
+
+    stopped: answers True once he pressed Cancel."""
     import webbrowser
     from .notion_mcp import connect as oauth_connect
     store = store or _secrets()
-    rows = servers()
-    row = next((r for r in rows if r["id"] == server_id), None)
+    row = next((r for r in _saved() if r["id"] == server_id), None)
     if row is None or row.get("transport") != "http":
         raise McpRefused("Only a tool server with a web address signs in.")
-    endpoints = discover(row["url"], opener)
-    result = (connect or oauth_connect)(endpoints=endpoints, grant_key=_secret_key(server_id, "oauth", "grant"),
-                                        label=row["name"], resource=row["url"], opener=opener,
-                                        open_browser=open_browser or webbrowser.open,
-                                        load=store.load_api_key, save=store.save_api_key)
+    endpoints, own, key = discover(row["url"], opener), {}, _secret_key(server_id, "oauth", "grant")
+    if not endpoints["register"]:
+        client = _client(server_id, store)
+        if client is None or client["token"] != endpoints["token"]:
+            if not _mark(row, needsClient=True, tokenHost=_token_host(endpoints["token"])):
+                raise McpRefused("No such tool server.")
+            raise McpRefused("%s registers no app by itself. Enter the client ID and client secret from its provider."
+                             % row["name"] if client is None else
+                             "%s now signs in at another address. Enter its client ID and client secret again." % row["name"])
+        own = {"client": client, "return_to": return_address()}
+    if stopped is not None and stopped():
+        raise McpRefused("%s sign-in was cancelled" % row["name"])
+    result = (connect or oauth_connect)(endpoints=endpoints, grant_key=key, label=row["name"], resource=row["url"],
+                                        opener=opener, open_browser=open_browser or webbrowser.open,
+                                        load=store.load_api_key, save=_keeps_grant(row, store), stopped=stopped, **own)
     if not result.get("ok"):
         raise McpRefused(result.get("error") or "Sign-in did not finish.")
-    for r in rows:
-        if r["id"] == server_id:
-            r["auth"] = "oauth"
-    _file().write({"servers": rows})
+    if not _mark(row, auth="oauth"):   # removed while he was in the browser: nothing of it stays
+        store.delete_api_key(key)
+        raise McpRefused("No such tool server.")
     register_all()
     return {"id": server_id, "signedIn": True}
 

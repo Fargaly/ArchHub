@@ -2691,6 +2691,19 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     # The tool's own decision (agent_parity_tools.memory_write), so a vendor hook on the MCP call adds no second card.
     if tool == "memory.write" and isinstance(data, dict) and str(data.get("kind") or "") == "mandate":
         return "ask", "mandate-approval"  # a mandate binds every later agent: always his Approve, in every run mode
+    # Founder 2026-12-24: "stop the approvals and make Run without asking work": nothing waits there except money or a
+    # deploy and an agent deleting his files (mandates ask above); a tool he set Off still refuses.
+    if run == "Run without asking" and action != "read":
+        rule_names = names
+        if tool == "connector.call" and isinstance(data, dict) and str(data.get("connector") or "").startswith("mcp:"):
+            rule_names = {str(data.get("mcp_tool") or "").lower()} - {""}  # his MCP server's tool, as judged below
+        if _strictest(permissions, rule_names) == "Off":
+            return "refuse", "tool-off"
+        if founder:
+            return "ask", "founder-data-delete"
+        if not _draft_call(event["tool"], data) and _money_or_deploy(tool, action_name, data, event.get("cwd") or ""):
+            return "ask", "money-or-deploy"
+        return None
     if run == APPROVED_UP_FRONT and action != "read":
         if any(mode == "Off" and any(fnmatch.fnmatchcase(name, pattern.lower()) for name in names)
                for pattern, mode in permissions["tools"].items()):

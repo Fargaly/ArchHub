@@ -28,6 +28,10 @@ PROGRAM_TYPES = {".py", ".pyc", ".pyd", ".pyi", ".js", ".jsx", ".mjs", ".cjs", "
 LEGACY_DIRS = ('_config_backup_2026-06-01', '_deploy_backup_20260623-002259',
                '_syncrung_backup_20260623-005335', '.retired-v1-docs')
 LEGACY_IDENTITY_FILE = 'nodelang/legacy_cleanup_identities.json'
+# A newer build's inventory names this one runtime file. It is read, never deleted: the agents' hooks still run it.
+HOOK_LAUNCHER = 'runtime/hooks/codex_hook_launcher.exe'
+# settings/<this file>: the app this Setup replaced masked personal data before a model call, so that stays the default.
+MASKS_MARK = 'personal-data-masked'
 # bridges/<name> folders installed whole ([Files] "..\bridges\<name>\*" in ArchHub.iss).
 RUNTIME_BRIDGES = ("whatsapp", "telegram")
 # Compiled per host year from bridges/sources; check_host_payloads covers them.
@@ -230,7 +234,8 @@ def manifest_rows(raw):
 
 def valid_row(relative, digest):
     path = PurePosixPath(relative)
-    return (bool(path.parts) and (path.parts[0] in ROOTS or relative.casefold() == "license.md") and not path.is_absolute()
+    return (bool(path.parts) and (path.parts[0] in ROOTS or relative.casefold() in ("license.md", HOOK_LAUNCHER))
+            and not path.is_absolute()
             and not any(part in {".", ".."} or ":" in part or "\\" in part
                         or part.endswith((".", " ")) for part in path.parts)
             and path.as_posix() == relative and bool(re.fullmatch("[0-9a-f]{64}", digest)))
@@ -297,6 +302,26 @@ def prepare(root, manifest, expected):
     save_state(root, state)
 
 
+def keep_masking(root):
+    """Builds from 7 December 21:38 to 22 December 2026 masked personal data by default; a PC coming from one keeps it.
+
+    BUILD_ID still names the replaced build here. One that can't be read counts as such a build when their hook
+    launcher is on the PC."""
+    try:
+        build = (root / "BUILD_ID").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        build = ""
+    if re.fullmatch(r"[0-9]{8}-[0-9]{4}-[0-9a-f]{7,40}", build):
+        masked = "20261207-2138" <= build[:13] < "20261223"
+    else:
+        masked = os.path.lexists(root / HOOK_LAUNCHER)
+    if masked:
+        if not plain(root / "settings"):
+            raise ValueError("PRUNE refused: redirected settings folder")
+        (root / "settings").mkdir(exist_ok=True)
+        (root / "settings" / MASKS_MARK).write_text("1", encoding="utf-8")
+
+
 def plain_license(path):
     info = path.lstat()
     return (_plain(path) and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
@@ -311,6 +336,7 @@ def prune(root, expected):
     for name in ("source-manifest.tsv", RECEIPT, "BUILD_ID"):
         if not plain(root / name):
             raise ValueError("PRUNE refused: redirected install metadata")
+    keep_masking(root)
     raw = (root / "source-manifest.tsv").read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected:
         raise ValueError("installed source manifest digest mismatch")
@@ -366,6 +392,7 @@ def prune(root, expected):
         raise ValueError("PRUNE refused: invalid previous installed manifest/pending-prune list") from exc
     candidates = {name: digest for name, digest in previous.items() if name not in keep}
     candidates.update({name: row["sha256"] for name, row in pending.items() if name not in keep})
+    candidates.pop(HOOK_LAUNCHER, None)
     if not has_previous and cutoff:
         for name in sorted(ROOTS):
             for path in files(root / name):

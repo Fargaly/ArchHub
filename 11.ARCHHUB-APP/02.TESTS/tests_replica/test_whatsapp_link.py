@@ -4,6 +4,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from nodelang import whatsapp_link
 
 
@@ -505,6 +507,45 @@ def _bridge_node(module_js: str) -> list:
     return [json.loads(line) for line in run.stdout.strip().splitlines()]
 
 
+@pytest.mark.parametrize("held, marked, kept", [
+    (None, False, None), (None, True, []), ('{"chats": []}', False, None), ('{"chats": []}', True, []),
+    ('{"mode": "chosen", "chats": []}', False, []), ('{"mode": "all", "chats": []}', False, None),
+    ('{"chats": ["a@g.us"]}', False, ["a@g.us"]), ('{"mode": "chosen", "chats": ["a@g.us"]}', True, ["a@g.us"]),
+    ("not json", False, []),
+])
+def test_a_choice_of_no_chat_never_reads_as_every_chat(tmp_path, held, marked, kept):
+    if held is not None:
+        (tmp_path / "allow.json").write_text(held, encoding="utf-8")
+    if marked:
+        (tmp_path / "allow.chosen").write_text("1", encoding="utf-8")
+    assert _bridge_node("import { allowedIn } from 'BRIDGE/authorize.mjs'; const f = allowedIn(%s);"
+                        " console.log(JSON.stringify(f && [...f]));" % json.dumps(str(tmp_path))) == [kept]
+
+
+@pytest.mark.parametrize("mark, held, kept", [
+    ("allow.chosen", None, []), ("allow.numbers-migrated", None, []), (None, None, None),
+    ("allow.chosen", '{"mode": "all", "chats": []}', None), ("allow.numbers-migrated", '{"chats": ["a@g.us"]}', ["a@g.us"]),
+])
+def test_a_further_number_without_its_own_list_never_widens_a_choice(tmp_path, mark, held, kept):
+    first, further = tmp_path / "first", tmp_path / "further"
+    first.mkdir()
+    further.mkdir()
+    if mark:
+        (first / mark).write_text("1", encoding="utf-8")
+    if held is not None:
+        (further / "allow.json").write_text(held, encoding="utf-8")
+    assert _bridge_node("import { allowedIn } from 'BRIDGE/authorize.mjs'; const f = allowedIn(%s, () => {}, %s);"
+                        " console.log(JSON.stringify(f && [...f]));" % (json.dumps(str(further)), json.dumps(str(first)))) == [kept]
+
+
+def test_every_chat_again_clears_the_mark_of_an_earlier_choice(tmp_path):
+    _store(tmp_path)
+    (tmp_path / "whatsapp" / "allow.chosen").write_text("1", encoding="utf-8")
+    whatsapp_link.keep_only([], root=tmp_path)
+    assert not (tmp_path / "whatsapp" / "allow.chosen").exists()
+    assert json.loads((tmp_path / "whatsapp" / "allow.json").read_text(encoding="utf-8"))["mode"] == "all"
+
+
 def test_messages_missed_while_down_are_backfilled_once(tmp_path):
     """A gap (link down from `since`) is filled from the first message after it, page by page, until a page reaches
     what is held; an open ask whose message never arrived pages back from the ask; each anchor is queued once,
@@ -856,7 +897,6 @@ const why = (p) => p.then(() => 'ran', (e) => e.message);
 """
 
 
-import pytest  # noqa: E402
 
 
 @pytest.fixture

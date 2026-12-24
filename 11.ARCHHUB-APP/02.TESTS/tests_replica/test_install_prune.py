@@ -544,6 +544,36 @@ def test_previous_manifest_only_drops_owned_unchanged_files(install_root, capsys
     assert log.index("PRUNE DRY RUN [\"app/changed.py\"") < log.index("PRUNE nodelang/dropped.py")
 
 
+def test_a_newer_builds_receipt_names_its_hook_launcher_and_setup_still_finishes(install_root):
+    """Seen on a real PC on 2026-12-23: "PRUNE refused: invalid previous installed manifest", Setup stopped half way."""
+    root = install_root
+    _manifest(root)
+    _add_row(root, "nodelang/dropped.py")
+    digest = _add_row(root, prune.HOOK_LAUNCHER)
+    prune.prune(root, digest)
+    assert prune.HOOK_LAUNCHER in json.loads((root / prune.RECEIPT).read_text())["manifest"]
+    assert set(prune.prune(root, _manifest(root))) == {"nodelang/dropped.py"}
+    assert (root / prune.HOOK_LAUNCHER).is_file()
+    assert not prune.valid_row("runtime/hooks/other.exe", "0" * 64)
+
+
+@pytest.mark.parametrize("build, launcher, kept", [
+    ("20261222-0928-b7d895b", True, True), ("20261216-0100-abcdef0", False, True), ("20261207-2138-9e49bf5", False, True),
+    ("20261207-1836-0b5c1c3", True, False), ("20261223-0000-abcdef0", True, False), ("20270101-1200-abcdef0", False, False),
+    ("previous-build", False, False), ("previous-build", True, True), (None, True, True), (None, False, False),
+])
+def test_setup_keeps_masking_only_where_the_replaced_app_masked(install_root, build, launcher, kept):
+    root = install_root
+    (root / "BUILD_ID").unlink(missing_ok=True)
+    if build:
+        (root / "BUILD_ID").write_text(build, encoding="utf-8")
+    if launcher:
+        (root / prune.HOOK_LAUNCHER).parent.mkdir(parents=True)
+        (root / prune.HOOK_LAUNCHER).write_bytes(b"launcher")
+    prune.prune(root, _manifest(root))
+    assert (root / "settings" / prune.MASKS_MARK).is_file() is kept
+
+
 @pytest.mark.parametrize("name", ["nodelang/user.archhub", "app/owner.db", "studio/owner.sqlite3",
                                    "bridges/owner.sqlite-wal", "app/user.json", "studio/user.yaml",
                                    "nodelang/user.toml", "app/run.log", "bridges/owner.sqlite3-shm",

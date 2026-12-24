@@ -461,13 +461,20 @@ def session_file(event) -> tuple[str, dict, dict]:
     native = str(event.get("session") or "")
     if not native:
         return "", {}, {}
-    from .workshop_mailbox import application_history, read_declarations
-    from .workshop_tasks import _declared_id, rows
+    from .workshop_mailbox import application_history
     try:
         with application_history(read_only=True) as history:
-            # Archived rows too: a native session id names one agent session, live or not.
-            row = next((d for d in read_declarations(history._db, include_archived=True)
-                        if native in (d.get("native_session_id"), d.get("session"))), None)
+            # Archived rows too: a native session id names one agent session, live or not. Only that one row is read:
+            # the full declaration list rebuilds every row and asks each one's process whether it is alive (thousands
+            # on his machine), which no part of this decision needs (B3p).
+            found = history._db.execute(
+                "SELECT record FROM workshop_declarations WHERE json_extract(record,'$.native_session_id')=? "
+                "OR json_extract(record,'$.session')=? ORDER BY root LIMIT 1", (native, native)).fetchone() \
+                if history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_declarations'").fetchone() \
+                else None
+            row = json.loads(found[0]) if found else None
+            if row:
+                from .workshop_tasks import _declared_id, rows
             held = next(iter(rows(history, row.get("work") or _declared_id(row["session"]), settle=False)), None) if row else None
     except sqlite3.Error:
         logging.getLogger(__name__).debug("Session policy database unavailable", exc_info=True)
@@ -1696,10 +1703,14 @@ def _signed_tools(tools: dict, signature, version, settings_dir: Path) -> bool:
         return False
 
 
+_NEWER_PERMISSIONS = ("standing", "standingSignature")  # a newer build's keys: they decide nothing here and are kept on save
+
+
 def _stored_permissions(path: Path, verify: bool = True) -> dict:
     try:
         held = json.loads(path.read_text(encoding="utf-8"))
-        values = checked_permissions(held)
+        values = checked_permissions({key: value for key, value in held.items() if key not in _NEWER_PERMISSIONS}
+                                     if type(held) is dict else held)
     except (OSError, ValueError, TypeError):
         return checked_permissions({})
     if verify and values["tools"] and not _signed_tools(values["tools"], held.get(TOOLS_SIGNATURE),
@@ -1827,6 +1838,12 @@ def write_permissions(changes, environment=None, path: Path | None = None, write
     changes = dict(changes)
     for key in (TOOLS_SIGNATURE, TOOLS_VERSION):
         changes.pop(key, None)
+    if path.is_file():  # settings this build can't read are never replaced by the defaults
+        try:
+            checked_permissions({key: value for key, value in json.loads(path.read_text(encoding="utf-8")).items()
+                                 if key not in _NEWER_PERMISSIONS})
+        except (OSError, ValueError, TypeError, AttributeError) as unread:
+            raise ValueError("Your saved permissions could not be read, so nothing was saved over them.") from unread
     raw = _json_object(path)  # the marker, once set, stays; only the settings route sets it
     migrated = raw.get(TOOLS_MIGRATED) is True or (changes.pop(TOOLS_MIGRATED, None) is True and settings_route)
     changes.pop(TOOLS_MIGRATED, None)
@@ -1863,6 +1880,7 @@ def write_permissions(changes, environment=None, path: Path | None = None, write
         values[TOOLS_SIGNATURE] = _tools_signature(values["tools"], path.parent, create=True, version=version)
     if migrated:
         values[TOOLS_MIGRATED] = True
+    values.update({key: raw[key] for key in _NEWER_PERMISSIONS if key in raw})
     if moved:  # the scope chain first: a refused settings.json write leaves permissions.json as it was
         _set_everywhere(path.parent, moved)
     path.parent.mkdir(parents=True, exist_ok=True)

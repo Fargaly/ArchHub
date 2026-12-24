@@ -66,9 +66,13 @@ def _migrated_provider_preferences(values, legacy):
 
 def _checked_router_settings(values):
     from .model_router import resolve_model_route
-    allowed = {'default_model', 'fallback_models', 'free_first', 'providers', 'agents', 'generation'}
+    # Written by a newer build: kept as they are, so installing this one over it never loses or refuses his settings.
+    newer = {'local_base_url', 'redaction'}
+    allowed = {'default_model', 'fallback_models', 'free_first', 'providers', 'agents', 'generation'} | newer
     if type(values) is not dict or set(values) - allowed or type(values.get('free_first')) is not bool:
         raise ValueError('Router settings require free-first as a Boolean and credential references only.')
+    if any(type(values[key]) is not str or len(values[key]) > 400 for key in newer & set(values)):
+        raise ValueError('Router settings hold an invalid text.')
     def route(value, *, free=False):
         if type(value) is not str or len(value) > 200:
             raise ValueError('Choose a free model route.')
@@ -94,7 +98,7 @@ def _checked_router_settings(values):
     for agent, profile in agents.items():
         if (type(agent) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', agent) or
                 type(profile) is not dict or set(profile) - {'model', 'prompt', 'purpose', 'humanOwner',
-                    'admins', 'autonomy', 'questionsPerDay', 'memoryScope', 'skillIds'} or
+                    'admins', 'autonomy', 'questionsPerDay', 'memoryScope', 'skillIds', 'routes'} or
                 type(profile.get('prompt', '')) is not str or len(profile.get('prompt', '')) > 4096):
             raise ValueError('Use a named agent profile with a model and short prompt.')
         if 'model' in profile:
@@ -102,7 +106,7 @@ def _checked_router_settings(values):
         for name in ('purpose', 'humanOwner', 'memoryScope', 'admins'):
             if name in profile and (type(profile[name]) is not str or len(profile[name]) > 4096):
                 raise ValueError('Agent profile text is invalid.')
-        for name in ('skillIds',):
+        for name in ('skillIds', 'routes'):
             if name in profile and (type(profile[name]) is not list or len(profile[name]) > 128 or
                     any(type(item) is not str or len(item) > 200 for item in profile[name])):
                 raise ValueError('Agent profile list is invalid.')

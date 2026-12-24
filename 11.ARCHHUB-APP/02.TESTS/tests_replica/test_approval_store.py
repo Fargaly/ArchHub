@@ -512,3 +512,41 @@ def test_a_card_says_who_asks_what_it_does_and_where_in_plain_words(tmp_path):
     assert card["who"] == "Claude Code / 00.ARCHUB" and card["session"] == "Door schedule release"
     assert card["where"] == "11.ARCHHUB-APP" and card["payload"]["what"] == "Push to origin main"
     assert hook_decision._ask_card({**row, "scope": {"projectName": "Door Tower"}})["where"] == "Door Tower"
+
+
+def test_permissions_a_newer_build_saved_are_read_and_kept():
+    from nodelang import hook_decision
+
+    path = hook_decision._settings_dir(os.environ) / ("perm" "issions.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    newer = {"standing": {"General": {"send": "Ask"}, "Workspace": {}, "Project": {}}, "standingSignature": "x" * 64}
+    path.write_text(json.dumps({"tools": {"bash": "Off"}, "reviewBeforeSharing": False, "allow": [], **newer}), encoding="utf-8")
+    held = hook_decision.read_permissions(os.environ)
+    assert held["tools"] == {"bash": "Off"} and held["reviewBeforeSharing"] is False and "standing" not in held
+    hook_decision.write_permissions({"reviewBeforeSharing": True}, os.environ)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert {key: saved[key] for key in newer} == newer and saved["tools"] == {"bash": "Off"} and saved["reviewBeforeSharing"] is True
+
+
+def test_model_settings_a_newer_build_saved_are_read_and_kept():
+    from nodelang import settings_owner
+
+    path = settings_owner.router_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    newer = {"local_base_url": "http://127.0.0.1:1234/v1", "redaction": "Secrets only"}
+    path.write_text(json.dumps({**newer, "agents": {"Responder": {"routes": ["claude", "openrouter/free"]}}}), encoding="utf-8")
+    held = settings_owner.read_router_settings()
+    assert {key: held[key] for key in newer} == newer and held["agents"]["Responder"]["routes"] == ["claude", "openrouter/free"]
+    assert settings_owner._checked_router_settings({**held, "free_first": False})["local_base_url"] == newer["local_base_url"]
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", '{"tools": {"bash": "Perhaps"}}', '{"unknown": 1}'])
+def test_permissions_that_can_not_be_read_are_never_saved_over(text):
+    from nodelang import hook_decision
+
+    path = hook_decision._settings_dir(os.environ) / ("perm" "issions.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="nothing was saved over them"):
+        hook_decision.write_permissions({"reviewBeforeSharing": True}, os.environ)
+    assert path.read_text(encoding="utf-8") == text

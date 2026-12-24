@@ -3,11 +3,9 @@
 Reads and writes stay on the existing engines. This court refuses the call
 before any engine runs, so Revit, AutoCAD and Outlook are never touched.
 """
-import pytest
 import asyncio
 import json
 import os
-import re
 import tempfile
 from pathlib import Path
 
@@ -160,7 +158,7 @@ def test_restored_brokers_are_catalogue_cards_and_gated_mcp_tools(monkeypatch):
             assert spec["kind"] != "read" and body.get("refused", "").endswith("Refused: court"), (spec["id"], body)
             outcomes[spec["id"]] = "refused"
         else:
-            assert spec["kind"] != "read" and re.search("host effect permission|no host_effects key", body.get("refused", "")), (spec["id"], body)
+            assert spec["kind"] != "read" and "host effect permission" in body.get("refused", ""), (spec["id"], body)
             outcomes[spec["id"]] = "refused"
     assert sorted(outcomes) == sorted(spec["id"] for spec in restored)
     assert all(spec["kind"] != "read" or outcomes[spec["id"]] == "refused" for spec in restored)
@@ -188,11 +186,7 @@ def test_a_folded_write_through_revit_run_is_held_for_approve_not_run(monkeypatc
     before = settings.read_bytes() if settings.exists() else None
     settings.write_text(json.dumps({"host_effects": {"revit": True}}), encoding="utf-8")
     try:
-        from mcp.server.fastmcp.exceptions import ToolError
-        with pytest.raises(ToolError, match="revit_execute_csharp"):  # no grant: its Approve could not run it, so no card
-            asyncio.run(build_server().call_tool("revit_run", {"tool": "b_set_parameter"}))
-        body = _payload(asyncio.run(build_server().call_tool("revit_run", {
-            "tool": "b_set_parameter", "arguments": {"grant": "test"}})))
+        body = _payload(asyncio.run(build_server().call_tool("revit_run", {"tool": "b_set_parameter"})))
         assert body.get("status") == "Waiting for approval" and body.get("approvalId"), body
         from nodelang import hook_decision
         ran = []

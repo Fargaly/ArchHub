@@ -16,6 +16,25 @@
 // Anything this bridge itself sent (its outbox message ids) can never be a trigger, so agent output
 // cannot renew its own permission. Identity is the sender WhatsApp reports, never message text.
 import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+// The user's chosen chats (allow.json from nodelang/whatsapp_link.keep_only): null = every chat, else only these.
+// A choice of no chat ({"mode":"chosen","chats":[]}, or the allow.chosen mark beside an empty or missing list) keeps none.
+// first = the first number's folder: a further number with no list of its own keeps none when that folder carries
+// a newer version's mark that chats are chosen per number.
+export function allowedIn(folder, warn = () => {}, first = folder) {
+  const marked = existsSync(join(folder, 'allow.chosen'));
+  const chosenOnFirst = first !== folder && ['allow.chosen', 'allow.numbers-migrated'].some((name) => existsSync(join(first, name)));
+  let found;
+  try { found = JSON.parse(readFileSync(join(folder, 'allow.json'), 'utf8')); }
+  catch (error) {
+    if (error?.code === 'ENOENT') return marked || chosenOnFirst ? new Set() : null;
+    warn('allow.json unreadable:', error.message); return new Set();  // a choice that can't be read never widens
+  }
+  const chats = Array.isArray(found?.chats) ? found.chats : [];
+  return chats.length || marked || found?.mode === 'chosen' ? new Set(chats) : null;
+}
 
 export const bare = (jid) => String(jid).replace(/:\d+(?=@)/, '');
 

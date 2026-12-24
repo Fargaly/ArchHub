@@ -97,7 +97,7 @@ def test_staged_update_is_named_and_the_installer_is_not_hashed(tmp_path, monkey
         {"build_id": "new-build", "sha256": SHA, "phase": "staged"}), encoding="utf-8")
     monkeypatch.setattr(qu, "_digest", lambda *a: pytest.fail("a status read must never hash the installer"))
     answer = qu.release_status(state, app, _github("new-build"), train_rows=[])
-    assert answer["updater"] == {"phase": "staged", "build_id": "new-build", "held": "", "waited": ""}
+    assert answer["updater"] == {"phase": "staged", "build_id": "new-build", "automatic": True, "held": "", "waited": ""}
     assert answer["line"] == ("Installed build old-build. Latest release new-build is downloaded"
                               " and installs on the next restart, with agents connected.")
     # The updater's bounded wait for busy agents is part of its phase; a hold by an ended process no longer holds.

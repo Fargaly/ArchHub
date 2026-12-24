@@ -8,7 +8,7 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import QRCode from 'qrcode';
-import { askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, isEdit, nextRow, openGaps, queueBackfill,
+import { allowedIn, askAnchors, authorize, bare, DECISION_EMOJI, finishHistory, gapAnchors, isEdit, nextRow, openGaps, queueBackfill,
   settleHistory, textContent } from './authorize.mjs';
 import { hear, VOICE } from './voice.mjs';
 import { MEDIA, see, videoLink } from './media.mjs';
@@ -148,11 +148,10 @@ function textOf(m) {
     || (inner.videoMessage ? '[video]' : '') || '';
 }
 
-// The user's chosen chats (allow.json from nodelang/whatsapp_link.keep_only); none = every chat.
-function allowed() {
-  try { return new Set(JSON.parse(readFileSync(join(dir, 'allow.json'), 'utf8')).chats || []); }
-  catch (error) { if (error?.code !== 'ENOENT') warn('allow.json unreadable:', error.message); return new Set(); }
-}
+// The user's chosen chats, read on every use so a change applies at once; null = every chat.
+const mainDb = process.env.ARCHHUB_WA_MAIN_DB;
+const firstDir = mainDb && mainDb !== join(dir, 'link.sqlite3') ? join(mainDb, '..') : dir;
+const allowed = () => allowedIn(dir, warn, firstDir);
 
 function keep(list, live = false) {
   const only = allowed();
@@ -173,7 +172,7 @@ function keep(list, live = false) {
     const text = textOf(m);
     if (!text && m?.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && m.key?.remoteJid) { unreadable(m); continue; }
     if (!m?.key?.id || !text || m.key.remoteJid === 'status@broadcast') continue;
-    if (only.size && !only.has(m.key.remoteJid)) continue;
+    if (only && !only.has(m.key.remoteJid)) continue;
     if (live && text === '[voice note]' && WHISPER.bin && WHISPER.model) { voiceLater(m); continue; }
     if (live && byFounder(m) && mediaOf(m)) { mediaLater(m, text); continue; }
     store(m, text);
@@ -191,7 +190,7 @@ function backfill(list) {
   const real = (list || []).filter((m) => !isEdit(m) && !m?.message?.reactionMessage && textOf(m));
   for (const a of gapAnchors(db, real, pending)) {
     pending.delete(a.chat);
-    if (!only.size || only.has(a.chat)) queueBackfill(db, { ...a, now });
+    if (!only || only.has(a.chat)) queueBackfill(db, { ...a, now });
   }
   for (const a of askAnchors(db)) queueBackfill(db, { ...a, now });
 }

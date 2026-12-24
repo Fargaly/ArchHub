@@ -692,7 +692,9 @@ def keep_only(chat_ids: list, root: Optional[Path] = None) -> dict:
     """
     home = link_directory(root)
     wanted = sorted({c for c in chat_ids if isinstance(c, str) and "@" in c})
-    (home / "allow.json").write_text(json.dumps({"chats": wanted}), encoding="utf-8")
+    if not wanted:  # every chat again: the mark of an earlier choice goes first, else the bridge reads "no chat"
+        (home / "allow.chosen").unlink(missing_ok=True)
+    (home / "allow.json").write_text(json.dumps({"mode": "chosen" if wanted else "all", "chats": wanted}), encoding="utf-8")
     dropped = 0
     if wanted:
         with sqlite3.connect(home / "link.sqlite3", timeout=_P["store_timeout"]) as db:

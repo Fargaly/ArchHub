@@ -10,6 +10,39 @@ import pytest
 yaml = pytest.importorskip("yaml")
 REPO = Path(__file__).resolve().parents[3]
 RELEASE = [("workflow_dispatch", "release"), ("repository_dispatch", None)]
+# Every step a release runs, in order. A step added to or dropped from release.yml changes this list on purpose.
+RELEASE_STEPS = {
+    "build": [
+        "Check out selected runtime and installer",
+        "Bind the approved source revision and independent broker review",
+        "Use the reviewed Studio build runtime",
+        "Install locked Studio build dependencies",
+        "Use the Python that runs the release court and the update check",
+        "Install the release court's runtime and the installer compiler",
+        "Prove no hook or child the app registers opens a console window",
+        "Name missing Autodesk SDKs before the engine compile",
+        "Supply the runner's Rust toolchain to the ArchHub compiler",
+        "Assign immutable build identity",
+        "Verify independent broker review",
+        "Use Setup's Python for the packed connector runtime",
+        "Compile Studio and installer from verified source snapshots",
+        "Prove installed users' updater accepts this build (dry run)",
+        "Retain exact installer and metadata for review",
+    ],
+    "publish": [
+        "Check out the publish check at the built revision",
+        "actions/setup-python@v6",
+        "Install the update parser's runtime",
+        "Download this run's exact build artifact",
+        "Verify and publish complete updater release",
+    ],
+}
+# A build-only run ends differently: checksums beside the installer, and nothing that leads to a release.
+BUILD_ONLY_STEPS = RELEASE_STEPS["build"][:-2] + ["Prepare build-only artifact checksums",
+                                                  "Retain build-only installer and release evidence"]
+KEPT_ON_FAILURE = "Retain failed snapshot and partial build for inspection"
+EVIDENCE = ["ArchHub-Setup-0.exe", "release.json", "release-notes.md", "source-manifest.tsv",
+            "installed-source-manifest.tsv", "studio-build.json", "BUILD_METADATA.json"]
 
 
 @pytest.fixture(scope="module")
@@ -126,3 +159,45 @@ def test_the_installer_build_uses_locked_studio_dependencies_and_the_x64_toolcha
     assert "VC/Auxiliary/Build/vcvars64.bat" in run
     assert "03.TOOLS/tools/archhub-compiler/target/msvc" in run
     assert run.index("'setup_x64.bat'") < run.index("build_release.ps1 `")
+
+
+def _uploads(workflow, ran):
+    return [step for step in workflow["jobs"]["build"]["steps"]
+            if step.get("name") in ran and step.get("uses", "").startswith("actions/upload-artifact@")]
+
+
+@pytest.mark.parametrize("event,mode,steps", [
+    *((event, mode, RELEASE_STEPS) for event, mode in RELEASE),
+    ("workflow_dispatch", "build", {"build": BUILD_ONLY_STEPS}),
+])
+def test_every_step_runs_in_order(workflow, event, mode, steps):
+    assert _ran(workflow, event, mode) == steps
+    for name in RELEASE_STEPS:
+        assert not [step for step in workflow["jobs"][name]["steps"] if step.get("continue-on-error")], name
+
+
+@pytest.mark.parametrize("event,mode,artifact,extra", [
+    *((event, mode, "archhub-installer-", []) for event, mode in RELEASE),
+    ("workflow_dispatch", "build", "archhub-build-", ["ArchHub-Setup-0.exe.sha256"]),
+])
+def test_the_uploaded_files_are_exactly_these(workflow, event, mode, artifact, extra):
+    [upload] = _uploads(workflow, _ran(workflow, event, mode)["build"])
+    assert upload["with"]["name"].startswith(artifact)
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert sorted(upload["with"]["path"].split()) == sorted("release-output/" + name for name in EVIDENCE + extra)
+
+
+@pytest.mark.parametrize("outcome", ["failure", "cancelled"])
+def test_a_stopped_installer_build_never_uploads_an_installer_or_publishes(workflow, outcome):
+    for event, mode in [*RELEASE, ("workflow_dispatch", "build")]:
+        ran = _ran(workflow, event, mode, {"installer": (outcome, {})})
+        assert set(ran) == {"build"}, (event, mode)
+        kept = [KEPT_ON_FAILURE] if outcome == "failure" and mode != "build" else []
+        assert [step["name"] for step in _uploads(workflow, ran["build"])] == kept, (event, mode)
+
+
+def test_the_ways_to_start_the_workflow_are_known(workflow):
+    modes = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]["mode"]["options"]
+    # "hotfix" is the in-place fix channel, on the branches that carry its job.
+    assert modes == ["release", "build", "verify-published"] + ["hotfix"] * ("hotfix" in workflow["jobs"])
+    assert set(_ran(workflow, "workflow_dispatch", "verify-published")) == {"verify-published"}

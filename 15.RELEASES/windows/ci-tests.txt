@@ -24,6 +24,7 @@ baseline: 6db073ea6d387ea159946644ff144ceb03e4608e
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_daily_work_nodes.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_decision_capability.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_designv22g.py
+11.ARCHHUB-APP/02.TESTS/tests_replica/test_excel_workbooks.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_group_approve_card.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_hook_fail_closed.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_host_effect_boundary.py
@@ -39,6 +40,8 @@ baseline: 6db073ea6d387ea159946644ff144ceb03e4608e
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_revit_open.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_run_resume.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_session_model.py
+11.ARCHHUB-APP/02.TESTS/tests_replica/test_sheet_preissue_qa.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_supply_air_starter.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_whatsapp_approvals.py
 11.ARCHHUB-APP/02.TESTS/tests_replica/test_whatsapp_reaction_vouch.py
+11.ARCHHUB-APP/02.TESTS/tests_replica/test_word_documents.py

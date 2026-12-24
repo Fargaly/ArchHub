@@ -7,22 +7,31 @@ launcher makes, and check the launcher makes them where the Studio lands.
 """
 from __future__ import annotations
 
-import re
+import ast
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-LAUNCHER = (ROOT / "01.APP/nodelang/launcher.py").read_text(encoding="utf-8")
+LAUNCHER = (ROOT / "01.APP/nodelang/nograph_launcher.py").read_text(encoding="utf-8")  # the window moved here
 
 
 def test_the_launcher_locks_the_view_and_forgets_what_is_behind_the_studio():
     created = LAUNCHER.index("view = QWebEngineView(window)")
     locked = LAUNCHER.index("lock_studio_navigation(view)")
-    assert created < locked < LAUNCHER.index("view.load(QUrl(server.bootstrap_url))")
-    landing = re.search(r"def _to_studio\(ok\):(.*?)\nview\.loadFinished", LAUNCHER, re.S).group(1)
-    studio_branch = landing.split('elif ok and view.url().path().startswith("/studio"):', 1)[1]
-    assert "forget_pages_behind_studio(view)" in studio_branch
+    assert created < locked < LAUNCHER.index("view.load(QUrl(server.public_url + '/studio?bootstrap='")
+    landing = next(node for node in ast.walk(ast.parse(LAUNCHER))
+                   if isinstance(node, ast.FunctionDef) and node.name == "studio_landed")
+    assert locked < LAUNCHER.index("view.loadFinished.connect(studio_landed)") < LAUNCHER.index("view.load(QUrl(")
+    here, forgotten = [""], []
+    scope = {"view": SimpleNamespace(url=lambda: SimpleNamespace(path=lambda: here[0])),
+             "forget_pages_behind_studio": forgotten.append}
+    exec(compile(ast.Module(body=[landing], type_ignores=[]), "nograph_launcher.py", "exec"), scope)
+    for path, ok in (("", True), ("/studio", False), ("/studio", True)):
+        here[0] = path
+        scope["studio_landed"](ok)
+    assert forgotten == [scope["view"]], "only a loaded Studio drops the pages before it"
 
 
 # A QtWebEngine view is driven in its own interpreter: the web engine owns process-wide state
@@ -59,7 +68,7 @@ def test_a_real_view_has_no_native_menu_and_nothing_to_go_back_to():
     import subprocess
     import sys
 
-    done = subprocess.run([sys.executable, "-c", PROBE, str(ROOT)], capture_output=True, text=True, timeout=120,
+    done = subprocess.run([sys.executable, "-c", PROBE, str(ROOT / "01.APP")], capture_output=True, text=True, timeout=120,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     line = next((row for row in done.stdout.splitlines() if row.startswith("RESULT ")), None)
     assert line, done.stdout[-2000:] + done.stderr[-2000:]

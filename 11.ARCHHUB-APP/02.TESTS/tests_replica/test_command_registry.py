@@ -58,13 +58,18 @@ def test_every_preexisting_agent_tool_keeps_its_schema_and_callable():
     from nodelang.agent_parity_tools import TOOLS as parity_tools  # AGENTPARITY: shell, files, web, memory
     assert current.keys() - previous.keys() <= {'social.whatsapp_messages', 'max_render_view', 'rhino_bake_geometry', 'blender_render_scene', *parity_tools,
                                                   # AGENTCAPS 2026-12-03: ArchHub's own browser, desktop and skill tools
-                                                  'browse_read', 'browse_act', 'desktop_read', 'desktop_act', 'skill_adopt', 'skill_teach'}
+                                                  'browse_read', 'browse_act', 'desktop_read', 'desktop_act', 'skill_adopt', 'skill_teach',
+                                                  # his WhatsApp
+                                                  'whatsapp.link', 'whatsapp.send', 'whatsapp.tell_founder', 'whatsapp.react',
+                                                  'whatsapp.mark_read', 'whatsapp.asks', 'whatsapp.ask_done',
+                                                  'whatsapp.allow_followups', 'whatsapp.answer_reply', 'whatsapp.chats',
+                                                  'whatsapp.load_history', 'whatsapp.reply', 'release.status'}
     grown_optional = {
         'declare': {'continue_task'},
-        'task.create': {'parent', 'canvas_task', 'piece', 'continue_task', 'intent'},
+        'task.create': {'parent', 'canvas_task', 'piece', 'continue_task', 'intent', 'founder'},  # founder: his own words with the request
         'task.release': {'reason', 'handover'},
         'task.set_session': {'begin_write', 'reconcile', 'acceptance', 'handover'},
-        'send': {'task'},  # 8ba71476 SESSIONWORK: optional explicit task binding for a message
+        'send': {'task', 'founder'},  # 8ba71476 SESSIONWORK: optional explicit task binding for a message
     }
     for tool_name, added_keys in grown_optional.items():
         prior_schema = previous.pop(tool_name).parameters
@@ -316,8 +321,15 @@ INSIDE = {
     'write a parameter': 'foreach (var w in new FilteredElementCollector(Doc).OfClass(typeof(Wall)))\n'
                          '  w.get_Parameter(BuiltInParameter.ALL_MODEL_MARK).Set("A"); // File.Delete is only a comment',
     'delete elements': 'Doc.Delete(new ElementId(5)); result = "Export and Save are only words here";',
-    'namespaces': 'using Autodesk.Revit.DB.Architecture;\nusing System.Text;\nvar b = new StringBuilder();'
-                  ' b.Append(System.Math.Round(1.2)); result = b.ToString();',
+    'namespaces': 'var b = new System.Text.StringBuilder(); b.Append(System.Math.Round(1.2));'
+                  ' result = b + Environment.NewLine + System.IO.Path.GetFileName(Doc.PathName);',
+    'schedule fields': 'var s = new FilteredElementCollector(Doc).OfClass(typeof(ViewSchedule)).Cast<ViewSchedule>().First();'
+                       ' result = s.Definition.GetField(0).GetName();',
+    'element ids': 'result = global::RevitMCPCore.RevitIds.Of(Doc.ActiveView.Id);',
+    'words in a filled text': 'result = $"File: {Doc.Title}, Export {3} Saved";',
+    'load a family': 'Family f; result = Doc.LoadFamily(@"C:\\Families\\Desk.rfa", out f);',
+    'random': 'result = new System.Random(1).Next();',
+    'own transaction': 'using (var t = new Transaction(Doc, "x")) { t.Start(); Doc.Regenerate(); t.Commit(); }',
 }
 OUTSIDE = {
     'file': 'System.IO.File.Delete("C:/x.txt");',
@@ -333,7 +345,18 @@ OUTSIDE = {
     'command': 'UIApp.PostCommand(null);', 'spelled': 'Doc.\\u0053ave();', 'global': 'global::Addin.Tool.Send();',
     'line end': '// note\rDoc.Save();', 'filled text': 'result = $"{Doc.Title}{System.IO.Path.GetTempPath()}";',
     'nested text': 'result = $"{f("//")}"; Doc.Save();', 'event': 'App.DocumentClosing += Handler;',
-    'exit': 'Environment.Exit(1);', 'hidden mark': 'Doc.Sa\u200bve();', 'if line': '#if A /*\n#endif\nDoc.Save(); //*/',
+    'exit': 'Environment.Exit(1);', 'shared parameters': 'var f = App.OpenSharedParameterFile(); f.Groups.Create("a");',
+    'shared parameter setting': 'App.SharedParametersFilename = "x.txt";', 'open dialog': 'new FileOpenDialog("a|*.b").Show();',
+    'colour dialog': 'new ColorSelectionDialog().Show();', 'new local': 'WorksharingUtils.CreateNewLocal(a, b);',
+    'atom': 'family.ExtractPartAtom("x.xml");', 'by name': 'Action a = Doc.Save; a();',
+    'other library': 'new RestSharp.RestClient("http://x").Execute(q);',
+    'filled call': 'result = $"{System.IO.File.ReadAllText(p)}";', 'hidden mark': 'Doc.Sa\u200bve();', 'if line': '#if A /*\n#endif\nDoc.Save(); //*/',
+    'at name': 'result = UIDoc.Selection.@PickPoint();', 'at save': 'Doc.@Save();',
+    'copy a model file': 'App.CopyModel(source, "C:/x.rvt", true);',
+    'bound by name': 'var p = (Func<XYZ>)Delegate.CreateDelegate(typeof(Func<XYZ>), UIDoc.Selection, "PickPoint"); p();',
+    'library folders': 'App.SetLibraryPaths(paths);',
+    'borrow from central': 'WorksharingUtils.CheckoutElements(Doc, ids);',
+    'text ends inside': 'result = $"{(xs.Any(x => { return true; }) ? "a" : System.IO.File.ReadAllText(p) + "b")}";',
     'other addin': 'using Contoso.Addin;\nTool.Send();', 'empty': '  ',
 }
 
@@ -365,47 +388,169 @@ def test_a_sync_to_central_is_refused_with_no_card(monkeypatch):
     assert not calls and len(ask_reviews()) == before
 
 
+def _approve(first, **changes):
+    """Approve the card as the app does; changes: what the saved row says afterwards."""
+    from nodelang import hook_decision
+    card = next(row for row in hook_decision.ask_reviews() if row['id'] == first['approvalId'])
+    hook_decision.ask_apply(card['id'], card['input_digest'], 'approve', decided_by='isolated test')
+    if changes:
+        import os
+        path = hook_decision._ask_path(os.environ)
+        held = hook_decision._read_holds(path)
+        held['holds'][card['id']].update(changes)
+        hook_decision._write_holds(path, held)
+
+
+def _as_agent(monkeypatch, name):
+    from nodelang import command_registry
+    monkeypatch.setattr(command_registry, '_this_caller', lambda: name)
+
+
 @pytest.mark.parametrize('kept', [True, False])
 def test_one_approve_answers_the_same_request_for_good(monkeypatch, kept):
     from nodelang import command_registry
-    from nodelang.hook_decision import ask_apply, ask_reviews
-    server, _calls = _revit(monkeypatch)
+    from nodelang.hook_decision import ask_reviews
+    server, calls = _revit(monkeypatch)
+    _as_agent(monkeypatch, 'one')
     keep = command_registry._keep_result
     if not kept:  # the open ArchHub still has the old code: its answer is only the short one
         monkeypatch.setattr(command_registry, '_keep_result', lambda *a, **k: None)
     ask = {'path': 'again-%s.rvt' % kept}
     first = _call(server, 'revit_open_document', ask)
-    assert _call(server, 'revit_open_document', ask)['approvalId'] == first['approvalId']
-    card = next(row for row in ask_reviews() if row['id'] == first['approvalId'])
-    ask_apply(card['id'], card['input_digest'], 'approve', decided_by='isolated test')
+    assert _call(server, 'revit_open_document', ask)['approvalId'] == first['approvalId'] and not calls
+    _approve(first)
     monkeypatch.setattr(command_registry, '_keep_result', keep)
-    server, more = _revit(monkeypatch)
     count = len(ask_reviews())
     second = _call(server, 'revit_open_document', ask)
-    assert not second.get('approvalId') and not more, second  # the approved run's own answer; it did not run again
-    assert second.get('rows') == ['x' * 900] if kept else second['result']
+    assert not second.get('approvalId') and len(calls) == 1, second  # the approved run's own answer; it did not run again
+    assert (second.get('rows') == ['x' * 900] if kept else second['result']) and second['approvedRunAt']
+    _as_agent(monkeypatch, 'two')  # another agent asked the same: its first answer runs nothing either
+    assert _call(server, 'revit_open_document', ask)['approvedRunAt'] and len(calls) == 1
     third = _call(server, 'revit_open_document', ask)
-    assert not third.get('approvalId') and len(more) == 1 and len(ask_reviews()) == count
+    assert not third.get('approvalId') and len(calls) == 2 and len(ask_reviews()) == count
     assert _call(server, 'revit_open_document', {'path': 'other-%s.rvt' % kept}).get('approvalId')
 
 
-def test_plan_only_ask_and_off_still_hold_model_work(monkeypatch):
+def test_what_leaves_the_pc_is_answered_and_never_repeated(monkeypatch):
+    server, calls = _revit(monkeypatch)
+    ask = {'code': 'new System.Net.WebClient().UploadString("http://x", Doc.Title);'}
+    _approve(_call(server, 'revit_execute_csharp', ask))
+    for _repeat in range(3):
+        value = _call(server, 'revit_execute_csharp', ask)
+        assert 'not repeated' in value['approvedRunNote'] and len(calls) == 1
+
+
+def test_model_work_he_approved_is_answered_before_it_runs_again(monkeypatch):
+    from nodelang.hook_decision import SETTINGS_WRITER, write_permissions
+    server, calls = _revit(monkeypatch)
+    ask = {'code': 'result = Doc.Delete(new ElementId(5));'}
+    write_permissions({'tools': {'revit_execute_csharp': 'Ask'}}, writer=SETTINGS_WRITER)
+    _approve(_call(server, 'revit_execute_csharp', ask))
+    write_permissions({'tools': {'revit_execute_csharp': 'Allowed'}}, writer=SETTINGS_WRITER)
+    assert _call(server, 'revit_execute_csharp', ask)['approvedRunAt'] and len(calls) == 1
+    assert not _call(server, 'revit_execute_csharp', ask).get('approvedRunAt') and len(calls) == 2
+
+
+def test_a_tool_he_allows_after_approving_does_not_send_twice(monkeypatch):
+    from nodelang.hook_decision import SETTINGS_WRITER, write_permissions
+    server, calls = _revit(monkeypatch)
+    ask = {'code': 'new System.Net.WebClient().UploadString("http://x", "allowed later");'}
+    _approve(_call(server, 'revit_execute_csharp', ask))
+    write_permissions({'tools': {'revit_execute_csharp': 'Allowed'}}, writer=SETTINGS_WRITER)
+    assert _call(server, 'revit_execute_csharp', ask)['approvedRunAt'] and len(calls) == 1
+
+
+def test_an_answer_nobody_fetched_is_still_there_two_days_later(monkeypatch):
+    import time
+    server, calls = _revit(monkeypatch)
+    ask = {'path': 'two-days.rvt'}
+    _approve(_call(server, 'revit_open_document', ask), releasing_at=time.time() - 172800)
+    assert _call(server, 'revit_open_document', ask)['approvedRunAt'] and len(calls) == 1
+    assert not _call(server, 'revit_open_document', ask).get('approvalId') and len(calls) == 2  # read now: a day from here
+
+
+@pytest.mark.parametrize('error, runs', [('You are using this PC; Desktop acts only after 120 s without input', True),
+                                         ('The read operation timed out', False), ('Sent, then the file is closed', False), ('', False)])
+def test_a_failed_run_that_leaves_the_pc_never_repeats_in_silence(monkeypatch, error, runs):
+    from nodelang import command_registry
+    server, calls = _revit(monkeypatch)
+    keep = command_registry._keep_result
+    monkeypatch.setattr(command_registry, '_keep_result', lambda *a, **k: None)
+    ask = {'code': 'new System.Net.WebClient().UploadString("http://x", "%s");' % (error or 'none')}
+    _approve(_call(server, 'revit_execute_csharp', ask), status='failed', error=error)
+    monkeypatch.setattr(command_registry, '_keep_result', keep)
+    second = _call(server, 'revit_execute_csharp', ask)
+    assert (len(calls) == 2 and not second.get('approvalId')) if runs else (second['ok'] is False and len(calls) == 1)
+    if not runs:
+        assert _call(server, 'revit_execute_csharp', ask).get('approvalId') and len(calls) == 1
+    else:  # it is done now: it does not run a third time
+        assert 'not repeated' in _call(server, 'revit_execute_csharp', ask)['approvedRunNote'] and len(calls) == 2
+
+
+@pytest.mark.parametrize('state', ['not_started', 'running'])
+def test_an_approved_call_a_busy_revit_answered_with_an_error(monkeypatch, state):
+    from nodelang.hook_decision import ask_reviews
+    busy = {'status': 'error', 'error': 'Revit is showing dialog Warning', 'execution_state': state}
+    server, calls = _revit(monkeypatch, busy)
+    ask = {'path': 'busy-%s.rvt' % state}
+    _approve(_call(server, 'revit_open_document', ask))
+    count = len(ask_reviews())
+    value = _call(server, 'revit_open_document', ask)
+    assert len(ask_reviews()) == count and not value.get('approvalId')
+    if state == 'not_started':
+        assert len(calls) == 2 and not value.get('approvedRunNote')  # nothing had run: this call runs it
+    else:
+        assert len(calls) == 1 and 'still be running' in value['approvedRunNote']
+
+
+def test_approving_a_day_later_still_answers(monkeypatch):
+    import time
+    server, calls = _revit(monkeypatch)
+    ask = {'path': 'late.rvt'}
+    _approve(_call(server, 'revit_open_document', ask), at=time.time() - 90000)
+    assert _call(server, 'revit_open_document', ask)['approvedRunAt'] and len(calls) == 1
+
+
+@pytest.mark.parametrize('kept', [True, False])
+def test_archhub_closed_during_the_approved_run_makes_no_second_card(monkeypatch, kept):
+    import time
+    from nodelang import command_registry
+    server, calls = _revit(monkeypatch)
+    if not kept:
+        monkeypatch.setattr(command_registry, '_keep_result', lambda *a, **k: None)
+    ask = {'path': 'closed-%s.rvt' % kept}
+    _approve(_call(server, 'revit_open_document', ask), status='releasing', releasing_at=time.time())
+    value = _call(server, 'revit_open_document', ask)
+    assert value.get('approvedRunAt') if kept else value['status'] == 'Running', value
+    if not kept:
+        _approve_again = {'path': 'closed-later.rvt'}
+        _approve(_call(server, 'revit_open_document', _approve_again), status='releasing', releasing_at=time.time() - 700)
+        assert _call(server, 'revit_open_document', _approve_again)['status'] == 'Unconfirmed'
+        assert len(calls) == 2
+
+
+def test_plan_only_ask_and_off_still_hold_model_work_and_still_give_the_answer(monkeypatch):
     from nodelang.hook_decision import SETTINGS_WRITER, write_permissions
     from nodelang import hook_decision
     server, calls = _revit(monkeypatch)
     real = hook_decision.read_permissions
     monkeypatch.setattr(hook_decision, 'read_permissions', lambda *a, **k: {**real(*a, **k), 'runMode': 'Plan only'})
-    assert _call(server, 'revit_execute_csharp', {'code': 'result = 1;'}).get('approvalId') and not calls
+    ask = {'code': 'result = 1;'}
+    first = _call(server, 'revit_execute_csharp', ask)
+    assert first.get('approvalId') and not calls
+    _approve(first)
+    assert _call(server, 'revit_execute_csharp', ask)['approvedRunAt'] and len(calls) == 1
     monkeypatch.setattr(hook_decision, 'read_permissions', real)
     for number, mode in enumerate(('Ask', 'Off')):
         write_permissions({'tools': {'revit_execute_csharp': mode}}, writer=SETTINGS_WRITER)
-        assert _call(server, 'revit_execute_csharp', {'code': 'result = %d;' % (number + 2)}).get('approvalId') and not calls
+        assert _call(server, 'revit_execute_csharp', {'code': 'result = %d;' % (number + 2)}).get('approvalId') and len(calls) == 1
 
 
 def test_home_layout_saved_before_home_finished_reading_keeps_the_rest(tmp_path):
     from nodelang.nograph_server import JsonFile
     from nodelang.settings_owner import home_layout
     settings = JsonFile(tmp_path / 'settings.json', {})
+    settings.update({'homeLayout': None})
     home_layout('setHomeLayout', [{'width': 320, 'collapsed': True, 'resume': 'a', 'order': ['a'], 'hidden': []}], settings)
     saved = home_layout('setHomeLayout', [{'sections': ['Today']}], settings)['homeLayout']
     assert saved == {'width': 320, 'collapsed': True, 'resume': 'a', 'order': ['a'], 'hidden': [], 'sections': ['Today']}

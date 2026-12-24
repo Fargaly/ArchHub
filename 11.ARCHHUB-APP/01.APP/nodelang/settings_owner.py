@@ -821,7 +821,7 @@ def home_layout(function='readHomeLayout', args=(), settings=None):
             raise ValueError('Your Home layout could not be saved.')
         # Settings can publish an empty or older record before Home finishes reading.
         # A board edit preserves session preferences and fills missing defaults.
-        held = settings.read().get('homeLayout', {})
+        held = settings.read().get('homeLayout') or {}
         value = {**default, **{key: item for key, item in held.items() if key in allowed}, **value}
         if type(value['width']) is not int or not 240 <= value['width'] <= 440 or type(value['collapsed']) is not bool:
             raise ValueError('Choose a session list width from 240 to 440 pixels.')

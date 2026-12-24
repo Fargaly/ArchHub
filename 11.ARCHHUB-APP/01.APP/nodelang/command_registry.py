@@ -162,47 +162,73 @@ def apply_agent_registry(server, *, read_only=False):
 
 # Work inside the open Revit model needs no approval (founder 2026-12-22 and 2026-12-23). A script stays inside the
 # model unless it names one of these: files, other programs, the network, reflection, saving, exporting, printing,
-# opening or closing models, the central model, or a dialog that waits for him.
+# opening or closing models, the central model, the shared parameter file, or a dialog that waits for him.
+# Bringing a file into the open model (a family, an image, a link) changes only that model: it is model work.
 _REVIT_OUTSIDE = re.compile(
     r"\b(?:File|Directory|FileInfo|DirectoryInfo|DriveInfo|FileStream|Stream(?:Reader|Writer)|Process|ProcessStartInfo|"
     r"Http\w*|Web(?:Client|Request|Socket)|\w*Socket|TcpClient|UdpClient|SmtpClient|Registry\w*|Environment|Marshal|"
     r"Activator|AppDomain|Assembly|Reflection|(?:Method|Property|Field)Info|GetMethods?|GetConstructors?|GetMembers?|"
-    r"InvokeMember|DynamicInvoke|dynamic|unsafe|extern|DllImport|Thread|ThreadPool|Task|Timer|"
-    r"PostCommand|\w*Export\w*|Print\w*|SubmitPrint|\w*Central\w*|\w*Relinquish\w*|\w*Transmission\w*|"
-    r"Enable\w*Worksharing|ReloadLatest|Open(?:DocumentFile|AndActivateDocument)|New\w*Document|LoadAddIns?|"
-    r"External(?:Event|Service)\w*|UpdaterRegistry|TaskDialog\w*|MessageBox|ShowDialog|PromptFor\w*|PromptToPlace\w*)\b"
-    r"|\b(?:Save|Pick|Publish)\w*\s*\(|\bClose\w*\s*\(|\bType\s*\.\s*Get|::|\\[uU]"
+    r"InvokeMember|dynamic|unsafe|extern|DllImport|Thread|ThreadPool|Task|Timer|"
+    r"PostCommand|PostRequestFor\w*|\w*Export\w*|Print\w*|SubmitPrint|\w*Central\w*|\w*Relinquish\w*|\w*Transmission\w*|"
+    r"Enable\w*Worksharing|ReloadLatest|CreateNewLocal|Open(?:DocumentFile|AndActivateDocument)|New\w*Document|LoadAddIns?|"
+    r"\w*SharedParameter(?:s?Filename|File)|ExtractPartAtom\w*|External(?:Event|Service)\w*|UpdaterRegistry|\w*Dialog\w*|"
+    r"MessageBox|PromptFor\w*|PromptToPlace\w*|Checkout\w*|CopyModel|\w*Delegate|"
+    r"Set\w*(?:Path|Paths|Folder)|Register\w*|Unregister\w*)\b"
+    r"|\.\s*(?:Save|Pick|Publish)\w*|\bClose\w*\s*\(|\.\s*Close\b|\bType\s*\.\s*Get|::|\\[uU]"
     r"|\.\s*\w+(?:ed|ing)\s*\+=|^[ \t]*#", re.M)
+# Named like the above, but they only read or build text.
+_REVIT_HARMLESS = re.compile(
+    r"(?:global\s*::\s*)?\bRevitMCPCore\s*\.\s*RevitIds\b|(?:\bSystem\s*\.\s*)?\bEnvironment\s*\.\s*NewLine\b|"
+    r"\bGetWorksharingCentralModelPath\b|"
+    r"\bSystem\s*\.\s*IO\s*\.\s*Path\s*\.\s*(?:GetFileName|GetFileNameWithoutExtension|GetExtension|GetDirectoryName|Combine)\b")
 _REVIT_INSIDE_NAMES = re.compile(
-    r"(?:System(?:\.(?:Linq|Collections|Text|Globalization|Math|String\w*|Guid|Convert|DateTime|TimeSpan|Object|Int32|Int64|"
-    r"Double|Boolean|Func|Action|Tuple|\w*Exception)(?:\.\w+)*)?"
+    r"(?:System(?:\.(?:Linq|Random|Collections|Text|Globalization|Math|String\w*|Guid|Convert|DateTime|TimeSpan|Object|Int32|Int64|"
+    r"Double|Boolean|Func|Action|Tuple|Enum|Array|Diagnostics\.Stopwatch|\w*Exception)(?:\.\w+)*)?"
     r"|Autodesk\.Revit\.(?:DB|UI|ApplicationServices|Creation|Exceptions)(?:\.\w+)*)")
-_REVIT_MODEL_VERBS = frozenset(('b_set_parameter', 'b_create_sheets', 'b_renumber'))
-# Programs whose approved call may run again when the agent repeats it; anything that leaves this PC may not.
-_MODEL_HOSTS = frozenset(('revit', 'acad', 'max', 'rhino', 'blender'))
+# Programs whose approved call may run again when the agent repeats it. Anything else is answered, never repeated.
+_MAY_REPEAT = frozenset(('revit', 'acad', 'max', 'rhino', 'blender', 'excel', 'pdf'))
+# Refused before the first act, so the approved call may still run. Any other failure may have done part of the work.
+_NOT_STARTED = re.compile(r'You are using this PC; Desktop acts only after')
+_LEAVES_PC = re.compile(r'Http|Web(?:Client|Request|Socket)|Socket|Tcp|Smtp|Mail|Outlook|Process|urllib|requests', re.I)
 
 
-def stays_in_revit_model(name, params) -> bool:
-    """This Revit call reads or changes only the open model: nothing outside it is named."""
-    if name in _REVIT_MODEL_VERBS:
-        return True
-    if name != 'revit_execute_csharp':
-        return False
+def _only_what_runs(token):
+    """A comment and a plain text run nothing; of a filled text ($"...{x}...") only what stands in the braces does."""
+    text = token[0]
+    if token['note']:
+        return ' '
+    if '$' not in text[:2]:
+        return '""'
+    bare = text.replace('{{', '').replace('}}', '')
+    return text if re.search(r'\{[^{}]*\{', bare) else '(' + ' ; '.join(re.findall(r'\{([^{}]*)\}', bare)) + ')'
+
+
+def _ends_inside(token):
+    """A filled text that seems to end inside its own braces: where it really ends is unclear."""
+    bare = token[0].replace('{{', '').replace('}}', '')
+    return '$' in token[0][:2] and (bare.count('{') != bare.count('}') or re.search(r"\{[^{}]*(?:'|/[*/])", bare))
+
+
+def stays_in_revit_model(code) -> bool:
+    """This Revit script reads or changes only the open model: nothing outside it is named."""
     import unicodedata
     from .clean_revit_adapter import _CS_NESTED_TEXT, _CS_TOKEN
-    code = re.sub('\r\n?|[\x85\u2028\u2029]', '\n', str(params.get('code') or ''))
+    code = re.sub('\r\n?|[\x85\u2028\u2029]', '\n', str(code or ''))
     if not code.strip() or any(unicodedata.category(c) == 'Cf' for c in code):
         return False
-    if not _CS_NESTED_TEXT.search(code):  # else where a text ends is unclear, so every word counts
-        # A comment and a plain text run nothing. A filled text ($"...{x}...") does, so it stays.
-        code = _CS_TOKEN.sub(lambda token: ' ' if token['note'] else token[0] if '$' in token[0][:2] else '""', code)
+    if not _CS_NESTED_TEXT.search(code) and not any(map(_ends_inside, _CS_TOKEN.finditer(code))):
+        code = _CS_TOKEN.sub(_only_what_runs, code)  # else where a text ends is unclear, so every word counts
+    code = re.sub(r'@(?=\w)', '', code)  # @Name is Name
+    code = _REVIT_HARMLESS.sub('Harmless', code)
     if _REVIT_OUTSIDE.search(code):
         return False
     if (re.search(r'\b(?:GetType|typeof)\s*\(', code)
-            and re.search(r'\bGet(?:Propert(?:y|ies)|Fields?|Events?|Runtime\w*)\s*\(', code)):
+            and re.search(r'\bGet(?:Propert(?:y|ies)|Events?|Runtime\w*)\s*\(', code)
+            or re.search(r'\bGetType\s*\(', code) and re.search(r'\bGetFields?\s*\(', code)):
         return False  # reflection: what runs is not seen
     names = re.findall(r'\busing\s+(?:static\s+)?(?:\w+\s*=\s*)?([A-Za-z_][\w.\s]*?)\s*;', code)
     names += re.findall(r'(?<![\w.])((?:System|Microsoft|Windows|Autodesk|RevitMCPCore|Newtonsoft)(?:\s*\.\s*\w+)+)', code)
+    names += re.findall(r'\bnew\s+([A-Za-z_]\w*(?:\s*\.\s*\w+)+)\s*[({\[<]', code)  # another add-in's class by its full name
     return all(_REVIT_INSIDE_NAMES.fullmatch(re.sub(r'\s+', '', found)) for found in names)
 
 
@@ -211,45 +237,73 @@ def _result_file(identity):
     return state_directory() / 'cache' / 'approved-results' / (re.sub(r'\W', '-', identity) + '.json')
 
 
-def _keep_result(answer=None, *, identity=''):
-    """The full answer of the call he just approved, for the agent that asked. With identity: it has been given."""
+def _keep_result(answer):
+    """The full answer of the call he just approved, for every agent that asked for it."""
     from .hook_decision import _CLAIMED_ASK
-    if not identity:
-        claimed = _CLAIMED_ASK.get()
-        if not claimed:
-            return
-        identity = claimed['row']['id']
-    _write(_result_file(identity), identity, answer)
+    claimed = _CLAIMED_ASK.get()
+    if claimed:
+        _write(_result_file(claimed['row']['id']), claimed['row']['id'], {'answer': answer, 'given': []})
 
 
-def _answered(digest, host):
-    """What he already decided about exactly this call in the last day, or None: it was not asked, or it may run again.
-    The first repeat gets the approved run's own answer, so nothing runs twice by itself."""
+@lru_cache(maxsize=1)
+def _this_caller():
+    """This agent's own connector process: each agent gets the approved answer once."""
+    from uuid import uuid4
+    return uuid4().hex
+
+
+def _answered(digest, may_run, repeats):
+    """What he decided about exactly this call: (answer, None) is the approved run's own answer, (None, file) means
+    run it again, (None, None) means ask him. Each agent gets the answer once before anything runs again."""
     import os
     import time
     from .hook_decision import APPROVAL_NODE, _ask_path, _read_holds
-    now = time.time()
-    rows = [row for row in _read_holds(_ask_path(os.environ))['holds'].values()
-            if row.get('input_digest') == digest and now - (row.get('at') or 0) < APPROVAL_NODE['params']['expire_seconds']]
+    ask = None, None
+    rows = [row for row in _read_holds(_ask_path(os.environ))['holds'].values() if row.get('input_digest') == digest]
     if not rows:
-        return None
+        return ask
     row = max(rows, key=lambda one: one.get('at') or 0)
     status, identity = row.get('status'), row['id']
-    if status == 'releasing' and now - (row.get('releasing_at') or 0) < 3600:
-        return {'ok': True, 'status': 'Running', 'approvalId': identity,
-                'message': 'He approved it and it is running now. Call it again for its result.'}
-    if status not in ('approved', 'failed'):
-        return None
+    decided = row.get('releasing_at') or row.get('at') or 0
+    now, day = time.time(), APPROVAL_NODE['params']['expire_seconds']
+    if status not in ('releasing', 'approved', 'failed'):
+        return ask
     path = _result_file(identity)
-    held = json.loads(path.read_text(encoding='utf-8'))['rows'] if path.is_file() else (
-        {'ok': False, 'error': row['error']} if row.get('error') else {'ok': True, 'result': row.get('result')})
-    if held is not None:
-        _keep_result(identity=identity)
-        return held if isinstance(held, dict) else {'ok': True, 'result': held}
-    return RUN_AGAIN if host in _MODEL_HOSTS else None
-
-
-RUN_AGAIN = object()
+    try:
+        held = json.loads(path.read_text(encoding='utf-8'))['rows']
+        given, answer, fetched = held['given'], held['answer'], held.get('fetched')
+    except (OSError, ValueError, KeyError, TypeError):  # not kept: only the short answer in his list is left
+        given, fetched = [], None
+        if status == 'approved':
+            answer = {'ok': True, 'result': row.get('result')}
+        elif status == 'failed':
+            answer = {'ok': False, 'error': row.get('error') or 'The run stopped with no message.'}
+        elif now - decided < 660:  # the longest a program may take to start
+            return {'ok': True, 'status': 'Running', 'approvalId': identity,
+                    'message': 'He approved it and it is running now. Call it again for its result.'}, None
+        else:
+            answer = {'ok': False, 'status': 'Unconfirmed', 'unconfirmed': True, 'approvalId': identity,
+                      'error': 'He approved it, but ArchHub closed before the run ended.'}
+    if now - (fetched or decided) > (day if fetched else 7 * day):  # a day from its first reading; unread, a week
+        return ask
+    answer = answer if isinstance(answer, dict) else {'ok': True, 'result': answer}
+    failed = answer.get('ok') is False or answer.get('status') in ('error', 'Unconfirmed') or bool(answer.get('unconfirmed'))
+    if (may_run and failed and not answer.get('unconfirmed')  # approved, but a busy program never began it: it runs now
+            and (answer.get('execution_state') == 'not_started' or _NOT_STARTED.search(str(answer.get('error'))))):
+        return None, path
+    again = may_run and repeats
+    if _this_caller() in given:
+        if again:
+            return None, path
+        if failed:
+            return ask
+    else:
+        _write(path, identity, {'answer': answer, 'given': [*given, _this_caller()], 'fetched': fetched or now})
+    note = ('Part of it may be done, or it may still be running: read the real state first. ' if failed else '') + (
+        'Call it again to run it again.' if again else
+        'Calling it again asks him again.' if failed else 'It was done once and is not repeated.')
+    return {**answer, 'approvedRunAt': time.strftime('%Y-%m-%d %H:%M', time.localtime(decided)),
+            'approvedRunNote': 'This is the answer of the run he approved at that time. ' + note}, None
 
 
 def _guard_agent_effects(server, commands):
@@ -305,60 +359,79 @@ def _guard_agent_effects(server, commands):
             if host in HOST_EFFECT_PROGRAMS and host_switch(host) is False:  # Off beats every Allowed rule: no card, no run
                 raise ToolError('Refused: Local host effect permission is disabled for %s (switched off in Settings > Agents > Programs).' % host)
             permissions = read_permissions()
+            from hashlib import sha256
+            import os
+            import time
+            event = {'tool': name, 'input': {'connector': 'archhub.commands', 'arguments': params},
+                     'vendor': 'archhub', 'session': 'commands'}
+            digest = sha256(json.dumps(event, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            def run_now(kept=None, allowed=False):
+                """kept: this approved call's saved answer; the new run's answer takes its place."""
+                from .hook_decision import _RELEASING
+                from .native_host_tools import SETTING_ALLOWS
+
+                def keep(answer):
+                    if kept:
+                        _write(kept, kept.stem, {'answer': answer, 'given': [_this_caller()], 'fetched': time.time()})
+                keep({'ok': False, 'unconfirmed': True, 'error': 'It was started again and has not answered.'})
+                tokens = _RELEASING.set(True), SETTING_ALLOWS.set(allowed)
+                try:
+                    answer = invoke_approved(name, params)
+                except Exception as error:
+                    keep({'ok': False, 'error': str(error)})
+                    raise
+                finally:
+                    SETTING_ALLOWS.reset(tokens[1])
+                    _RELEASING.reset(tokens[0])
+                try:
+                    keep(answer)
+                except (OSError, TypeError, ValueError) as unwritten:  # the call has run
+                    _LOG.warning('Approved answer not kept: %s', unwritten)
+                return tool.fn_metadata.convert_result(answer) if convert_result else answer
+
             if permissions['runMode'] != 'Plan only' and tool_allowed((name, name.split('__')[-1], host, HOST_EFFECT_PROGRAMS.get(host, '')), permissions):
                 # Founder 2026-12-01: he set this command or its program to Allowed in Settings > Hooks; that is his
                 # decision, so it runs now with no card (host writes included).
                 # The same release an Approve runs (invoke_approved), in this thread, so the host switch sees his choice.
-                from .hook_decision import _RELEASING
-                from .native_host_tools import SETTING_ALLOWS
-                tokens = (_RELEASING.set(True), SETTING_ALLOWS.set(True))
-                try:
-                    answer = invoke_approved(name, params)
-                finally:
-                    SETTING_ALLOWS.reset(tokens[1])
-                    _RELEASING.reset(tokens[0])
+                answer, again = _answered(digest, True, True)
+                if answer is None:  # else he approved this call before he allowed the tool: its answer comes first
+                    return run_now(again, allowed=True)
                 return tool.fn_metadata.convert_result(answer) if convert_result else answer
             if host in HOST_EFFECT_PROGRAMS:  # every program's effects and launches pass its own host_effects switch
                 _allow_effect(host)
-            from hashlib import sha256
-            import os
             from .hook_decision import _remember, _strictest
             if name == 'revit_execute_csharp':  # refused before a card: an Approve could never run it
                 from .clean_revit_adapter import CentralSyncRefused, syncs_central
                 if syncs_central(params.get('code')):
                     raise CentralSyncRefused('Syncing to the central model is his alone, by his own click in Revit. '
                                              'Remove the sync and run it again.')
+            if folded is not None and not params.get('grant'):  # refused before a card: its approved run gets no grant
+                raise ToolError('%s cannot run here yet. Make this change as a script with %s.' % (
+                    name, 'revit_execute_csharp' if host == 'revit' else 'acad_execute_csharp'))
             chosen = _strictest(permissions, {name.casefold(), host, HOST_EFFECT_PROGRAMS.get(host, '').casefold()})
-            may_run = permissions['runMode'] != 'Plan only' and chosen != 'Off'
+            may_run = permissions['runMode'] != 'Plan only' and chosen not in ('Off', 'Ask')
 
-            def run_now():
-                from .hook_decision import _RELEASING
-                token = _RELEASING.set(True)
-                try:
-                    answer = invoke_approved(name, params)
-                finally:
-                    _RELEASING.reset(token)
-                return tool.fn_metadata.convert_result(answer) if convert_result else answer
-
-            if may_run and chosen is None and host == 'revit' and stays_in_revit_model(name, params):
-                return run_now()
             from .session_files import new_document, validate
             node = {'id': 'command:' + name, 'type': spec['engine'], 'title': spec['title'],
                     'params': params, 'position': {'x': 0, 'y': 0}, 'approvalRequired': True}
             document = new_document(spec['title'])
             document['nodes'] = [node]
             validate(document)
-            event = {'tool': name, 'input': {'connector': 'archhub.commands', 'arguments': params},
-                     'vendor': 'archhub', 'session': 'commands'}
-            digest = sha256(json.dumps(event, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            answer = _answered(digest, host) if may_run else None  # one Approve answers this exact call: no second card
-            if answer is RUN_AGAIN:
+            # One Approve answers this exact call: no second card.
+            answer, again = _answered(digest, may_run, host in _MAY_REPEAT and not _LEAVES_PC.search(json.dumps(params, default=str)))
+            if again:
+                return run_now(again)
+            if answer is None and may_run and name == 'revit_execute_csharp' and stays_in_revit_model(params.get('code')):
                 return run_now()
             if answer is not None:
                 return tool.fn_metadata.convert_result(answer) if convert_result else answer
+            asked = time.time()
             identity = _remember(event, 'write', 'command', digest, 'Run ' + spec['title'], os.environ)
             if not identity:
                 raise ValueError('The approval could not be saved.')
+            old = _result_file(identity)  # an id the store used before keeps no old answer
+            if old.is_file() and old.stat().st_mtime < asked - 1:
+                old.unlink(missing_ok=True)
             answer = {'ok': True, 'status': 'Waiting for approval', 'approvalId': identity}
             return tool.fn_metadata.convert_result(answer) if convert_result else answer
         except Exception as error:

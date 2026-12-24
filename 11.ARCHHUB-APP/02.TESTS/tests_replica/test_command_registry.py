@@ -293,3 +293,121 @@ def test_the_doors_that_left_the_library_shelf_are_command_list_rows():
     # Looking is allowed in a read-only selection; writing a copy of the session is not.
     read_only = {row['id'] for row in commands_for_context('palette', {'readOnly': True})}
     assert 'palette.mcp_tools' in read_only and 'palette.share_session' not in read_only
+
+
+def _call(server, name, arguments):
+    answer = asyncio.run(server.call_tool(name, arguments))
+    return answer[1] if isinstance(answer, tuple) else json.loads(answer[0].text)
+
+
+def _revit(monkeypatch, answer=None):
+    from nodelang import native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    calls = []
+    monkeypatch.setattr(native_host_tools, '_allow_effect', lambda host: None)
+    monkeypatch.setattr(native_host_tools, '_broker',
+                        lambda *args, **kwargs: calls.append(args) or (answer or {'ok': True, 'rows': ['x' * 900]}))
+    return build_server(mailbox_call=lambda *args, **kwargs: {}), calls
+
+
+INSIDE = {
+    'read worksets': 'var names = new FilteredWorksetCollector(Doc).OfKind(WorksetKind.UserWorkset)\n'
+                     '  .Select(w => $"{w.Id}: {w.Name}").ToList(); result = string.Join("; ", names);',
+    'write a parameter': 'foreach (var w in new FilteredElementCollector(Doc).OfClass(typeof(Wall)))\n'
+                         '  w.get_Parameter(BuiltInParameter.ALL_MODEL_MARK).Set("A"); // File.Delete is only a comment',
+    'delete elements': 'Doc.Delete(new ElementId(5)); result = "Export and Save are only words here";',
+    'namespaces': 'using Autodesk.Revit.DB.Architecture;\nusing System.Text;\nvar b = new StringBuilder();'
+                  ' b.Append(System.Math.Round(1.2)); result = b.ToString();',
+}
+OUTSIDE = {
+    'file': 'System.IO.File.Delete("C:/x.txt");',
+    'using io': 'using System.IO;\nresult = Path.GetTempPath();',
+    'alias': 'using F = System . IO . File;\nF.Delete("x");',
+    'network': 'using System.Net;\nresult = new WebClient().DownloadString("http://x");',
+    'process': 'System.Diagnostics.Process.Start("cmd");',
+    'reflection': 'result = Doc.GetType().GetMethod("Save").Invoke(Doc, null);',
+    'reflection property': 'Doc.GetType().GetProperty("Title").GetValue(Doc);',
+    'save': 'Doc.Save();', 'save as': 'Doc.SaveAs("C:/x.rvt");', 'close': 'Doc.Close(false);',
+    'export': 'Doc.Export("C:/", "x", new DWGExportOptions());', 'print': 'Doc.Print(new ViewSet());',
+    'open': 'App.OpenDocumentFile("x.rvt");', 'dialog': 'TaskDialog.Show("a", "b");',
+    'command': 'UIApp.PostCommand(null);', 'spelled': 'Doc.\\u0053ave();', 'global': 'global::Addin.Tool.Send();',
+    'line end': '// note\rDoc.Save();', 'filled text': 'result = $"{Doc.Title}{System.IO.Path.GetTempPath()}";',
+    'nested text': 'result = $"{f("//")}"; Doc.Save();', 'event': 'App.DocumentClosing += Handler;',
+    'exit': 'Environment.Exit(1);', 'hidden mark': 'Doc.Sa\u200bve();', 'if line': '#if A /*\n#endif\nDoc.Save(); //*/',
+    'other addin': 'using Contoso.Addin;\nTool.Send();', 'empty': '  ',
+}
+
+
+@pytest.mark.parametrize('case', INSIDE)
+def test_work_inside_the_revit_model_runs_with_no_card(monkeypatch, case):
+    from nodelang.hook_decision import ask_reviews
+    server, calls = _revit(monkeypatch)
+    before = len(ask_reviews())
+    value = _call(server, 'revit_execute_csharp', {'code': INSIDE[case]})
+    assert not value.get('approvalId') and value['rows'] == ['x' * 900], value
+    assert len(calls) == 1 and calls[0][:2] == ('revit', '/exec') and len(ask_reviews()) == before
+
+
+@pytest.mark.parametrize('case', OUTSIDE)
+def test_a_script_that_leaves_the_model_does_not_run_by_itself(monkeypatch, case):
+    server, calls = _revit(monkeypatch)
+    value = _call(server, 'revit_execute_csharp', {'code': OUTSIDE[case]})
+    assert value.get('approvalId') and not calls, value
+
+
+def test_a_sync_to_central_is_refused_with_no_card(monkeypatch):
+    from mcp.server.fastmcp.exceptions import ToolError
+    from nodelang.hook_decision import ask_reviews
+    server, calls = _revit(monkeypatch)
+    before = len(ask_reviews())
+    with pytest.raises(ToolError, match='his alone'):
+        _call(server, 'revit_execute_csharp', {'code': 'Doc.SynchronizeWithCentral(a, b);'})
+    assert not calls and len(ask_reviews()) == before
+
+
+@pytest.mark.parametrize('kept', [True, False])
+def test_one_approve_answers_the_same_request_for_good(monkeypatch, kept):
+    from nodelang import command_registry
+    from nodelang.hook_decision import ask_apply, ask_reviews
+    server, _calls = _revit(monkeypatch)
+    keep = command_registry._keep_result
+    if not kept:  # the open ArchHub still has the old code: its answer is only the short one
+        monkeypatch.setattr(command_registry, '_keep_result', lambda *a, **k: None)
+    ask = {'path': 'again-%s.rvt' % kept}
+    first = _call(server, 'revit_open_document', ask)
+    assert _call(server, 'revit_open_document', ask)['approvalId'] == first['approvalId']
+    card = next(row for row in ask_reviews() if row['id'] == first['approvalId'])
+    ask_apply(card['id'], card['input_digest'], 'approve', decided_by='isolated test')
+    monkeypatch.setattr(command_registry, '_keep_result', keep)
+    server, more = _revit(monkeypatch)
+    count = len(ask_reviews())
+    second = _call(server, 'revit_open_document', ask)
+    assert not second.get('approvalId') and not more, second  # the approved run's own answer; it did not run again
+    assert second.get('rows') == ['x' * 900] if kept else second['result']
+    third = _call(server, 'revit_open_document', ask)
+    assert not third.get('approvalId') and len(more) == 1 and len(ask_reviews()) == count
+    assert _call(server, 'revit_open_document', {'path': 'other-%s.rvt' % kept}).get('approvalId')
+
+
+def test_plan_only_ask_and_off_still_hold_model_work(monkeypatch):
+    from nodelang.hook_decision import SETTINGS_WRITER, write_permissions
+    from nodelang import hook_decision
+    server, calls = _revit(monkeypatch)
+    real = hook_decision.read_permissions
+    monkeypatch.setattr(hook_decision, 'read_permissions', lambda *a, **k: {**real(*a, **k), 'runMode': 'Plan only'})
+    assert _call(server, 'revit_execute_csharp', {'code': 'result = 1;'}).get('approvalId') and not calls
+    monkeypatch.setattr(hook_decision, 'read_permissions', real)
+    for number, mode in enumerate(('Ask', 'Off')):
+        write_permissions({'tools': {'revit_execute_csharp': mode}}, writer=SETTINGS_WRITER)
+        assert _call(server, 'revit_execute_csharp', {'code': 'result = %d;' % (number + 2)}).get('approvalId') and not calls
+
+
+def test_home_layout_saved_before_home_finished_reading_keeps_the_rest(tmp_path):
+    from nodelang.nograph_server import JsonFile
+    from nodelang.settings_owner import home_layout
+    settings = JsonFile(tmp_path / 'settings.json', {})
+    home_layout('setHomeLayout', [{'width': 320, 'collapsed': True, 'resume': 'a', 'order': ['a'], 'hidden': []}], settings)
+    saved = home_layout('setHomeLayout', [{'sections': ['Today']}], settings)['homeLayout']
+    assert saved == {'width': 320, 'collapsed': True, 'resume': 'a', 'order': ['a'], 'hidden': [], 'sections': ['Today']}
+    with pytest.raises(ValueError, match='could not be saved'):
+        home_layout('setHomeLayout', [{'unknown': 1}], settings)

@@ -7162,9 +7162,10 @@ def approval_context(card: dict) -> dict:
         effect = _card_value(effect)
     target = _card_value(payload.get('target') or payload.get('to'))
     if not effect:
+        # Send and publish name nobody: the target can be the agent's own label; the card's To row has the real one.
         effect = {'read': 'Read files and inspect repository state', 'write': 'Edit ' + (target or 'the requested files'),
-                  'delete': 'Delete ' + (target or 'the selected files'), 'send': 'Send the prepared content' + (' to ' + target if target else ''),
-                  'publish': 'Publish the prepared content' + (' to ' + target if target else ''),
+                  'delete': 'Delete ' + (target or 'the selected files'), 'send': 'Send the prepared content',
+                  'publish': 'Publish the prepared content',
                   'shell': 'Run the requested local programs' if steps else ''}.get(action, '')
         if effect:
             effect += (' in ' + project if project and not target else '') + '.'

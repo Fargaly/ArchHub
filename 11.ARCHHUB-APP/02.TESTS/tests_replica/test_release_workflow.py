@@ -20,7 +20,7 @@ RELEASE_STEPS = {
         "Use the Python that runs the release court and the update check",
         "Install the release court's runtime and the installer compiler",
         "Prove no hook or child the app registers opens a console window",
-        "Name missing Autodesk SDKs before the engine compile",
+        "Check the host API pins cover every supported year",
         "Supply the runner's Rust toolchain to the ArchHub compiler",
         "Assign immutable build identity",
         "Verify independent broker review",

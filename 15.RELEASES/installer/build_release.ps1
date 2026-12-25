@@ -105,6 +105,7 @@ $selectedInputs = @(
     'nodelang', 'nodelang/outlook_graph.ps1', 'nodelang/repair_install.ps1', 'colleague_setup.py', 'docs/SPEC.md',
     'requirements.txt', 'installer', 'packaging/windows/Test-SourcePortability.ps1',
     'packaging/windows/publish_release.ps1', 'packaging/windows/check_update_offer.py',
+    'packaging/windows/host-api-pins.json',
     'package.json', 'packaging/compile_studio.cjs', 'packaging/design_source.cjs', 'packaging/preflight_imports.py', 'packaging/pack_runtime.py',
     'tools/real_app_check/real_app_check.py', 'tools/real_app_check/profile_guard.py',
     'tools/real_app_check/graph_owner.py',
@@ -228,6 +229,7 @@ function Test-CandidateInput([string]$Source, [string]$Path) {
             'installer/legacy_sweep.iss', 'installer/legacy_doc_files.iss', 'installer/legacy_v1_files.iss', 'installer/host_file_staging.iss',
             'installer/build_release.ps1', 'packaging/windows/Test-SourcePortability.ps1',
             'packaging/windows/publish_release.ps1', 'packaging/windows/check_update_offer.py',
+            'packaging/windows/host-api-pins.json',
             'packaging/windows/licenses/Node-v24.13.0-LICENSE.txt',
             'packaging/windows/licenses/ArchHub-components-MIT.txt',
             'packaging/windows/licenses/Hermes-MIT.txt',
@@ -752,11 +754,12 @@ if (-not $PythonPath) {
 if (-not $RuntimePythonPath) { $RuntimePythonPath = $PythonPath }
 & $RuntimePythonPath -I -B -c 'import sys; raise SystemExit(sys.version_info[:2] != (3, 14))'
 if ($LASTEXITCODE -ne 0) { throw 'The packed connector runtime requires CPython 3.14; pass -RuntimePythonPath.' }
+$hostApiPins = Join-Path $selectedRoot 'packaging/windows/host-api-pins.json'
 if (-not $isCandidate) {
-    # A stable installer needs every supported Autodesk SDK; name the missing ones before any compile.
-    $missingSdks = & $PythonPath -E -s -B (Join-Path $selectedRoot 'packaging/windows/check_update_offer.py') --missing-host-sdks $env:ProgramFiles
+    # A stable installer pins every supported host year; name the uncovered ones before any compile.
+    $missingPins = & $PythonPath -E -s -B (Join-Path $selectedRoot 'packaging/windows/check_update_offer.py') --missing-host-pins $hostApiPins
     if ($LASTEXITCODE -ne 0) {
-        throw "Stable release needs Autodesk SDKs this machine lacks: $missingSdks. Build the full installer on the CAD-capable Windows host; no installer was compiled."
+        throw "Stable release needs host API pins that host-api-pins.json lacks: $missingPins. Run write_host_api_pins.py on the CAD computer and commit the file; no installer was compiled."
     }
 }
 
@@ -854,14 +857,14 @@ $wheelLines = @($wheels | Sort-Object Name | ForEach-Object {
 # Pack the same checked dependency set Setup installs, in a fresh site directory.
 & $RuntimePythonPath -I -B (Join-Path $selectedRoot 'packaging/pack_runtime.py') --out (Join-Path $selectedRoot 'packed') --wheelhouse $wheelhouse
 if ($LASTEXITCODE -ne 0) { throw 'Connector runtime packing failed; no release without the packed runtime.' }
-# The authenticated host brokers, built per Revit / AutoCAD year installed here
+# The authenticated host brokers, built per pinned Revit / AutoCAD year
 # from the snapshot's bridges/sources. They carry activation only with the
 # broker review record (-BrokerReviewPath); setup refuses them otherwise.
 $hostPayload = Join-Path $output 'hostpayload'
 $revision = (& git -C $snapshot.SelectedCheckout rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'The source revision for the Revit add-in could not be read.' }
 $reviewCheck = Join-Path $selectedRoot 'nodelang/host_artifact_review.py'
-$bridgeArgs = @{ SourceRoot = (Join-Path $selectedRoot 'bridges/sources'); OutputRoot = $hostPayload; SourceRevision = $revision; BuildId = $BuildId }
+$bridgeArgs = @{ SourceRoot = (Join-Path $selectedRoot 'bridges/sources'); OutputRoot = $hostPayload; SourceRevision = $revision; BuildId = $BuildId; PinsPath = $hostApiPins }
 if ($BrokerReviewPath) { $bridgeArgs.BrokerReviewPath = $BrokerReviewPath }
 & (Join-Path $selectedRoot 'installer/build_host_bridges.ps1') @bridgeArgs
 # Release check: the review must decide these exact bridge bytes, and every

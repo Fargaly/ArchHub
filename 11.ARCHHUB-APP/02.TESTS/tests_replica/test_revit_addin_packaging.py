@@ -387,12 +387,14 @@ def test_bridge_packager_omits_failed_year_and_keeps_supported_year(tmp_path, wi
     source.mkdir()
     (source / "max_mcp").mkdir()
     (source / "max_mcp/max_mcp_startup.py").write_text("# fixture")
+    # No Autodesk program is installed: the years and host API pins come from the pins file.
     program_files = tmp_path / "ProgramFiles"
-    for year in (2020, 2027):
-        host = program_files / "Autodesk" / ("Revit %s" % year)
-        host.mkdir(parents=True)
-        for name in ("RevitAPI.dll", "RevitAPIUI.dll"):
-            (host / name).write_bytes(b"fixture API")
+    program_files.mkdir()
+    pin = {"size": 11, "sha256": "b" * 64}
+    pins = tmp_path / "host-api-pins.json"
+    pins.write_text(json.dumps({"schema": "archhub-host-api-pins/v1", "autocad": {}, "revit": {
+        year: {name: dict(pin, file_version="1.0.0.0") for name in ("RevitAPI.dll", "RevitAPIUI.dll")}
+        for year in ("2020", "2027")}}))
     dotnet = tmp_path / "dotnet.ps1"
     dotnet.write_text(
         '$ErrorActionPreference = "Stop"\n$BuildArgs = $args\n'
@@ -421,7 +423,7 @@ def test_bridge_packager_omits_failed_year_and_keeps_supported_year(tmp_path, wi
     result = subprocess.run([
         str(powershell), "-NoProfile", "-File", str(runner),
         "-SourceRoot", str(source), "-OutputRoot", str(out), "-SourceRevision", "a" * 40,
-        "-BuildId", "fixture", "-DotnetPath", str(dotnet), *review_args],
+        "-BuildId", "fixture", "-DotnetPath", str(dotnet), "-PinsPath", str(pins), *review_args],
         env=dict(os.environ, PATH="", PSMODULEPATH=str(powershell.parent / "Modules"),
                  ARCHHUB_FIXTURE_PROGRAMFILES=str(program_files),
                  ARCHHUB_FIXTURE_BUILDER=str(ROOT / "../15.RELEASES/installer/build_host_bridges.ps1")),
@@ -431,5 +433,6 @@ def test_bridge_packager_omits_failed_year_and_keeps_supported_year(tmp_path, wi
     assert set(index["revit"]) == {"2027"}, result.stdout + result.stderr
     generated = json.loads((out / index["revit"]["2027"]["manifest"]).read_text())
     assert generated.get("host_api_contract") == (contract if with_contract else None)
+    assert generated["host_api"] == {"RevitAPI.dll": pin, "RevitAPIUI.dll": pin}
     assert not list(out.rglob(".build-*"))
     assert not list((out / "bridges/revit/2020").rglob("*.dll"))

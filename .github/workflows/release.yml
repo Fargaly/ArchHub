@@ -10,7 +10,7 @@ on:
         required: false
         type: string
       mode:
-        description: 'release builds and publishes; build retains the installer without publishing. Both require every supported Autodesk SDK. verify-published installs the pinned public release.'
+        description: 'release builds and publishes; build retains the installer without publishing. Both require host API pins for every supported Autodesk year. verify-published installs the pinned public release.'
         required: false
         type: choice
         options: [release, build, verify-published, hotfix]
@@ -207,12 +207,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The console-window gate could not install its test runner.' }
           python -B -m pytest -q -p no:cacheprovider 02.TESTS/tests_replica/test_app_never_pops_a_console.py
           if ($LASTEXITCODE -ne 0) { throw 'A hook or spawn would open a console window on the desktop.' }
-      - name: Name missing Autodesk SDKs before the engine compile
+      - name: Check the host API pins cover every supported year
         shell: pwsh
         run: |
-          $missing = python -E -s -B selected/15.RELEASES/windows/check_update_offer.py --missing-host-sdks $env:ProgramFiles
+          $missing = python -E -s -B selected/15.RELEASES/windows/check_update_offer.py --missing-host-pins selected/15.RELEASES/windows/host-api-pins.json
           if ($LASTEXITCODE -ne 0) {
-            throw "This runner lacks the Autodesk SDKs a stable installer needs: $missing. Build the full installer on the CAD-capable Windows host (15.RELEASES/installer/build_release.ps1)."
+            throw "host-api-pins.json does not cover: $missing. Run 15.RELEASES/windows/write_host_api_pins.py on the CAD computer and commit it."
           }
       - name: Supply the runner's Rust toolchain to the ArchHub compiler
         shell: pwsh

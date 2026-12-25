@@ -738,26 +738,26 @@ def test_stable_coverage_refuses_one_missing_dll_or_year(tmp_path, omit, missing
     assert str(error.value) == f"stable release would drop supported native host payloads: {missing}"
 
 
-def test_missing_host_sdks_names_each_absent_year_before_any_compile(tmp_path):
-    good = tmp_path / "cad-host"
+def test_missing_host_pins_names_each_uncovered_year_before_any_compile(tmp_path):
+    pin = {"size": 3, "sha256": "a" * 64}
+    pins = {"schema": offer_check.HOST_PINS_SCHEMA}
     for host, years in offer_check.STABLE_HOST_YEARS.items():
-        product, names = offer_check.HOST_SDK_FILES[host]
-        for year in years:
-            folder = good / "Autodesk" / f"{product} {year}"
-            folder.mkdir(parents=True)
-            for name in names:
-                (folder / name).write_bytes(b"sdk")
-    assert offer_check.missing_host_sdks(good) == []
-    (good / "Autodesk/Revit 2027/RevitAPIUI.dll").unlink()
-    assert offer_check.missing_host_sdks(good) == ["revit 2027 (RevitAPIUI.dll)"]
-    hosted = tmp_path / "hosted"
-    hosted.mkdir()
-    missing = offer_check.missing_host_sdks(hosted)
-    assert len(missing) == 6 and missing[0] == "revit 2020 (RevitAPI.dll, RevitAPIUI.dll)"
-    assert missing[-1] == "autocad 2026 (acmgd.dll, acdbmgd.dll, accoremgd.dll)"
-    assert offer_check.main(["--missing-host-sdks", str(hosted)]) == 1
-    (good / "Autodesk/Revit 2027/RevitAPIUI.dll").write_bytes(b"sdk")
-    assert offer_check.main(["--missing-host-sdks", str(good)]) == 0
+        pins[host] = {str(year): {name: dict(pin) for name in offer_check.HOST_SDK_FILES[host][1]}
+                      for year in years}
+    path = tmp_path / "host-api-pins.json"
+    path.write_text(json.dumps(pins))
+    assert offer_check.missing_host_pins(path) == []
+    assert offer_check.main(["--missing-host-pins", str(path)]) == 0
+    del pins["revit"]["2027"]["RevitAPIUI.dll"]
+    pins["autocad"]["2026"]["acmgd.dll"]["sha256"] = "not a digest"
+    path.write_text(json.dumps(pins))
+    assert offer_check.missing_host_pins(path) == ["revit 2027 (RevitAPIUI.dll)", "autocad 2026 (acmgd.dll)"]
+    assert offer_check.main(["--missing-host-pins", str(path)]) == 1
+    assert len(offer_check.missing_host_pins(tmp_path / "absent.json")) == 6
+
+
+def test_the_committed_host_api_pins_cover_every_stable_year():
+    assert offer_check.missing_host_pins(ROOT / "../15.RELEASES/windows/host-api-pins.json") == []
 
 
 class _Body(io.BytesIO):

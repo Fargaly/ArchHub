@@ -15783,6 +15783,10 @@
     "LIVEFIX": {
       "source": "Founder 2026-12-23 (translated): the most important thing is to find a way to fix the app without an update; the solution is made with no new update and release. Swap changed code files into the installed 7 December build in place, old files kept, undo in one step.",
       "scope": [
+        "01.APP/nodelang/account_sync.py",
+        "01.APP/nodelang/canvas_triggers.py",
+        "02.TESTS/tests_replica/test_account_cloud_rows.py",
+        "02.TESTS/tests_replica/test_account_share.py",
         "01.APP/nodelang/agent_declarations.py",
         "01.APP/nodelang/application_update.py",
         "01.APP/nodelang/clean_revit_adapter.py",

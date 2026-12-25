@@ -569,7 +569,7 @@ def test_the_autocad_api_package_is_pinned_exactly_per_year():
     assert "-*" not in project and "$(AcadObjectArxMajor)" not in project
     pins = dict(_re.findall(r"<AcadPackageVersion Condition=\"'\$\(AcadYear\)' == '(20\d\d)'\">([0-9.]+)</AcadPackageVersion>", project))
     assert pins == {"2020": "23.1.0", "2021": "24.0.0", "2022": "24.1.51000", "2023": "24.2.0",
-                    "2024": "24.3.0", "2025": "25.0.2", "2026": "25.1.1", "2027": "26.0.0"}
+                    "2024": "24.3.0", "2025": "25.0.2", "2026": "25.1.0", "2027": "26.0.0"}
     assert 'Version="[$(AcadPackageVersion)]"' in project
     assert "No exact AutoCAD.NET pin for AutoCAD $(AcadYear)" in project
 

@@ -44,7 +44,9 @@
        follow the release series (2025 = R25.0, 2026 = R25.1, 2027 = R26.0),
        so each year is pinned EXACTLY here (nuget.org AutoCAD.NET listing,
        2026-09-28); no floating range, no version derived from the year.
-       A year without a pin fails the build instead of guessing. -->
+       A year without a pin fails the build instead of guessing.
+       2026 stays on 25.1.0, the last 2026 package for net8.0 (the runtime
+       AutoCAD 2026 loads); 25.1.1 ships net10.0 only and does not restore. -->
   <PropertyGroup Condition="'$(UseLocalAcadApi)' == 'false'">
     <AcadPackageVersion Condition="'$(AcadYear)' == '2020'">23.1.0</AcadPackageVersion>
     <AcadPackageVersion Condition="'$(AcadYear)' == '2021'">24.0.0</AcadPackageVersion>
@@ -52,7 +54,7 @@
     <AcadPackageVersion Condition="'$(AcadYear)' == '2023'">24.2.0</AcadPackageVersion>
     <AcadPackageVersion Condition="'$(AcadYear)' == '2024'">24.3.0</AcadPackageVersion>
     <AcadPackageVersion Condition="'$(AcadYear)' == '2025'">25.0.2</AcadPackageVersion>
-    <AcadPackageVersion Condition="'$(AcadYear)' == '2026'">25.1.1</AcadPackageVersion>
+    <AcadPackageVersion Condition="'$(AcadYear)' == '2026'">25.1.0</AcadPackageVersion>
     <AcadPackageVersion Condition="'$(AcadYear)' == '2027'">26.0.0</AcadPackageVersion>
   </PropertyGroup>
   <Target Name="RequireExactAcadPackagePin" BeforeTargets="CollectPackageReferences;Restore;_GenerateRestoreGraph"

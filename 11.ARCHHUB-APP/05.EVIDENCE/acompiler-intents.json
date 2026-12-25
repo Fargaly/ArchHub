@@ -15859,6 +15859,15 @@
         "05.EVIDENCE/acompiler-intents.json"
       ]
     },
+    "ALLTESTS": {
+      "source": "Coordinator order, 2026-12-25: the release needs every test file, Python and window, run on GitHub runners on the exact commit, compared with a baseline, with opaque public output and a local command that names the cases.",
+      "scope": [
+        "../.github/workflows/tests.yml",
+        "../15.RELEASES/windows/ci-tests.txt",
+        "../15.RELEASES/windows/ci_tests.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
+    },
     "BATCHTESTS": {
       "source": "Coordinator order, 2026-12-23: take the seven tests that fail on the release batch, find for each whether the app or the test is at fault, and fix it there; a new user's first install must work. Then restore what the removal of the Goose tests took out: an Office file written and read back, every release step really running, and the exact names of the uploaded files.",
       "scope": [

@@ -6171,6 +6171,10 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
         findings.append({"kind": "trace", "rule": "lethal-trifecta", "where": "session"})
     if looping:
         findings.append({"kind": "trace", "rule": "loop", "where": "session"})
+    # The scanner passes some key shapes; a message carrying one is held by the late check's patterns too.
+    if action == "send" and not _SHELL.match(event["tool"]) and _carries_a_key(event["input"]):
+        findings.append({"kind": "secret", "rule": "key-shape", "where": "input"})
+        notes.append("This message carries something shaped like a key or password; remove it and send again.")
     secret = any(f["kind"] == "secret" for f in findings)
     # 60.PERSONAL is his. Client folders, other people's records, and PII are not.
     client = facts["others"] or any(f["kind"] == "pii" for f in findings)
@@ -9197,6 +9201,20 @@ _LATE_SECRET = re.compile(r"(?:(?<![A-Za-z0-9])|(?<=%3[Dd])|(?<=\\n))sk-[A-Za-z0
                           r"Bearer\s+(?=[A-Za-z0-9._~+/=|:\"%-]*\d)[A-Za-z0-9._~+/=|:\"%-]{16,}|"
                           r"\bAKIA[0-9A-Z]{16}|\bxox[abposr]-[A-Za-z0-9-]{10,}|\bgithub_pat_[A-Za-z0-9_]{22,}|"
                           r"\bAIza[0-9A-Za-z_-]{30,}|-----BEGIN[A-Z ]*PRIVATE KEY-----")
+
+
+def _carries_a_key(data) -> bool:
+    """A message with the shape of a key or password in its text: the full check and the late one both hold it."""
+    from nodelang.runtime_credentials import _LOOKS_LIKE_A_SECRET
+    for value in _strings(data):
+        if _LATE_SECRET.search(value):
+            return True
+        # "skill-creator" alone has the sk- outline of a key; a word with no digit is a word.
+        if _LOOKS_LIKE_A_SECRET.search(value) and not re.fullmatch(r"(?i)(?:sk|pk)[a-z_-]*", value):
+            return True
+    return False
+
+
 # "settings" in the name of an ordinary source file is a word, not his settings; .json and .toml stay protected.
 _SOURCE_SETTINGS = re.compile(r"(?i)settings(?=[^\\/\n]*\.(?:py|js|jsx|mjs|ts|tsx|css|scss|html|cs|rs|go|java|vue)$)")
 # A write into an agent-hooks folder is never a late one, whatever stands above the folder.
@@ -9346,9 +9364,7 @@ def _late_event(payload, vendor: str, environment):
         to = data.get("recipient") or data.get("target") or data.get("to")
         if _outside_recipient(str(to or "")) or _public_target(data):
             return None
-        from nodelang.runtime_credentials import _LOOKS_LIKE_A_SECRET
-        if any(pattern.search(value) for value in _strings(data)
-               for pattern in (_LATE_SECRET, _LOOKS_LIKE_A_SECRET)):
+        if _carries_a_key(data):
             return None
         return event if _session_card_allows(event, environment) else None
     if tool in _LATE_WRITES:

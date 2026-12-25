@@ -454,3 +454,28 @@ def test_a_late_write_from_the_main_folder_into_an_agent_worktree(tmp_path, targ
     payload = {**_payload(tmp_path, "Write", {"file_path": "C:/Users/u/repo/.claude/worktrees/" + target,
                                               "content": "x"}), "cwd": "C:/Users/u/repo"}
     assert (hooks._late_event(payload, "claude", os.environ) is not None) is runs
+
+
+# Made-up shapes only, assembled from parts as above.
+FAKE_KEYS = ["sk-" + "a1" * 12, "AKIA" + "ABCD1234" * 2, "github_pat_" + "a1" * 14, "ghp_" + "a1" * 12,
+             "password: " + "x1" * 5]
+MESSAGE_SENDS = ["mcp__archhub_agent_coordination__send", "mcp__archhub_agent_coordination__whatsapp_send",
+                 "mcp__ccd_session_mgmt__send_message", "SendMessage"]
+
+
+@pytest.mark.parametrize("key", FAKE_KEYS)
+@pytest.mark.parametrize("tool", MESSAGE_SENDS)
+def test_the_full_check_holds_a_message_carrying_a_key(tmp_path, tool, key):
+    answer = hooks.decide(_payload(tmp_path, tool, {"to": "a", "text": "use " + key}), "claude")
+    assert answer["verdict"] == "refuse" and key not in json.dumps(answer)
+
+
+@pytest.mark.parametrize("text", ["the api key lives in Credential Manager; rotate the secret next week",
+                                  "run the Bearer token test", "skill-creator", "password reset flow is done"])
+@pytest.mark.parametrize("tool", ["mcp__archhub_agent_coordination__send", "SendMessage"])
+def test_the_full_check_lets_a_message_about_keys_pass(tmp_path, tool, text):
+    assert hooks.decide(_payload(tmp_path, tool, {"to": "a", "text": text}), "claude")["verdict"] == "allow"
+
+
+def test_an_ordinary_command_passes_the_full_check(tmp_path):
+    assert hooks.decide(_payload(tmp_path, "Bash", {"command": "git status"}), "claude")["verdict"] == "allow"

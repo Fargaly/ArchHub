@@ -113,6 +113,19 @@ def test_a_panic_is_a_deny(tmp_path, launcher_exe):
     assert "the launcher failed" in reason and hook_health.health()
 
 
+def test_a_call_that_never_arrives_is_a_deny_within_the_limit(tmp_path, launcher_exe):
+    """The limit counts from the launch: a caller that never closes stdin gets the launcher's own deny, not silence."""
+    exe = _install(tmp_path, "print('{}')", launcher_exe)
+    child = subprocess.Popen([str(exe), "--within", "3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    started = time.monotonic()
+    out = child.stdout.readline()  # stdin stays open
+    waited = time.monotonic() - started
+    child.stdin.close()
+    child.wait(timeout=30)
+    assert "did not arrive in time" in _launcher_denied(json.loads(out))
+    assert waited < 3, waited
+
+
 _PID = ctypes.windll.kernel32 if os.name == "nt" else None
 
 

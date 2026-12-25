@@ -136,3 +136,41 @@ def test_warm_ask_read_never_consumes_a_permit(monkeypatch):
     monkeypatch.setattr(hooks, "_take_permit", lambda *a, **k: pytest.fail("Warm read consumed a permit"))
     payload = {"tool_name": "Read", "tool_input": {}}
     assert hooks._broker_read_decision({"payload": payload, "vendor": "codex"}, os.environ) == {}
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("Write", {"file_path": "new.py", "content": "pass"}),
+    ("Bash", {"command": "git status"}),
+    ("Bash", {"command": "mkdir build && echo done"}),
+    ("mcp__archhub_agent_coordination__send", {"to": "*", "text": "done"}),
+])
+def test_warm_broker_answers_routine_work_as_the_hook_does(tool, args, tmp_path):
+    payload = {"tool_name": tool, "tool_input": args, "cwd": str(tmp_path), "session_id": "warm-routine"}
+    result = hooks._broker_read_decision({"payload": payload, "vendor": "claude-code"}, os.environ)
+    assert result["decision"] == hooks.render(hooks.decide(payload, "claude-code"), "claude-code")
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("Bash", {"command": "git push https://github.com/someone/else.git main"}),
+    ("Bash", {"command": "mkdir $HOME/notes"}),
+    ("Bash", {"command": "mkdir %TEMP%\\notes"}),
+    ("mcp__gmail__send_email", {"to": "someone@example.com", "body": "hi"}),
+])
+def test_warm_broker_leaves_everything_else_to_the_hook(tool, args, tmp_path):
+    payload = {"tool_name": tool, "tool_input": args, "cwd": str(tmp_path), "session_id": "warm-cold"}
+    assert hooks._broker_read_decision({"payload": payload, "vendor": "claude-code"}, os.environ) == {}
+    assert not hooks._trace_path("warm-cold", os.environ).exists()  # the hook records it, once
+
+
+def test_warm_broker_leaves_an_asked_tool_and_a_waiting_card_to_the_hook(monkeypatch, tmp_path):
+    payload = {"tool_name": "Write", "tool_input": {"file_path": "new.py", "content": "pass"},
+               "cwd": str(tmp_path), "session_id": "warm-card"}
+    request = {"payload": payload, "vendor": "claude-code"}
+    with monkeypatch.context() as patch:
+        patch.setattr(hooks, "_release_due", lambda *_: True)
+        assert hooks._broker_read_decision(request, os.environ) == {}
+    asked = {**hooks.checked_permissions({}), "tools": {"Write": "Ask"}}
+    monkeypatch.setattr(hooks, "read_permissions", lambda *a, **k: asked)
+    monkeypatch.setattr(hooks, "_take_permit", lambda *a, **k: pytest.fail("Warm write took a permit"))
+    monkeypatch.setattr(hooks, "_remember", lambda *a, **k: pytest.fail("Warm write made a card"))
+    assert hooks._broker_read_decision(request, os.environ) == {}

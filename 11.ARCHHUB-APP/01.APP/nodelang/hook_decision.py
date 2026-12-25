@@ -5615,8 +5615,8 @@ def _trace_root(environment) -> Path:
     return Path(chosen).parent if chosen else state_directory(environment)
 
 
-def trace_rules(event, action, facts, environment):
-    """Return (trifecta, looping) and remember this call; values are never stored."""
+def trace_rules(event, action, facts, environment, keep=True):
+    """Return (trifecta, looping) and remember this call; values are never stored. keep=False only looks."""
     if not event["session"]:
         return False, False, "skipped"
     from app.credential_lock import exclusive
@@ -5627,12 +5627,12 @@ def trace_rules(event, action, facts, environment):
             return True, False, "linked"  # nothing is written through a link, and the risk check fails closed (853be2354b30)
         path.parent.mkdir(parents=True, exist_ok=True)
         with exclusive(path):
-            return _record_trace(path, event, action, facts, environment)
+            return _record_trace(path, event, action, facts, environment, keep)
     except OSError as exc:
         return False, False, "unwritable: " + type(exc).__name__
 
 
-def _record_trace(path, event, action, facts, environment):
+def _record_trace(path, event, action, facts, environment, keep=True):
     try:
         trace = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -5652,6 +5652,8 @@ def _record_trace(path, event, action, facts, environment):
     trace = (trace + [{"at": time.time(), "tool": event["tool"], "action": action, "key": key,
                        "private": facts["private"], "untrusted": facts["untrusted"],
                        "written_paths": sorted(written)}])[-50:]
+    if not keep:
+        return trifecta, looping, "ok"
     root = _trace_root(environment)
     temporary = None
     try:
@@ -6064,8 +6066,9 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None, _r
     environment = os.environ if environment is None else environment
     result = _decide(payload, vendor, environment=environment, replay=replay, _read_broker=_read_broker,
                      _native_request=_native_request)
-    if result.get("_cold_required"):
-        return result
+    # The running app answers routine work only: an effect that is not a plain allow is decided again by the hook.
+    if result.get("_cold_required") or _read_broker and result.get("action") != "read" and not _plain_allow(result):
+        return {"_cold_required": True}
     scope = result.pop("_decision_scope", None)
     if scope and scope.get("standingClass"):
         result["standingPolicy"] = {"action": scope["standingClass"], "level": scope["standingLevel"]}
@@ -6076,6 +6079,11 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None, _r
                             paths=result.get("paths")):
             result.setdefault("notes", []).append("Decision log unavailable; the rule remains in this decision.")
     return result
+
+
+def _plain_allow(decision: dict) -> bool:
+    """Nothing to take, ask, hold, replay or route."""
+    return decision.get("verdict") == "allow" and not any(key in decision for key in ("hold", "permitAdmission", "route"))
 
 
 def held_effect_card(tool, args, summary, environment=None) -> str:
@@ -6107,7 +6115,9 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
     vendor = _ALIAS.get(vendor, vendor)
     event = normalize(payload, vendor)
     action, facts = classify(event, environment)
-    if action != "read":
+    if _read_broker and action != "read" and _release_due(environment):
+        return {"_cold_required": True}
+    if action != "read" and not _read_broker:
         # Replaying another card is effect maintenance, not part of admitting an unrelated read. Effects retain
         # the existing migration path; reads do not contend on its writer mutex or cold-load grant credentials.
         _release_draft_cards(environment)
@@ -6156,7 +6166,7 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
             and re.search(r"@|\+\d|\d{4,}|\d(?:[\s().-]*\d){6,}", content)):
         scanners["pii"], found, pii_cause = scan_pii(content)
         findings += found
-    trifecta, looping, scanners["trace"] = trace_rules(event, action, facts, environment)
+    trifecta, looping, scanners["trace"] = trace_rules(event, action, facts, environment, keep=not _read_broker)
     if trifecta:
         findings.append({"kind": "trace", "rule": "lethal-trifecta", "where": "session"})
     if looping:
@@ -6328,6 +6338,10 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
         paths.extend(re.findall(r"[A-Za-z]:[\\/][^\s\"\'<>]+", facts["text"]))
         paths = list(dict.fromkeys(paths))
         decision["paths"] = paths
+    if _read_broker:  # recorded only for a call answered here; one sent to the hook is recorded there, once
+        if action != "read" and not _plain_allow(decision):
+            return {"_cold_required": True}
+        scanners["trace"] = trace_rules(event, action, facts, environment)[2]
     decision["_decision_scope"] = scope
     from .baboom_reactions import emit
     try:
@@ -6756,10 +6770,10 @@ def _finish_pipe_take(reservation, delivered):
 
 
 def _broker_read_decision(request, environment):
-    """Warm admission for reads only; this endpoint never accepts an Approve or replays an effect.
+    """Warm admission for routine work: the same decide() as the hook, with nothing taken, asked or replayed.
 
-    The native launcher checks the same server SID/image/parent as the permit client. Unsupported requests
-    use its existing local Python path, so old servers and oversized requests remain compatible.
+    It never accepts an Approve. A read gets whatever decide() says; anything else only a plain allow, else the
+    native launcher runs its local Python path, as it does for oversized requests and older servers.
     """
     payload, vendor = request.get("payload"), request.get("vendor")
     if type(payload) is not dict or vendor not in ("codex", "claude", "claude-code", "gemini", "gemini-cli"):
@@ -6769,8 +6783,17 @@ def _broker_read_decision(request, environment):
             or not any(key in payload for key in ("tool_input", "args", "toolArgs", "input"))):
         return {}
     event = normalize(payload, _ALIAS.get(vendor, vendor))
-    if classify(event, environment)[0] != "read":
-        return {}
+    action = classify(event, environment)[0]
+    if action != "read":
+        data = event["input"]
+        # Without the agent's folder a relative path would be read against ArchHub's; a variable in the call may
+        # hold something else in ArchHub than in the agent; a send out of his account is the hook's to judge.
+        if (not isinstance(payload.get("cwd"), str) or not payload["cwd"] or not isinstance(data, dict)
+                or any(re.search(r"\$|%\w+%", str(data.get(key) or "")) for key in
+                       ("command", "cmd", "file_path", "path", "filePath", "notebook_path", "workdir"))
+                or action in ("send", "publish")
+                and _leaves_his_account(action, event["tool"], data, event.get("cwd") or "")):
+            return {}
     result = decide(payload, vendor, environment=environment, _read_broker=True)
     return {} if result.get("_cold_required") else {"decision": render(result, vendor)}
 
@@ -6823,7 +6846,8 @@ def serve_decisions(environment=None, capability=None) -> str:
             reply["taken"] = _take_native_admission_here(request.get("event"), request.get("asker"), environment,
                                                          _reservation=reservation)
         elif type(request) is dict and request.get("op") == "decide_tool":
-            reply = {"_cold_required": True}
+            # A launcher that says it retries is told the turns are taken; it asks again inside its own second.
+            reply = {"_busy": True} if request.get("retry") is True else {"_cold_required": True}
             if ordinary_slots.acquire(blocking=False):
                 ordinary_held.append(True)
                 reply = _broker_read_decision(request, environment)
@@ -8073,6 +8097,26 @@ _ROUTINE_RELEASE = "routine work never asks"
 _NO_FOLDER = "archhub-no-recorded-folder"
 
 
+def _recheck_due(row) -> bool:
+    return bool(row.get("status") == "pending" and not row.get("rechecked")
+                and (row.get("replay") or {}).get("kind") == "permit" and (row.get("replay") or {}).get("tool"))
+
+
+def _release_due(environment) -> bool:
+    """Whether the two card releases still have a row to look at: the running app leaves that call to the hook."""
+    path = _ask_path(environment)
+    if not path.is_file():
+        return False
+    permissions = read_permissions(environment)
+    if permissions["runMode"] == "Plan only":
+        return False
+    try:
+        rows = list(_read_holds(path)["holds"].values())
+    except OSError:
+        return True
+    return any(_recheck_due(row) or row.get("status") == "pending" and _draft_card(row, permissions) for row in rows)
+
+
 def _release_routine_cards(environment):
     """Cards made before routine work stopped asking (F1/A14): each pending agent card is judged once more by today's
     classification and run mode; one that would not ask now is closed as allowed. Each card is judged only once
@@ -8084,9 +8128,7 @@ def _release_routine_cards(environment):
     if permissions["runMode"] == "Plan only":
         return
     try:
-        rows = [row for row in _read_holds(path)["holds"].values()
-                if row.get("status") == "pending" and not row.get("rechecked")
-                and (row.get("replay") or {}).get("kind") == "permit" and (row.get("replay") or {}).get("tool")]
+        rows = [row for row in _read_holds(path)["holds"].values() if _recheck_due(row)]
     except OSError:
         return
     if not rows:

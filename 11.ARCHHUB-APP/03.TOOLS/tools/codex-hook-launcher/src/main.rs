@@ -461,17 +461,28 @@ fn broker_answer_at(vendor: Vendor, payload: &[u8], within: f64, root: PathBuf, 
         return None;
     }
     let body = std::str::from_utf8(payload).ok()?;
-    let request = format!("{{\"op\":\"decide_tool\",\"vendor\":{},\"payload\":{body}}}", quote(vendor.name()));
+    let request = format!("{{\"op\":\"decide_tool\",\"retry\":true,\"vendor\":{},\"payload\":{body}}}", quote(vendor.name()));
     let (sender, receiver) = std::sync::mpsc::channel();
     // A synchronous Windows pipe operation is isolated in this bounded worker. The process cannot wait on
     // a stalled server: the receive deadline ends this attempt and the existing fail-closed path remains.
+    // 2 s: a write with its secret scan takes about 1 s in the app, and the local check behind it still fits
+    let wait = Duration::from_secs_f64((within * 2.0 / 3.0).min(2.0));
+    let until = Instant::now() + wait;
     std::thread::spawn(move || {
-        let answer = broker_transport(&root, &state, request.as_bytes());
+        let mut answer = broker_transport(&root, &state, request.as_bytes());
+        // every deciding turn was taken (several hooks at once): ask again while this attempt still waits
+        while answer.as_deref().is_some_and(busy) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(25));
+            answer = broker_transport(&root, &state, request.as_bytes());
+        }
         let _ = sender.send(answer);
     });
-    let wait = Duration::from_secs_f64((within * 2.0 / 3.0).min(1.0));
     let answer = receiver.recv_timeout(wait).ok()??;
     broker_reply(vendor, &answer)
+}
+
+fn busy(bytes: &[u8]) -> bool {
+    matches!(parse(bytes), Ok(Json::Object(pairs)) if pairs.len() == 1 && pairs[0].0 == "_busy")
 }
 
 fn broker_reply(vendor: Vendor, bytes: &[u8]) -> Option<String> {
@@ -669,10 +680,10 @@ fn ask(payload: &[u8], within: f64, vendor: &str, python: &Path, script: &Path) 
     if !script.is_file() {
         return Err(format!("the hook decision is missing ({})", script.display()));
     }
-    contain()?;
     let limit = Duration::from_secs_f64(within * 2.0 / 3.0);
     let late = || format!("the hook decision gave no answer within {:.0} s", limit.as_secs_f64());
-    let deadline = Instant::now() + limit;
+    let deadline = Instant::now() + limit; // before the job object and the spawn, so they count too
+    contain()?;
     let mut command = Command::new(python);
     command.arg(script).args(["--vendor", vendor]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -795,17 +806,69 @@ fn after(vendor: Vendor, within: f64, payload: &[u8]) -> String {
     "{}".into()
 }
 
-fn run(arguments: &Arguments, payload: &[u8]) -> Result<String, String> {
+/// The instant this process started: the hook's limit runs from the launch, not from when main got to work
+/// (loading this exe and reading the call can take seconds on a busy PC).
+#[cfg(windows)]
+fn launched() -> Instant {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn GetProcessTimes(process: *mut std::ffi::c_void, created: *mut u64, exited: *mut u64,
+                           kernel: *mut u64, user: *mut u64) -> i32;
+    }
+    let (mut created, mut exited, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
+    let now = Instant::now();
+    if unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
+        return now;
+    }
+    // FILETIME: 100 ns steps since 1601, 11 644 473 600 s before 1970
+    let wall = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0) + 11_644_473_600.0;
+    let age = (wall - created as f64 / 1e7).clamp(0.0, MAX_WITHIN);
+    now.checked_sub(Duration::from_secs_f64(age)).unwrap_or(now)
+}
+
+#[cfg(not(windows))]
+fn launched() -> Instant {
+    Instant::now()
+}
+
+/// The call on stdin, read by the deadline: a caller that never closes it gets a deny, not silence.
+fn read_call(deadline: Instant) -> Result<Vec<u8>, String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut payload = Vec::new();
+        let read = std::io::stdin().take(CAP as u64 + 1).read_to_end(&mut payload);
+        let _ = sender.send(read.map(|_| payload));
+    });
+    match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok(payload)) if payload.len() > CAP => Err(format!("the call is larger than {CAP} bytes")),
+        Ok(Ok(payload)) => Ok(payload),
+        Ok(Err(e)) => Err(format!("the call could not be read ({e})")),
+        Err(_) => Err("the call did not arrive in time".into()),
+    }
+}
+
+/// The health record, never longer than a second: a stuck disk must not hold the answer's caller.
+fn note(vendor: Vendor, failing: bool, cause: &str) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let cause = cause.to_string();
+    std::thread::spawn(move || {
+        record(vendor, failing, &cause);
+        let _ = sender.send(());
+    });
+    let _ = receiver.recv_timeout(Duration::from_secs(1));
+}
+
+fn run(arguments: &Arguments, payload: &[u8], launched: Instant) -> Result<String, String> {
     if std::env::var_os("ARCHHUB_TEST_LAUNCHER_PANIC").is_some() {
         panic!("a test asked for a panic"); // proves the panic hook; it can only turn this call into a deny
     }
-    let started = Instant::now();
     if let Some(answer) = broker_answer(arguments.vendor, payload, arguments.within) {
         return Ok(answer);
     }
     // The warm attempt and cold fallback share the original deadline; trying the existing broker never
     // extends the registered hook budget. ask() takes two thirds of the remaining registration allowance.
-    let remaining = arguments.within - started.elapsed().as_secs_f64() * 1.5;
+    let remaining = arguments.within - launched.elapsed().as_secs_f64() * 1.5;
     if remaining <= 0.0 {
         return Err(format!("the hook decision gave no answer within {:.0} s", arguments.within * 2.0 / 3.0));
     }
@@ -844,27 +907,27 @@ fn on_panic(info: &std::panic::PanicHookInfo) {
 }
 
 fn main() {
+    let began = launched();
     std::panic::set_hook(Box::new(on_panic));
     let words: Vec<String> = std::env::args().skip(1).collect();
     let vendor = deny_format(&words);
     FORMAT.store(vendor as u8, Ordering::SeqCst);
-    let mut payload = Vec::new();
-    let read = std::io::stdin().take(CAP as u64 + 1).read_to_end(&mut payload)
-        .map_err(|e| format!("the call could not be read ({e})"))
-        .and_then(|_| if payload.len() > CAP { Err(format!("the call is larger than {CAP} bytes")) } else { Ok(()) });
     let parsed = arguments(&words);
+    let within = parsed.as_ref().map_or(30.0, |arguments| arguments.within);
+    let read = read_call(began + Duration::from_secs_f64(within * 2.0 / 3.0));
     if let Ok(Arguments { within, vendor, after: true }) = parsed {
         AFTER.store(true, Ordering::SeqCst);
-        say(&if read.is_ok() { after(vendor, within, &payload) } else { "{}".into() });
+        let left = (within - began.elapsed().as_secs_f64() * 1.5).max(0.0);
+        say(&read.map_or_else(|_| "{}".into(), |payload| after(vendor, left, &payload)));
         return;
     }
-    let answer = match parsed.and_then(|arguments| read.and_then(|_| run(&arguments, &payload))) {
+    let answer = match parsed.and_then(|arguments| read.and_then(|payload| run(&arguments, &payload, began))) {
         Ok(answer) => {
-            record(vendor, false, "");
+            note(vendor, false, "");
             answer
         }
         Err(cause) => {
-            record(vendor, true, &cause);
+            note(vendor, true, &cause);
             deny(vendor, &cause)
         }
     };

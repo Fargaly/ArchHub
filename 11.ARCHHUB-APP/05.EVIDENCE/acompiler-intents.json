@@ -15788,6 +15788,7 @@
         "02.TESTS/tests_replica/test_account_cloud_rows.py",
         "02.TESTS/tests_replica/test_account_share.py",
         "02.TESTS/tests/test_standing_approvals.py",
+        "01.APP/nodelang/user_paths.py",
         "01.APP/nodelang/agent_declarations.py",
         "01.APP/nodelang/application_update.py",
         "01.APP/nodelang/clean_revit_adapter.py",

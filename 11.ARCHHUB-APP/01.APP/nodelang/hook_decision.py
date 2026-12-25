@@ -4305,6 +4305,80 @@ def _pure_read(command: str, powershell: bool) -> bool:
     return powershell or not shell_set & (read | paths)
 
 
+# The second shape of a read: PowerShell that reads files and only looks at what it read. A positive list again: every
+# command, .NET type and method on the line is one of these, and anything the lexer does not know ends the release.
+_PS_TOKEN = re.compile(
+    r"""(?P<space>[ \t]+)|(?P<end>[;\r\n]+)|(?P<text>'(?:[^'\u2018-\u201b]|'')*')|"""
+    r"""(?P<filled>"(?:[^"`\u201c-\u201e]|`[rnt])*")|(?P<var>\$(?:env:)?[A-Za-z_]\w*)|(?P<type>\[[A-Za-z][\w.]*\])|"""
+    r"""(?P<static>::[A-Za-z]\w*)|(?P<member>\.[A-Za-z_]\w*)|(?P<word>[A-Za-z0-9_%?][\w.:\\/*?~-]*)|"""
+    r"""(?P<op>\$\(|@\(|\+\+|--|\+=|-=|\.\.|-[A-Za-z]+:?|[(){}\[\],+\-*/=|!])""")
+_PS_COMMANDS = (_PURE_READS - _PLAIN_FILES - {"grep", "head", "tail", "wc"}) | {
+    "get-filehash", "out-string", "write-output", "echo", "join-path", "foreach-object", "%", "?"}
+_PS_STATICS = {"io.file": {"readallbytes", "readalltext", "readalllines", "readlines", "exists"},
+               "regex": {"matches", "match", "ismatch", "replace", "split", "escape"},
+               "math": {"min", "max", "abs", "round", "floor", "ceiling"},
+               "string": {"join", "format", "isnullorempty", "isnullorwhitespace"},
+               "text.encoding": {"utf8", "ascii", "unicode"}}
+_PS_CASTS = frozenset(("int", "long", "double", "string", "char", "bool"))
+_PS_METHODS = frozenset(("indexof", "lastindexof", "substring", "getstring", "split", "trim", "trimstart", "trimend",
+                         "startswith", "endswith", "contains", "tostring", "tolower", "toupper", "padleft", "padright"))
+
+
+def _pure_expression(command: str, depth: int = 0) -> bool:
+    """$t=[IO.File]::ReadAllText('a'); foreach($l in $t -split "`n"){ if($l -match 'x'){ $l } }. Nothing that writes,
+    starts a program, reaches the network, calls a variable or reflects."""
+    tokens, at = [], 0
+    while at < len(command):
+        found = _PS_TOKEN.match(command, at)
+        if not found or depth > 4:
+            return False
+        tokens.append((found.lastgroup, found[0], at))
+        at = found.end()
+    spoken = [token for token in tokens if token[0] != "space"]
+    command_next, before = True, ("end", "", -1)
+    quoted = set()  # variables the line set to a plain text: a name on its own may be a program to another shell
+    for index, (kind, value, start) in enumerate(spoken):
+        after = spoken[index + 1] if index + 1 < len(spoken) else ("end", "", -1)
+        attached = before[2] >= 0 and before[2] + len(before[1]) == start
+        low = value.lower()
+        if value.lstrip("\"'").startswith(("\\\\", "//")):
+            return False  # a network share
+        if kind == "var" and before[0] == "end" and after[0] == "end" and low in quoted:
+            return False
+        if value == "=" and after[0] in ("text", "filled"):
+            quoted.add(before[1].lower())
+        if kind == "word" and command_next and not re.fullmatch(r"\d+(?:\.\.\d+)?", value):
+            if low not in _PS_COMMANDS and low not in ("if", "else", "elseif", "foreach"):
+                return False
+            piped = before[1] == "|"
+            if (low in ("%", "foreach-object") or piped and low == "foreach") and after[1] != "{":
+                return False  # ForEach-Object Delete calls a method by its name
+        elif kind == "type":
+            name = re.sub(r"^system\.", "", low[1:-1])
+            if not (after[0] == "static" and after[1][2:].lower() in _PS_STATICS.get(name, ())
+                    or after[0] != "static" and name in _PS_CASTS):
+                return False
+        elif kind == "static" and not (before[0] == "type" and attached):
+            return False
+        elif kind == "member" and not (attached and (before[0] in ("var", "member", "static", "text", "filled")
+                                                     or before[1] in (")", "]"))
+                                       and (after[1] != "(" or low[1:] in _PS_METHODS)):
+            return False
+        elif value in ("=", "+=", "-=", "++", "--") and (before[0] != "var" or ":" in before[1]):
+            return False  # only a variable of this line is set
+        elif kind == "filled":
+            for opening in re.finditer(r"\$\(", value):
+                level, end = 1, opening.end()
+                while level and end < len(value) - 1:
+                    level += {"(": 1, ")": -1}.get(value[end], 0)
+                    end += 1
+                if level or not _pure_expression(value[opening.end():end - 1], depth + 1):
+                    return False
+        command_next = kind == "end" or value in ("|", "{", "}", "(", "$(", "@(", "=", "+=")
+        before = (kind, value, start)
+    return True
+
+
 def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
     """A payment, a spend or a deploy, whether named by the tool (or the op it dispatches), carried as an amount in its
     arguments, or typed as a shell command (D-056: always asks)."""
@@ -4326,7 +4400,12 @@ def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
     try:
         held_line = _deploy_text(command, cwd or (str(data.get("cwd") or data.get("workdir") or "")
                                                   if isinstance(data, dict) else ""))
-        return held_line and not (typed and _pure_read(command, bool(re.search(r"(?i)powershell|pwsh", tool))))
+        if not held_line or not typed:
+            return held_line
+        # Codex's "shell" is PowerShell on Windows; under a bash tool a backtick would run.
+        spoken = os.name == "nt" and not re.search(r"(?i)bash", tool)
+        return not (_pure_read(command, bool(re.search(r"(?i)powershell|pwsh", tool)))
+                    or spoken and _pure_expression(command))
     finally:
         _RELEASE_ENV_SET.reset(token)
 

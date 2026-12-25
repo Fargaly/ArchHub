@@ -608,6 +608,48 @@ def test_bash_never_releases_its_own_last_argument(tmp_path, monkeypatch):
     assert _verdicts("Bash", call, tmp_path)["Run without asking"] == ("ask", "money-or-deploy")
 
 
+# Founder 2026-12-25: reading a file with .NET and looking at the text is a read; its path is not a program to run.
+READ_EXPRESSIONS = [
+    "$b=[IO.File]::ReadAllBytes('{f}'); $t=[Text.Encoding]::UTF8.GetString($b); $i=$t.IndexOf(\"'key'\"); "
+    "$seg=$t.Substring($i-20, 260); ($seg -replace \"`r\",'<CR>' -replace \"`n\",\"<LF>`n\"); "
+    "\"bytes=$($b.Length) chars=$($t.Length)\"",
+    "$t=[IO.File]::ReadAllText('{f}'); \"cr={{0}} lf={{1}}\" -f ([regex]::Matches($t,\"`r\")).Count, $t.Length",
+    "$p=Get-Content '{f}'; \"count $($p.Count)\"; $p[356..364]; $n=0; foreach($l in $p){{$n++; "
+    "if($l -match 'projects'){{ \"list line $n\" }} }}; $p[($last-3)..($last+1)]",
+]
+NOT_A_READ = [
+    "[IO.File]::WriteAllText('{f}', 'x')", "[Diagnostics.Process]::Start('{f}')", "& $x", ". $x", "iex $t",
+    "Invoke-RestMethod https://example.com/x", "$r=fly deploy", "if($t){{ fly deploy }}", "$t | % Delete",
+    "$t | ForEach-Object Delete", "(gci x).Replace('a','b')", "$t.Invoke()", "[scriptblock]::Create($t).Invoke()",
+    "$env:PATH='x'", "$t > out.ps1", "[IO.File]::ReadAllText('\\\\host\\share\\a')", "\"$(fly deploy)\"",
+    "\"`t$(fly deploy)\"", "gc x; fly deploy",
+]
+
+
+@pytest.mark.parametrize("command", READ_EXPRESSIONS)
+def test_reading_a_file_with_dotnet_is_a_read(tmp_path, command):
+    script = tmp_path / "starters.py"
+    script.write_text('import os\nos.system("fly deploy")\n', encoding="utf-8")
+    for tool in ("shell", "PowerShell"):
+        assert not hook_decision._money_or_deploy(tool, tool, {"command": command.format(f=script)}, str(tmp_path))
+
+
+@pytest.mark.parametrize("more", NOT_A_READ)
+def test_a_read_followed_by_an_action_still_waits(tmp_path, more):
+    script = tmp_path / "starters.py"
+    script.write_text('import os\nos.system("fly deploy")\n', encoding="utf-8")
+    line = "$t=[IO.File]::ReadAllText('{f}'); " + more
+    assert hook_decision._money_or_deploy("PowerShell", "PowerShell", {"command": line.format(f=script)}, str(tmp_path))
+    assert not hook_decision._pure_expression(line.format(f=script)), line
+
+
+def test_a_bash_tool_never_takes_the_powershell_release(tmp_path):
+    script = tmp_path / "starters.py"
+    script.write_text('import os\nos.system("fly deploy")\n', encoding="utf-8")
+    line = "$t=[IO.File]::ReadAllText('%s'); $t.Length" % script
+    assert hook_decision._money_or_deploy("Bash", "Bash", {"command": line}, str(tmp_path))
+
+
 # The run mode, its lock and each project's run mode live in these files: an agent writing one could switch every card
 # off. They are refused by where they are, whatever is written, in every run mode. Reading them stays free.
 HIS = ["settings.json", "settings/settings.json", "settings/workspaces.json"]

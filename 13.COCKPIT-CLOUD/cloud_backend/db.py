@@ -1597,6 +1597,21 @@ def consume_code(code: str, code_verifier: str) -> Optional[str]:
         return user_id
 
 
+def read_code(code: str) -> Optional[dict]:
+    """{user_id, code_challenge} of a live one-time code, without spending it."""
+    with connect() as con:
+        r = con.execute("SELECT user_id, code_challenge FROM codes WHERE code = ? AND expires_at >= ?",
+                        (code, int(time.time()))).fetchone()
+    return dict(r) if r else None
+
+
+def spend_code(code: str) -> bool:
+    """Spend a one-time code whose holder was already checked (main.finish_browser_sign_in); True exactly once."""
+    with connect() as con:
+        return con.execute("DELETE FROM codes WHERE code = ? AND expires_at >= ?",
+                           (code, int(time.time()))).rowcount == 1
+
+
 def issue_social_oauth_state(*, nonce: str, user_id: str, device_id: str,
                              session_digest: str, provider: str,
                              return_url: str, ttl_seconds: int = 600) -> dict:

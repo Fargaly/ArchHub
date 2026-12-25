@@ -57,10 +57,11 @@ def test_the_phone_subscribes_and_a_note_is_pushed_signed_and_without_private_te
     assert len(_b64(key)) == 65
     sub = {"endpoint": "https://fcm.googleapis.com/fcm/send/abc",
            "keys": {"p256dh": RFC["ua_public"], "auth": RFC["auth"]}}
-    client.cookies.set("archhub_session", token)  # the phone's own page: PATCH takes the session cookie
-    assert client.patch("/v1/phone/push", json={"subscription": sub}).json() == {"ok": True, "phones": 1}
+    client.cookies.set("__Host-archhub_session", token)  # the phone's own page: PATCH takes the session cookie
+    page = {"Origin": str(client.base_url).rstrip("/")}
+    assert client.patch("/v1/phone/push", json={"subscription": sub}, headers=page).json() == {"ok": True, "phones": 1}
     bad = dict(sub, endpoint="https://evil.example/collect")
-    assert client.patch("/v1/phone/push", json={"subscription": bad}).status_code == 422
+    assert client.patch("/v1/phone/push", json={"subscription": bad}, headers=page).status_code == 422
     client.cookies.clear()
     assert client.post("/v1/phone/notify", json={"kind": "needs", "title": "x"}).status_code == 401
     r = client.post("/v1/phone/notify", headers=_auth(token), json={"kind": "needs", "title": "Send to client"})

@@ -171,7 +171,7 @@ def test_the_cockpit_cookie_decides_only_from_the_cockpits_own_origin(client):
     token = _token(FOUNDER)
     held = _payload(_call(client, token, "cockpit_users_set_plan", {"email": PERSON, "plan": "firm"}))
     url = "/founder/api/agent-approvals/%s/decide" % held["approval_id"]
-    client.cookies.set("founder_session", token)
+    client.cookies.set("__Host-founder_session", token)
     assert client.post(url, json={"approve": True}).status_code == 403                                   # no Origin
     assert client.post(url, json={"approve": True}, headers={"Origin": "https://evil.example"}).status_code == 403
     assert db.get_user_by_email(PERSON)["plan"] != "firm"

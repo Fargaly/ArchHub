@@ -72,8 +72,10 @@ class TestWebsiteAccountSignIn:
         import main
         web = TestClient(main.app, base_url="https://testserver")
         code = google_code(web, monkeypatch, "websignin@studio.com")
-        r = web.post("/v1/auth/exchange", json={"code": code, "code_verifier": ""})
-        assert r.status_code == 200
+        web.headers.update({"Origin": "https://testserver"})
+        r = web.post("/auth/return", json={"code": code})
+        assert r.status_code == 200 and "token" not in r.json()
+        token = web.cookies["__Host-archhub_session"]
         cookie = r.headers["set-cookie"].lower()
         assert "archhub_session=" in cookie and "httponly" in cookie
         assert "secure" in cookie and "samesite=lax" in cookie
@@ -82,7 +84,7 @@ class TestWebsiteAccountSignIn:
         assert web.get("/v1/me").status_code == 200  # a refresh keeps the session
         # The cookie never stands in for the bearer on a POST.
         assert web.post("/v1/auth/refresh").status_code == 401
-        web.post("/v1/auth/logout", headers={"Authorization": "Bearer " + r.json()["token"]})
+        web.post("/v1/auth/logout", headers={"Authorization": "Bearer " + token})
         assert web.get("/v1/me").status_code == 401
 
 

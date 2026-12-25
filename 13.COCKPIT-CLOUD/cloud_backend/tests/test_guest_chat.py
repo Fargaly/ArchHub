@@ -66,3 +66,17 @@ def test_guests_are_bounded_by_the_daily_free_cap_not_the_trial_quota(client, mo
     codes = [client.post("/v1/guest/chat/completions", json=ASK, headers={"X-Guest-Key": "right-key"}).status_code
              for _ in range(4)]
     assert codes == [200, 200, 200, 402], codes
+
+def test_the_baboom_site_server_reaches_guest_chat_with_no_cookie_and_no_origin(client, monkeypatch):
+    """The site's own server calls this for a signed-out visitor and names itself by its key alone. A browser page
+    never does, so the page-origin rule neither helps nor stops it, and no account cookie matters to it."""
+    import edge
+    monkeypatch.setenv("BABOOM_GUEST_KEY", "right-key")
+
+    def ask(headers):
+        return client.post("/v1/guest/chat/completions", json=ASK, headers=headers).status_code
+    key = {"X-Guest-Key": "right-key"}
+    assert ask(key) == 200
+    assert ask({**key, "Origin": "https://baboom.archhub.io", "Sec-Fetch-Site": "same-site"}) == 200
+    assert ask({**key, "Cookie": edge.SESSION_COOKIE + "=stale"}) == 200
+    assert ask({"Origin": "https://baboom.archhub.io"}) == 404

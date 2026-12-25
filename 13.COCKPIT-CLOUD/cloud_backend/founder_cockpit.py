@@ -29,6 +29,8 @@ canonical tier prices in config.PLANS and is clearly labelled as an estimate.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -40,7 +42,7 @@ from urllib.parse import quote as _urlquote, urlparse
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Body, Cookie, Header, HTTPException, Request
+from fastapi import APIRouter, Body, Cookie, Form, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
@@ -48,12 +50,13 @@ from pathlib import Path
 
 import config
 import db
+from edge import FOUNDER_COOKIE, own_origin
 
 # Name of the cookie the browser carries to authenticate the founder. It holds
 # the SAME bearer token the API uses; it is set HttpOnly + Secure + SameSite=Lax
-# by POST /founder/login and read as an alternate token source by
-# require_founder (so a plain browser navigation to /founder works).
-FOUNDER_COOKIE = "founder_session"
+# by /founder/claim and read as an alternate token source by
+# require_founder (so a plain browser navigation to /founder works). edge.AccountCookies
+# takes it off any request the Cockpit's own pages did not make.
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +108,7 @@ def _founder_user_for_token(token: Optional[str]) -> Optional[dict]:
 def require_founder(
     request: Request,
     authorization: Optional[str] = Header(None),
-    founder_session: Optional[str] = Cookie(None),
+    founder_session: Optional[str] = Cookie(None, alias=FOUNDER_COOKIE),
 ) -> dict:
     """FastAPI dependency: resolve the caller via the SAME token/me() path
     the rest of the API uses (db.user_for_token), then allow ONLY the
@@ -115,7 +118,7 @@ def require_founder(
     The founder token may arrive via EITHER source, validated identically:
       - `Authorization: Bearer <token>` header (API clients, curl), OR
       - the `founder_session` cookie (a browser navigating to /founder),
-        set by POST /founder/login.
+        set by /founder/claim.
     The header wins when both are present. There is no other bypass: a
     missing token, an invalid token, and a valid token for a non-founder
     user ALL resolve to 403 founder_only.
@@ -2137,6 +2140,18 @@ def api_purge_test_users(
 
 
 _COCKPIT_ASSETS = Path(__file__).resolve().parent / "cockpit_assets"
+
+
+def _page(name: str) -> HTMLResponse:
+    """One Cockpit page. Only the scripts written in the file itself run in it: each is named by its hash."""
+    text = (_COCKPIT_ASSETS / name).read_text(encoding="utf-8")
+    scripts = " ".join("'sha256-%s'" % base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode("ascii")
+                       for body in re.findall(r"<script>(.*?)</script>", text, re.S)) or "'none'"
+    return HTMLResponse(text, headers={"Cache-Control": "no-store", "Content-Security-Policy": (
+        "default-src 'none'; script-src %s; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; "
+        "connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'" % scripts)})
+
+
 _ASSET_SUFFIXES = frozenset({"js", "jsx", "html", "css", "json", "png", "svg", "woff2", "map"})
 
 
@@ -2286,7 +2301,7 @@ def cockpit_map(_founder: dict = Depends(require_founder)) -> HTMLResponse:
     fill: the app stopped sending that projection when the universal graph was retired
     (D-014 NOGRAPH; the app's relay starts with no map source). So this says that, and
     asks the founder to do nothing."""
-    return HTMLResponse((_COCKPIT_ASSETS / "map-retired.html").read_text(encoding="utf-8"))
+    return _page("map-retired.html")
 
 
 @router.get("", response_class=HTMLResponse)
@@ -2296,7 +2311,7 @@ def cockpit_page(_founder: dict = Depends(require_founder)) -> HTMLResponse:
     panel to manage the application from, not a dashboard"). One static page;
     every list and action on it calls the /founder/api/* routes, which share
     this route's founder gate, and every action lands in the founder audit log."""
-    return HTMLResponse((_COCKPIT_ASSETS / "admin.html").read_text(encoding="utf-8"))
+    return _page("admin.html")
 
 
 # --- The door (the ONLY ungated cockpit routes) -------------------------------
@@ -2316,15 +2331,35 @@ def login_page() -> HTMLResponse:
 
 
 @router.get("/claim")
-def login_claim(code: str = "") -> Response:
-    """Finish the emailed sign-in: spend the code, set the cockpit cookie.
+def login_claim(request: Request, code: str = "") -> Response:
+    """Finish the app's hand-off. A browser whose Cockpit is open on another founder
+    account is asked first; the link alone never swaps the account."""
+    code = (code or "").strip()
+    held = _founder_user_for_token(request.cookies.get(FOUNDER_COOKIE, ""))
+    row = db.read_code(code) if held else None
+    owner = db.get_user(row["user_id"]) if row else None
+    if owner is not None and owner["id"] != held["id"]:
+        return HTMLResponse(_login_html(switch=(str(held.get("email") or ""), str(owner.get("email") or ""), code)))
+    return _claim(code)
+
+
+@router.post("/claim")
+def login_claim_confirmed(request: Request, code: str = Form("")) -> Response:
+    """The person chose to switch, on this origin's own page."""
+    if not own_origin(request.scope):
+        raise HTTPException(status_code=403, detail="founder_only")
+    return _claim((code or "").strip())
+
+
+def _claim(code: str) -> Response:
+    """Spend the code, set the cockpit cookie.
 
     The cookie value is a server-minted token (db.issue_token via
     auth.exchange_code), never anything the visitor typed. A code that is
     expired, already spent, or belongs to any account other than the founder's
     lands back on the door page with one generic message."""
     import auth as _auth
-    payload = _auth.exchange_code(code=(code or "").strip(), code_verifier="")
+    payload = _auth.exchange_code(code=code, code_verifier="")
     token = (payload or {}).get("token") if isinstance(payload, dict) else None
     user = _founder_user_for_token(str(token)) if token else None
     if user is None:
@@ -2332,24 +2367,32 @@ def login_claim(code: str = "") -> Response:
             _login_html(error="That cockpit link is used, expired or not for this cockpit. "
                               "Open a new one from ArchHub."),
             status_code=401)
-    resp = RedirectResponse(url="/founder", status_code=303)
+    from studio_tunnel import FORGET
+    resp = RedirectResponse(url="/founder", status_code=303, headers=FORGET)
     resp.set_cookie(
         key=FOUNDER_COOKIE,
         value=str(token),
         httponly=True,
         secure=True,
         samesite="lax",
-        path="/founder",
+        path="/",
         max_age=90 * 86400,
     )
+    _forget_old_cookie(resp)
     return resp
+
+
+def _forget_old_cookie(resp: Response) -> None:
+    """The cookie's name before __Host-; it opens nothing now."""
+    resp.delete_cookie(key="founder_session", path="/founder", secure=True, httponly=True, samesite="lax")
 
 
 @router.get("/logout")
 def logout() -> Response:
     """Clear the founder_session cookie and bounce to the login page."""
     resp = RedirectResponse(url="/founder/login", status_code=303)
-    resp.delete_cookie(key=FOUNDER_COOKIE, path="/founder")
+    resp.delete_cookie(key=FOUNDER_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    _forget_old_cookie(resp)
     return resp
 
 
@@ -2432,12 +2475,19 @@ _LOGIN_HTML_TMPL = """<!doctype html>
 """
 
 
-def _login_html(error: Optional[str] = None, notice: Optional[str] = None) -> str:
+def _login_html(error: Optional[str] = None, notice: Optional[str] = None,
+                switch: Optional[tuple] = None) -> str:
     """Render the login page. `error` / `notice`, if given, are HTML-escaped and
     shown in a banner; neither the submitted token nor the submitted email is
     ever reflected back into the page."""
     block = (f'<div class="err">{_html.escape(error)}</div>') if error else ""
     good = (f'<div class="ok">{_html.escape(notice)}</div>') if notice else ""
+    if switch:
+        held, wanted, code = (_html.escape(value, quote=True) for value in switch)
+        good += (f'<div class="ok">This browser has the Cockpit open as {held}. This link opens it as {wanted}.</div>'
+                 f'<form method="post" action="/founder/claim"><input type="hidden" name="code" value="{code}">'
+                 f'<button>Continue as {wanted}</button></form><p class="help"><a href="/founder" '
+                 f'style="color:inherit">Stay as {held}</a></p>')
     return (_LOGIN_HTML_TMPL
             .replace("{error_block}", block)
             .replace("{notice_block}", good))

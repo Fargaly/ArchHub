@@ -126,10 +126,10 @@ def test_the_claim_cookie_is_server_minted_and_hardened(client):
     ).json()["claim_url"]
     code = claim.split("code=", 1)[1]
     landed = client.get("/founder/claim?code=" + code, follow_redirects=False)
-    cookie = landed.cookies.get("founder_session")
+    cookie = landed.cookies.get("__Host-founder_session")
     assert cookie and cookie != code and cookie != token
     set_cookie = landed.headers.get("set-cookie", "")
-    assert "HttpOnly" in set_cookie and "Secure" in set_cookie and "Path=/founder" in set_cookie
+    assert "HttpOnly" in set_cookie and "Secure" in set_cookie and "Path=/;" in set_cookie
 
 
 def test_a_hostile_state_never_steers_a_redirect(client):

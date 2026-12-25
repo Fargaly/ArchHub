@@ -30,7 +30,12 @@ Deploy:
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import html as _html
 import os
+import secrets
 import time
 import urllib.parse
 
@@ -96,13 +101,14 @@ app.add_middleware(
 
 # The website's account page (archhub.io/account/) reads /v1/* with
 # credentials:'include'. A browser Google sign-in on this host leaves the
-# session token in this HttpOnly cookie (set by /v1/auth/exchange). archhub.io
+# session token in this HttpOnly cookie (set by POST /auth/return). archhub.io
 # and api.archhub.io are the same site, so SameSite=Lax sends it on that fetch.
-WEB_SESSION_COOKIE = "archhub_session"
+WEB_SESSION_COOKIE = edge.SESSION_COOKIE
+# This browser's half of a sign-in it started: the verifier whose hash the one-time code is bound to.
+SIGN_IN_COOKIE = "__Host-archhub_signin"
+_WEB_CHALLENGE = "web."
 # The one website page a browser sign-in may return to (/signin?next=account).
 WEB_ACCOUNT_URL = "https://archhub.io/account/"
-# ArchHub on any device: the account's Studio, carried from one of its PCs (studio_tunnel.py).
-WEB_STUDIO_URL = "https://api.archhub.io/studio/"
 
 
 # Sent on every response (self-audit res-095). The CSP lists what the pages
@@ -137,11 +143,12 @@ async def _security_headers(request: Request, call_next):
 
 @app.middleware("http")
 async def _web_session_cookie(request: Request, call_next):
-    # Cookie stands in for the bearer only on reads and PATCH: a cross-site
-    # PATCH always needs a CORS preflight, and Lax keeps the cookie off
-    # cross-site POSTs, so no endpoint becomes a CSRF target.
+    # edge.AccountCookies has already taken the cookie off a request no page of
+    # ours made. It stands in for the bearer on reads and PATCH, and on the one
+    # POST this origin's own /invite page sends.
     cookie = request.cookies.get(WEB_SESSION_COOKIE, "")
-    if (cookie and request.method in ("GET", "HEAD", "PATCH")
+    if (cookie and (request.method in ("GET", "HEAD", "PATCH")
+                    or (request.method, request.url.path) == ("POST", "/v1/companies/invites/accept"))
             and request.url.path.startswith("/v1/")
             and "authorization" not in request.headers):
         request.scope["headers"] = list(request.scope["headers"]) + [
@@ -149,6 +156,7 @@ async def _web_session_cookie(request: Request, call_next):
     return await call_next(request)
 
 
+app.add_middleware(edge.AccountCookies, site_origins=_cors_origins())
 # Outermost: every layer below (rate limits, routes, uvicorn's access log) sees
 # the caller Fly's proxy vouches for, never the proxy's own address.
 app.add_middleware(edge.FlyClientAddress)
@@ -201,10 +209,10 @@ import social_oauth  # noqa: E402  (cloud-owned LinkedIn/Meta publisher app brok
 app.include_router(social_oauth.router)
 import account_sync  # noqa: E402  (D-051 one per-account sync owner; connections first)
 app.include_router(account_sync.router)
-import offline_studio  # noqa: E402  (T4: the Studio and chat with no PC online)
+import offline_studio  # noqa: E402  (T4: chat with no PC online)
 app.include_router(offline_studio.router)
 
-# ArchHub on any device: the account's own Studio, carried from one of its PCs (studio_tunnel.py).
+# The Studio is not served from this address (studio_tunnel.py).
 import studio_tunnel  # noqa: E402
 app.include_router(studio_tunnel.router)
 import phone_push  # noqa: E402  (Web Push to the account's phones)
@@ -467,7 +475,9 @@ _PKCE_VERIFIER_MIN_LEN = 43
 
 
 @app.post("/v1/auth/exchange")
-def exchange(req: ExchangeReq, response: Response) -> dict:
+def exchange(req: ExchangeReq) -> dict:
+    """A client that holds its own session (the desktop, the BABOOM site's server) spends its code here.
+    It never signs a browser in: that is POST /auth/return."""
     verifier = req.code_verifier or ""
     if verifier and len(verifier) < _PKCE_VERIFIER_MIN_LEN:
         # A verifier was supplied but is too short to be a real PKCE
@@ -479,13 +489,6 @@ def exchange(req: ExchangeReq, response: Response) -> dict:
     )
     if payload is None:
         raise HTTPException(status_code=400, detail="invalid_or_expired")
-    token = payload.get("token") if isinstance(payload, dict) else None
-    if token:
-        # A browser that finishes sign-in here keeps the session for the
-        # website's account page; a desktop client simply ignores it.
-        response.set_cookie(WEB_SESSION_COOKIE, str(token), httponly=True,
-                            secure=True, samesite="lax", path="/",
-                            max_age=db.TOKEN_TTL_SECONDS)
     return payload
 
 
@@ -500,8 +503,12 @@ def exchange(req: ExchangeReq, response: Response) -> dict:
 # "google_login_unconfigured"} via the GoogleLoginUnconfigured guard —
 # nothing else changes, so this is safe to deploy before the founder
 # supplies credentials.
+def _s256(verifier: str) -> str:
+    return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("utf-8")).digest()).rstrip(b"=").decode("ascii")
+
+
 @app.get("/v1/auth/google/start")
-def google_start(code_challenge: str = "", redirect: str = "",
+def google_start(response: Response, code_challenge: str = "", redirect: str = "",
                  state: str = "") -> dict:
     """Step 1: hand the desktop client the Google consent URL.
 
@@ -536,6 +543,12 @@ def google_start(code_challenge: str = "", redirect: str = "",
         raise HTTPException(
             status_code=400,
             detail={"error": "google_redirect_not_allowed"})
+    verifier = ""
+    if not code_challenge and not redirect:
+        # A sign-in this browser both starts and finishes: the code is bound to a
+        # verifier only this browser keeps.
+        verifier = secrets.token_urlsafe(48)
+        code_challenge = _WEB_CHALLENGE + _s256(verifier)
     try:
         url = google_auth.build_authorization_url(
             code_challenge=code_challenge, redirect=redirect,
@@ -547,6 +560,9 @@ def google_start(code_challenge: str = "", redirect: str = "",
     except google_auth.GoogleLoginUnconfigured:
         raise HTTPException(status_code=503,
                             detail={"error": "google_login_unconfigured"})
+    if verifier:
+        response.set_cookie(SIGN_IN_COOKIE, verifier, httponly=True, secure=True,
+                            samesite="lax", path="/", max_age=900)
     return {"auth_url": url}
 
 
@@ -718,7 +734,6 @@ async def guest_chat(req: Request, x_guest_key: str | None = Header(None)):
     """BABOOM site visitors who have not signed in (founder 2026-12-23: real answers before sign-in).
     Only the chat box on the BABOOM site holds the key; every guest shares one free-tier actor, so its daily free cap
     bounds what all guests can spend. No key configured -> the route does not exist."""
-    import hmac
     key = os.environ.get("BABOOM_GUEST_KEY", "")
     if not key or not x_guest_key or not hmac.compare_digest(x_guest_key.encode(), key.encode()):
         raise HTTPException(status_code=404, detail="not_found")
@@ -1594,13 +1609,8 @@ async def stripe_webhook(req: Request) -> dict:
 # only). A desktop that opened /signin with its PKCE challenge + loopback
 # gets them threaded through, so it finishes on its own loopback.
 _GOOGLE_SIGNIN_JS = """
-function sessionToken() {
-  try { return localStorage.getItem('archhub_session_token') || ''; }
-  catch (e) { return ''; }
-}
-function forgetSession() {
-  try { localStorage.removeItem('archhub_session_token'); } catch (e) {}
-}
+// The session is an HttpOnly cookie this script cannot read; an earlier version kept a copy here.
+try { localStorage.removeItem('archhub_session_token'); } catch (e) {}
 async function continueWithGoogle(desktop) {
   const out = document.getElementById('out');
   const btn = document.getElementById('google');
@@ -1611,7 +1621,7 @@ async function continueWithGoogle(desktop) {
   if (desktop && desktop.state) q.set('state', desktop.state);
   if (!(desktop && desktop.redirect)) {
     const after = (typeof AFTER === 'string' && AFTER)
-      ? AFTER : location.pathname + location.search;
+      ? AFTER : location.pathname === '/signin' ? '' : location.pathname + location.search;
     try { localStorage.setItem('archhub_after_signin', after); } catch (e) {}
   }
   try {
@@ -1680,7 +1690,7 @@ const AFTER = __AFTER__;
 """ + _GOOGLE_SIGNIN_JS + """
 </script></body></html>"""
     # ?next=account (the website's sign-in links) lands on archhub.io/account/.
-    after = _json.dumps(WEB_ACCOUNT_URL if next == "account" else WEB_STUDIO_URL if next in ("studio", "phone") else "")
+    after = _json.dumps(WEB_ACCOUNT_URL if next == "account" else "")
     return HTMLResponse(content=html.replace("__DESKTOP__", desktop)
                         .replace("__AFTER__", after))
 
@@ -1698,8 +1708,9 @@ def auth_return(code: str = "", redirect: str = "",
         converges here and bounces home.
       * A desktop LOOPBACK URL (http://127.0.0.1:<port>/cb) — 302 with
         ?code=... so the desktop's loopback server catches it.
-      * No redirect — the plain browser finisher below exchanges the
-        code here + drops a session token in localStorage.
+      * No redirect — the plain browser finisher below: POST /auth/return
+        checks that this browser started the sign-in and keeps the session
+        in an HttpOnly cookie.
 
     SECURITY (open-redirect / CodeQL "URL redirection from remote
     source"): the only non-empty redirects ever honoured are (a) an
@@ -1759,55 +1770,95 @@ def auth_return(code: str = "", redirect: str = "",
   <div id='out'></div>
 </div>
 <script>
-// Browser-direct exchange. A Google sign-in begun in this browser
-// carries no PKCE pair: the code row has an empty code_challenge and
-// the one-time code is consumed without a verifier.
 const code = "{safe_code}";
-(async function() {{
-  const card = document.getElementById('card');
-  const out = document.getElementById('out');
-  if (!code) {{
-    card.querySelector('h1').textContent = 'Missing code';
-    out.innerHTML = '<div class="err">No sign-in code in the address.</div>'
-      + '<a class="btn" href="/signin">Back to sign-in</a>';
+const card = document.getElementById('card'), out = document.getElementById('out');
+function say(title, text) {{
+  card.querySelector('h1').textContent = title;
+  card.querySelector('p').textContent = text;
+  out.textContent = '';
+}}
+function button(label, act) {{
+  const b = document.createElement('a');
+  b.className = 'btn'; b.style.marginRight = '10px'; b.textContent = label;
+  if (typeof act === 'string') b.href = act;
+  else {{ b.href = '#'; b.onclick = () => {{ act(); return false; }}; }}
+  out.appendChild(b);
+}}
+async function finish(confirmed) {{
+  let back = '';
+  try {{ back = localStorage.getItem('archhub_after_signin') || ''; }} catch (e) {{}}
+  let r, d;
+  try {{
+    r = await fetch('/auth/return', {{ method:'POST', headers:{{'Content-Type':'application/json'}},
+                                       body: JSON.stringify({{ code, confirmed }}) }});
+    d = await r.json();
+  }} catch (e) {{ say('Not signed in', 'The server did not answer.'); button('Try again', '/signin'); return; }}
+  if (d.confirm) {{
+    say('Sign in as ' + d.email + '?', d.current
+      ? 'This browser is signed in as ' + d.current + '. Continue only if you want to switch to ' + d.email + '.'
+      : 'This sign-in was not started in this browser. Continue only if ' + d.email + ' is your account.');
+    button('Continue as ' + d.email, () => finish(true));
+    button(d.current ? 'Stay as ' + d.current : 'Cancel', d.current ? '/dashboard' : '/signin');
     return;
   }}
-  try {{
-    const r = await fetch('/v1/auth/exchange', {{
-      method:'POST',
-      headers:{{'Content-Type':'application/json'}},
-      body: JSON.stringify({{ code, code_verifier: '' }}),
-    }});
-    if (!r.ok) {{
-      const d = await r.json().catch(()=>({{detail:'unknown'}}));
-      let msg = d.detail; if (typeof msg === 'object') msg = JSON.stringify(msg);
-      card.querySelector('h1').textContent = 'Exchange failed';
-      out.innerHTML = '<div class="err">' + (msg||'unknown') + '</div>'
-        + '<a class="btn" href="/signin">Try again</a>';
-      return;
-    }}
-    const j = await r.json();
-    const token = j.token || j.access_token || '';
-    localStorage.setItem('archhub_session_token', token);
-    // Back to the page that started the sign-in (same-origin paths only).
-    let back = '';
-    try {{ back = localStorage.getItem('archhub_after_signin') || '';
-          localStorage.removeItem('archhub_after_signin'); }} catch (e) {{}}
-    if ((back.charAt(0) === '/' && back.charAt(1) !== '/'
-         && back.indexOf(':') < 0) || back === "{WEB_ACCOUNT_URL}") {{
-      location.replace(back); return;
-    }}
-    card.querySelector('h1').textContent = "You're signed in.";
-    out.innerHTML = '<div class="ok">Plan: <b>' + (j.plan||'trial') + '</b>. '
-      + 'Session token stored locally.</div>'
-      + '<a class="btn" href="/dashboard">Open dashboard →</a>'
-      + ' &nbsp; <a class="btn" style="background:transparent;border:1px solid #26262d" href="/upgrade">Choose a plan</a>';
-  }} catch(e) {{
-    out.innerHTML = '<div class="err">Network error: ' + e + '</div>';
+  if (!r.ok || !d.ok) {{
+    say('Not signed in', typeof d.error === 'string' ? d.error : 'This sign-in could not be finished.');
+    button('Back to sign-in', '/signin');
+    return;
   }}
-}})();
+  // Back to the page that started the sign-in (same-origin paths only).
+  if ((back.charAt(0) === '/' && back.charAt(1) !== '/' && back.indexOf(':') < 0 && back.indexOf('\\\\') < 0)
+      || back === "{WEB_ACCOUNT_URL}") {{ location.replace(back); return; }}
+  say("You're signed in.", d.email);
+  button('Open dashboard', '/dashboard');
+}}
+if (code) finish(false);
+else {{ say('Missing code', 'No sign-in code in the address.'); button('Back to sign-in', '/signin'); }}
 </script></body></html>"""
     return HTMLResponse(content=html)
+
+
+class BrowserSignInReq(BaseModel):
+    code: str = Field(min_length=10, max_length=200)
+    confirmed: bool = False
+
+
+@app.post("/auth/return")
+def finish_browser_sign_in(req: BrowserSignInReq, request: Request) -> JSONResponse:
+    """Sign this browser in with the one-time code it returned with.
+
+    The code is bound to the browser that started the sign-in (SIGN_IN_COOKIE).
+    A code that browser did not start, or one for another account than the one
+    signed in here, is not spent until the person confirms the named account on
+    this page. The session goes into an HttpOnly cookie and nowhere else."""
+    if not edge.own_origin(request.scope):
+        return JSONResponse({"ok": False, "error": "Open this page from your own sign-in."}, status_code=403)
+    row = db.read_code(req.code)
+    user = db.get_user(row["user_id"]) if row else None
+    if user is None:
+        return JSONResponse({"ok": False, "error": "This sign-in was already used or has expired."}, status_code=400)
+    challenge = row["code_challenge"] or ""
+    if challenge and not challenge.startswith(_WEB_CHALLENGE):
+        # An app started this one and holds its verifier; the code stays good for it.
+        return JSONResponse({"ok": False, "error": "Finish this sign-in in the app that started it."}, status_code=409)
+    held = request.cookies.get(SIGN_IN_COOKIE, "")
+    bound = bool(held and challenge) and hmac.compare_digest(challenge, _WEB_CHALLENGE + _s256(held))
+    session = request.cookies.get(WEB_SESSION_COOKIE, "")
+    current = db.user_for_token(session) if session else None
+    ours = current["id"] == user["id"] if current else bound
+    if not ours and not req.confirmed:
+        return JSONResponse({"ok": False, "confirm": True, "email": user["email"],
+                             "current": current["email"] if current else ""})
+    payload = auth.issue_session(user["id"]) if db.spend_code(req.code) else None
+    if payload is None:
+        return JSONResponse({"ok": False, "error": "This sign-in was already used or has expired."}, status_code=400)
+    done = JSONResponse({"ok": True, "email": user["email"], "plan": payload["plan"]},
+                        headers={"Cache-Control": "no-store", **studio_tunnel.FORGET})
+    done.set_cookie(WEB_SESSION_COOKIE, str(payload["token"]), httponly=True, secure=True,
+                    samesite="lax", path="/", max_age=db.TOKEN_TTL_SECONDS)
+    done.delete_cookie(SIGN_IN_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    done.delete_cookie("archhub_session", path="/", secure=True, httponly=True, samesite="lax")  # its name before __Host-
+    return done
 
 
 @app.get("/invite", response_class=HTMLResponse)
@@ -1861,23 +1912,21 @@ function show(cls, msg) {{
     '<div class="' + cls + '">' + msg + '</div>';
 }}
 function signInAgain(msg) {{
-  forgetSession();
   document.getElementById('google').style.display = '';
   show('err', msg);
 }}
 async function completeAccept() {{
   if (!INVITE) {{ show('err','This invite link is missing its token.');
                   return; }}
-  const tok = sessionToken();
-  if (!tok) return;
+  const me = await fetch('/v1/me').catch(() => null);
+  if (!me || !me.ok) return;
   document.getElementById('google').style.display = 'none';
   document.getElementById('lead').textContent =
     'Finishing up — accepting your invite…';
   try {{
     const ac = await fetch('/v1/companies/invites/accept', {{
       method:'POST',
-      headers:{{'Content-Type':'application/json',
-                'Authorization':'Bearer ' + tok}},
+      headers:{{'Content-Type':'application/json'}},
       body: JSON.stringify({{ invite_token:INVITE }}),
     }});
     if (ac.ok) {{
@@ -1981,13 +2030,11 @@ function card(title, rows) {
         + '</span><span class="v">' + (r[2] ? r[1] : esc(r[1]))
         + '</span></div>').join('') + '</div>';
 }
-async function loadDashboard(token) {
-  const H = { 'Authorization':'Bearer ' + token };
+async function loadDashboard() {
   const dash = document.getElementById('dash');
   try {
-    const me = await (await fetch('/v1/me', {headers:H})).json();
-    const mine = await (await fetch('/v1/companies/mine',
-      {headers:H})).json();
+    const me = await (await fetch('/v1/me')).json();
+    const mine = await (await fetch('/v1/companies/mine')).json();
     let html = card('Account', [
       ['Email', esc(me.email)],
       ['Plan', '<span class="pill">' + esc(me.plan) + '</span>', true],
@@ -2003,8 +2050,7 @@ async function loadDashboard(token) {
             + esc(c.plan) + ' · ' + esc(c.seat_limit)
             + ' seats</span></div>').join('') + '</div>';
       const cur = companies.find(c => c.is_current) || companies[0];
-      const detail = await (await fetch('/v1/companies/' + cur.id,
-        {headers:H})).json();
+      const detail = await (await fetch('/v1/companies/' + cur.id)).json();
       if (detail && detail.members) {
         html += '<div class="card"><h2>' + esc(cur.name)
           + ' — team (' + detail.members.length + ')</h2>'
@@ -2023,22 +2069,12 @@ async function loadDashboard(token) {
   }
 }
 async function init() {
-  const tok = sessionToken();
-  if (!tok) return;
+  const probe = await fetch('/v1/me').catch(() => null);
+  if (!probe || !probe.ok) return;  // signed out: the page already offers the sign-in
   document.getElementById('google').style.display = 'none';
-  document.getElementById('lead').textContent = 'Loading your account…';
-  const probe = await fetch('/v1/me', {headers:{'Authorization':'Bearer ' + tok}})
-    .catch(() => null);
-  if (!probe || probe.status === 401) {
-    forgetSession();
-    document.getElementById('google').style.display = '';
-    document.getElementById('lead').textContent =
-      'Your session ended. Continue with Google to sign in again.';
-    return;
-  }
   document.getElementById('lead').textContent =
     'Signed in. Here is your account.';
-  await loadDashboard(tok);
+  await loadDashboard();
 }
 init();
 </script></body></html>"""
@@ -2127,7 +2163,6 @@ function showErr(msg) {
   document.getElementById('out').innerHTML =
     '<div class="err">' + esc(msg) + '</div>';
 }
-let TOKEN = null;
 function factCard(f) {
   const tags = [];
   tags.push('<span class="tag">' + esc(f.scope || 'user') + '</span>');
@@ -2153,11 +2188,10 @@ function renderFacts(rows, capped) {
 async function doSearch() {
   const q = document.getElementById('q').value.trim();
   const list = document.getElementById('list');
-  const H = { 'Authorization':'Bearer ' + TOKEN };
   list.innerHTML = '<div class="empty">Searching…</div>';
   try {
     const r = await fetch('/v1/brain/search?q=' + encodeURIComponent(q)
-      + '&limit=200', {headers:H});
+      + '&limit=200');
     if (r.status === 402) {
       list.innerHTML = '<div class="empty">Search is a paid feature. '
         + '<a href="/upgrade">Upgrade</a> to search your brain.</div>';
@@ -2167,16 +2201,12 @@ async function doSearch() {
     list.innerHTML = renderFacts(d.results, false);
   } catch(e) { list.innerHTML = '<div class="err">' + esc(''+e) + '</div>'; }
 }
-async function loadPortal(token) {
-  TOKEN = token;
-  const H = { 'Authorization':'Bearer ' + token };
+async function loadPortal() {
   const portal = document.getElementById('portal');
   try {
-    const me = await (await fetch('/v1/me', {headers:H})).json();
-    const stats = await (await fetch('/v1/brain/stats',
-      {headers:H})).json();
-    const facts = await (await fetch('/v1/brain/facts?limit=200',
-      {headers:H})).json();
+    const me = await (await fetch('/v1/me')).json();
+    const stats = await (await fetch('/v1/brain/stats')).json();
+    const facts = await (await fetch('/v1/brain/facts?limit=200')).json();
     const caps = stats.caps || {};
     let html = '<div class="card"><h2>Account</h2>'
       + '<div class="row"><span class="k">Email</span><span class="v">'
@@ -2208,22 +2238,12 @@ async function loadPortal(token) {
   }
 }
 async function init() {
-  const tok = sessionToken();
-  if (!tok) return;
+  const probe = await fetch('/v1/me').catch(() => null);
+  if (!probe || !probe.ok) return;  // signed out: the page already offers the sign-in
   document.getElementById('google').style.display = 'none';
-  document.getElementById('lead').textContent = 'Loading your brain…';
-  const probe = await fetch('/v1/me', {headers:{'Authorization':'Bearer ' + tok}})
-    .catch(() => null);
-  if (!probe || probe.status === 401) {
-    forgetSession();
-    document.getElementById('google').style.display = '';
-    document.getElementById('lead').textContent =
-      'Your session ended. Continue with Google to sign in again.';
-    return;
-  }
   document.getElementById('lead').textContent =
     'Signed in. Here is your synced knowledge.';
-  await loadPortal(tok);
+  await loadPortal();
 }
 init();
 </script></body></html>"""
@@ -2264,11 +2284,12 @@ def billing_portal_return() -> HTMLResponse:
 # checkout flows). Send them to /signin if not.
 @app.get("/upgrade")
 def upgrade(tier: str = "studio") -> HTMLResponse:
+    tier = _html.escape(tier[:40].title())
     return HTMLResponse(
         f"<html><body style='font-family:system-ui;padding:60px;"
         f"max-width:520px;margin:0 auto;color:#ece8e0;background:#0f0f12;'>"
-        f"<h1>Upgrade to {tier.title()}</h1>"
-        f"<p>Open ArchHub → Pricing → {tier.title()} to start "
+        f"<h1>Upgrade to {tier}</h1>"
+        f"<p>Open ArchHub → Pricing → {tier} to start "
         f"checkout. Or sign in <a href='/signin' style='color:#d97757'>"
         f"here</a> on the web.</p></body></html>"
     )

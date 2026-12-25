@@ -84,8 +84,11 @@ def exchange_code(*, code: str, code_verifier: str
     """Verify PKCE + issue token. Returns the auth response payload
     or None if anything fails."""
     user_id = db.consume_code(code, code_verifier)
-    if user_id is None:
-        return None
+    return None if user_id is None else issue_session(user_id)
+
+
+def issue_session(user_id: str) -> Optional[dict]:
+    """A new session for an account whose one-time code was just spent."""
     token = db.issue_token(user_id)
     user = db.get_user(user_id)
     if user is None:

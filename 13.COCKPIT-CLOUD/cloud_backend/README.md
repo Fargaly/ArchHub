@@ -20,12 +20,12 @@ license remain in effect.
 Routes by group (the full list is `main.py` plus the routers it includes):
 
 ```
-Sign-in      GET /signin · GET /auth/return · GET /v1/auth/google/start · GET /v1/auth/google/callback
+Sign-in      GET /signin · GET|POST /auth/return · GET /v1/auth/google/start · GET /v1/auth/google/callback
              POST /v1/auth/exchange · POST /v1/auth/refresh · POST /v1/auth/logout
 Account      GET /v1/me · GET /v1/devices · POST /v1/devices/heartbeat · POST /v1/devices/{id}/sign-out
 Account sync GET /v1/account-sync/manifest · PUT /v1/account-sync/item · GET /v1/account-sync/blob/{sha256}
              POST /v1/account-sync/connection/{entry} · POST /v1/account-sync/wrap-key   (account_sync.py, D-051/D-065)
-Phone        GET /m (the Approve-on-phone page) · GET /v1/phone/approvals · PATCH /v1/phone/approvals
+Phone        GET /v1/phone/push-key · PATCH /v1/phone/push · POST /v1/phone/notify
 Brain        POST|DELETE /v1/brain/sync · GET /v1/brain/facts|search|stats · /v1/memory/*
 Models       GET /v1/models · POST /v1/chat/completions (OpenAI-compatible, with quota)
 Billing      GET /v1/offer · GET /v1/billing/plans · POST /v1/billing/checkout · GET /v1/billing/portal

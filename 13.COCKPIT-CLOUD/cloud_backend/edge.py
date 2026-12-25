@@ -1,6 +1,6 @@
 """The cloud's front door: who is really calling, how often they may, and what the logs keep.
 
-Three things every request passes through (exposure audit 2026-12-08, SEC-2/SEC-3):
+Four things every request passes through (exposure audit 2026-12-08, SEC-2/SEC-3):
 
 * ``FlyClientAddress``: on Fly every request arrives from Fly's proxy, so the
   socket peer is a private 172.16/fdaa address. The proxy writes the caller's
@@ -11,6 +11,10 @@ Three things every request passes through (exposure audit 2026-12-08, SEC-2/SEC-
 * ``RateLimit``: fixed one-minute windows per address and per account, by route
   class (sign-in, invites, webhooks, writes). Over the limit is a 429 with
   Retry-After. Reads are not limited here.
+* ``AccountCookies``: the account and Cockpit cookies count only on a request
+  that a page of this origin made (or, for account reads, the website's). On
+  any other request they are taken off before a route sees them, so a route
+  added later is covered without naming it. Authorization headers are untouched.
 * ``install_log_redaction``: one log-record factory for the whole process, so
   every log line from any logger (uvicorn's access line included) has its
   one-time URL values (code=, token=, state=, *_token=, *key=, signature=, ...)
@@ -25,6 +29,7 @@ import os
 import re
 import threading
 import time
+from urllib.parse import urlsplit
 
 from starlette.responses import JSONResponse
 
@@ -133,6 +138,68 @@ class FlyClientAddress:
         await self.app(scope, receive, send)
 
 
+# -- account cookies --------------------------------------------------------------
+# __Host-: Secure, Path=/, and never settable by another archhub.io host.
+SESSION_COOKIE = "__Host-archhub_session"
+FOUNDER_COOKIE = "__Host-founder_session"
+# Pages a person opens from a link or a bookmark. They hold no account data; what they read comes from the routes.
+FOUNDER_PAGES = frozenset({"/founder", "/founder/", "/founder/map", "/founder/claim"})
+
+
+def _header(scope, name: bytes) -> str:
+    return next((value.decode("latin-1").strip() for key, value in scope.get("headers") or () if key == name), "")
+
+
+def own_origin(scope) -> bool:
+    """A page of this origin made this request: its Origin is this host, or with no Origin (a same-origin GET) the
+    browser says so in Sec-Fetch-Site. Neither header means no."""
+    origin = _header(scope, b"origin")
+    if not origin:
+        return _header(scope, b"sec-fetch-site").lower() == "same-origin"
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return False
+    return (parts.scheme in (("https",) if _on_fly() else ("https", "http"))
+            and bool(parts.netloc) and parts.netloc.lower() == _header(scope, b"host").lower())
+
+
+class AccountCookies:
+    """Pure ASGI: drop the account cookies from a request no trusted page made.
+
+    `site_origins` are the website's origins: its account page reads /v1/ and saves the profile (PATCH /v1/me).
+    """
+
+    def __init__(self, app, site_origins=()):
+        self.app, self.site_origins = app, frozenset(site_origins)
+
+    def _dropped(self, scope) -> set:
+        if own_origin(scope):
+            return set()
+        method, path = scope.get("method", "GET"), scope.get("path", "")
+        kept = set()
+        if (_header(scope, b"origin") in self.site_origins
+                and (method in ("GET", "HEAD") and path.startswith("/v1/") or (method, path) == ("PATCH", "/v1/me"))):
+            kept.add(SESSION_COOKIE)
+        if method in ("GET", "HEAD") and path in FOUNDER_PAGES:
+            kept.add(FOUNDER_COOKIE)
+        return {SESSION_COOKIE, FOUNDER_COOKIE} - kept
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            dropped = self._dropped(scope)
+            headers = []
+            for name, value in scope.get("headers") or ():
+                if name == b"cookie" and dropped:
+                    value = b"; ".join(part for part in (p.strip() for p in value.split(b";"))
+                                       if part.partition(b"=")[0].strip().decode("latin-1") not in dropped)
+                    if not value:
+                        continue
+                headers.append((name, value))
+            scope["headers"] = headers
+        await self.app(scope, receive, send)
+
+
 # -- rate limits ---------------------------------------------------------------
 WINDOW_SECONDS = 60
 # class: (per address, per account) requests per window; None = no account bucket.
@@ -179,7 +246,7 @@ def _account(scope) -> str:
         if name == b"cookie" and not held:
             for part in value.decode("latin-1").split(";"):
                 key, _, val = part.strip().partition("=")
-                if key == "archhub_session" and val:
+                if key == SESSION_COOKIE and val:
                     held = val
     return hashlib.sha256(held.encode("utf-8")).hexdigest()[:24] if held else ""
 

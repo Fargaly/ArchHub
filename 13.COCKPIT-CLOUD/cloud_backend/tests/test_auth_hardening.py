@@ -304,15 +304,20 @@ class TestPkceEnforcement:
 
     def test_browser_direct_exchange_endpoint_works(self, client, monkeypatch):
         """End-to-end browser-direct: Google sign-in begun in a browser (empty
-        challenge), then exchange with empty verifier → 200 + token."""
+        challenge) finishes at POST /auth/return; the client
+        exchange with an empty verifier refuses it."""
         import db
         google_code(client, monkeypatch, "browser-ep@studio.com", challenge="")
         u = db.get_user_by_email("browser-ep@studio.com")
         code = _code_for(u["id"])
         ex = client.post("/v1/auth/exchange",
                          json={"code": code, "code_verifier": ""})
-        assert ex.status_code == 200
-        assert ex.json()["token"].startswith("ah_live_")
+        assert ex.status_code == 400
+        done = client.post("/auth/return", json={"code": google_code(client, monkeypatch, "browser-ep@studio.com",
+                                                                     challenge=""), "confirmed": True},
+                           headers={"Origin": str(client.base_url).rstrip("/")})
+        assert done.status_code == 200 and done.json()["email"] == "browser-ep@studio.com"
+        assert "token" not in done.json() and "httponly" in done.headers["set-cookie"].lower()
 
     def test_expired_code_rejected(self):
         import db

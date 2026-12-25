@@ -33,7 +33,7 @@ def _founder() -> dict:
     return {"Authorization": "Bearer " + db.issue_token(user["id"])}
 
 
-def _assert_headers(response):
+def _assert_headers(response, *, own_policy=False):
     h = response.headers
     for name in REQUIRED:
         assert h.get(name), f"{response.request.url.path} is missing {name}"
@@ -41,6 +41,12 @@ def _assert_headers(response):
     assert h["x-content-type-options"] == "nosniff"
     assert h["x-frame-options"] == "DENY"
     csp = h["content-security-policy"]
+    if own_policy:  # the Cockpit pages name their own script and load nothing from elsewhere
+        for directive in ("default-src 'none'", "script-src 'sha256-", "frame-ancestors 'none'",
+                          "object-src 'none'", "base-uri 'none'"):
+            assert directive in csp, directive
+        assert "https:" not in csp
+        return
     for directive in ("default-src 'self'", "frame-ancestors 'none'", "object-src 'none'",
                       "base-uri 'self'"):
         assert directive in csp, directive
@@ -60,7 +66,7 @@ def test_cloud_routes_carry_headers(client, path):
 def test_signed_in_cockpit_page_carries_headers(client):
     r = client.get("/founder", headers=_founder())
     assert r.status_code == 200 and "<script>" in r.text
-    _assert_headers(r)
+    _assert_headers(r, own_policy=True)
 
 
 def test_website_serves_the_same_headers():

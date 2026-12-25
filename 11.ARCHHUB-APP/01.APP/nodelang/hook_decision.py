@@ -9234,7 +9234,10 @@ def _plain_local_call(payload, vendor: str, environment):
 
     def inside(path: str) -> str:
         normal = os.path.normcase(os.path.normpath(path))
-        mine = any(normal == own or normal.startswith(own + os.sep) for own in owns)
+        # a call from outside any worktree may write inside one; one agent's worktree never writes into another's
+        found = _AGENT_WORKTREE.search(normal)
+        mine = bool(found and normal[found.end():]) if not owns else any(
+            normal == own or normal.startswith(own + os.sep) for own in owns)
         return _AGENT_WORKTREE.sub("", path, count=1) if mine else path
 
     said = [str(data.get(key) or "") for key in ("command", "cmd", "pattern", "glob")]

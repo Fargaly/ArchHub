@@ -446,3 +446,11 @@ def test_no_run_mode_lets_the_full_check_pass_a_hook_script_write(tmp_path, mode
     payload = {**_payload(tmp_path, "Write", {"file_path": worktree + "/00.GOVERNANCE/03.AGENT-HOOKS/persist_gate.py",
                                               "content": "x"}), "cwd": worktree, "permission_mode": client}
     assert hooks.decide(payload, "claude")["verdict"] in ("ask", "refuse")
+
+
+@pytest.mark.parametrize("target,runs", [("a1/src/a.py", True), ("a1/src/settings.py", True), ("x.json", False),
+                                         ("a1/.githooks/pre-commit", False), ("a1/../../settings.json", False)])
+def test_a_late_write_from_the_main_folder_into_an_agent_worktree(tmp_path, target, runs):
+    payload = {**_payload(tmp_path, "Write", {"file_path": "C:/Users/u/repo/.claude/worktrees/" + target,
+                                              "content": "x"}), "cwd": "C:/Users/u/repo"}
+    assert (hooks._late_event(payload, "claude", os.environ) is not None) is runs

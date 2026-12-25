@@ -512,8 +512,9 @@ def test_yt_dlp_runs_without_config_or_plugins_and_only_through_the_pinned_proxy
         returncode, stdout, stderr = 0, b"", b""
 
     def quiet(argv, timeout, stdin=None, env=None, cwd=None):
-        seen.update(argv=argv, env=env)
-        (tmp_path / "video.18.mp4").write_bytes(b"x")
+        if argv[0].endswith("yt-dlp.exe"):  # the later ffmpeg probe of the fetched file is not yt-dlp
+            seen.update(argv=argv, env=env)
+            (tmp_path / "video.18.mp4").write_bytes(b"x")
         return Done()
     monkeypatch.setattr(tools, "_quiet", quiet)
     assert tools._fetch_video("https://videos.example.org/watch?v=abc", tmp_path, "test").name == "video.18.mp4"

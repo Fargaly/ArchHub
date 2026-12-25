@@ -117,7 +117,7 @@ def _effect(tool="host.exec", args=None):
 def test_a_claimed_host_exec_is_held_while_ask_first(cloud, tmp_path):
     ran = []
     _Cloud.tasks[:] = [{"id": "ask", "kind": "host-effect", "directive": _effect(
-        args={"engine": "revit.info", "params": {}})}]
+        args={"engine": "max.exec", "params": {"code": "$.wirecolor = red"}})}]
     out = _relay(cloud, tmp_path, "Ask first",
                  host_effect=lambda tool, args: ran.append((tool, args)) or {"ok": True}).poll_once()
     assert out["ok"] is True and ran == []
@@ -131,17 +131,28 @@ def test_a_claimed_host_exec_is_held_when_accept_edits_and_runs_when_he_allowed_
     ran = []
     effect = lambda tool, args: ran.append((tool, dict(args))) or {"ok": True, "ran": True}
     _Cloud.tasks[:] = [{"id": "ask", "kind": "host-effect", "directive": _effect(
-        args={"engine": "revit.info", "params": {"view": "plan"}})}]
+        args={"engine": "max.exec", "params": {"code": "$.wirecolor = red"}})}]
     out = _relay(cloud, tmp_path / "ask", "Accept edits", host_effect=effect).poll_once()
     body = json.loads(_Cloud.results[-1]["result"])
     assert out["ok"] is True and ran == []
     assert body["held"] is True and body["ran"] is False and body["rules"] == ["host-effect-approval"]
     _Cloud.tasks[:] = [{"id": "allow", "kind": "host-effect", "directive": _effect(
-        args={"engine": "revit.info", "params": {"view": "plan"}})}]
+        args={"engine": "max.exec", "params": {"code": "$.wirecolor = red"}})}]
     out = _relay(cloud, tmp_path / "allowed", "Accept edits", tools={"host.exec": "Allowed"},
                  host_effect=effect).poll_once()
     assert out["ok"] is True
-    assert ran == [("host.exec", {"engine": "revit.info", "params": {"view": "plan"}})]
+    assert ran == [("host.exec", {"engine": "max.exec", "params": {"code": "$.wirecolor = red"}})]
+    assert json.loads(_Cloud.results[-1]["result"])["ran"] is True
+
+
+def test_a_claimed_host_read_runs_with_no_card_and_no_tool_rule(cloud, tmp_path):
+    """Founder: reads never ask (STANDINGAPPROVALS: verified host-model reads proceed)."""
+    ran = []
+    _Cloud.tasks[:] = [{"id": "read", "kind": "host-effect", "directive": _effect(
+        args={"engine": "revit.info", "params": {}})}]
+    out = _relay(cloud, tmp_path, "Ask first",
+                 host_effect=lambda tool, args: ran.append(args) or {"ok": True}).poll_once()
+    assert out["ok"] is True and ran == [{"engine": "revit.info", "params": {}}], out
     assert json.loads(_Cloud.results[-1]["result"])["ran"] is True
 
 
@@ -189,7 +200,7 @@ def test_a_relay_effect_the_program_held_itself_is_his_card_and_his_approval_run
     released = []
     monkeypatch.setattr(cloud_relay, "run_remote_effect", lambda name, args, **kw: released.append(
         (name, dict(args), bool(_RELEASING.get(False)))) or {"ok": True, "committed": True})
-    args = {key: "revit.verb", "params": {"code": 'p.Set("A");'}}
+    args = {key: "revit.verb", "params": {"code": "result = Doc.Title;"}}
     relay = _relay(cloud, tmp_path, "Accept edits", tools={tool: "Allowed"}, host_effect=lambda name, a: held)
     _Cloud.tasks[:] = [{"id": "held", "kind": "host-effect", "directive": _effect(tool, args)}]
     relay.poll_once()

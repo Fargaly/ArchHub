@@ -7,7 +7,10 @@ session from its pipe alone; ~/.claude/sessions/<pid>.json names that pipe.
 """
 import json
 import os
+import tempfile
 from datetime import datetime, timezone
+
+import pytest
 
 from nodelang import native_stop_hook as hook
 
@@ -15,6 +18,13 @@ T0 = 1_790_000_000.0
 LINK = '25f34d2c9ee20190'
 CLAUDE = '2b338572-c520-4ec7-a9e8-a155198adb68'
 ASK = 'Which piece is mine? Reply on this channel.'
+
+
+@pytest.fixture(autouse=True)
+def _agent_temp_folder(tmp_path, monkeypatch):
+    """Agents write the message file in their temp folder; here that folder is this test's own (the harness keeps
+    tmp_path outside TEMP), so the real root rule still decides what is read."""
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
 
 
 def _at(seconds):

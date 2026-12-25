@@ -348,8 +348,8 @@ def self_check():
 
 
 def needs_rust(paths):
-    return any(re.search(r'\b(cargo|rustc)\b', (ROOT / path).read_text(encoding='utf-8', errors='replace'))
-               for path in paths)
+    """Any app Python test can reach the compiler court (an approved write is compiled), not only one naming cargo."""
+    return any(path.startswith(APP + '/') and path.endswith('.py') for path in paths)
 
 
 if __name__ == '__main__':

@@ -31,7 +31,7 @@ function button(h,tree,text){const found=elements(tree).find(e=>(e.type==='butto
 test('registered callbacks preserve the selected row, office and package identities',async()=>{
  const h=harness();let tree=h.render('WorkspaceRows');const opens=elements(tree).filter(e=>e.type===h.window.UI.Btn&&label(e)==='Open');await opens[1].props.onClick({});assert.deepEqual(h.calls.slice(-2),[['api','selectWorkspace','two'],['go','home']]);
  h.reset();tree=h.render('AccountIdentity');await button(h,tree,'Accept invitation').props.onClick({});assert.deepEqual(h.calls.at(-1),['api','acceptOfficeInvitation','invitation']);
- h.reset();tree=h.render('Dependencies');await button(h,tree,'Install').props.onClick({});assert.deepEqual(h.calls.at(-1),['api','manageDependency','opencode','Install']);
+ h.reset();tree=h.render('DependenciesList');await button(h,tree,'Install').props.onClick({});assert.deepEqual(h.calls.at(-1),['api','manageDependency','opencode','Install']);
 });
 
 test('connection groups filter rendered rows and a connection action uses its actual ID',async()=>{
@@ -41,9 +41,9 @@ test('connection groups filter rendered rows and a connection action uses its ac
 
 test('a rejected button shows a retry and never changes authoritative dependency state',async()=>{
  const h=harness();h.api.manageDependency=()=>Promise.reject(Error('Package signature refused. Check publisher and retry.'));
- const before=JSON.stringify(h.state.dependencies);let tree=h.render('Dependencies');await button(h,tree,'Install').props.onClick({});tree=h.render('Dependencies');
+ const before=JSON.stringify(h.state.dependencies);let tree=h.render('DependenciesList');await button(h,tree,'Install').props.onClick({});tree=h.render('DependenciesList');
  const status=elements(tree).find(e=>e.type===h.window.UI.RegisteredActionStatus);assert.equal(status.props.state.status,'error');assert.match(status.props.state.message,/signature refused/);assert.equal(JSON.stringify(h.state.dependencies),before);
- h.api.manageDependency=()=>Promise.resolve({ok:true,message:'OpenCode: Ready'});await status.props.retry();tree=h.render('Dependencies');assert.equal(elements(tree).find(e=>e.type===h.window.UI.RegisteredActionStatus).props.state.status,'loaded');
+ h.api.manageDependency=()=>Promise.resolve({ok:true,message:'OpenCode: Ready'});await status.props.retry();tree=h.render('DependenciesList');assert.equal(elements(tree).find(e=>e.type===h.window.UI.RegisteredActionStatus).props.state.status,'loaded');
 });
 
 test('programs on their way show their progress, their own button, and the action that waits for them',async()=>{
@@ -51,7 +51,7 @@ test('programs on their way show their progress, their own button, and the actio
  h.state.dependencies=[{id:'git',name:'Git',maker:'Git for Windows',group:tools,state:'Ready',version:'2.56.1',detail:'',button:null,waitingFor:[],logs:[],usedBy:[]},
   {id:'uv',name:'uv',maker:'Astral',group:tools,state:'Downloading',version:'',detail:'Downloading, 4 of 16 MB',button:null,waitingFor:['Listing the files'],logs:[],usedBy:[]},
   {id:'codex',name:'Codex',maker:'OpenAI',group:'Agents',state:'Failed',version:'',detail:'The drive is full. Make room, then try again.',button:{action:'Install',label:'Retry'},waitingFor:[],logs:[],usedBy:[]}];
- let tree=h.render('Dependencies');const text=label(tree);
+ let tree=h.render('DependenciesList');const text=label(tree);
  assert.match(text,/Astral · Downloading, 4 of 16 MB/);assert.match(text,/The drive is full/);assert.ok(!/npm/.test(text),'no npm words');
  await button(h,tree,'Retry').props.onClick({});assert.deepEqual(h.calls.at(-1),['api','manageDependency','codex','Install']);
  const base=elements(tree).find(e=>typeof e.type==='function'&&e.type.name==='BaseProgramsLine');

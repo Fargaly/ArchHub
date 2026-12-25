@@ -7,6 +7,7 @@ names need the later model pass; this regex pass owns the structured items: emai
 import json
 import re
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -338,9 +339,14 @@ def test_the_model_node_run_sends_its_redaction_level(state, monkeypatch):
     assert seen[-1]["redaction"] == "Secrets only"
 
 
-def test_the_review_broker_masks_its_cli_prompt(state, tmp_path):
+def test_the_review_broker_masks_its_cli_prompt(state, tmp_path, monkeypatch):
+    import nodelang.model_execution_broker as broker_module
     from nodelang.model_execution_broker import HostProcessResult, ModelExecutionBroker
     prompts = []
+    # The broker runs a CLI in an empty TEMP folder and refuses one under project instructions. The court's home
+    # stands for the user profile, as C:\\Users\\<name> does above TEMP on a PC (test_model_execution_broker.py).
+    profiles = broker_module._user_profiles
+    monkeypatch.setattr(broker_module, "_user_profiles", lambda: profiles() | {Path.home().resolve()})
 
     class Host:
         def run_process(self, command, *, prompt, cwd, timeout_seconds):

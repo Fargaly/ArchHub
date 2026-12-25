@@ -223,7 +223,7 @@ test('Item #7: dock.jsx uses zero localStorage keys and persists extended + name
   const compiledDock = transformSync(DOCK_JSX, {loader: 'jsx'}).code;
   vm.runInContext(compiledDock, context);
   const dm = window.UI.dockModel;
-  assert.equal(dm.PANELS.thread, undefined, 'the thread opens beside the canvas, never as a dock panel (gap 24)');
+  assert.equal(dm.PANELS.thread?.[0], 'Thread', 'the Thread is a dock panel beside Workshop and Inspector (THREADDOCK, b8c97b114)');
   const withThreadAndBottom = dm.place(dm.presetLayout('Meeting', 1440), 'library', 0, 'above');
   const floated = dm.floatPanel(withThreadAndBottom, 'map', {x: 200, y: 100, w: 300, h: 240});
   const savedResp = await api.setDockLayout({...floated, savedName: 'Morning standup'});

@@ -69,8 +69,12 @@ begin
   if (Step <> ssInstall) and (Step <> ssPostInstall) then exit;
   if Step = ssInstall then Args := '--prepare "' + ExpandConstant('{{app}}') + '" "{manifest}"'
   else Args := '--prune "' + ExpandConstant('{{app}}') + '"';
-  if not Exec('{sys.executable}', '-I -B "{helper}" ' + Args + ' {digest}', '', SW_HIDE, ewWaitUntilTerminated, Code)
+  Args := Args + ' {digest}';
+  if Step = ssInstall then Args := Args + ' court';
+  if not Exec('{sys.executable}', '-I -B "{helper}" ' + Args, '', SW_HIDE, ewWaitUntilTerminated, Code)
      or (Code <> 0) then RaiseException('License owner refused: ' + IntToStr(Code));
+  if (Step = ssPostInstall) and (not Exec('{sys.executable}', '-I -B "{helper}" --finish-setup "' + ExpandConstant('{{app}}') + '" court', '', SW_HIDE, ewWaitUntilTerminated, Code)
+     or (Code <> 0)) then RaiseException('Recovery cleanup refused: ' + IntToStr(Code));
 end;
 """, encoding="utf-8-sig")
     subprocess.run([compiler, "/Q", "/O" + str(tmp_path), str(iss)], check=True, timeout=90)

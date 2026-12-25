@@ -401,12 +401,13 @@ begin
   if Step = ssInstall then begin
     ExtractTemporaryFile('host_addin_retarget.py');
     ExtractTemporaryFile('source-manifest.tsv');
-    if not ExecAndLogOutput(ExpandConstant('{param:python}'), '-B "' + ExpandConstant('{tmp}') + '\\host_addin_retarget.py" --prepare "' + ExpandConstant('{app}') + '" "' + ExpandConstant('{tmp}') + '\\source-manifest.tsv" {#Digest}', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, @OnPruneLog) then RaiseException('could not prepare prune');
+    if not ExecAndLogOutput(ExpandConstant('{param:python}'), '-B "' + ExpandConstant('{tmp}') + '\\host_addin_retarget.py" --prepare "' + ExpandConstant('{app}') + '" "' + ExpandConstant('{tmp}') + '\\source-manifest.tsv" {#Digest} court', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, @OnPruneLog) then RaiseException('could not prepare prune');
     if Code <> 0 then RaiseException('prune preparation failed');
   end;
   if Step = ssPostInstall then begin
     if not ExecAndLogOutput(ExpandConstant('{param:python}'), '-B "' + ExpandConstant('{app}') + '\\nodelang\\host_addin_retarget.py" --prune "' + ExpandConstant('{app}') + '" {#Digest}', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code, @OnPruneLog) then RaiseException('could not run prune');
     if Code <> 0 then RaiseException('prune failed');
+    if not Exec(ExpandConstant('{param:python}'), '-B "' + ExpandConstant('{tmp}') + '\\host_addin_retarget.py" --finish-setup "' + ExpandConstant('{app}') + '" court', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then RaiseException('recovery cleanup failed');
   end;
 end;
 ''', encoding="utf-8")
@@ -769,6 +770,10 @@ def test_production_postinstall_events(tmp_path, install_root, monkeypatch, faul
     source = ROOT / "../15.RELEASES/installer/ArchHub.iss"
     text = source.read_text()
     callback = text[text.index("var\n  BackupProgress:"):text.index("function PrepareToInstall(")]
+    # The post-install events release the install lock and name its attempt: the real lock code and its kernel calls.
+    kernel = text[text.index("function CloseHandleBounded("):text.index("{ Runs Exe hidden")]
+    lock = text[text.index("var\n  SetupCompleted:"):text.index("{ END install lock }")]
+    callback = kernel + lock + callback
     # Real prepare/postinstall, real logger; external assistant/host actions are inert.
     callback = callback.replace("RemoveRetiredRuntimeTask(CleanCoordinationTask)", "RemoveRetiredRuntimeTask('clean')")
     callback = callback.replace("RemoveRetiredRuntimeTask(UniversalRuntimeTask)", "RemoveRetiredRuntimeTask('universal')")
@@ -832,7 +837,8 @@ procedure RemoveRetiredRuntimeTask(Name: String); begin end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   BackupProgress := CreateOutputMarqueeProgressPage('Court', 'Court');
-  Result := '';
+  InstallAttempt := 'setup-court';
+  Result := HoldInstall(ExpandConstant('{app}'), InstallAttempt);
 end;
 ''', encoding='utf-8')
     result = subprocess.run([str(compiler), '/Q', '/O' + str(tmp_path), '/DBuildId=20261108-0143-37d007e',

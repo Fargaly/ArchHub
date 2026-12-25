@@ -35,6 +35,9 @@ the asked record and the decided record. Run modes stay as they are.
 """
 from __future__ import annotations
 
+import time
+
+_STARTED = time.monotonic()  # the late answer counts from here, the first line this process runs
 
 import base64
 import builtins
@@ -55,7 +58,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 if not globals().get('__package__'):
@@ -3351,6 +3353,8 @@ def revoke_rule(rule_id, environment=None, path: Path | None = None) -> dict:
 
 
 _REASONS = {"risky-action": "this action sends, publishes, or deletes",
+            "check-late": "the safety check did not finish in time and this action may delete, send, publish, pay, "
+                          "install or touch protected files; try again",
             "approval-store-write": "approval state can only be changed through ArchHub approvals",
             "secret-going-public": "a secret would go public",
             "client-data-going-public": "client or personal data would go public",
@@ -4429,31 +4433,182 @@ def render(decision: dict, vendor: str, event_name: str = "PreToolUse") -> dict:
     return {"systemMessage": reason}
 
 
-def main(argv=None) -> int:
-    import argparse
-    parser = argparse.ArgumentParser(description="ArchHub hook decision (one function for every agent)")
-    parser.add_argument("--vendor", required=True, choices=VENDORS + tuple(_ALIAS) + ("cursor",))
-    args = parser.parse_args(argv)
+# ---- a late check never stops routine work (founder 2026-12-25) -------------------------
+# The starter registered with --within 30 refuses at two thirds of it, about 20 s after it began. The full check gets
+# until 14 s from this script's first line: about 6 s stay for the interpreter's start before that line, the short test
+# below and the answer, on a busy PC. Then only a call with no sign of harm runs; the rest is held, as the starter
+# would have held it. A check that fails is not late: it keeps its own answer.
+_LATE_AFTER = 14.0
+_LATE_RULE = "late, let through"
+_LOCAL_READS = frozenset(("read", "glob", "grep", "ls", "list", "view", "notebookread", "read_file",
+                          "read_many_files", "search_file_content"))
+_LATE_WRITES = frozenset(("write", "edit", "multiedit", "notebookedit", "write_file", "replace"))  # never apply_patch
+# Messages and tasks inside ArchHub and between his own sessions, by full name: a Slack or Gmail send is not here.
+_LATE_MESSAGES = frozenset(name.casefold() for name in ("SendMessage", "ListAgents", "ToolSearch", *(
+    "mcp__archhub_agent_coordination__" + verb for verb in (
+        "declare", "read", "send", "task_list", "task_open", "task_create", "task_claim", "task_complete",
+        "task_release")), *(
+    "mcp__ccd_session_mgmt__" + verb for verb in ("send_message", "list_sessions", "get_session", "list_events"))))
+_LATE_MODES = ("Run, ask for risky", "Run without asking", APPROVED_UP_FRONT)
+# Secrets, credentials, approval and settings files, hooks and start-up scripts, private and client folders, shares.
+_PROTECTED = re.compile(
+    r"(?i)(?:^|[\\/\s\"'=])(?:\.env\b|\.ssh|\.aws|\.azure|\.git(?=[\\/\n]|$)|\.claude|\.codex|\.gemini|\.archhub|"
+    r"\.config[\\/]|\.npmrc|\.pypirc|\.netrc|id_rsa|id_ed25519)|\.(?:pem|pfx|p12|key|kdbx)\b|"
+    r"secret|credential|passw|token|api_?key|approv|permission|settings|workspaces|hook|startup|profile\.ps1|"
+    r"\.bashrc|\.profile\b|\\\\|//|20\.CLIENTS|60\.PERSONAL|62\.LIFE-AREAS|AppData[\\/]+(?:Local|Roaming)[\\/]+ArchHub")
+_LATE_HARM = re.compile(
+    r"(?i)deploy|publish|(?<![a-z])(?:rm|del|rmdir|unlink|delete|remove|erase|purge|clean|release|push|pay|send|upload|"
+    r"install|uninstall|reset|restore|checkout|force)(?![a-z])")
+
+
+def _settings_allow(environment, names: set) -> bool:
+    """False: he set a tool Off or Ask for this call, or a settings file is there and cannot be read. Reads only."""
+    for held in _settings_dir(environment).glob("*.json"):
+        try:
+            json.loads(held.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return False
+    return not any(mode != "Allowed" and any(fnmatch.fnmatchcase(name, str(pattern).lower()) for name in names)
+                   for pattern, mode in read_permissions(environment)["tools"].items())
+
+
+def _plain_local_call(payload, vendor: str, environment):
+    """The event of a call that names no host program, no protected place and no tool he set Off or Ask, else None."""
+    event = normalize(payload, _ALIAS.get(vendor, vendor))
+    tool, data = event["tool"].casefold(), event["input"]
+    if not isinstance(data, dict) or "host" in data or "connector" in data or _HOST_TOOL.search(tool):
+        return None
+    text = "\n".join(_strings(data))
+    where = "\n".join([str(data.get(key) or "") for key in (
+        "command", "cmd", "file_path", "path", "filePath", "notebook_path", "workdir", "cwd", "pattern", "glob")]
+        + [str(event["cwd"])])
+    if (_PROTECTED.search(where) or _PRIVATE_PATH.search(text) or _OTHERS_PATH.search(text)
+            or BANNED_PACKAGES.search(text) or not _settings_allow(environment, {tool, tool.split("__")[-1]})):
+        return None
+    return event
+
+
+def _plain_work(command: str) -> bool:
+    """Everyday shell work by a closed list: looking around, building, testing, a local commit."""
+    if not command.strip() or re.search(r"[$`<>(){}@%\r\n]|(?<!&)&(?!&)", command) or _LATE_HARM.search(command):
+        return False
+    for statement in re.split(r"&&|;|\|", command):  # a pipe runs only when every part is listed
+        words = statement.split()
+        if not words:
+            return False
+        name, args = words[0].casefold(), [re.sub(r"[\"'\\]", "", word) for word in words[1:]]  # as the shell reads it
+        first = args[0].casefold() if args else ""
+        if name in ("pwd", "whoami", "ls", "dir", "cat", "head", "tail", "wc", "grep", "echo", "mkdir", "cd",
+                    "pytest", "msbuild", "tsc"):
+            continue
+        if name == "date" and all(word.startswith("+") or word in ("-u", "-Iseconds") for word in args):
+            continue
+        if name == "rg" and not any(word.startswith(("--pre", "--hostname-bin")) for word in args):
+            continue
+        if name == "git" and first in ("status", "log", "diff", "show", "rev-parse", "add", "commit") and not any(
+                word.startswith(("--out", "--ext", "--textconv")) for word in args):
+            continue
+        if name in ("npm", "pnpm", "yarn") and (first == "test" or first == "run" and len(args) > 1
+                                                and args[1] in ("build", "test", "lint", "typecheck")):
+            continue
+        if name in ("python", "py") and args[:2] == ["-m", "pytest"]:
+            continue
+        if name in ("dotnet", "cargo") and first in ("build", "test", "check"):
+            continue
+        return False
+    return True
+
+
+def _session_card_allows(event, environment) -> bool:
+    """The asking session's card restricts nothing: no tool off, no read-only agent, a run mode that asks nothing for
+    routine work. A direct read-only lookup (no engine, no write, 0.5 s at most); anything not ruled out is False."""
+    native = str(event.get("session") or "")
+    database = state_directory(environment) / "workshop" / "messages.sqlite3"
+    document = None
+    if native and database.exists():
+        # A locked store waits SQLite's own 5 s: the call is then held, here or by the starter's limit.
+        reader = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            deadline = time.monotonic() + 0.5
+            reader.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
+            tables = {row[0] for row in reader.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            found = reader.execute(
+                "SELECT record FROM workshop_declarations WHERE CASE WHEN instr(record,?) THEN "
+                "json_extract(record,'$.native_session_id')=? OR json_extract(record,'$.session')=? END "
+                "ORDER BY root LIMIT 1", (json.dumps(native)[1:-1], native, native)).fetchone() \
+                if "workshop_declarations" in tables else None
+            if found and "workshop_tasks" in tables:
+                row = json.loads(found[0])
+                # as session_file: the row's task, else the id older builds gave it (workshop_tasks._declared_id)
+                work = row.get("work") or "declared-" + hashlib.sha256(
+                    ("agent\0" + row["session"]).encode()).hexdigest()[:32]
+                task = reader.execute("SELECT session_path FROM workshop_tasks WHERE id=?", (work,)).fetchone()
+                if task and task[0]:
+                    held = Path(task[0])
+                    if held.stat().st_size > 8 * 1024 * 1024:
+                        return False
+                    document = json.loads(held.read_text(encoding="utf-8-sig"))
+        finally:
+            reader.close()
+    for node in (document or {}).get("nodes", []):
+        if node.get("type") == "thing.session":
+            values = node.get("params") or {}
+            if values.get("tools_off") or values.get("read_only_agents"):
+                return False
+    return approval_scope(document, environment, _call_path(event))["mode"] in _LATE_MODES
+
+
+def _late_event(payload, vendor: str, environment):
+    """The event of a call with no sign of harm, which may run although the full check is late; else None."""
+    event = _plain_local_call(payload, vendor, environment)
+    if event is None:
+        return None
+    tool, data = event["tool"].casefold(), event["input"]
+    if tool in _LOCAL_READS:
+        return event
+    command = data.get("command") or data.get("cmd")
+    if tool in _LATE_MESSAGES:
+        to = data.get("recipient") or data.get("target") or data.get("to")
+        if _outside_recipient(str(to or "")) or _public_target(data):
+            return None
+        from nodelang.pc_maintenance import _TOKEN_PATTERNS
+        from nodelang.runtime_credentials import _LOOKS_LIKE_A_SECRET
+        if any(pattern.search(value) for value in _strings(data)
+               for pattern in (*_TOKEN_PATTERNS, _LOOKS_LIKE_A_SECRET)):
+            return None
+        return event if _session_card_allows(event, environment) else None
+    if tool in _LATE_WRITES:
+        plain = any(data.get(key) for key in ("file_path", "path", "filePath", "notebook_path"))
+    else:
+        plain = bool(_SHELL.match(tool) and isinstance(command, str) and _plain_work(command)
+                     and not _money_or_deploy(tool, tool, data, event.get("cwd") or ""))
+    if not plain or not _session_card_allows(event, environment):
+        return None
+    for held in _settings_dir(environment).glob("*.json"):  # Settings > This PC: a read-only workspace
+        rows = json.loads(held.read_text(encoding="utf-8-sig")).get("roots")
+        if any(isinstance(row, dict) and row.get("readOnly") and row.get("path")
+               and _under(_call_path(event), Path(row["path"]))
+               for row in (rows if isinstance(rows, list) else [])):
+            return None
+    return event
+
+
+def _check(vendor_name: str, raw: bytes) -> tuple[str, int]:
+    """The full check: (the one line to print, exit code)."""
     payload = {}
     event_name = "PreToolUse"
     exit_code = 0
     try:
-        raw = sys.stdin.buffer.read(4 * 1024 * 1024 + 1)
         payload = json.loads(raw or b"{}")
         if isinstance(payload, dict) and "approval" in payload:
             print("Answer approvals in the ArchHub app.", file=sys.stderr)
-            sys.stdout.write("{}\n")
-            return 0
-        if (args.vendor == "cursor" and type(payload) is dict
-                and payload.get("hook_event_name") in ("stop", "beforeSubmitPrompt")):
-            from .native_agent_hooks import emit_cursor_hook
-            return emit_cursor_hook(payload)
+            return "{}\n", 0
         event_name = payload.get("hook_event_name") or event_name
-        decision = decide(payload, args.vendor)
-        out = render(decision, args.vendor, event_name)
+        decision = decide(payload, vendor_name)
+        out = render(decision, vendor_name, event_name)
     except Exception as exc:
         try:
-            action, _facts = classify(normalize(payload, args.vendor), os.environ)
+            action, _facts = classify(normalize(payload, vendor_name), os.environ)
         except Exception:
             action = "unknown"
         read_only = action == "read"
@@ -4461,10 +4616,54 @@ def main(argv=None) -> int:
                     "rules": [] if read_only else ["Approval policy is unavailable"]}
         outcome = "read continues" if read_only else "call blocked"
         print(f"ArchHub hook decision unavailable ({type(exc).__name__}); {outcome}.", file=sys.stderr)
-        out = render(fallback, args.vendor, event_name)
+        out = render(fallback, vendor_name, event_name)
         exit_code = 0 if read_only else 2
-    sys.stdout.write(json.dumps(out, ensure_ascii=True) + "\n")
-    return exit_code
+    return json.dumps(out, ensure_ascii=True) + "\n", exit_code
+
+
+def main(argv=None) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(description="ArchHub hook decision (one function for every agent)")
+    parser.add_argument("--vendor", required=True, choices=VENDORS + tuple(_ALIAS) + ("cursor",))
+    args = parser.parse_args(argv)
+    raw = sys.stdin.buffer.read(4 * 1024 * 1024 + 1)
+    try:
+        payload = json.loads(raw or b"{}")
+    except ValueError:
+        payload = None  # the full check says what an unreadable payload gets
+    if (args.vendor == "cursor" and type(payload) is dict and "approval" not in payload
+            and payload.get("hook_event_name") in ("stop", "beforeSubmitPrompt")):
+        from .native_agent_hooks import emit_cursor_hook
+        return emit_cursor_hook(payload)
+    answer = []
+    run = contextvars.copy_context().run
+    checking = threading.Thread(target=lambda: answer.append(run(_check, args.vendor, raw)), daemon=True)
+    checking.start()
+    checking.join(max(0.0, _LATE_AFTER - (time.monotonic() - _STARTED)))
+    late = checking.is_alive()
+    if answer:  # an answer already given is never replaced
+        text, code = answer[0]
+    else:
+        event = None
+        if late:
+            try:
+                event = _late_event(payload, args.vendor, os.environ)
+            except Exception:  # noqa: BLE001 - unreadable: held
+                event = None
+        if answer:  # the full check answered during the short test: its answer stands
+            text, code = answer[0]
+        elif event is not None:
+            log_decision(os.environ, event=event, action="late", verdict="allow", rules=[_LATE_RULE])
+            text, code = "{}\n", 0
+        else:  # harm may follow, or the check crashed: held
+            name = str(payload.get("hook_event_name") or "PreToolUse") if type(payload) is dict else "PreToolUse"
+            held = {"verdict": "refuse", "notes": [], "rules": ["check-late"]}
+            text, code = json.dumps(render(held, args.vendor, name)) + "\n", 0 if late else 2
+    sys.stdout.write(text)
+    sys.stdout.flush()
+    if late and __name__ == "__main__":
+        os._exit(code)  # the unfinished check never prints a second answer
+    return code
 
 
 if __name__ == "__main__":

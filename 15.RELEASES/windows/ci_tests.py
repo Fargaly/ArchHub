@@ -130,7 +130,9 @@ def report(raw, public, code, path, root=None):
     if code == 5 and cases and all(case.find('skipped') is not None for case in cases):
         return failed, seen
     if code not in (0, 1) or not cases or errors or bool(failed) != (code == 1):
-        raise ValueError('Test file did not complete normally (crash, collection or run error).')
+        # Counts only: this text reaches the public log.
+        raise ValueError('exit %d, %d cases, %d failed, %s' % (
+            code, len(cases), len(failed), 'with errors' if errors else 'no errors'))
     return failed, seen
 
 
@@ -170,7 +172,9 @@ def run_file(root, test, destination):
                         'ARCHHUB_RENDER_PYTHON', 'WORKSHOP_PYTHON'):
                 env[key] = sys.executable
             env['ARCHHUB_NODE_MODULES'] = str(app / 'node_modules')
-            command = [node, '--test', '--test-reporter=junit', '--test-reporter-destination=' + str(raw), relative]
+            # node:vm's module classes, which some courts load the bridge with, need this switch.
+            command = [node, '--experimental-vm-modules', '--test', '--test-reporter=junit',
+                       '--test-reporter-destination=' + str(raw), relative]
         else:
             command = [sys.executable, '-B', '-m', 'pytest', '-q', '-p', 'no:cacheprovider', relative,
                        '--junitxml=' + str(raw), '-o', 'junit_logging=no', '-o', 'junit_log_passing_tests=false']
@@ -184,20 +188,35 @@ def run_file(root, test, destination):
 def run_one(test, current_root, previous_root, reports, number):
     """0 nothing new, 1 new failures (or failures with no baseline), 2 a run did not complete."""
     print('== ' + test)
-    stage = 'current'
-    try:
-        current, code = run_file(current_root, test, reports / ('%d-current.xml' % number))
-        if previous_root is None or not (previous_root / test).is_file():
-            if previous_root is not None:
-                print('Baseline test file absent; using normal exit code.')
-            if current[0]:
-                print('failed: ' + json.dumps(sorted(current[0])))
-            return int(code == 1)
-        stage = 'baseline'
-        before, _ = run_file(previous_root, test, reports / ('%d-baseline.xml' % number))
-    except (OSError, ValueError, ET.ParseError, subprocess.TimeoutExpired):
-        print('did not complete (%s): crash, timeout, collection or run error' % stage)
+
+    def attempt(stage, root):
+        try:
+            return run_file(root, test, reports / ('%d-%s.xml' % (number, stage)))
+        except subprocess.TimeoutExpired:
+            reason = 'time limit'
+        except ET.ParseError:
+            reason = 'unreadable report'
+        except OSError as unread:  # its text names paths; the class does not
+            reason = type(unread).__name__
+        except ValueError as refused:
+            reason = str(refused)
+        print('did not complete (%s): %s' % (stage, reason))
+        return None
+
+    found = attempt('current', current_root)
+    compared = previous_root is not None and (previous_root / test).is_file()
+    # The baseline runs even when the current file did not complete: it says whether this is new.
+    earlier = attempt('baseline', previous_root) if compared else None
+    if found is None or compared and earlier is None:
         return 2
+    current, code = found
+    if not compared:
+        if previous_root is not None:
+            print('Baseline test file absent; using normal exit code.')
+        if current[0]:
+            print('failed: ' + json.dumps(sorted(current[0])))
+        return int(code == 1)
+    before = earlier[0]
     lists = compare(current, before)
     for label, cases in lists.items():
         if cases:

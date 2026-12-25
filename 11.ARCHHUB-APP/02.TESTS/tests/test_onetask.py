@@ -50,7 +50,11 @@ def test_automation_changes_only_selected_task(history):
     before = Path(b['session_path']).read_bytes()
     result = SessionFiles().dispatch({'action': 'add-automation', 'path': a['session_path'], 'trigger': 'manual'})
     document = read_document(a['session_path'])
-    assert result['ok'] and len(document['nodes']) == 5 and document['wires']
+    # GRAPHRECORD (founder 2026-12-15): the task canvas draws its project and host before the recorded work.
+    assert result['ok'] and len(document['nodes']) == 7 and document['wires']
+    assert sorted(node['type'] for node in document['nodes']) == sorted(
+        ['thing.session', 'thing.agent', 'thing.you', 'thing.workshop', 'trigger.emit', 'param.value', 'thing.host'])
+    assert {'project-' + a['id'], 'host-' + a['id']} <= {node['id'] for node in document['nodes']}
     assert sum(node.get('fixed') is True for node in document['nodes']) == 4
     assert Path(b['session_path']).read_bytes() == before
 
@@ -136,14 +140,14 @@ def test_native_steps_are_scoped_to_declared_task(history, monkeypatch):
     calls, work = [], {request: tasks.create(history, request + ' task', 'founder')['id'] for request in ('FIRST', 'SECOND')}
     for request, task in work.items():
         calls.extend([
-            {'id': request, 'tool': 'declare', 'input': {'request_id': task, 'task': request + ' step'}, 'turn': request},
+            {'id': request, 'tool': 'declare', 'input': {'request_id': task, 'task': request + ' task'}, 'turn': request},
             {'id': request + '-shell', 'tool': 'Bash', 'input': {'command': 'echo ' + request}, 'turn': request}])
     monkeypatch.setattr(agent_status, 'read_transcript', lambda *args: {'calls': calls})
     for request, task in work.items():
         row = tasks.get(history, tasks.declared(history, 'root', task, request + ' task', 'working', 'agent', 'Agent'))
         nodes = read_document(row['session_path'])['nodes']
         steps = [n['title'] for n in nodes if n.get('agentWork', {}).get('role') == 'step']
-        assert steps == [request + ' step']
+        assert steps == [request + ' task']  # each step owns the calls of its own declare (GRAPHRECORD)
 
 
 def test_repeated_purpose_returns_to_its_session_without_archiving(history):

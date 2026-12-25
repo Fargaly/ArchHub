@@ -14,6 +14,14 @@ def history(tmp_path, monkeypatch):
         yield held
 
 
+def _work(document):
+    """The canvas without the project and host nodes GRAPHRECORD (founder 2026-12-15) draws for its task."""
+    task = (document.get('properties') or {}).get('taskContext', {}).get('task')
+    record = {'project-' + task, 'host-' + task} if task else set()
+    assert record <= {n['id'] for n in document['nodes']}
+    return [n for n in document['nodes'] if n['id'] not in record]
+
+
 def test_create_has_start_and_does_not_select_file(history):
     from nodelang import workshop_tasks as tasks
     from nodelang.session_files import SessionFiles, read_document
@@ -106,8 +114,9 @@ def test_declare_and_complete_write_ordered_steps_without_canvas_calls(history):
     document = read_document(task['session_path'])
     steps = [n for n in document['nodes'] if n.get('params', {}).get('workshop_step')]
     assert len(steps) == 2
-    assert steps[0]['title'] == 'Export drawings'
-    assert steps[0]['params']['status'] == 'working'
+    # GRAPHRECORD: each declared step stays in order; a later one does not rename the earlier record.
+    assert [n['title'] for n in steps] == ['Review drawings', 'Export drawings']
+    assert steps[1]['params']['status'] == 'working' and steps[1]['params']['agent'] == 'Codex'
     scaffold_wires = {('fixed-agent', 'agent', 'start', 'agent'),
                       ('fixed-you', 'profile', 'start', 'profile'),
                       ('fixed-workshop', 'rules', 'start', 'rules')}
@@ -115,13 +124,14 @@ def test_declare_and_complete_write_ordered_steps_without_canvas_calls(history):
                   if (w['from']['node'], w['from']['socket'], w['to']['node'], w['to']['socket']) not in scaffold_wires]
     assert all(w['to']['node'] != 'start' for w in step_wires)
     assert [(w['from']['node'], w['to']['node']) for w in step_wires] == [
-        ('start', steps[0]['id']), (steps[0]['id'], steps[1]['id'])]
+        ('project-' + task['id'], 'host-' + task['id']),
+        ('host-' + task['id'], steps[0]['id']), (steps[0]['id'], steps[1]['id'])]
     assert tasks.complete(history, task['id'], 'codex-session', 'commit 12345678')
     updated = read_document(task['session_path'])
-    step = next(n for n in updated['nodes'] if n['id'] == steps[0]['id'])
+    step = next(n for n in updated['nodes'] if n['id'] == steps[1]['id'])
     assert step['params']['status'] == 'done'
     assert step['params']['result'] == 'commit 12345678'
-    assert len(updated['nodes']) == 6
+    assert len(updated['nodes']) == 8 and len(_work(updated)) == 6
     assert len([n for n in updated['nodes'] if n.get('fixed')]) == 4
 
 
@@ -161,7 +171,7 @@ def test_step_reads_its_own_mailbox_not_profile_database(history):
     message = history.append(ROOM, author='Agent [agent]', content='Own mailbox message', category=CATEGORY,
                              idempotency_key='own-mailbox-message')
     tasks.record_step(history, row['id'], 'agent', 'Agent', 'Work', 'working')
-    step = read_document(row['session_path'])['nodes'][-1]
+    step = _work(read_document(row['session_path']))[-1]
     assert step['params']['message_id'] == message['id']
     assert step['params']['last_message'] == 'Own mailbox message'
 
@@ -178,7 +188,7 @@ def test_second_agent_joins_as_member_and_finishes_only_its_step(history):
     assert tasks.complete(history, task['id'], 'second', 'my part')          # its step is done; first still works
     assert tasks.get(history, task['id'])['status'] == 'claimed'
     assert not tasks.complete(history, task['id'], 'outsider', 'not a member')
-    assert read_document(task['session_path'])['nodes'][-1]['params']['status'] == 'done'
+    assert _work(read_document(task['session_path']))[-1]['params']['status'] == 'done'
 
 
 def test_declared_task_and_new_purpose_have_files(history):
@@ -208,7 +218,7 @@ def test_completion_file_failure_reconciles_on_retry(history, monkeypatch):
         tasks.complete(history, row['id'], 'agent', 'commit 12345678')
     monkeypatch.setattr(canvas_documents, 'edit', edit)
     assert tasks.complete(history, row['id'], 'agent', 'commit 12345678')
-    step = read_document(row['session_path'])['nodes'][-1]
+    step = _work(read_document(row['session_path']))[-1]
     assert step['params']['result'] == 'commit 12345678'
     assert step['params']['status'] == 'done'
 
@@ -404,7 +414,7 @@ def test_home_duplicate_copies_clicked_task_downstream_without_authority(history
     assert not row['owner'] and not row['members']
     dest = read_document(made['path'])
     assert dest['properties']['taskContext']['task'] == row['id']
-    steps = {n['id']: n for n in dest['nodes'] if not n.get('fixed')}
+    steps = {n['id']: n for n in _work(dest) if not n.get('fixed')}
     assert steps.keys() == {'first','second'} and wire in dest['wires']
     assert steps['first']['params'] == {'label':'keep','rows':[{'Owner':'Architect','Width':900}],'headers':{}}
     assert steps['second']['params'] == {'content':'answer'}
@@ -460,7 +470,7 @@ def test_home_fork_retains_registered_project_and_relative_file(history, tmp_pat
     write_document(source, original)
     files.remember(str(source), original)
     made = tasks.duplicate_home_task(history, None, str(source), files)
-    copied = read_document(made['path'])['nodes'][-1]
+    copied = next(n for n in read_document(made['path'])['nodes'] if n['id'] == 'file')
     assert Path(resolve_file_parameter(copied['params']['path'], made['path'])) == target
 
 

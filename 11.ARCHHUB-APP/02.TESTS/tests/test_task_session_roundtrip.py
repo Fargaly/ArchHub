@@ -176,12 +176,15 @@ def _expect(view, spec):
     plan = {node["id"]: node for node in steps}
     assert [row for row in view["workflow"] if row['id'] in plan] == [
         {"id": node["id"], "type": "note", "title": node["title"]} for node in steps]
+    # GRAPHRECORD (founder 2026-12-15): each task canvas also draws its project and host.
+    record = {'project-' + spec["taskId"], 'host-' + spec["taskId"]}
+    assert record <= {row['id'] for row in view["workflow"]}
     fixed = {'start', 'fixed-agent', 'fixed-you', 'fixed-workshop'}
-    assert [row for row in view["workflow"] if row['id'] not in fixed | set(plan)] == spec["workflow"]
+    assert [row for row in view["workflow"] if row['id'] not in fixed | record | set(plan)] == spec["workflow"]
     assert {row['id'] for row in view["workflow"] if row['id'] in fixed} == fixed
     assert view["workflow"][0]["id"] == "start"
     assert view["activity"] == spec["activity"]
-    assert [row for row in view["parameters"] if row['id'] not in fixed | set(plan)] == spec["parameters"]
+    assert [row for row in view["parameters"] if row['id'] not in fixed | record | set(plan)] == spec["parameters"]
     assert view["messages"] == [{"role": "task", **note} for note in spec["messages"]]
     held = on_disk["properties"]["taskContext"]
     assert held["task"] == spec["taskId"]

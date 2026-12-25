@@ -1170,6 +1170,8 @@ def _revit_wire(monkeypatch, answer):
                         lambda service, include_document=False: [{'port': 48884, 'pid': 1, 'service': 'revit-mcp'}])
 
     def wire(port, route, body=None, timeout=None):
+        if route == '/exec-binding':
+            return {}  # the card's read of which model is open; it runs no script
         sent.append(dict(body or {}))
         return answer(body or {})
     monkeypatch.setattr(clean_revit_adapter, '_call', wire)
@@ -1187,9 +1189,9 @@ def test_allowed_revit_csharp_that_deletes_becomes_one_card_with_counts_and_appr
                        if body.get('effects_receipt') else dict(_HELD))
     write_permissions({'tools': {pattern: 'Allowed'}}, capability=CAPABILITY)
     server = build_server(mailbox_call=lambda *args, **kwargs: {})
-    # Text with no risky word (risky words card up front on every program, Revit included, effects review
+    # A read-only script (bd8a65b29: every other Revit script cards before dispatch; effects review
     # 853be2354b30); the bridge still judges what the script did.
-    answer = asyncio.run(server.call_tool('revit_execute_csharp', {'code': 'helper(ids);'}))
+    answer = asyncio.run(server.call_tool('revit_execute_csharp', {'code': 'result = Doc.Title;'}))
     value = answer[1] if isinstance(answer, tuple) else json.loads(answer[0].text)
     assert value['status'] == 'Waiting for approval' and value['approvalId'] and value['confirmed'] is False, value
     assert value['deleted_count'] == 3 and value['categories'] == _HELD['categories']
@@ -1198,7 +1200,7 @@ def test_allowed_revit_csharp_that_deletes_becomes_one_card_with_counts_and_appr
     assert 'delete 3 elements (Walls 2, Doors 1)' in cards[0]['summary']
     assert len(sent) == 1 and 'effects_receipt' not in sent[0] and 'hold_effects' not in sent[0]
     ask_apply(cards[0]['id'], cards[0]['input_digest'], 'approve', decided_by='isolated test')
-    assert len(sent) == 2 and sent[1]['code'] == 'helper(ids);'
+    assert len(sent) == 2 and sent[1]['code'] == 'result = Doc.Title;'
     assert _receipt_sent(sent[1]) == {**_RECEIPT, 'approval_id': cards[0]['id'], 'attempt': 'revit_execute_csharp'}
     assert len(ask_reviews()) == 1  # the release made no second card
 
@@ -1210,7 +1212,7 @@ def test_an_approved_revit_run_beyond_its_receipt_is_a_new_card(monkeypatch):
     _revit_wire(monkeypatch, lambda body: dict(_HELD, deleted_count=5) if body.get('effects_receipt') else dict(_HELD))
     write_permissions({'tools': {'revit': 'Allowed'}}, capability=CAPABILITY)
     server = build_server(mailbox_call=lambda *args, **kwargs: {})
-    asyncio.run(server.call_tool('revit_execute_csharp', {'code': 'helper(ids);'}))
+    asyncio.run(server.call_tool('revit_execute_csharp', {'code': 'result = Doc.Title;'}))
     first = ask_reviews()[0]
     ask_apply(first['id'], first['input_digest'], 'approve', decided_by='isolated test')
     pending = [card for card in ask_reviews() if card.get('status') == 'pending']

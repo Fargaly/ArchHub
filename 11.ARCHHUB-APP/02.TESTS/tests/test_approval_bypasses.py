@@ -440,3 +440,39 @@ def test_restart_decided_retries_create_no_replacements_or_notice(tmp_path, monk
             assert _remove(env, work, folder)["rules"] == ["already-decided"]
     assert hook_decision.settle_unsealed_approvals(env) == 0
     assert not [g for g in hook_decision.ask_groups(env) if g.get("notice")]
+
+
+# A command made only of reads never asks. $o=Get-Content <note> glues the cmdlet to the variable name; the note's
+# path was then read as the program, so a note that mentions a deploy carded the read.
+READS = [
+    "$o=Get-Content {note}; $o | Select-String -Pattern '^#+ ' | Select-Object -Last 14 | % {{ \"$($_.Line)\" }}",
+    "$o = Get-Content {note}; $o | Select-String x",
+    "git diff --stat $b $t; Get-ChildItem {folder} | % {{ \"$($_.FullName) $((Get-FileHash $_).Hash)\" }}; "
+    "$o=Get-Content {note}; $o | Select-Object -Last 14",
+    "$p = \"{note}\"; Get-Content $p",
+    "$p = \"{note}\"; $p | Split-Path",
+    "Select-String -Path {note} -Pattern '$(fly deploy)'",
+]
+# The same glued form still waits when the command after the name pays or deploys.
+GLUED_DEPLOYS = [
+    "$r=fly deploy", "$r=vercel --prod", "$r=stripe charges create --amount 100 --currency usd",
+    "% {{ $r=fly deploy }}", "1..2 | ForEach-Object {{fly deploy}}", "\"$($r=fly deploy)\"", "$o=Get-Content {note}; $r=netlify deploy --prod",
+    "$r=npm publish; $r | Select-String x",
+]
+
+
+@pytest.mark.parametrize("command", READS)
+def test_reading_a_note_about_deploys_never_asks(tmp_path, command):
+    note = tmp_path / "notes.md"
+    note.write_text("# How we deploy and publish\n", encoding="utf-8")
+    for tool in ("Bash", "PowerShell"):
+        verdicts = _verdicts(tool, {"command": command.format(note=note, folder=tmp_path)}, tmp_path)
+        assert verdicts["Run without asking"] is None, (tool, verdicts)
+
+
+@pytest.mark.parametrize("command", GLUED_DEPLOYS)
+def test_a_deploy_assigned_to_a_variable_still_waits(tmp_path, command):
+    note = tmp_path / "notes.md"
+    note.write_text("# Notes\n", encoding="utf-8")
+    verdicts = _verdicts("PowerShell", {"command": command.format(note=note)}, tmp_path)
+    assert verdicts["Run without asking"] == ("ask", "money-or-deploy"), verdicts

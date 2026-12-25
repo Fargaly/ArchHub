@@ -3416,6 +3416,8 @@ _ANSI_C = re.compile(r"\$'((?:\\.|[^'\\])*)'")
 _CONCAT = re.compile(r"\(\s*((?:'[^']*'|\"[^\"$`]*\")(?:\s*\+\s*(?:'[^']*'|\"[^\"$`]*\"))*)\s*\)")
 _VAR = re.compile(r"\$\{?([A-Za-z_]\w*)\}?|%([A-Za-z_]\w*)%")
 _SCRIPT_EXT = re.compile(r"\.(ps1|psm1|sh|bash|zsh|ksh|bat|cmd)$", re.I)
+# A path to text or data: kept in a variable it is a value, never a script the line runs.
+_DATA_FILE = re.compile(r"[\\/][^\\/\n]*\.(md|txt|json|jsonl|diff|patch|log|csv|tsv|ya?ml|toml|xml|html)$", re.I)
 _PWSH_VALUE_FLAGS = ("-executionpolicy", "-windowstyle", "-workingdirectory", "-configurationname", "-outputformat",
                      "-inputformat", "-version", "-psconsolefile", "-settingsfile", "-custompipename")
 _PWSH_VALUE_SHORT = frozenset({"-ep", "-ex", "-w", "-wd", "-o", "-of", "-if", "-in", "-v"})
@@ -3484,6 +3486,12 @@ def _output(body: str) -> str:
     return _COMPUTED
 
 
+def _quoted_runs(text: str) -> list:
+    """The body of every $(...) that runs, one inside "double quotes" included; '...' and here-doc text are data."""
+    text = re.sub(r"(\"(?:[^\"\\]|\\.)*\")|'[^']*'", lambda m: m.group(1) or "''", _HEREDOC.sub("", text))
+    return [body for start, _end, body in _substitutions(text) if text[start] == "$"]
+
+
 def _reads(text: str) -> list:
     """The line as bash and PowerShell would run it: ANSI-C quotes, ${IFS} and ('a'+'b') read as their words; then
     once more with every $(...) and `...` replaced by what it prints. An en/em dash is a plain dash."""
@@ -3515,7 +3523,9 @@ def _resolve(commands: list) -> list:
         return _split(names[name]) if name in names else [token]
 
     for argv in commands:
-        argv = [word for token in argv for word in _expand(token)]
+        # $o=Get-Content notes.md; $o | Select-String x: a path in $o at the head of a command is piped, not run
+        argv = [word for index, token in enumerate(argv) for word in (
+            _expand(token) if index or not _DATA_FILE.search(names.get(token.lstrip("$"), "")) else [token])]
         if not argv:
             continue
         head = argv[0].lower()
@@ -3692,11 +3702,18 @@ def _runs(argv: list, cwd: str, depth: int, leaf) -> bool:
     """One command, as words, does what leaf judges (a deploy, a publish), itself or through any shell, wrapper,
     runner, eval or interpreter one-liner it starts."""
     while argv:
-        if re.fullmatch(r"\w+=.*|\$[\w:]+=.*", argv[0], re.S) or argv[0] in (
+        glued = re.fullmatch(r"\$[\w:]+=(\S+)", argv[0])  # PowerShell $o=Get-Content f, $r=fly deploy
+        if glued and argv[1:] and (re.fullmatch(r"[A-Za-z][\w.-]*", glued[1]) or _SCRIPT_EXT.search(glued[1])):
+            argv = [glued[1]] + argv[1:]  # the command starts in the same word as the name
+        elif argv[0].lower() in ("%", "?", "foreach", "foreach-object", "where-object"):  # % { fly deploy }
+            argv = [word.strip("{}") for word in argv[1:] if word.strip("{}")]  # what the block runs
+        elif re.fullmatch(r"\w+=.*|\$[\w:]+=.*", argv[0], re.S) or argv[0] in (
                 "=", "{", "}", "!", "$", "@", "if", "then", "else", "elif", "do", "while", "until"):
             argv = argv[1:]  # VAR=x, { ... }, ! and shell keywords run the command after them
         elif re.fullmatch(r"\$[\w:]+", argv[0]) and argv[1:2] in (["="], ["+="]):
             argv = argv[2:]  # $x = <command>
+            if len(argv) == 1 and _DATA_FILE.search(argv[0]):
+                return False  # $x = "C:/notes.md" keeps a path
         else:
             break
     if not argv:
@@ -4035,6 +4052,8 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
     aliases, command substitution, and text (or base64) piped or redirected into a shell, iex or xargs."""
     if depth > 8:
         return True  # wrappers nested this deep are never waved through
+    if leaf is _deploy_leaf and any(_text_runs(inner, cwd, depth + 1, leaf) for inner in _quoted_runs(text)):
+        return True  # "$(fly deploy)": quoted, and still run
     for body in _reads(text):
         commands = _resolve(_lines(body))
         # cd x && ./run.ps1: the script is read where it runs. A cd can fail (cd missing || ./run.ps1) and popd can

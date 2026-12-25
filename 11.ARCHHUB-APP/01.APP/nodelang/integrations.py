@@ -38,7 +38,11 @@ INTEGRATIONS_NODE = {'id': 'integrations.layer', 'params': {
 LAYER = INTEGRATIONS_NODE['params']
 # Tools added after every tool became one layer (D-076): over the budget these go to the long tail first, so no tool an
 # agent called directly before moves behind integrations.call (Codex test review 2d9fbd0bd48f).
-ADDED_AFTER_LAYER = frozenset(('whatsapp.delete', 'whatsapp.keep_chats', 'telegram.messages', 'telegram.send'))
+ADDED_AFTER_LAYER = frozenset(('whatsapp.delete', 'whatsapp.keep_chats', 'telegram.messages', 'telegram.send',
+                               'whatsapp.download_media'))
+# Newer host tools with their own hand registration: over the budget they are reached through integrations.call too.
+BEHIND_LAYER = ('notion_edit_page', 'notion_fetch_page', 'notion_meeting_notes', 'word_read_document',
+                'word_write_document')
 # The Library category of a derived node, from the integration type.
 NODE_CATEGORY = {'capability': 'connect', 'connection': 'connect', 'host': 'connectors', 'model': 'models',
                  'mcp': 'connectors', 'skill': 'skills', 'recurring': 'skills', 'core': 'workshop'}
@@ -748,18 +752,22 @@ def register(server, *, read_only=False):
     """Every declared tool with an engine becomes one MCP tool. Over the tool budget, the long tail is reached
     through integrations.search / integrations.call (reads) / integrations.call_write (Zapier's agentic mode)."""
     _derive()
-    present = len(server._tool_manager._tools)
+    held = server._tool_manager._tools
+    present = len(held)
     offered = [spec for row in INTEGRATIONS for spec in row['tools'] if spec['engine'] is not None and not spec['hand']]
     offered.sort(key=lambda spec: spec['name'] in ADDED_AFTER_LAYER)  # stable: earlier tools keep their order, first
-    room = max(0, LAYER['tool_budget'] - present - 3)
-    direct, tail = (offered, []) if present + len(offered) <= LAYER['tool_budget'] else (offered[:room], offered[room:])
+    over = present + len(offered) > LAYER['tool_budget']
+    behind = [name for name in BEHIND_LAYER if over and name in held]
+    room = max(0, LAYER['tool_budget'] - (present - len(behind)) - 3)
+    direct, tail = (offered[:room], offered[room:]) if over else (offered, [])
+    server._behind_tools = frozenset(behind)
     if read_only:  # the read-only server serves the reads of the same split: a tool is direct in both or in neither
         direct, tail = [s for s in direct if s['class'] == 'read'], [s for s in tail if s['class'] == 'read']
     for spec in direct:
         server.add_tool(mcp_function(spec, server), name=spec['name'], description=describe(spec),
                         annotations=annotations(spec))
-    if tail:
-        _register_meta(server, {spec['name'] for spec in tail}, read_only)
+    if tail or behind:
+        _register_meta(server, {spec['name'] for spec in tail} | set(behind), read_only)
     return [spec['name'] for spec in direct], [spec['name'] for spec in tail]
 
 
@@ -781,6 +789,27 @@ def search(query='', type='', limit=20):
     return {'ok': True, 'tools': found[:max(1, int(limit))]}
 
 
+def hide_behind(server):
+    """Unlist the tools behind integrations.call. They stay registered, so the same guard, Approve card and
+    validation judge them by their own name."""
+    manager = server._tool_manager
+    listed, behind = manager.list_tools, getattr(server, '_behind_tools', frozenset())
+    if behind and 'integrations.call' in manager._tools:
+        manager.list_tools = lambda: [tool for tool in listed() if tool.name not in behind]
+        server._direct_host_tools -= behind
+
+
+def _call_behind(server, ctx, name, arguments):
+    """The very call a direct tool gets, on its own thread and loop (this one is already inside a loop)."""
+    from concurrent.futures import ThreadPoolExecutor
+    import anyio
+    import contextvars
+    context = contextvars.copy_context()
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(context.run, anyio.run, lambda: server._tool_manager.call_tool(
+            name, dict(arguments or {}), context=ctx, convert_result=False)).result()
+
+
 def _register_meta(server, tail, read_only):
     from mcp.types import ToolAnnotations
     from mcp.server.fastmcp import Context
@@ -789,7 +818,14 @@ def _register_meta(server, tail, read_only):
         """Find ArchHub integration tools not listed directly (any capability, connection, host, model, MCP server,
         skill or recurring workflow). Then call a read with integrations.call, anything else with
         integrations.call_write."""
-        return search(query, type, limit)
+        found = search(query, type, limit)
+        for row in found['tools']:
+            if row['name'] in server._behind_tools:  # hand registered: the arguments are on the tool itself
+                schema = server._tool_manager.get_tool(row['name']).parameters
+                row['params'] = {key: {'type': value.get('type', 'object'), 'required': key in schema.get('required', ()),
+                                       **({'default': value['default']} if 'default' in value else {})}
+                                 for key, value in schema.get('properties', {}).items()}
+        return found
 
     def integrations_call(name: str, ctx: Context, arguments: dict | None = None) -> dict:
         """Run one read-only ArchHub integration tool found with integrations.search."""
@@ -797,6 +833,8 @@ def _register_meta(server, tail, read_only):
             raise ValueError('%s is listed as its own tool; call %s directly.' % (name, name))
         if not is_read(name):
             raise ValueError('%s is not a read; use integrations.call_write.' % name)
+        if name in server._behind_tools:
+            return _call_behind(server, ctx, name, arguments)
         return _call_as(ctx, name, arguments, server)
 
     def integrations_call_write(name: str, ctx: Context, arguments: dict | None = None) -> dict:
@@ -806,6 +844,8 @@ def _register_meta(server, tail, read_only):
             raise ValueError('%s is listed as its own tool; call %s directly.' % (name, name))
         if is_read(name):
             raise ValueError('%s is a read; use integrations.call.' % name)
+        if name in server._behind_tools:
+            return _call_behind(server, ctx, name, arguments)
         return _call_as(ctx, name, arguments, server)
 
     for fn in (integrations_call, integrations_call_write):  # real objects: get_type_hints finds the Context here

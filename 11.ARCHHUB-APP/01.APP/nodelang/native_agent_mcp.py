@@ -464,6 +464,8 @@ def build_server(*, session=None, mailbox_call=None, read_only=False, _registry_
     server._direct_host_tools = ({tool.name for tool in server._tool_manager.list_tools()} - existing_tools) | {"hosts.status"}
     for tool in server._tool_manager.list_tools():
         forbid_extra_arguments(tool)
+    if not allowed and not _registry_catalogue:
+        integrations.hide_behind(server)
     _attach_pending_delivery(server, start, pages, epochs, lock)
     return server
 

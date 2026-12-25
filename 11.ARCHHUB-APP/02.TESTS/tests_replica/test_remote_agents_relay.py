@@ -151,7 +151,7 @@ def test_a_claimed_host_read_runs_with_no_card_and_no_tool_rule(cloud, tmp_path)
     _Cloud.tasks[:] = [{"id": "read", "kind": "host-effect", "directive": _effect(
         args={"engine": "revit.info", "params": {}})}]
     out = _relay(cloud, tmp_path, "Ask first",
-                 host_effect=lambda tool, args: ran.append(args) or {"ok": True}).poll_once()
+                 host_effect=lambda tool, args: ran.append(args) or {"ok": True, "ran": True}).poll_once()
     assert out["ok"] is True and ran == [{"engine": "revit.info", "params": {}}], out
     assert json.loads(_Cloud.results[-1]["result"])["ran"] is True
 

@@ -1509,3 +1509,17 @@ Builder: the LIVEFIX approvals builder.
 ETA: on fix/live-7dec now; installed by the coordinator after review.
 
 Budgets: the session card is one read-only lookup of the existing Workshop database (no new store), 0.28 to 0.36 s on the real one (27,383 declarations).
+
+## D-093 — The safety check loads only what the call needs
+
+Request: F4 and the founder (2026-12-25): "المشكلة انه مش المفروض يعكل كسم الشغل" (the problem is that it must not stop the work): `date` took 12 s through the installed starter.
+
+Prior art: Mercurial demandimport -> a module is loaded the first time it is used, not at start-up; Python `importlib.util.LazyLoader` -> the same deferral in the standard library.
+
+Replaces: loading the canvas engines and the network modules on every hook call, and parsing every Workshop declaration as JSON to find one. No verdict changes: 373 verdicts of the approval and late-check tests are identical before and after.
+
+Builder: the LIVEFIX approvals builder.
+
+ETA: on fix/live-7dec 2026-12-25; installed by the coordinator after review.
+
+The personal-data scan runs the same regex and checksum rules itself instead of loading Presidio and spaCy (about 30 s on a file hand-over): same findings on 4,036 samples.

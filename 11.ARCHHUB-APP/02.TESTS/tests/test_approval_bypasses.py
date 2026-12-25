@@ -7,6 +7,9 @@ deploys, publishes and payments on those words; MCP tools are judged on what the
 """
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -699,3 +702,57 @@ def test_a_projects_own_settings_files_are_judged_as_before(tmp_path):
             assert decision["verdict"] == verdict, (name, tool, decision)
     for command in ("python -c \"open('out.txt','w').write('/'.join(['a','b']))\"", "git status"):
         assert _decide_in(tmp_path, {"tool_name": "Bash", "tool_input": {"command": command}})["verdict"] == "allow"
+
+
+# Made-up samples with the answers the Presidio analyzer gave for them, before scan_pii ran its patterns directly.
+@pytest.mark.parametrize("text,kinds", [
+    ("mail someone@example.com today", ["EMAIL_ADDRESS"]),
+    ("a.b+c@sub.example.org.", ["EMAIL_ADDRESS"]),
+    ("nobody@invalid.zzzz", []),
+    ("at @home 2026", []),
+    ("4111 1111 1111 1111", ["CREDIT_CARD"]),
+    ("5500-0055-5555-5559", ["CREDIT_CARD"]),
+    ("4111 1111 1111 1112", []),
+    ("order 1234567890123456", []),
+    ("ssn 219-09-9999", ["US_SSN"]),
+    ("219 09 9999", ["US_SSN"]),
+    ("219-09 9999", []),
+    ("000-12-3456", []),
+    ("666-45-6789", []),
+    ("123-45-6789", []),
+    ("219099999", []),
+    ("nhs 943 476 5919", ["PHONE_NUMBER", "UK_NHS"]),
+    ("943-476-5918", ["PHONE_NUMBER"]),
+    ("GB82 WEST 1234 5698 7654 32", ["IBAN_CODE"]),
+    ("gb82west12345698765432", ["IBAN_CODE"]),
+    ("DE89 3704 0044 0532 0130 00 2 days", ["IBAN_CODE"]),
+    ("GB83 WEST 1234 5698 7654 32", []),
+    ("XX82WEST12345698765432", []),
+    ("phone +1 212 555 0188", ["PHONE_NUMBER"]),
+    ("call me on +44 20 7946 0958", ["PHONE_NUMBER"]),
+    ("x " * 150000 + "client@example.com", ["EMAIL_ADDRESS"]),
+    ("passport 912345678", []),
+    ("report-2026-12-25.pdf", []),
+    ("someone@example.com paid with 4111111111111111, ssn 219-09-9999", ["CREDIT_CARD", "EMAIL_ADDRESS", "US_SSN"]),
+], ids=lambda value: value[:40] if isinstance(value, str) else None)
+def test_the_personal_data_scan_answers_as_presidio_did(text, kinds):
+    for scan in (hook_decision.scan_pii, hook_decision._scan_pii_direct):  # the app's scan and the hook process's
+        state, found, _cause = scan(text)
+        assert (state, sorted(row["rule"] for row in found)) == ("ok", kinds), scan.__name__
+
+
+def test_a_file_hand_over_is_decided_without_loading_spacy_or_presidio(tmp_path):
+    report = tmp_path / "report-2026-12-25.pdf"
+    report.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    payload = {"hook_event_name": "PreToolUse", "session_id": "s", "cwd": str(tmp_path), "tool_name": "SendUserFile",
+               "tool_input": {"files": [str(report)], "caption": "report"}}
+    script = ("import json, sys\nfrom nodelang import hook_decision as h\nscan, seen = h.scan_pii, []\n"
+              "h.scan_pii = lambda text: seen.append(scan(text)) or seen[-1]\n"
+              "h._COLD_HOOK = True\nh.decide(json.load(sys.stdin), 'claude')\nh.scan_pii('a@b.co 12345')\n"
+              "print(json.dumps([[row[0] for row in seen], sorted({'spacy', 'presidio_analyzer'} & set(sys.modules))]))")
+    env = {**os.environ, "PYTHONPATH": str(Path(hook_decision.__file__).parents[1]), "PYTHONDONTWRITEBYTECODE": "1"}
+    done = subprocess.run([sys.executable, "-c", script], env=env, input=json.dumps(payload), capture_output=True,
+                          text=True, timeout=300)
+    assert json.loads(done.stdout.splitlines()[-1]) == [["ok"], []], done.stderr[-2000:]
+
+

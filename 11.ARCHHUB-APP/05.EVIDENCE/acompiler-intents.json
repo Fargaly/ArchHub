@@ -14178,7 +14178,8 @@
         "02.TESTS/tests_js/studio_fixcanvas.test.cjs",
         "02.TESTS/tests_replica/test_run_without_asking_hotfix.py",
         "02.TESTS/tests_replica/test_approval_store.py",
-        "02.TESTS/tests/test_approval_bypasses.py"
+        "02.TESTS/tests/test_approval_bypasses.py",
+        "02.TESTS/tests/test_late_check.py"
       ]
     }
   }

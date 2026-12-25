@@ -9207,12 +9207,23 @@ _LATE_SECRET = re.compile(r"(?:(?<![A-Za-z0-9])|(?<=%3[Dd])|(?<=\\n))sk-[A-Za-z0
                           r"\bAIza[0-9A-Za-z_-]{30,}|-----BEGIN[A-Z ]*PRIVATE KEY-----")
 
 
-def _carries_a_key(data) -> bool:
-    """A message with the shape of a key or password in its text: the full check and the late one both hold it."""
+# "secret: tomorrow" is a sentence: a bare secret or token label before a short plain lowercase word.
+_PLAIN_LABEL = re.compile(r"(?<![\w-])(?<!(?i:access) )(?<!(?i:refresh) )(?i:secret|token)\s*[:=]\s*[a-z]{1,15}"
+                          r"(?=[.,;!?)]*(?:\s|$))")
+_TOKEN_LABEL = re.compile(r"(?i)(?<![\w-])token\s*[:=]\s*\S")
+
+
+def _carries_a_key(data, late: bool = False) -> bool:
+    """A message with the shape of a key or password in its text: the full check and the late one both hold it.
+    The late one also holds the sentences the full check lets pass."""
     from nodelang.runtime_credentials import _LOOKS_LIKE_A_SECRET
     for value in _strings(data):
         if _LATE_SECRET.search(value):
             return True
+        rest = _PLAIN_LABEL.sub(" ", value)
+        if _TOKEN_LABEL.search(rest):
+            return True
+        value = value if late else rest
         # "skill-creator" alone has the sk- outline of a key; a word with no digit is a word.
         if _LOOKS_LIKE_A_SECRET.search(value) and not re.fullmatch(r"(?i)(?:sk|pk)[a-z_-]*", value):
             return True
@@ -9368,7 +9379,7 @@ def _late_event(payload, vendor: str, environment):
         to = data.get("recipient") or data.get("target") or data.get("to")
         if _outside_recipient(str(to or "")) or _public_target(data):
             return None
-        if _carries_a_key(data):
+        if _carries_a_key(data, late=True):
             return None
         return event if _session_card_allows(event, environment) else None
     if tool in _LATE_WRITES:

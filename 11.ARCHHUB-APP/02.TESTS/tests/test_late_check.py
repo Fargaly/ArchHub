@@ -479,3 +479,26 @@ def test_the_full_check_lets_a_message_about_keys_pass(tmp_path, tool, text):
 
 def test_an_ordinary_command_passes_the_full_check(tmp_path):
     assert hooks.decide(_payload(tmp_path, "Bash", {"command": "git status"}), "claude")["verdict"] == "allow"
+
+
+SAID = ["secret: " + "tomorrow", "Token: " + "expired.", "the token: " + "expired",
+        "secret: " + "later, ask me"]
+STILL_HELD = ["password: " + "x", "api key: " + "x", "secret: " + "x1", "secret: " + "a-b", "secret: " + "Tomorrow",
+              "token: " + "abc123", "token: " + "a" * 16, "secret: " + "a" * 16, "the access token: " + "expired"]
+
+
+@pytest.mark.parametrize("text", SAID)
+def test_a_sentence_after_secret_or_token_passes_the_full_check(tmp_path, text):
+    assert hooks.decide(_payload(tmp_path, "SendMessage", {"to": "a", "message": text}), "claude")["verdict"] == "allow"
+
+
+@pytest.mark.parametrize("text", STILL_HELD)
+def test_a_value_after_a_label_stays_held_by_both_checks(tmp_path, text):
+    message = _payload(tmp_path, "SendMessage", {"to": "a", "message": text})
+    assert hooks.decide(message, "claude")["verdict"] == "refuse"
+    assert hooks._late_event(message, "claude", os.environ) is None
+
+
+def test_the_late_check_stays_as_strict_about_a_sentence(tmp_path):
+    message = _payload(tmp_path, "SendMessage", {"to": "a", "message": "secret: " + "tomorrow"})
+    assert hooks._late_event(message, "claude", os.environ) is None

@@ -16111,6 +16111,21 @@
         "05.EVIDENCE/acompiler-intents.json",
         "requirements.txt"
       ]
+    },
+    "HOSTPINS": {
+      "source": "ONE-LIST P18 (2026-12-23): build the installer on the cloud runners. Task of 2026-12-25: the full installer builds where no Autodesk program is installed, pinning the host APIs from a committed file of sizes and hashes.",
+      "scope": [
+        ".github/workflows/release.yml",
+        "02.TESTS/tests_replica/test_release_workflow.py",
+        "02.TESTS/tests_replica/test_revit_addin_packaging.py",
+        "02.TESTS/tests_replica/test_update_release_path.py",
+        "05.EVIDENCE/acompiler-intents.json",
+        "15.RELEASES/installer/build_host_bridges.ps1",
+        "15.RELEASES/installer/build_release.ps1",
+        "15.RELEASES/windows/check_update_offer.py",
+        "15.RELEASES/windows/host-api-pins.json",
+        "15.RELEASES/windows/write_host_api_pins.py"
+      ]
     }
   }
 }

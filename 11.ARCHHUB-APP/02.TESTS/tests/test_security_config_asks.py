@@ -2,7 +2,8 @@
 
 An agent's change to an agent's hook or permission settings (~/.claude/settings*.json, ~/.codex/hooks.json,
 ~/.codex/config*, ~/.gemini/settings.json) or to the workspace hook scripts (00.GOVERNANCE/03.AGENT-HOOKS) waits for
-his Approve in every run mode; any write into ~/.ssh is refused; a public post asks with its destination on the card.
+his Approve in every run mode; any write into ~/.ssh is refused; a public post asks with its destination on the card
+in every asking run mode, and runs in Run without asking (founder 2026-12-24: only money and deploys wait there).
 Every write route is checked. His own work in a registered folder still runs with no card. Every path named here is
 inside the temp profile; the real ~/.claude, ~/.codex, ~/.gemini and ~/.ssh are never touched.
 """
@@ -270,15 +271,26 @@ PUBLIC = [("mcp__x__create_post", {"text": "hello world"}, "x (public)"),
           ("mcp__foo__publish", {"body": "hello", "visibility": "public"}, "foo (public)")]
 
 
-@pytest.mark.parametrize("mode", BYPASS)
+@pytest.mark.parametrize("mode", [mode for mode in BYPASS if mode != "Run without asking"])
 @pytest.mark.parametrize("tool,data,destination", PUBLIC)
-def test_a_public_post_asks_with_its_destination_in_every_run_mode(tmp_path, mode, tool, data, destination):
+def test_a_public_post_asks_with_its_destination_in_every_asking_run_mode(tmp_path, mode, tool, data, destination):
     _home, work, env = _rig(tmp_path, mode)
     decision = _call(env, work, tool, data)
     assert decision["verdict"] == "ask" and decision["rules"] == ["public-post"], decision
     row = hook_decision._read_holds(hook_decision._ask_path(env))["holds"][decision["hold"]]
     assert destination in row["payload"]["to"], row["payload"]
     assert row["payload"]["what"].startswith("Post to "), row["payload"]
+
+
+@pytest.mark.parametrize("tool,data,destination", PUBLIC)
+def test_a_public_post_runs_with_no_card_in_run_without_asking(tmp_path, tool, data, destination):
+    """Founder 2026-12-24: "stop the approvals and make Run without asking work": there only money and deploys wait,
+    so a post runs. It is still recognised as a post (the other run modes ask), and the secret and client-data
+    refusals still apply to it (test_a_public_post_is_outbound_so_client_data_or_a_secret_refuses)."""
+    _home, work, env = _rig(tmp_path, "Run without asking")
+    assert hook_decision._public_post({"tool": tool, "input": data})
+    decision = _call(env, work, tool, data)
+    assert decision["verdict"] in ("allow", "organize") and "hold" not in decision, decision
 
 
 def test_reading_posts_is_not_a_post(tmp_path):
@@ -409,8 +421,9 @@ def test_a_reader_with_an_exec_option_is_not_a_read(tmp_path):
     ("mcp__m__status_update", {"text": "hello", "visibility": "public"})])
 def test_the_post_family_asks_by_explicit_action_word(tmp_path, tool, data):
     """#6 narrowed (Codex re-review 3): send_post and upload_public always; bare post, submit and status words on a
-    known public adapter (x, linkedin, facebook) or with a destination that says public."""
-    _home, work, env = _rig(tmp_path, "Run without asking")
+    known public adapter (x, linkedin, facebook) or with a destination that says public. Judged in an asking run mode:
+    in Run without asking a post runs (founder 2026-12-24)."""
+    _home, work, env = _rig(tmp_path)
     decision = _call(env, work, tool, data)
     assert decision["verdict"] == "ask" and decision["rules"] == ["public-post"], decision
 
@@ -526,8 +539,9 @@ def test_a_bare_relative_junction_destination_is_resolved_for_a_writer(tmp_path)
 @pytest.mark.parametrize("tool", ["mcp__x__create_post_with_media", "mcp__x__create_post_for_user",
                                   "mcp__blog__publish_article", "mcp__v__post_video"])
 def test_the_post_token_family_catches_new_variants(tmp_path, tool):
-    """Re-review #3 (e81cf): create_post*, publish*, post_* ask as posts, whatever follows the verb."""
-    _home, work, env = _rig(tmp_path, "Run without asking")
+    """Re-review #3 (e81cf): create_post*, publish*, post_* ask as posts, whatever follows the verb (in an asking run
+    mode: in Run without asking a post runs, founder 2026-12-24)."""
+    _home, work, env = _rig(tmp_path)
     decision = _call(env, work, tool, {"text": "hello"})
     assert decision["verdict"] == "ask" and decision["rules"] == ["public-post"], decision
 
@@ -619,8 +633,11 @@ def test_an_unknown_tool_asks_when_its_target_says_public(tmp_path, monkeypatch)
     for description in ("Publish an update to your public feed", "Save an update to your private notes", ""):
         decision = call(description, {"text": "hello"})
         assert decision["verdict"] in ("allow", "organize") and "hold" not in decision, (description, decision)
-    host = call("", {"text": "hello", "url": "https://www.linkedin.com/feed/"})
-    assert host["verdict"] == "ask" and host["rules"] == ["public-post"], host
+    # A known public host makes it a post; in Run without asking a post runs (founder 2026-12-24).
+    on_public_host = {"text": "hello", "url": "https://www.linkedin.com/feed/"}
+    assert hook_decision._public_post({"tool": "mcp__amp__amplify_update", "input": on_public_host})
+    host = call("", on_public_host)
+    assert host["verdict"] in ("allow", "organize") and "hold" not in host, host
     assert not touched, touched
 
 
@@ -710,7 +727,8 @@ def test_a_realistic_secret_found_by_the_scanner_process_refuses_a_public_post(t
     assert leaking["verdict"] == "refuse" and "secret-going-public" in leaking["rules"], leaking
     assert any(finding["kind"] == "secret" for finding in leaking["findings"]), leaking
     clean = _call(env, work, "mcp__x__create_post", {"text": "hello world"})
-    assert clean["verdict"] == "ask" and clean["rules"] == ["public-post"], clean
+    # The scan found nothing, so nothing is refused; in Run without asking a post runs (founder 2026-12-24).
+    assert clean["verdict"] in ("allow", "organize") and "hold" not in clean, clean
     local = _call(env, work, "Write", {"file_path": str(work / "10.PRODUCT" / "notes.md"), "content": key})
     assert local["verdict"] != "refuse" and any("secret" in note.lower() for note in local["notes"]), local
 

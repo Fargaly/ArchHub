@@ -2161,10 +2161,10 @@ def host_engine_hold(name, params, environment=None) -> str:
         return "refuse:tool-off"
     if _host_engine_kind(engine if engine != "host.exec" else str(params.get("engine") or engine), params) == "read":
         return ""
-    if strictest == "Ask":
-        return "card:tool-ask"
     document = RUN_DOCUMENT.get()
     mode = approval_scope(document, environment)["mode"] if document else permissions["runMode"]
+    if strictest == "Ask" and mode != "Run without asking":
+        return "card:tool-ask"
     route = host_effect_route(program, params, mode, engine if engine != "host.exec" else str(params.get("engine") or ""))
     return "card:risky-action" if route == "risky-action" else route
 
@@ -3359,6 +3359,14 @@ _RISKY_HOST = re.compile(_RISKY_HOSTS, re.I)
 _INLINE_RISK = re.compile(r"deploy|publish|upload|payment|payout|checkout|stripe|paypal|invoice|charge|sendmail|smtp|"
                           r"send[_-]?mail|send-mailmessage|send_?message|post_?message|webhook|sendgrid|mailgun|twilio|"
                           + _RISKY_HOSTS, re.I)
+# Founder 2026-12-24, "Run without asking": only money and deploys still wait there, so unparsed code is judged on
+# money and deploy words alone. A send (mail, a webhook, a chat post) runs however it is spelled: curl, irm,
+# Send-MailMessage, or the same send inside python -c, node -e, pwsh -c or cmd /c.
+_PAYMENT_HOSTS = r"api\.stripe\.com|api(?:-m)?\.paypal\.com|api\.braintreegateway\.com"
+_PAYMENT_API = re.compile(_PAYMENT_HOSTS, re.I)
+_INLINE_MONEY_OR_DEPLOY = re.compile(r"deploy|publish|payment|payout|checkout|stripe|paypal|braintree|invoice|charge|"
+                                     r"upload\.pypi\.org|registry\.npmjs\.org|" + _PAYMENT_HOSTS, re.I)
+_ONLY_MONEY_OR_DEPLOY = contextvars.ContextVar("only_money_or_deploy")
 _UPLOAD_CALL = re.compile(r"\.Upload(?:String|File|Data|Values)(?:Async|TaskAsync)?\s*\(", re.I)  # Net.WebClient
 _DASHES = {0x2013: "-", 0x2014: "-", 0x2015: "-"}  # PowerShell reads an en/em dash or bar as a parameter dash
 _SSH_VALUE_FLAGS = frozenset({"-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-e", "-E", "-m", "-O",
@@ -3651,7 +3659,8 @@ def _risky_code(text: str, leaf) -> bool:
     """Unparsed inline code naming the vocabulary: judged once, as money-or-deploy, so its card is that one. Every
     literal counts, a match pattern's included (effects round 4, 5d7e58188561 A: the match-literal stripping is
     removed)."""
-    return leaf is _deploy_leaf and bool(_INLINE_RISK.search(text))
+    vocabulary = _INLINE_MONEY_OR_DEPLOY if _ONLY_MONEY_OR_DEPLOY.get(False) else _INLINE_RISK
+    return leaf is _deploy_leaf and bool(vocabulary.search(text))
 
 
 def _wrapped(argv: list, cwd: str, depth: int, leaf) -> bool:
@@ -3991,6 +4000,19 @@ def _publish_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
     return False
 
 
+def _ships_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
+    """Deploys Run without asking still holds: copying up to a server, pushing gh-pages, a release through gh api."""
+    low = [arg.lower() for arg in args]
+    if name in ("rsync", "git") and "--dry-run" in low:  # both document --dry-run as changing nothing
+        return False
+    if name in ("rsync", "scp"):
+        plain = [arg for arg in args if not arg.startswith("-")]
+        return len(plain) > 1 and bool(_REMOTE_PATH.match(plain[-1]))  # up to a server, not a download
+    if name == "git":
+        return _publish_leaf(name, args, cwd, depth) and any("gh-pages" in arg for arg in low)
+    return name == "gh" and _gh_writes(low) and any(re.search(r"repos/[^/]+/[^/]+/releases", arg) for arg in low)
+
+
 def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
     """Some command this shell text runs does what leaf judges, at any depth of shell wrappers, through variables,
     aliases, command substitution, and text (or base64) piped or redirected into a shell, iex or xargs."""
@@ -4090,6 +4112,28 @@ def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
                                              if isinstance(data, dict) else ""))
     finally:
         _RELEASE_ENV_SET.reset(token)
+
+
+def _money_or_deploy_anywhere(event: dict, action: str, tool: str, action_name: str, data) -> bool:
+    """What Run without asking still holds: a payment, a spend or a deploy, the same verdict however it is made (an
+    MCP tool, a shell line, code run inline or in a host program, a copy up to a server, a call to a payment API).
+    Unparsed code is judged on money and deploy words only, so a send it makes runs like the same send typed plainly."""
+    if _draft_call(event["tool"], data):
+        return False
+    cwd = event.get("cwd") or ""
+    held = data if isinstance(data, dict) else {}
+    engine = tool + " " + str(held.get("engine") or held.get("name") or held.get("host") or "")
+    code = str(held.get("code") or "") if re.search(r"python|blender|rhino", engine, re.I) else ""
+    command = held.get("command") or held.get("cmd") or ""
+    command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
+    token = _ONLY_MONEY_OR_DEPLOY.set(True)
+    try:
+        return bool(_money_or_deploy(tool, action_name, data, cwd)
+                    or command and _text_runs(command, cwd, 0, _ships_leaf)
+                    or code and _runs(["python", "-c", code], cwd, 0, _deploy_leaf)  # what its Python deploys or pays
+                    or _PAYMENT_API.search(str(data)) and _leaves_his_account(action, event["tool"], data, cwd))
+    finally:
+        _ONLY_MONEY_OR_DEPLOY.reset(token)
 # Security configuration (e81cf, train 1): an agent changing an agent's hook or permission settings, or the workspace
 # hook scripts, always waits for his Approve; anything that writes into ~/.ssh is refused. Judged on the path in
 # every write route (file tools, shell redirects and copies, PowerShell cmdlets, interpreter one-liners).
@@ -4748,6 +4792,23 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         return "refuse", "tool-off"
     if protected[0]:
         return protected  # a security configuration change waits for his Approve in every run mode
+    # Founder 2026-12-24: "stop the approvals and make Run without asking work": nothing waits there except money or a
+    # deploy and an agent deleting his files (and a mandate, and the security configuration change above, which guards
+    # the permission system itself). A send or a post, to people or the public, runs however it is made; a tool or
+    # program he set Off still refuses, and the harm refusals (secrets, client data going out) came before this.
+    if run == "Run without asking" and action != "read":
+        rule_names = names | ({dispatched} if dispatched else set())
+        if isinstance(data, dict):  # a program set Off refuses too
+            rule_names |= {str(data.get("host") or data.get("connector") or "").lower()} - {""}
+        if _strictest(permissions, rule_names) == "Off":
+            return "refuse", "tool-off"
+        if tool == "memory.write" and isinstance(data, dict) and str(data.get("kind") or "") == "mandate":
+            return "ask", "mandate-approval"
+        if founder:
+            return "ask", "founder-data-delete"
+        if _money_or_deploy_anywhere(event, action, tool, action_name, data):
+            return "ask", "money-or-deploy"
+        return None
     if _host_call_kind(event, action) == 'host-model read' and not _known_host_reader(event):
         return 'ask', 'host-effect-approval'
     if not permissions.get("runModeLocked") or _host_call_kind(event, action) == "host-model read":

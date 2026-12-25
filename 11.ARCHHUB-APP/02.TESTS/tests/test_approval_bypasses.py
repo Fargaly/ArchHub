@@ -132,22 +132,74 @@ MCP += [
 ]
 
 
-@pytest.mark.parametrize("command", BASH)
-def test_a_bash_spelling_of_a_deploy_payment_or_public_send_asks_in_every_mode(tmp_path, command):
-    verdicts = _verdicts("Bash", {"command": command}, tmp_path)
+# Founder 2026-12-24: "stop the approvals and make Run without asking work". There nothing waits except money and
+# deploys (and an agent deleting his files), so the calls above split in two by WHAT they do, never by how they are
+# spelled. SENDS post, mail or push to people or the public with no money and no deploy: each runs with no card in
+# "Run without asking", whether typed as curl, wget, irm, Send-MailMessage, git or gh, or wrapped in python -c,
+# node -e, pwsh -c or cmd /c. Every other call here pays, spends or deploys and waits there as money-or-deploy, in
+# every spelling. Both kinds still ask in "Ask me" and "Approved up front".
+SENDS = {
+    # a webhook or API post
+    "curl -dx=1 " + POST, "curl -sd x=1 " + POST, "curl --json '{\"a\":1}' " + POST, "curl --request POST " + POST,
+    "curl --json '{\"text\":\"hi\"}' https://hooks.slack.com/services/x", "curl --data-binary @body.json " + POST,
+    "curl --config req.cfg https://hooks.slack.com/services/x", "wget --post-data=x=1 " + POST,
+    "wget --post-file=body.json " + POST, "cmd /c \"curl -d x=1 " + POST + "\"",
+    "pwsh –c \"Invoke-RestMethod -Method Post -Uri " + POST + "\"",
+    "python -c \"import urllib.request as u; u.urlopen('" + POST + "', data=b'x')\"",
+    "node -e \"fetch('https://hooks.slack.com/services/x',{method:'POST'})\"",
+    "irm -Method Post -Uri " + POST, "Invoke-RestMethod -Method:Post -Uri " + POST,
+    "irm https://hooks.slack.com/services/x -Method Post -Body '{}'",
+    "iwr https://api.sendgrid.com/v3/mail/send -Method POST -Body $mail",
+    "Invoke-RestMethod -Uri https://slack.com/api/chat.postMessage -Method:Post -ContentType application/json",
+    "Invoke-RestMethod -Method Post -Uri " + POST, "Invoke-WebRequest -Uri " + POST + " -Method Post",
+    "Invoke-RestMethod –Method Post -Uri " + POST, "$p = @{Uri='" + POST + "'; Method='Post'}; Invoke-RestMethod @p",
+    "(New-Object Net.WebClient).UploadString('" + POST + "', 'x=1')",
+    "$wc = New-Object System.Net.WebClient; $wc.UploadFile('" + POST + "', 'a.zip')",
+    # an email
+    "Send-MailMessage -To x@example.com -From me@example.com -Subject hi -SmtpServer smtp.example.com",
+    "pwsh -c \"Send-MailMessage -To x@example.com -From me@example.com -Subject hi -SmtpServer s\"",
+    "powershell —Command \"Send-MailMessage -To x@example.com\"",
+    "python -Ic \"import smtplib; smtplib.SMTP('mail.example.com').sendmail('a','b','hi')\"",
+    # a push or a post to someone else's or a public repository
+    "git --no-pager push https://github.com/torvalds/linux.git main",
+    "git -c core.x=1 --git-dir=.git push https://github.com/torvalds/linux.git",
+    "G=git; $G push https://github.com/someoneelse/repo main",
+    "git send-pack https://github.com/torvalds/linux.git main",
+    "git -c alias.p=push p https://github.com/torvalds/linux.git", "git -c alias.x='!git push' x",
+    "gh api repos/torvalds/linux/issues -f title=hi", "gh api --method POST repos/torvalds/linux/issues",
+    "gh api --method PATCH repos/me/r -f visibility=public", "gh pr review 1 --comment -b hi -R torvalds/linux",
+    # a message, a forward, an invitation
+    "mcp__slack__slack_schedule_message", "mcp__gmail__forward", "mcp__calendar__create_event",
+}
+
+
+def _check(verdicts, call):
+    run_without_asking = verdicts.pop("Run without asking")
+    if call in SENDS:
+        assert run_without_asking is None, (call, run_without_asking)
+    else:
+        assert run_without_asking == ("ask", "money-or-deploy"), (call, run_without_asking)
     assert all(v and v[0] == "ask" for v in verdicts.values()), verdicts
+
+
+def test_every_send_named_runs_and_every_call_is_judged():
+    calls = set(BASH) | set(POWERSHELL) | {tool for tool, _ in MCP}
+    assert SENDS <= calls, SENDS - calls  # a spelling here that the lists above lost would test nothing
+
+
+@pytest.mark.parametrize("command", BASH)
+def test_a_bash_spelling_of_a_deploy_payment_or_public_send_asks_where_it_must(tmp_path, command):
+    _check(_verdicts("Bash", {"command": command}, tmp_path), command)
 
 
 @pytest.mark.parametrize("command", POWERSHELL)
-def test_a_powershell_spelling_of_a_deploy_payment_or_public_send_asks_in_every_mode(tmp_path, command):
-    verdicts = _verdicts("PowerShell", {"command": command}, tmp_path)
-    assert all(v and v[0] == "ask" for v in verdicts.values()), verdicts
+def test_a_powershell_spelling_of_a_deploy_payment_or_public_send_asks_where_it_must(tmp_path, command):
+    _check(_verdicts("PowerShell", {"command": command}, tmp_path), command)
 
 
 @pytest.mark.parametrize("tool, data", MCP, ids=[tool.split("__")[-1] for tool, _ in MCP])
-def test_an_mcp_tool_that_spends_or_reaches_someone_asks_in_every_mode(tmp_path, tool, data):
-    verdicts = _verdicts(tool, data, tmp_path)
-    assert all(v and v[0] == "ask" for v in verdicts.values()), verdicts
+def test_an_mcp_tool_that_spends_or_reaches_someone_asks_where_it_must(tmp_path, tool, data):
+    _check(_verdicts(tool, data, tmp_path), tool)
 
 
 ROUTINE = ["npm run build", "git status", "fly status", "vercel whoami", "git --no-pager log -1",

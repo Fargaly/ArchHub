@@ -900,5 +900,5 @@ def test_approvalpipe_busy_and_closed_refuse_without_making_a_card(approvalpipe,
     result = hook_decision.decide(payload, 'claude-code', environment=env)
     assert result['verdict'] == 'refuse' and result['rules'] == [('app-busy' if busy else 'app-not-running')], result
     if busy:
-        assert 'ArchHub is busy; this call did not run. Run the same call again.' in result['notes'], result
+        assert 'ArchHub could not answer this call; this call did not run. Run the same call again.' in result['notes'], result
     assert (hook_decision._ask_path(env).read_bytes() if hook_decision._ask_path(env).exists() else None) == before

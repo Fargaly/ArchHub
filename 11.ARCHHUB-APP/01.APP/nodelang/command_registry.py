@@ -159,6 +159,23 @@ def _host_policy_call(name, params, context):
             'session_id': next(iter(metadata.values()), identity['sender_key'])}, vendor
 
 
+def _run_mode_scope(name, params, context):
+    """(event, scope) of this agent's call: the run mode that governs it (Session > Project > Everywhere).
+    None when it cannot be read: the call then asks as before."""
+    import os
+    import sqlite3
+    from .hook_decision import _call_path, approval_scope, normalize, session_document
+    from .native_agent_mcp import _caller_context, _default_context
+    try:
+        caller = _default_context() if context is None else _caller_context(context)
+        event = normalize({'tool_name': name, 'tool_input': params,
+                           'session_id': next(iter(caller.values()), '')}, 'archhub')
+        return event, approval_scope(session_document(event)[0], os.environ, _call_path(event))
+    except (OSError, ValueError, sqlite3.Error) as unreadable:
+        _LOG.warning('Run mode not read for %s: %s', name, unreadable)
+        return None
+
+
 def _guard_agent_effects(server, commands):
     """Hold exact arguments in the existing Approve owner before calling the original tool."""
     from .native_host_tools import HOST_TOOLS, _allow_effect, _valid_argument_type
@@ -273,14 +290,27 @@ def _guard_agent_effects(server, commands):
             # effect check. Run without asking skips it.
             route = (host_effect_route(host, params, permissions['runMode'], str(spec.get('engine') or ''))
                      if host in HOST_EFFECT_PROGRAMS else '')
-            if permissions['runMode'] != 'Plan only' and route != 'risky-action' and strictest != 'Ask' and tool_allowed(
-                    (name, name.split('__')[-1], host, HOST_EFFECT_PROGRAMS.get(host, ''), str(spec.get('engine') or '')),
-                    permissions):  # the same names its strictest rule was read from (engine-only Allowed counts)
+            allowed = tool_allowed((name, name.split('__')[-1], host, HOST_EFFECT_PROGRAMS.get(host, ''),
+                                    str(spec.get('engine') or '')), permissions)  # the names its strictest rule read
+            # Founder 2026-12-24: "stop the approvals and make Run without asking work": ArchHub's own agent commands
+            # follow the effective run mode too. Only what mode_verdict still asks there makes a card below.
+            quiet = False
+            resolved = _run_mode_scope(name, params, context)
+            if resolved and resolved[1]['mode'] == 'Run without asking':
+                from .hook_decision import mode_verdict
+                verdict = mode_verdict(resolved[0], 'write', permissions, os.environ, resolved[1])
+                if verdict and verdict[0] == 'refuse':
+                    raise ToolError('Refused: %s is switched off in Settings.' % name)
+                quiet = verdict is None
+                if quiet and not allowed and host in HOST_EFFECT_PROGRAMS:
+                    _allow_effect(host)  # the program's own switch still decides, as after an Approve
+            if quiet or (not resolved or resolved[1]['mode'] != 'Run without asking') and (
+                    route != 'risky-action' and strictest != 'Ask' and allowed):
                 # Founder 2026-12-01: he set this command or its program to Allowed in Settings > Hooks; that is his
                 # decision, so it runs now with no card (host writes included).
                 # The same release an Approve runs (invoke_approved), in this thread, so the host switch sees his choice.
                 from .enforce import HostEffectHeld
-                tokens = (_RELEASING.set(True), SETTING_ALLOWS.set(True), EFFECT_CHECK.set(route == 'effect_check'))
+                tokens = (_RELEASING.set(True), SETTING_ALLOWS.set(allowed), EFFECT_CHECK.set(not quiet and route == 'effect_check'))
                 try:
                     answer = invoke_approved(name, params)
                 except HostEffectHeld as held:  # the program held it itself (B11): his card below, never Done

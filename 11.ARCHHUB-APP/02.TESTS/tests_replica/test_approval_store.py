@@ -184,7 +184,7 @@ def test_bound_card_busy_refusal_does_not_promise_kept_approval():
     from nodelang import hook_decision as owner
     shown = owner.render({'verdict': 'refuse', 'rules': ['app-busy'], 'notes': []}, 'codex')
     assert shown['hookSpecificOutput']['permissionDecisionReason'] == (
-        'ArchHub refused: ArchHub is busy; this call did not run. Run the same call again.. '
+        'ArchHub refused: ArchHub could not answer this call; this call did not run. Run the same call again.. '
         'Everything else stays allowed.')
 
 
@@ -840,7 +840,7 @@ def test_the_risky_filter_lets_plain_edits_run(code):
 
 
 @pytest.mark.parametrize("host", ["revit", "autocad", "max"])
-def test_host_write_always_asks_even_with_host_effects_enabled(host):
+def test_host_write_in_run_without_asking_waits_for_nothing_and_off_refuses(host):
     from nodelang import hook_decision
 
     settings = hook_decision.state_directory(os.environ) / "settings.json"
@@ -851,7 +851,7 @@ def test_host_write_always_asks_even_with_host_effects_enabled(host):
     for tools in ({}, {"host.exec": "Ask"}, {host: "Off", "host.exec": "Allowed"}):
         permissions["tools"] = tools
         verdict = hook_decision.mode_verdict(event, "write", permissions, os.environ, {"mode": "Run without asking"})
-        assert verdict in (("ask", "host-effect-approval"), ("ask", "tool-ask"), ("refuse", "tool-off")), (tools, verdict)
+        assert verdict == (("refuse", "tool-off") if "Off" in tools.values() else None), (tools, verdict)
     # Founder 2026-12-01: his own Allowed for the tool or for the program is his decision: no card.
     for tools in ({"host.exec": "Allowed"}, {host: "Allowed"}):
         permissions["tools"] = tools

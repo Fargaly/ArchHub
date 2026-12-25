@@ -400,3 +400,71 @@ def test_a_file_hand_over_is_decided_without_loading_spacy_or_presidio(tmp_path)
     done = subprocess.run([sys.executable, "-c", script], env=env, input=json.dumps(payload), capture_output=True,
                           text=True, timeout=300)
     assert json.loads(done.stdout.splitlines()[-1]) == [["ok"], []], done.stderr[-2000:]
+
+
+# A delete on the same line as a push is still judged as a delete (the push side is judged as before).
+_JOINED = [("Bash", "rm -rf '{t}'", "&&"), ("Bash", "rm -rf '{t}'", ";"), ("Bash", "rm -rf '{t}'", "|"),
+           ("PowerShell", "Remove-Item -LiteralPath '{t}' -Recurse", ";"),
+           ("PowerShell", "Remove-Item -LiteralPath '{t}' -Recurse", "|")]
+_PUSH = "git push origin main"
+
+
+def _push_rig(tmp_path, monkeypatch, visibility):
+    monkeypatch.setattr(hook_decision, "_repo_visibility", lambda owner, repo: visibility)
+    hook_decision._private_pushes.cache_clear()
+    work, env = _guard_rig(tmp_path)
+    repo = _repo(work / "10.PRODUCT" / "app", origin="https://github.com/me/ArchHub.git")
+
+    def judge(mode, tool, command):
+        (tmp_path / "state" / "settings" / "settings.json").write_text(
+            json.dumps({hook_decision.RUN_MODE_KEY: mode}), encoding="utf-8")
+        return _call(env, repo, tool, command)
+
+    return work, env, judge
+
+
+@pytest.mark.parametrize("visibility", ["PRIVATE", "PUBLIC"])
+@pytest.mark.parametrize("tool, delete, join", _JOINED)
+def test_a_delete_joined_to_a_push_keeps_the_delete_check(tmp_path, monkeypatch, visibility, tool, delete, join):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, visibility)
+    held = work / "90.ARCHIVE" / "mixed"
+    held.mkdir(parents=True)
+    (held / "brief.docx").write_bytes(b"x")
+    for target, verdict, rule in ((held, "ask", "founder-data-delete"), (work, "refuse", "delete-founder-data")):
+        removal = delete.format(t=target.as_posix())
+        for line in ("%s %s %s" % (removal, join, _PUSH), "%s %s %s" % (_PUSH, join, removal)):
+            for mode in hook_decision.RUN_MODES:
+                decision = judge(mode, tool, line)
+                if mode == "Plan only" and verdict == "ask":
+                    assert decision["verdict"] == "refuse", (mode, line, decision)
+                    continue
+                assert decision["verdict"] == verdict and rule in decision["rules"], (mode, line, decision)
+
+
+@pytest.mark.parametrize("visibility", ["PRIVATE", "PUBLIC"])
+def test_a_push_alone_or_with_scratch_cleanup_is_judged_as_before(tmp_path, monkeypatch, visibility):
+    _, env, judge = _push_rig(tmp_path, monkeypatch, visibility)
+    scratch = Path(env["TEMP"]) / "made-by-the-agent.txt"
+    scratch.write_text("x", encoding="utf-8")
+    for mode in hook_decision.RUN_MODES:
+        alone = judge(mode, "Bash", _PUSH)
+        joined = judge(mode, "Bash", "rm '%s' && %s" % (scratch.as_posix(), _PUSH))
+        assert not {"founder-data-delete", "delete-founder-data"} & set(alone["rules"] + joined["rules"]), mode
+        assert (joined["verdict"], joined["rules"]) == (alone["verdict"], alone["rules"]), (mode, alone, joined)
+        if visibility == "PRIVATE" and mode in ("Run, ask for risky", "Run without asking"):
+            assert joined["verdict"] in ("allow", "organize"), (mode, joined)
+
+
+def test_a_delete_outside_his_folders_with_a_private_push_is_still_risky(tmp_path, monkeypatch):
+    _, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    removal = "rm '%s'" % (tmp_path / "elsewhere" / "old.log").as_posix()
+    alone = judge("Run, ask for risky", "Bash", removal)
+    joined = judge("Run, ask for risky", "Bash", removal + " && " + _PUSH)
+    assert alone["verdict"] != "allow"
+    assert (joined["verdict"], joined["rules"]) == (alone["verdict"], alone["rules"]), (alone, joined)
+
+
+@pytest.mark.parametrize("command", ["rm -rf out && git push", "git status; rm x", "ls | rd x",
+                                     "echo ok && Remove-Item x && git push origin main"])
+def test_a_late_check_never_lets_a_delete_or_push_through(command):
+    assert not hook_decision._plain_work(command)

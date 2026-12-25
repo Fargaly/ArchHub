@@ -95,7 +95,7 @@ when { context.client_data };
 // Deleting client or personal files, a workspace root, or his files outside his registered workspaces.
 // Any other delete of his files is his Approve card (founder-data-delete), never a refusal.
 @id("delete-founder-data")
-forbid (principal, action == Action::"delete", resource)
+forbid (principal, action, resource)
 when { context.founder_data };
 
 // Driving the founder's screen (mouse, keyboard, apps) while he works.
@@ -2782,6 +2782,14 @@ def _strictest(permissions: dict, names) -> str | None:
     return next((mode for mode in ("Off", "Ask", "Allowed") if mode in modes), None)
 
 
+def _deletes(action: str, data) -> bool:
+    """A delete, or a push or post whose command line also deletes files: its targets are judged as a delete's."""
+    if action != "publish" or not isinstance(data, dict):
+        return action == "delete"
+    command = data.get("command") or data.get("cmd") or ""
+    return _deletes_files(" ".join(map(str, command)) if isinstance(command, list) else str(command))
+
+
 def mode_verdict(event: dict, action: str, permissions: dict, environment, scope: dict | None = None):
     """(verdict, rule) from the Settings parameters, or None when they change nothing.
 
@@ -2795,8 +2803,9 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     data = event["input"]
     if run == "Plan only" and action != "read":
         return "refuse", "plan-only"
-    founder = action == "delete" and event.get("_founder_ask")
-    if action == "delete" and founder is None:  # a card judged again (no decide() before it): judge the delete here
+    deletes = _deletes(action, data)
+    founder = deletes and event.get("_founder_ask")
+    if deletes and founder is None:  # a card judged again (no decide() before it): judge the delete here
         command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
         command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
         founder = founder_data_targeted(command, event.get("cwd") or "", environment, session=event.get("session") or "")
@@ -2889,7 +2898,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     if remembered:
         scope["allowedBy"] = remembered["id"]  # the decision log names the rule that let it run
         return None  # a remembered rule of this project or session allows it (tool-ask was answered above)
-    if run == "Run, ask for risky" and (action == "delete" and _deletes_elsewhere(data, event.get("cwd") or "", environment)
+    if run == "Run, ask for risky" and (deletes and _deletes_elsewhere(data, event.get("cwd") or "", environment)
                                         or action in ("publish", "send") and leaves_account):
         return "ask", "risky-action"
     if run in ("Run, ask for risky", "Run without asking"):
@@ -3089,7 +3098,7 @@ def cedar_forbids(action: str, context: dict, vendor: str):
         named = [rule for rule, hit in (
             ("secret-going-public", leaves and context.get("secret")),
             ("client-data-going-public", leaves and context.get("client_data")),
-            ("delete-founder-data", action == "delete" and context.get("founder_data")),
+            ("delete-founder-data", context.get("founder_data")),
             ("use-founder-screen", action == "screen"),
             ("lethal-trifecta", leaves and context.get("trifecta")),
             ("banned-package", context.get("banned_package"))) if hit]
@@ -3209,8 +3218,9 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     # Categorize, drafts, his Drive, his Notion and Workshop stay in his account.
     # A secret on any outbound send is still refused. Ask first can hold a real send.
     goes_public = _leaves_his_account(action, event["tool"], event["input"], event.get("cwd") or "")
+    deletes = _deletes(action, event["input"])
     founder = (_founder_targets(facts["command"], event["cwd"], environment, session=event['session'])
-               if action == "delete" else [])
+               if deletes else [])
     hard = any(_hard_delete(path, environment) for path in founder)
     event["_founder_ask"] = bool(founder) and not hard  # mode_verdict turns it into his Approve card
     # A push to his own public repository is routine, but client folders named in it still never go out.
@@ -3285,7 +3295,7 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     if hold_id:
         decision["hold"] = hold_id
     if verdict == "refuse":
-        paths = _delete_targets(facts["command"], event["cwd"]) if action == "delete" else []
+        paths = _delete_targets(facts["command"], event["cwd"]) if deletes else []
         for key in ("file_path", "path", "filePath"):
             if isinstance(event["input"], dict) and isinstance(event["input"].get(key), str):
                 paths.append(event["input"][key])

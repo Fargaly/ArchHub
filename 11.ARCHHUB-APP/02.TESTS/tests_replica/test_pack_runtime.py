@@ -98,7 +98,7 @@ def test_release_packs_with_the_python_version_setup_supplies():
     steps = {step.get('id'): step for step in workflow['jobs']['build']['steps']}
     assert steps['runtime_python']['with']['python-version'] == version
     assert steps['runtime_python']['with']['update-environment'] is False
-    assert steps['runtime_python']['if'] == steps['installer']['if']
+    assert steps['runtime_python'].get('if') == steps['installer'].get('if')  # both run whenever the job does
     assert 'steps.runtime_python.outputs.python-path' in steps['installer']['env']['RUNTIME_PYTHON_PATH']
     assert '-RuntimePythonPath $env:RUNTIME_PYTHON_PATH' in steps['installer']['run']
 

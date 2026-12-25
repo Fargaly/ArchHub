@@ -2525,6 +2525,8 @@ def write_permissions(changes, environment=None, path: Path | None = None, capab
     changes = dict(changes)
     for key in (TOOLS_SIGNATURE, TOOLS_VERSION, STANDING_SIGNATURE):
         changes.pop(key, None)
+    if _link_inside(path, path.parent.parent):  # neither read nor written through a link
+        raise OSError("The settings folder is reached through a link; nothing was written.")
     if path.is_file():  # settings this build can't read are never replaced by the defaults
         try:
             checked_permissions(json.loads(path.read_text(encoding="utf-8")))

@@ -7,7 +7,8 @@ after sign-in, which uploads local-only items once (migration), brings account
 items this PC lacks or holds an older copy of, and drops items the account
 removed. Inert when signed out or when DesktopAccess does not admit work. The
 sync watermark (logical path -> last agreed sha256, per account) is machine-local
-metadata in settings/sync-state.json and never synced.
+metadata in settings/sync-state.json and never synced. The app and the MCP process
+both write it: each save lays only what that call changed over the file as it is now.
 """
 from __future__ import annotations
 
@@ -18,14 +19,24 @@ import json
 import logging
 import os
 import threading
+import time
 import urllib.parse
+from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from . import cloud_social_oauth as _cloud
+from .user_paths import _metadata_io
 
 MISSING = object()  # the account says this item was removed
 _NEEDS_RECONNECT: set = set()  # account items sealed under a key the cloud lost (last restore)
 _NAMESPACES: dict[str, dict] = {}
+_OWED: dict = {}  # (account, path) -> the account took it: a removal the sync file did not record (see delete)
+# Lock order, outermost first: _LOCK (this process, one account operation at a time); then whatever a namespace's hooks
+# take (canvas_documents.locked of a canvas or settings file, the secrets store, the Workshop database); then the sync
+# file's lock (_file_lock, between processes). The sync file's lock is innermost: under it the file is only read, merged
+# and written, with no network call, no hook and no other lock. No caller of put, delete, mark, pull_and_restore, wrap or
+# unwrap holds a canvas_documents lock (a save starts a thread for its upload).
 _LOCK = threading.RLock()
 _http = None     # tests replace the cloud request
 _access = None   # tests replace the DesktopAccess admission
@@ -163,29 +174,88 @@ def _state_path():
     return state_directory() / "settings" / "sync-state.json"
 
 
-def _state():
-    """{"base": {path: sha256}, "pending_delete": set} for the signed-in account."""
+@contextmanager
+def _file_lock():
+    """The sync file, between processes. A request's admission is checked before each account call, not here."""
+    from .canvas_documents import lock_admission, locked
+    with lock_admission(None), locked(_state_path()):
+        yield
+
+
+def _read():
+    """The whole sync file, under _file_lock. Empty only when there is none. A read that keeps failing raises, so
+    nothing is written over it. A file that is not a JSON object is set aside under its own name."""
+    path = _state_path()
     try:
-        whole = json.loads(_state_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        whole = {}
-    mine = whole.get(_account(), {}) if isinstance(whole, dict) else {}
+        content = _metadata_io(path.read_bytes)
+    except FileNotFoundError:
+        return {}
+    try:
+        whole = json.loads(content.decode("utf-8"))
+    except ValueError:
+        whole = None
+    if isinstance(whole, dict):
+        return whole
+    aside = path.with_name("%s.unreadable-%s-%s.json" % (path.stem, time.strftime("%Y%m%d-%H%M%S"), uuid4().hex[:6]))
+    _metadata_io(os.rename, path, aside)
+    _LOG.warning("sync state was not readable; set aside as %s", aside.name)
+    return {}
+
+
+def _rows(mine):
+    """One account's part of the file, as copies a call may change."""
     return {"base": dict(mine.get("base", {})), "pending_delete": set(mine.get("pending_delete", [])),
-            "marks": dict(mine.get("marks", {}))}
+            "marks": json.loads(json.dumps(mine.get("marks", {})))}
+
+
+def _held(account, mine):
+    """What a call works on; "was" is what it read, so a save writes only what the call changed."""
+    return {**_rows(mine), "account": account, "was": _rows(mine)}
+
+
+def _state():
+    """{"base": {path: sha256}, "pending_delete": set, "marks": dict} for the signed-in account.
+
+    Raises OSError when the sync file cannot be read: it is then not taken for empty."""
+    account = _account()
+    with _file_lock():
+        whole = _read()
+    return _held(account, whole.get(account, {}))
+
+
+def _merged(current, was, now):
+    """current with what changed from was to now laid over it: added, changed and removed, at every depth."""
+    if isinstance(now, dict):
+        current, was = dict(current or {}), was or {}
+        for key in was.keys() - now.keys():
+            current.pop(key, None)
+        for key, value in now.items():
+            if key not in was or was[key] != value:
+                current[key] = _merged(current.get(key), was.get(key), value)
+        return current
+    if isinstance(now, (list, set)):
+        was = was or ()
+        kept = [row for row in current or () if row in now or row not in was]
+        kept += [row for row in now if row not in was and row not in kept]
+        return sorted(kept) if isinstance(now, set) else kept
+    return now
 
 
 def _save_state(state):
-    path = _state_path()
+    """Lay what this call changed since it read (or last saved) over the file as it is now. False: not written; it stays
+    in the state, so the next save of this call carries it."""
+    now = {key: state[key] for key in ("base", "pending_delete", "marks")}
     try:
-        whole = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        whole = {}
-    whole[_account()] = {"base": state["base"], "pending_delete": sorted(state["pending_delete"]),
-                         "marks": state.get("marks", {})}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(whole, indent=1, sort_keys=True), encoding="utf-8")
-    os.replace(temporary, path)
+        from .canvas_documents import write_json_atomic
+        with _file_lock():
+            whole = _read()
+            whole[state["account"]] = _merged(whole.get(state["account"]), state["was"], now)
+            write_json_atomic(_state_path(), json.dumps(whole, indent=1, sort_keys=True))
+    except OSError as unwritten:
+        _LOG.warning("sync state not written (%s); the next restore checks again", type(unwritten).__name__)
+        return False
+    state["was"] = _rows(now)
+    return True
 
 
 def _device():
@@ -213,9 +283,14 @@ def _upload(path, content, state):
 def put(path, content):
     """Follow a local save to the account; False when not reached (pull_and_restore retries)."""
     with _LOCK:
-        state = _state()
+        try:
+            state = _state()
+        except OSError as unread:  # nothing goes up without what both sides last held; the next restore sends it
+            _LOG.warning("sync state not read (%s); this save goes up at the next restore", type(unread).__name__)
+            return False
         done = _upload(path, content, state)
         if done:
+            _OWED.pop((state["account"], path), None)
             _save_state(state)
         return done
 
@@ -225,13 +300,18 @@ def delete(path):
     with _LOCK:
         if not _cloud._session(None)[0]:
             return False
-        state = _state()
+        try:
+            state, read = _state(), True
+        except OSError as unread:  # the removal still goes up; the file takes it at the next restore
+            _LOG.warning("sync state not read (%s); a removal is recorded at the next restore", type(unread).__name__)
+            state, read = _held(_account(), {}), False
         code, _answer = _call("PUT", "/v1/account-sync/item", {"logical_path": path, "deleted": True, "device_id": _device(),
                                               "base_sha256": state["base"].get(path, "")})
         state["base"].pop(path, None)
         _forget_replaced(state, {path})
         (state["pending_delete"].discard if code == 200 else state["pending_delete"].add)(path)
-        _save_state(state)
+        if not (_save_state(state) and read):
+            _OWED[(state["account"], path)] = code == 200  # a removal the account took is never sent again
         return code == 200
 
 
@@ -292,11 +372,24 @@ def pull_and_restore(prefix=None):
         if code != 200 or not isinstance(listing.get("items"), list):
             return {}
         heads = {row["logical_path"]: row for row in listing["items"] if isinstance(row, dict)}
-        state = _state()
+        try:
+            state = _state()
+        except OSError as unread:
+            _LOG.warning("sync state not read (%s); the account restore waits for the next one", type(unread).__name__)
+            return {}
+        owed = {path: sent for (account, path), sent in _OWED.items() if account == state["account"]}
+        for path, sent in owed.items():
+            (state["pending_delete"].discard if sent else state["pending_delete"].add)(path)
+        for path in state["pending_delete"] | set(owed):
+            state["base"].pop(path, None)  # removed here: never taken for "removed on another PC"
         for path in list(state["pending_delete"]):
             if _call("PUT", "/v1/account-sync/item", {"logical_path": path, "deleted": True, "device_id": _device()})[0] == 200:
                 state["pending_delete"].discard(path)
-        _forget_replaced(state, {path for path, row in heads.items() if row.get("deleted")} | state["pending_delete"])
+                heads[path] = {"deleted": True}  # listed before the removal went up: not to be pulled back
+        if owed and _save_state(state):
+            for path in owed:
+                _OWED.pop((state["account"], path), None)
+        _forget_replaced(state, {path for path, row in heads.items() if row.get("deleted")} | state["pending_delete"] | set(owed))
         _keep_replaced(state)  # a fetch that failed earlier, this run or before a restart
         done = {}
         for name in ([prefix] if prefix else list(_NAMESPACES)):
@@ -345,9 +438,13 @@ def _restore(prefix, hooks, heads, state):
         agreed = state["base"].get(path)
         # A head this PC uploaded itself is one it had; another PC's head on a doubted agreement proves nothing.
         doubted = agreed == row["sha256"] and _doubted(state, path) and row.get("device_id") != _device()
-        if held and agreed == row["sha256"] and not doubted:
+        # The head is this PC's own upload and the agreement is older: it was never written. What this PC holds is newer.
+        # Where a copy can be kept (canvases, shared ones) that is not assumed: a canvas must hold the head's edits, below.
+        own = row.get("device_id") == _device()
+        unrecorded = own and bool(agreed) and mine != agreed and not hooks.get("keep_copy")
+        if held and not doubted and (agreed == row["sha256"] or unrecorded):
             # Only this PC changed since the last agreement (its follow never reached the account): send, never overwrite.
-            _agreed(state, path, agreed)
+            _agreed(state, path, row["sha256"])
             if _upload(path, held[1], state):
                 counts["uploaded"] += 1
             continue
@@ -359,8 +456,8 @@ def _restore(prefix, hooks, heads, state):
             mine = hashlib.sha256(held[1]).hexdigest()
         descends, compared = hooks.get("descends"), ()
         if held and descends:
-            if agreed == row["sha256"] and descends(held[1], content):  # this PC's file holds the head: it is newer
-                _agreed(state, path, agreed)
+            if (agreed == row["sha256"] or own) and descends(held[1], content):  # this PC's file holds the head: newer
+                _agreed(state, path, row["sha256"])
                 if _upload(path, held[1], state):
                     counts["uploaded"] += 1
                 continue

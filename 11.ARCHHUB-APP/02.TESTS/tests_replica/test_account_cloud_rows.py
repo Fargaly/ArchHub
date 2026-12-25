@@ -5,6 +5,9 @@ import gzip
 import hashlib
 import json
 import os
+import subprocess
+import sys
+import time
 import types
 
 import pytest
@@ -1167,3 +1170,222 @@ def test_a_first_restore_cut_short_keeps_what_it_already_agreed(every, monkeypat
     with pytest.raises(SystemExit):
         account_sync.pull_and_restore()
     assert 'tasks/t1.json' in account_sync._state()['base']
+
+
+# ----------------------------------------------- the sync file itself --
+
+def _windows_holds(monkeypatch, owner, operation, times=10 ** 6):
+    """owner.operation on the sync file fails the first `times` tries, as Windows fails it while another holds it."""
+    real, tries = getattr(owner, operation), []
+
+    def held(*args, **kwargs):
+        if len(tries) < times and 'sync-state.json' in [os.path.basename(str(arg)) for arg in args]:
+            tries.append(True)
+            raise PermissionError(13, 'Access is denied', 'sync-state.json', 5)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(owner, operation, held)
+    return tries
+
+
+def _unreached(*_args, **_kwargs):
+    raise OSError('the account is not reached')
+
+
+def test_the_sync_file_held_twice_is_replaced_on_the_third_try_and_leaves_no_temporary(pcs, monkeypatch):
+    pcs('A')
+    state = account_sync._state()
+    state['base']['x/a'] = '1'
+    tries = _windows_holds(monkeypatch, os, 'replace', 2)
+    assert account_sync._save_state(state) is True
+    assert len(tries) == 2
+    path = account_sync._state_path()
+    assert account_sync._state()['base'] == {'x/a': '1'}
+    assert list(path.parent.glob('*.tmp')) == []
+    before = path.read_bytes()
+    _windows_holds(monkeypatch, os, 'replace')  # for good
+    state['base']['x/b'] = '2'
+    assert account_sync._save_state(state) is False
+    assert path.read_bytes() == before
+    assert list(path.parent.glob('*.tmp')) == []
+
+
+def test_a_sync_file_that_cannot_be_read_is_left_as_it_is_and_the_next_restore_puts_it_right(two, monkeypatch):
+    logical, on_a, _on_b = _on_both(two)
+    two('A')
+    before, head = account_sync._state_path().read_bytes(), two.cloud.items[logical]
+    with monkeypatch.context() as stuck:
+        _windows_holds(stuck, session_files.Path, 'read_bytes')
+        _save(on_a, 'Tower from A')  # the canvas is saved
+        two.sent()
+        _restore()
+        with pytest.raises(PermissionError):
+            account_sync._state()  # not taken for an empty file
+    assert account_sync._state_path().read_bytes() == before
+    assert session_files.read_document(on_a)['title'] == 'Tower from A'
+    assert two.cloud.items[logical] == head
+    _restore()
+    two.sent()
+    assert json.loads(two.cloud.items[logical][1])['title'] == 'Tower from A'
+    assert _titles() == ['Tower from A']
+    assert account_sync._state()['base'][logical] == two.cloud.items[logical][0]
+
+
+def test_an_upload_that_landed_without_its_agreement_costs_no_copy_and_no_edit(two, monkeypatch):
+    logical, on_a, _on_b = _on_both(two)
+    two('A')
+    with monkeypatch.context() as stuck:
+        _windows_holds(stuck, os, 'replace')
+        _save(on_a, 'Tower from A')
+        two.sent()
+    assert json.loads(two.cloud.items[logical][1])['title'] == 'Tower from A'  # it landed
+    _save(on_a, 'Tower from A again')
+    two.lost()
+    _restore()
+    two.sent()
+    assert _titles() == ['Tower from A again']
+    assert json.loads(two.cloud.items[logical][1])['title'] == 'Tower from A again'
+
+
+def test_a_plain_item_changed_after_an_unrecorded_upload_is_not_put_back(pcs, monkeypatch):
+    pcs('A')
+    monkeypatch.setenv('COMPUTERNAME', 'A')
+    held = {'plain/a.json': b'1'}
+    monkeypatch.setitem(account_sync._NAMESPACES, 'plain/', {})  # taken out again after the test
+    account_sync.register('plain/', items=lambda: {path: ({}, content) for path, content in held.items()},
+                          cache=held.__setitem__, drop=held.pop, conflict_copies=False)
+    assert account_sync.put('plain/a.json', b'1')
+    held['plain/a.json'] = b'2'
+    with monkeypatch.context() as stuck:
+        _windows_holds(stuck, os, 'replace')
+        assert account_sync.put('plain/a.json', b'2')  # it is on the account
+    held['plain/a.json'] = b'3'
+    account_sync.pull_and_restore('plain/')
+    assert held == {'plain/a.json': b'3'}
+    assert pcs.cloud.items['plain/a.json'][1] == b'3'
+
+
+def test_a_removal_the_account_took_is_not_sent_again_over_a_newer_save(two, monkeypatch):
+    monkeypatch.setattr(account_sync, '_OWED', type(account_sync._OWED)())
+    logical, on_a, on_b = _on_both(two)
+    two('A')
+    session_files.Path(on_a).unlink()
+    with monkeypatch.context() as stuck:
+        _windows_holds(stuck, session_files.Path, 'read_bytes')
+        assert account_sync.delete(logical) is True  # the account has it; only this PC's record is owed
+    two('B')
+    _save(on_b, 'Tower edited on B')
+    two.sent()
+    two('A')
+    _restore()
+    assert two.cloud.items[logical][2] is False
+    assert _titles() == ['Tower edited on B']
+    assert not account_sync._OWED
+    two('B')
+    _restore()
+    assert two.cloud.items[logical][2] is False
+    assert _titles() == ['Tower edited on B']
+
+
+def test_a_removal_made_while_the_sync_file_is_held_is_sent_and_stays_removed(two, monkeypatch):
+    monkeypatch.setattr(account_sync, '_OWED', {})
+    logical, on_a, _on_b = _on_both(two)
+    two('A')
+    session_files.Path(on_a).unlink()
+    with monkeypatch.context() as stuck:
+        _windows_holds(stuck, session_files.Path, 'read_bytes')
+        stuck.setattr(account_sync, '_http', _unreached)
+        assert account_sync.delete(logical) is False
+    _restore()
+    assert two.cloud.items[logical][2] is True
+    assert _titles() == []
+    assert logical not in account_sync._state()['base']
+    assert account_sync._OWED == {}
+
+
+@pytest.mark.parametrize('content', [b'{"qa": {"base": ', b'[1]', b''])
+def test_a_sync_file_that_is_not_valid_is_set_aside_once_and_never_written_over(pcs, content):
+    pcs('A')
+    path = account_sync._state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    for _start in range(3):
+        assert account_sync._state()['base'] == {}
+    [aside] = path.parent.glob('sync-state.unreadable-*.json')
+    assert aside.read_bytes() == content and not path.exists()
+
+
+def test_a_save_lays_only_its_own_changes_over_what_another_wrote_meanwhile(pcs):
+    pcs('A')
+    first = account_sync._state()
+    first['marks']['replaced'] = [['sessions/a', '1']]
+    first['pending_delete'].add('sessions/gone')
+    account_sync._save_state(first)
+    slow, other = account_sync._state(), account_sync._state()  # slow: a restore that holds its state over a fetch
+    other['marks']['replaced'] = [['sessions/b', '2']]
+    other['pending_delete'].discard('sessions/gone')
+    account_sync._save_state(other)
+    slow['base']['sessions/c'] = '3'
+    account_sync._save_state(slow)
+    held = account_sync._state()
+    assert held['marks']['replaced'] == [['sessions/b', '2']]  # removed stays removed, added is not dropped
+    assert held['pending_delete'] == set()
+    assert held['base'] == {'sessions/c': '3'}
+
+
+_WRITER = '''
+import sys, time
+from pathlib import Path
+from nodelang import account_sync
+account_sync._account = lambda: 'qa'
+mine, go, holds, limit = sys.argv[1], Path(sys.argv[2]), sys.argv[3] == 'holds', float(sys.argv[4])
+account_sync._state()  # everything is imported before the start
+(go.parent / ('ready-' + mine)).write_text('')
+until = time.monotonic() + limit
+while not go.exists():
+    assert time.monotonic() < until
+    time.sleep(.01)
+state = account_sync._state()
+for number in range(100):
+    if not holds:
+        state = account_sync._state()
+    old, new = '%s/old%d' % (mine, number), '%s/new%d' % (mine, number)
+    state['base'].pop(old)
+    state['base'][new] = str(number)
+    state['pending_delete'].discard(old)
+    state['pending_delete'].add(new)
+    state['marks']['replaced'].remove([old, 'sha'])
+    state['marks']['replaced'].append([new, 'sha'])
+    assert account_sync._save_state(state)
+'''
+
+
+def test_two_processes_writing_at_once_lose_nothing_and_bring_nothing_back(pcs, tmp_path):
+    limit = 120
+    pcs('A')
+    start = account_sync._state()
+    for name in ('app', 'mcp'):
+        for number in range(100):
+            old = '%s/old%d' % (name, number)
+            start['base'][old] = 'sha'
+            start['pending_delete'].add(old)
+            start['marks'].setdefault('replaced', []).append([old, 'sha'])
+    account_sync._save_state(start)
+    go = tmp_path / 'go'
+    environment = {**os.environ, 'PYTHONPATH': str(session_files.Path(account_sync.__file__).parents[1])}
+    writers = [subprocess.Popen([sys.executable, '-c', _WRITER, name, str(go), how, str(limit)], env=environment)
+               for name, how in (('app', 'holds'), ('mcp', 'reads'))]
+    try:
+        until = time.monotonic() + limit
+        while not all((tmp_path / ('ready-' + name)).exists() for name in ('app', 'mcp')):
+            assert time.monotonic() < until and all(writer.poll() is None for writer in writers)
+            time.sleep(.05)
+        go.write_text('')
+        assert [writer.wait(timeout=limit) for writer in writers] == [0, 0]
+    finally:
+        for writer in writers:
+            writer.kill()
+    held = account_sync._state()
+    expected = {'%s/new%d' % (name, number) for name in ('app', 'mcp') for number in range(100)}
+    assert set(held['base']) == expected
+    assert held['pending_delete'] == expected
+    assert sorted(path for path, _sha in held['marks']['replaced']) == sorted(expected)

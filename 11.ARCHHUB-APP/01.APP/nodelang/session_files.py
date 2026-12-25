@@ -1,7 +1,7 @@
 """Portable Canvas documents. No CellStore, enrollment or graph lock."""
 from __future__ import annotations
 
-from .user_paths import state_directory, test_writer, stamp_test_write, strip_test_write
+from .user_paths import state_directory, test_writer, stamp_test_write, strip_test_write, _metadata_io
 
 from collections import Counter
 from contextvars import ContextVar
@@ -66,17 +66,6 @@ def rhino_bake_held(engine):
 MAX_BYTES = 8 * 1024 * 1024
 # Windows readers must close metadata handles before another request replaces the file.
 _METADATA_LOCK = threading.RLock()
-
-def _metadata_io(operation, *args, **kwargs):
-    for attempt in range(7):
-        try:
-            return operation(*args, **kwargs)
-        except OSError as error:
-            if getattr(error, 'winerror', None) not in (5, 32, 33):
-                raise
-            time.sleep(.025 * (attempt + 1))
-    return operation(*args, **kwargs)
-
 
 _SECRET = re.compile(r'(^|_)(password|secret|token|api_key|private_key|credential)(_|$)', re.I)
 # Connection-node choices on the wire record itself. The first choice is what a

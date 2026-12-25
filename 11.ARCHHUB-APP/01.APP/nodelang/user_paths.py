@@ -60,3 +60,15 @@ def sessions_directory(environment=None):
     if 'ARCHHUB_TEST_STATE_DIR' in env:
         return state_directory(env) / 'Sessions'
     return Path(env.get('USERPROFILE') or Path.home()) / 'ArchHub' / 'Sessions'
+
+
+def _metadata_io(operation, *args, **kwargs):
+    """A file operation that waits out a short hold by another reader or a scanner (Windows 5, 32, 33)."""
+    for attempt in range(7):
+        try:
+            return operation(*args, **kwargs)
+        except OSError as error:
+            if getattr(error, 'winerror', None) not in (5, 32, 33):
+                raise
+            time.sleep(.025 * (attempt + 1))
+    return operation(*args, **kwargs)

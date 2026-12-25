@@ -92,14 +92,19 @@ def syncs_central(code: str) -> bool:
     return bool(_CENTRAL_SYNC.search("".join(c for c in code if unicodedata.category(c) != "Cf")))
 
 
+def refuse_central_sync(code: str) -> None:
+    if syncs_central(code):
+        raise CentralSyncRefused("Syncing to the central model is his alone, by his own click in Revit. This script was not "
+                                 "run. Remove the sync, or the save as central, and run it again.")
+
+
 def _call(port: int, route: str, body: Mapping[str, object] | None = None,
           timeout: float = _READ_TIMEOUT) -> dict:
     # The one authenticated client (host_bridge_auth.bridge_request): every
     # route but /ping is signed per request; /ping is identity only.
     from .host_bridge_auth import bridge_request
-    if route == "/exec" and syncs_central((body or {}).get("code")):
-        raise CentralSyncRefused("Syncing to the central model is his alone, by his own click in Revit. This script was not "
-                                 "run. Remove the sync, or the save as central, and run it again.")
+    if route == "/exec":
+        refuse_central_sync((body or {}).get("code"))
     url = "http://%s:%d%s" % (BROKER_HOST, port, route)
     status, answer = bridge_request(url, body, timeout=timeout, sign=route != "/ping")
     if status != 200:

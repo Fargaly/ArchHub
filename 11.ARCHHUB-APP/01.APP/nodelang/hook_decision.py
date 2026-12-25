@@ -2148,6 +2148,10 @@ def host_engine_hold(name, params, environment=None) -> str:
     # A preview is never an execution, even inside a previously admitted effect.
     if program == "revit" and any(params.get(key) for key in ("preview", "dry_run", "dryRun")):
         return "refuse:live-host-preview"
+    if program == "revit":  # a sync to central is refused outright, never held on a card he would approve for nothing
+        from .clean_revit_adapter import refuse_central_sync  # noqa: PLC0415 - the effect boundary only
+        for _key, code in _code_items(params):
+            refuse_central_sync(code)
     if _RELEASING.get(False):
         return ""
     if params.get("host") and _program_key(params["host"]) != program:

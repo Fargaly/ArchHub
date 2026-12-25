@@ -4,11 +4,12 @@ Real routes down to the signed request; only the request itself and the list of 
 """
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
-from nodelang import clean_revit_adapter, host_brokers, host_bridge_auth, host_exec
+from nodelang import clean_revit_adapter, hook_decision, host_brokers, host_bridge_auth, host_exec
 from nodelang.clean_revit_adapter import CentralSyncRefused, _call as real_call
 from nodelang.enforce import guard_effect
 from nodelang.native_host_tools import register_host_tools
@@ -99,7 +100,11 @@ def test_a_sync_to_central_never_reaches_revit(sent, route, form):
 
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("form", RUNS)
-def test_ordinary_model_work_still_runs(sent, route, form):
+def test_ordinary_model_work_still_runs(sent, route, form, monkeypatch, tmp_path):
+    # A writing script waits on its Approve card in the default run mode; "Run without asking" runs it at once.
+    (tmp_path / "settings.json").write_text(json.dumps({hook_decision.RUN_MODE_KEY: "Run without asking"}),
+                                            encoding="utf-8")
+    monkeypatch.setattr(hook_decision, "_settings_dir", lambda environment: tmp_path)
     ROUTES[route](RUNS[form])
     assert len(sent) == 1 and RUNS[form] in sent[0]
 

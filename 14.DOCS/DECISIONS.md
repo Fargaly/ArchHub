@@ -1525,3 +1525,19 @@ ETA: on fix/live-7dec 2026-12-25; installed by the coordinator after review.
 The personal-data scan runs the same regex and checksum rules itself instead of loading Presidio and spaCy (about 30 s on a file hand-over): same findings on 4,036 samples.
 
 The late answer's session card lookup gets 3 s (0.5 s held ordinary work when four checks ran together), and its holds are tightened for split switches, loose root files and key values while whole-name matching frees ordinary folders.
+
+## D-106 — ArchHub's own code and screens ship as one file, archhub.body (the Slime ArchHub)
+
+Request: REQ-ac24c60452, the founder (2026-12-25): "أنا دلوقتي عاوز الأبديت الجاي للأركهب وأي أبديت بعد كده يبقى هو السلايم أركهب" (I want the next ArchHub update, and every update after it, to be the Slime ArchHub).
+
+Prior art: Electron ASAR -> the app's sources in one archive, read in place through patched file calls, with files that native code opens kept unpacked beside it (https://www.electronjs.org/docs/latest/tutorial/asar-archives); Python zipimport -> modules imported straight from one archive, native modules excluded (https://docs.python.org/3/library/zipimport.html).
+
+Replaces: the loose `nodelang` files of an installed ArchHub. Each file has one place only: in the body, or a real file because Windows, Node, PowerShell, a CAD program or the updater opens it itself. The safety hook and everything it imports stay real, so a damaged body never stops the check.
+
+Not in the body yet: the Python packages, the host bridges and the Python runtime. Nothing learned or private is in it; what a person's ArchHub learns belongs in a separate file that Setup never replaces.
+
+Budgets, beside a normal install of the same commit: start to the sign-in screen, memory after 60 seconds and size, measured by 03.TOOLS/packaging/check_body.py on every slime/** push. A clearly slower start or higher memory goes to the founder before release. Undo gives the previous install back byte for byte.
+
+Builder: the Slime lane (body, packer and check), the coordinator (integration and release), branch slime/body-1.
+
+ETA: with the next full release, after the body check, the full test run and the clean-PC test pass on that version.

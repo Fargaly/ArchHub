@@ -8,6 +8,7 @@ take effect at the next host start. Registration failures are reported to setup.
 from __future__ import annotations
 
 import errno
+import functools
 import sys
 import hashlib
 import json
@@ -15,6 +16,7 @@ import os
 import re
 import stat
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -44,6 +46,20 @@ ADDRESSES_MARK = 'personal-data-as-written'
 RUNTIME_BRIDGES = ("whatsapp", "telegram")
 # Compiled per host year from bridges/sources; check_host_payloads covers them.
 COMPILED_BRIDGES = {"revit", "autocad"}
+
+
+def on_disk(function):
+    """Runs with the files as they lie on the disk, also where this process reads ArchHub from archhub.body."""
+    @functools.wraps(function)
+    def run(*args, **options):
+        # On the thread, not in nodelang.body: this file also runs alone, and may open the body only later.
+        thread = threading.current_thread()
+        before, thread.archhub_on_disk = getattr(thread, 'archhub_on_disk', False), True
+        try:
+            return function(*args, **options)
+        finally:
+            thread.archhub_on_disk = before
+    return run
 
 
 def when_free(change, *names, **options):
@@ -260,7 +276,7 @@ def manifest_rows(raw, *, previous=False):
 
 def valid_row(relative, digest, *, previous=False):
     path = PurePosixPath(relative)
-    return (bool(path.parts) and (previous or path.parts[0] in ROOTS or relative.casefold() in ("license.md", HOOK_LAUNCHER))
+    return (bool(path.parts) and (previous or path.parts[0] in ROOTS or relative.casefold() in ("license.md", HOOK_LAUNCHER, "archhub.body"))
             and not path.is_absolute()
             and not any(part in {".", ".."} or ":" in part or "\\" in part
                         or part.endswith((".", " ")) for part in path.parts)
@@ -515,6 +531,7 @@ def _prune_revit_builds(root, candidates, keep, pending, cutoff, deferred, copie
     return removed
 
 
+@on_disk
 def prune(root, expected):
     # Never let an installer directory override broaden the deletion boundary.
     allowed = Path(os.environ["LOCALAPPDATA"]) / "ArchHub"
@@ -922,6 +939,7 @@ def _half_copied(root):
         return False
 
 
+@on_disk
 def installed_whole(root):
     """The files on disk are exactly the build that the last finished Setup recorded."""
     try:
@@ -956,6 +974,7 @@ def _transaction_names(root, incoming):
     return {name for name in spelled.values() if name.split('/')[0] not in STATE_DIRS}
 
 
+@on_disk
 def begin_install_transaction(root, incoming, *, attempt='', external=False):
     """A verified, bounded-to-owned-files preimage, independent of Inno's undo list.
 
@@ -1010,6 +1029,7 @@ def begin_install_transaction(root, incoming, *, attempt='', external=False):
         'mtime_ns': {name: (root / name).stat().st_mtime_ns for name, digest in rows.items() if digest is not None}})
 
 
+@on_disk
 def restore_install_transaction(root, *, attempt=None, selected=None, finished=False):
     """Put the previous files back. A finished Setup stays, unless the updater that started it asks (finished=True).
 
@@ -1058,6 +1078,7 @@ def restore_install_transaction(root, *, attempt=None, selected=None, finished=F
     return True
 
 
+@on_disk
 def retain_updater_for_rollback(root, *, attempt=None):
     """Roll back the application, keeping its one update owner and bootstrap current."""
     root = Path(root)
@@ -1118,6 +1139,7 @@ def _flush_installed(root):
                 print('RECOVERY not flushed: %s: %s' % (name, exc), flush=True)
 
 
+@on_disk
 def finish_install_transaction(root, *, attempt=None):
     import shutil
     root = Path(root)
@@ -1134,6 +1156,7 @@ def finish_install_transaction(root, *, attempt=None):
         shutil.rmtree(recovery, ignore_errors=True)
 
 
+@on_disk
 def finish_setup(root, attempt):
     """A finished Setup closes its record. The updater that started it may still refuse the result, so its package stays."""
     root = Path(root)
@@ -1145,6 +1168,7 @@ def finish_setup(root, attempt):
         finish_install_transaction(root, attempt=attempt)
 
 
+@on_disk
 def recover_at_start(root):
     """Before the app opens: finish what a stopped installation left. True when there was a record.
 

@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -278,3 +279,94 @@ def test_the_real_entry_answers_once_while_the_full_check_is_still_running(tmp_p
                           input=json.dumps(_payload(tmp_path, "Bash", {"command": "date"})))
     assert (done.returncode, done.stdout) == (0, "{}\n"), done.stderr[-2000:]
     assert time.monotonic() - started < 40
+
+
+@pytest.mark.parametrize("seconds,runs", [(1.0, True), (10.0, False)])
+def test_a_slow_session_card_lookup_still_passes_and_one_past_the_limit_holds(tmp_path, monkeypatch, seconds, runs):
+    _declare(tmp_path, {})
+    from nodelang.workshop_mailbox import application_history
+    with application_history() as history:  # enough rows that the query's progress handler is asked
+        history._db.executemany("INSERT INTO workshop_declarations VALUES(?,?)",
+                                [("z%04d" % i, json.dumps({"session": "other-%d" % i})) for i in range(3000)])
+        history._db.commit()
+    clock = iter([100.0])  # the first reading sets the deadline; every later one is `seconds` after it
+    monkeypatch.setattr(hooks, "time", types.SimpleNamespace(
+        monotonic=lambda: next(clock, 100.0 + seconds), time=time.time, time_ns=time.time_ns))
+    event = hooks.normalize(_payload(tmp_path, "Bash", {"command": "npm test"}, session="absent"), "claude")
+    if runs:
+        assert hooks._session_card_allows(event, os.environ) is True
+    else:
+        with pytest.raises(hooks.sqlite3.OperationalError):  # main() holds on it
+            hooks._session_card_allows(event, os.environ)
+
+
+@pytest.mark.parametrize("line", ['msbuild App.sln /p:"Dep""loyOnBuild"=true', "cat settings/a.json",
+                                  "cat token.txt src/a", "ls hooks/x"])
+def test_a_late_check_holds_a_split_switch_and_protected_words_in_a_line(tmp_path, monkeypatch, capsys, line):
+    _slow(monkeypatch)
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, "Bash", {"command": line})))
+
+
+@pytest.mark.parametrize("folder,runs", [("repo/.claude/worktrees/agent-1", True), ("repo/03.AGENT-HOOKS", True),
+                                         ("repo/tokenizer", True), ("repo/hooks", False), ("repo/.claude", False),
+                                         ("repo/.claude/worktrees/a/.git/hooks", False)])
+def test_the_working_folder_is_protected_except_agent_hooks_and_tokenizer(tmp_path, folder, runs):
+    payload = {**_payload(tmp_path, "Bash", {"command": "npm test"}), "cwd": "C:/Users/u/" + folder}
+    assert (hooks._late_event(payload, "claude", os.environ) is not None) is runs
+
+
+@pytest.mark.parametrize("name,runs", [("03.AGENT-HOOKS/a.py", True), ("hooks/pre.py", False),
+                                       ("pre-commit-hook.py", False), ("token.json", False)])
+def test_a_written_file_is_protected_by_its_name_or_a_whole_folder_name(tmp_path, name, runs):
+    payload = _payload(tmp_path, "Write", {"file_path": "C:/Users/u/repo/" + name, "content": "x"})
+    assert (hooks._late_event(payload, "claude", os.environ) is not None) is runs
+
+
+def test_a_late_write_of_a_new_loose_file_at_a_governed_root_is_held(tmp_path):
+    root = tmp_path / "governed"
+    root.mkdir()
+    for name in ("README.md", "REGISTER.md"):
+        (root / name).write_text("x", encoding="utf-8")
+    for target, runs in ((root / "loose.txt", False), (root / "_WIP" / "a.txt", True)):
+        payload = _payload(tmp_path, "Write", {"file_path": str(target), "content": "x"})
+        assert (hooks._late_event(payload, "claude", os.environ) is not None) is runs
+
+
+@pytest.mark.parametrize("text,runs", [("task-completion-notes-for-review and risk-assessment-of-the-build", True),
+                                       ("run the Bearer token test", True), ("sk-" + "a1" * 12, False),
+                                       ("Bearer " + "a1B2" * 6, False)])
+def test_a_late_message_is_held_for_a_key_not_for_a_word_that_holds_one(tmp_path, text, runs):
+    payload = _payload(tmp_path, "SendMessage", {"to": "a", "message": text})
+    assert (hooks._late_event(payload, "claude", os.environ) is not None) is runs
+
+
+@pytest.mark.parametrize("folder", [".githooks", "git-hooks", "hooks.d", "hooks-local", "startup.d", "Startup Items",
+                                    ".settings", ".tokens", ".oauth_tokens", "tokencache", "token-store", "TokenBroker"])
+def test_repair_a_folder_named_for_hooks_tokens_settings_or_startup_is_held(tmp_path, folder):
+    inside = {**_payload(tmp_path, "Write", {"file_path": "a.txt", "content": "x"}), "cwd": "C:/Users/u/" + folder}
+    named = _payload(tmp_path, "Write", {"file_path": "C:/Users/u/%s/a.txt" % folder, "content": "x"})
+    for payload in (inside, named):
+        assert hooks._late_event(payload, "claude", os.environ) is None
+
+
+@pytest.mark.parametrize("folder,target", [("repo/.claude/worktrees/abc", "../../agents/a.md"),
+                                           ("repo/.claude/worktrees/..", "a.md"),
+                                           ("repo/.claude/worktrees/.", "a.md")])
+def test_repair_a_path_that_climbs_out_of_a_worktree_is_held(tmp_path, folder, target):
+    payload = {**_payload(tmp_path, "Write", {"file_path": target, "content": "x"}), "cwd": "C:/Users/u/" + folder}
+    assert hooks._late_event(payload, "claude", os.environ) is None
+
+
+@pytest.mark.parametrize("text", ["Bearer " + "a1|:%" * 5, 'Bearer "' + "a1B2" * 6, "key%3Dsk-" + "a1" * 12,
+                                  "line\\nsk-" + "a1" * 12])
+def test_repair_a_key_written_another_way_is_held(tmp_path, text):
+    payload = _payload(tmp_path, "SendMessage", {"to": "a", "message": text})
+    assert hooks._late_event(payload, "claude", os.environ) is None
+
+
+def test_repair_an_agent_alias_still_gets_the_loose_root_rule(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(hooks, "_rule_applies", lambda rule, vendor: seen.append(vendor) or True)
+    alias = next(iter(hooks._ALIAS))
+    hooks._late_event(_payload(tmp_path, "Write", {"file_path": str(tmp_path / "a.txt"), "content": "x"}), alias, os.environ)
+    assert seen == [hooks._ALIAS[alias]]

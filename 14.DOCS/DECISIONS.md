@@ -1523,3 +1523,5 @@ Builder: the LIVEFIX approvals builder.
 ETA: on fix/live-7dec 2026-12-25; installed by the coordinator after review.
 
 The personal-data scan runs the same regex and checksum rules itself instead of loading Presidio and spaCy (about 30 s on a file hand-over): same findings on 4,036 samples.
+
+The late answer's session card lookup gets 3 s (0.5 s held ordinary work when four checks ran together), and its holds are tightened for split switches, loose root files and key values while whole-name matching frees ordinary folders.

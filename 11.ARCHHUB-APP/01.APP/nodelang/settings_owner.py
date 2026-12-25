@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 import threading
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 
@@ -719,6 +718,7 @@ class SettingsOwner:
 def cloud_call(method, path, body=None, *, timeout_seconds=15, session=None):
     from .cloud_session import cloud_session_path, _pinned_base
     from .cloud_signin import read_cloud_session
+    from urllib.request import Request, urlopen  # here: a hook reads settings and never calls the cloud
     try:
         held = session if session is not None else read_cloud_session(cloud_session_path())
     except (OSError, ValueError):

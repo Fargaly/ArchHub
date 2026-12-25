@@ -73,7 +73,6 @@ def is_pure(engine, params=None):
 # declares its trigger, stop condition, evaluator and cap. These are the catalogue defaults;
 # a THING_ENGINES row may override 'budget'. Purity is engine-owned and never read from a file.
 BUDGET_DEFAULT = DOCUMENT_NODE['params']['budget']
-BUDGET_KEYS = frozenset(BUDGET_DEFAULT)
 LOOP_ENGINES = frozenset({'library.loop', 'control.foreach'})
 LOOP_DEFAULT = DOCUMENT_NODE['params']['loop']
 
@@ -87,15 +86,8 @@ def node_contract(engine):
 
 def check_contract(node):
     """Refuse a malformed budget/loop in a file, and set pure from the engine."""
-    budget = node.get('budget')
-    if budget is not None and (not isinstance(budget, dict) or set(budget) - BUDGET_KEYS or any(
-            type(v) not in (int, float) or v < 0 for v in budget.values())):
-        raise ValueError('Node budget must hold non-negative seconds, calls and cost_usd')
-    loop = node.get('loop')
-    if loop is not None and (not isinstance(loop, dict) or set(loop) != set(LOOP_DEFAULT)
-                             or any(not isinstance(loop[k], str) for k in ('trigger', 'stop', 'evaluator'))
-                             or type(loop['cap']) is not int or loop['cap'] < 1):
-        raise ValueError('Node loop must declare trigger, stop, evaluator and a positive cap')
+    from .session_files import check_shape
+    check_shape(node)
     if 'pure' in node:  # a file may carry the flag for readers; the value is always the engine's (unknown = side effect)
         node['pure'] = is_pure(node.get('type'), node.get('params'))
 

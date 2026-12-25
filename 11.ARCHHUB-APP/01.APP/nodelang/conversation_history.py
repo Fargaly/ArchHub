@@ -122,6 +122,11 @@ _VERIFIED_STORES_LOCK = threading.Lock()
 
 
 class ConversationHistoryStore(ConversationPageProtection):
+    @property
+    def _database_uri(self):
+        """None without a database file. Lazy: as_uri() imports urllib.request."""
+        return None if self._database_file is None else Path(self._database_file).as_uri()
+
     def __init__(self, path, *, instance_id, create=True, busy_timeout_seconds=2.0,
                  retention_clock=None, connection=None):
         self.instance_id = _text(instance_id, "instance")
@@ -158,11 +163,11 @@ class ConversationHistoryStore(ConversationPageProtection):
                                        check_same_thread=False, cached_statements=64,
                                        uri=not create)
         self._db.row_factory = sqlite3.Row
-        self._database_uri = None
+        self._database_file = None
         try:
             listed = self._db.execute("PRAGMA database_list").fetchone()
             if listed is not None and listed[2]:
-                self._database_uri = Path(listed[2]).as_uri()
+                self._database_file = listed[2]
             self._db.execute("PRAGMA busy_timeout=%d" % (busy_timeout_seconds * 1000))
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA cache_size=-2048")

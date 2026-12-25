@@ -673,9 +673,9 @@ def session_document(event) -> tuple[dict | None, str]:
         path, _task, row = event["_session_file"]
         try:
             document = None
-            if path:  # session_files pulls the canvas engines (hundreds of ms): only when there is a file (B3p)
+            if path:  # one validated JSON file; engines=False keeps the canvas engines out of a hook
                 from .session_files import read_document
-                document = read_document(path)
+                document = read_document(path, engines=False)
         except (OSError, ValueError, KeyError, IndexError) as unreadable:
             logging.getLogger(__name__).debug("No session values for %s: %s", path, unreadable)
             document = None

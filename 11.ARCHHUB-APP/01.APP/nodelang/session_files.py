@@ -21,8 +21,31 @@ import threading
 import time
 from uuid import uuid4
 
-from . import canvas_documents
 from .computer_tools import needs_approval
+
+
+class _Canvas:
+    """The canvas engines, imported on first use: reading a session file for a hook decision needs none of them."""
+    def __getattr__(self, name):
+        global canvas_documents
+        from . import canvas_documents
+        return getattr(canvas_documents, name)
+
+
+canvas_documents = _Canvas()
+
+
+def check_shape(node):
+    """Refuse a malformed budget or loop in a file (canvas_documents.check_contract adds the engine's purity)."""
+    budget = node.get('budget')
+    if budget is not None and (not isinstance(budget, dict) or set(budget) - {'seconds', 'calls', 'cost_usd'} or any(
+            type(v) not in (int, float) or v < 0 for v in budget.values())):
+        raise ValueError('Node budget must hold non-negative seconds, calls and cost_usd')
+    loop = node.get('loop')
+    if loop is not None and (not isinstance(loop, dict) or set(loop) != {'trigger', 'stop', 'evaluator', 'cap'}
+                             or any(not isinstance(loop[k], str) for k in ('trigger', 'stop', 'evaluator'))
+                             or type(loop['cap']) is not int or loop['cap'] < 1):
+        raise ValueError('Node loop must declare trigger, stop, evaluator and a positive cap')
 
 
 def _host_engine_card(engine, params):
@@ -566,7 +589,7 @@ def _open_legacy_groups(document):
     return document
 
 
-def validate(document):
+def validate(document, *, engines=True):
     """Reject corrupt/secret-bearing files before changing the open document."""
     if not isinstance(document, dict) or document.get('format') != 'archhub' or (type(document.get('version')) is not int or document.get('version') != 1):
         raise ValueError('Unsupported .archhub format or version')
@@ -606,7 +629,10 @@ def validate(document):
                 raise ValueError('Node '+field+' must be text')
         if 'children' in node and (not isinstance(node['children'],list) or any(not isinstance(child,str) for child in node['children'])):
             raise ValueError('Group children must be node ids')
-        canvas_documents.check_contract(node)
+        if engines:
+            canvas_documents.check_contract(node)
+        else:
+            check_shape(node)
         for field in ('portVisibility','parameterPresentation','ports','result'):
             if field in node and not isinstance(node[field],dict):
                 raise ValueError('Node '+field+' must be an object')
@@ -706,7 +732,7 @@ def _stamp(status):
     return status.st_ino, status.st_size, status.st_mtime_ns
 
 
-def read_document(path, *, shared=False):
+def read_document(path, *, shared=False, engines=True):
     """shared: a read-only caller (it changes nothing in the document and ignores node 'pure') gets the one parsed
     copy kept for this unchanged file instead of a rebuilt one."""
     target = local_path(str(path))
@@ -725,7 +751,7 @@ def read_document(path, *, shared=False):
                     return held[2]
             return document
         document = marshal.loads(held[1])
-        for node in document['nodes']:
+        for node in document['nodes'] if engines else ():
             if 'pure' in node:   # as validate's check_contract sets it: engines and linked skills can change
                 node['pure'] = canvas_documents.is_pure(node.get('type'), node.get('params'))
         return _without_test_writer(document)
@@ -735,10 +761,11 @@ def read_document(path, *, shared=False):
         raw = stream.read(min(status.st_size, MAX_BYTES) + 1)
     if len(raw) > MAX_BYTES:
         raise ValueError('Session exceeds 8 MiB')
-    document = validate(json.loads(raw.decode('utf-8-sig')))
+    document = validate(json.loads(raw.decode('utf-8-sig')), engines=engines)
     # A file changed in the last 2 s may change again inside one timestamp tick at the same size: not kept (git's
     # racy-clean rule), so a kept stamp always means unchanged bytes.
-    if time.time_ns() - status.st_mtime_ns > 2_000_000_000:
+    # A read without the engine check is never kept: a later caller gets a fully validated document.
+    if engines and time.time_ns() - status.st_mtime_ns > 2_000_000_000:
         kept = marshal.dumps(document)
         if len(kept) <= _DOCUMENT_CACHE_BYTES:
             with _DOCUMENTS_LOCK:

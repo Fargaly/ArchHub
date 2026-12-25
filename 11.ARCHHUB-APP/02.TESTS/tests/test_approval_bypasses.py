@@ -653,6 +653,55 @@ def test_a_bash_tool_never_takes_the_powershell_release(tmp_path):
     assert hook_decision._money_or_deploy("Bash", "Bash", {"command": line}, str(tmp_path))
 
 
+# A send's decision must come back inside the hook's time limit: it loads no canvas engine,
+# and it still finds the sender's session file.
+_SEND_SETUP = """
+import json
+from nodelang import workshop_tasks
+from nodelang.workshop_mailbox import application_history
+with application_history() as history:
+    task = workshop_tasks.create(history, "Send probe", "claude")
+    history._db.execute("CREATE TABLE IF NOT EXISTS workshop_declarations("
+                        "root TEXT PRIMARY KEY,record TEXT NOT NULL CHECK(json_valid(record))) STRICT")
+    for root, native in (("a", "other-session"), ("b", "s\\u00e9ance-1")):
+        history._db.execute("INSERT INTO workshop_declarations VALUES(?,?)", (root, json.dumps(
+            {"session": "x-" + root, "native_session_id": native, "work": task["id"], "agent": "claude"})))
+"""
+_SEND_DECIDE = """
+import json, sys
+from nodelang import hook_decision
+event = {"tool": "SendMessage", "session": "s\\u00e9ance-1", "input": {"to": "p", "message": "done"}, "cwd": "."}
+document = hook_decision.session_document(event)[0]
+verdict = hook_decision.decide({"session_id": "s\\u00e9ance-1", "cwd": ".", "hook_event_name": "PreToolUse",
+                               "tool_name": "SendMessage", "tool_input": {"to": "p", "message": "done"}}, "claude-code")
+print(json.dumps({"verdict": verdict["verdict"], "found": bool(document), "loaded": [
+    name for name in ("nodelang.canvas_documents",)
+    if name in sys.modules]}))
+"""
+
+
+def test_a_send_is_judged_without_the_canvas_engine(tmp_path):
+    env = {**os.environ, "PYTHONPATH": str(Path(hook_decision.__file__).parents[1]), "PYTHONDONTWRITEBYTECODE": "1",
+           **{key: str(tmp_path / key.lower()) for key in
+              ("LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "ARCHHUB_TEST_STATE_DIR")}}
+    for script in (_SEND_SETUP, _SEND_DECIDE):
+        done = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stderr[-2000:]
+    assert json.loads(done.stdout.splitlines()[-1]) == {"verdict": "allow", "found": True, "loaded": []}, done.stdout
+
+
+def test_a_read_without_the_engine_check_is_not_kept(tmp_path):
+    from nodelang import session_files
+    path = tmp_path / "kept.archhub"
+    document = session_files.new_document("kept")
+    document["nodes"].append({"id": "n1", "type": "host.exec", "params": {}, "pure": True, "position": {"x": 0, "y": 0}})
+    path.write_text(json.dumps(document), encoding="utf-8")
+    os.utime(path, (1_600_000_000, 1_600_000_000))  # old enough to be cached
+    assert session_files.read_document(path, engines=False)["nodes"][0]["pure"] is True
+    assert str(path.resolve()) not in session_files._DOCUMENTS
+    assert session_files.read_document(path, shared=True)["nodes"][0]["pure"] is False
+
+
 # The run mode, its lock and each project's run mode live in these files: an agent writing one could switch every card
 # off. They are refused by where they are, whatever is written, in every run mode. Reading them stays free.
 HIS = ["settings.json", "settings/settings.json", "settings/workspaces.json"]

@@ -1,6 +1,7 @@
 """Standing policies run through the real hook and Settings owners; no host is executed."""
 import json
 import os
+import time
 
 import pytest
 
@@ -1639,3 +1640,69 @@ def test_image_options_read_only_arguments_still_use_local_write_policy(project)
                   {'code': code, 'transaction': False})
     assert answer['verdict'] in ('allow', 'organize') and not answer.get('hold'), answer
     assert hooks.recent_decisions()[0]['class'] == 'local write'
+
+
+# ---- "Always allow" on a delete card covers that one delete only --------------------------
+def _approve_always(project, result, level='Project'):
+    card = next(row for row in hooks.ask_reviews(os.environ) if row['id'] == result['hold'])
+    assert level in card['remember'], card
+    answer = hooks.decide(founder_decision.server_request({'approval': 'ask', 'id': card['id'],
+                          'digest': card['input_digest'], 'decision': 'approve', 'remember': level}),
+                          environment=os.environ)
+    assert answer['status'] == 'approved', answer
+
+
+def _shell(project, command):
+    return call(project, 'Bash', {'command': command, 'description': str(time.monotonic_ns())}, vendor='claude-code')
+
+
+def _two_files(project):
+    for name in ('a.txt', 'b.txt'):
+        (project[0] / name).write_text('x', encoding='utf-8')
+
+
+@pytest.mark.parametrize('level', ['Project', 'Session'])
+def test_always_allow_on_a_delete_card_remembers_only_that_delete(project, level):
+    _two_files(project)
+    first = _shell(project, 'rm a.txt')
+    assert first.get('hold'), first
+    _approve_always(project, first, level)
+    assert not _shell(project, 'rm a.txt').get('hold')
+    assert not _shell(project, 'rm a.txt').get('hold')  # not just the one-shot permit
+    assert _shell(project, 'rm b.txt').get('hold')
+    assert 'delete' not in (hooks.read_permissions()['standing'].get('Project') or {}).get('p1', {})
+
+
+def test_a_rule_for_an_ordinary_command_never_answers_for_a_delete(project):
+    _two_files(project)
+    hooks.write_permissions({'allow': [{'id': 'allow-old', 'scope': 'Project', 'owner': 'p1', 'ownerName': 'Project',
+                                        'tool': 'Bash', 'target': '', 'label': 'Bash', 'at': ''}]})
+    assert _shell(project, 'rm a.txt').get('hold')
+
+
+@pytest.mark.parametrize('kind', ['delete', 'spend', 'publish'])
+def test_a_card_saved_earlier_cannot_allow_the_whole_class(project, kind):
+    event = hooks.normalize({'tool_name': 'Bash', 'tool_input': {'command': 'x'}, 'cwd': str(project[0]),
+                             'session_id': 'standing-old'}, 'claude-code')
+    hold = hooks._remember(event, 'shell', 'standing-approval', 'digest-' + kind, 'old card', os.environ,
+                           scope={'standingClass': kind, 'project': 'p1', 'session': 's', 'remember': ['Project'],
+                                  'tool': 'Bash', 'target': ''})
+    assert hold
+    with pytest.raises(ValueError):
+        hooks.remember_rule(hold, 'Project', os.environ)
+    assert not (hooks.read_permissions()['standing'].get('Project') or {}).get('p1')
+
+
+@pytest.mark.parametrize('command', ['stripe charges create --amount 500', 'git push origin gh-pages'])
+def test_money_and_publishing_cards_do_not_offer_always_allow(project, command):
+    result = _shell(project, command)
+    assert result.get('hold'), result
+    card = next(row for row in hooks.ask_reviews(os.environ) if row['id'] == result['hold'])
+    assert not card['remember'], card
+
+
+def test_a_delete_allow_he_sets_in_settings_stays(project):
+    _two_files(project)
+    policy(project, 'Project', 'p1', 'delete', 'Allow')
+    assert not _shell(project, 'rm a.txt').get('hold')
+    assert not _shell(project, 'rm b.txt').get('hold')

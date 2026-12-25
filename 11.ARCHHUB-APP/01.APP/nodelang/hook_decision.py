@@ -5023,11 +5023,23 @@ def rule_target(event: dict) -> tuple[str, str]:
     return str(tool), target
 
 
-def remembered_rule(event: dict, permissions: dict, scope: dict):
-    """The Always-allow rule of this call's project or session that names this tool and target, else None."""
+def _exact_call(event: dict) -> str:
+    """The target of a rule for one delete: this command, script or path in this folder, and nothing like it."""
+    data = event["input"] if isinstance(event["input"], dict) else {}
+    named = {key: data[key] for key in ("command", "cmd", "code", "script", "file_path", "path", "filePath", "workdir")
+             if data.get(key)} or data
+    return "exact:" + hashlib.sha256(json.dumps([named, str(event.get("cwd") or "")], sort_keys=True,
+                                                default=str).encode("utf-8")).hexdigest()
+
+
+def remembered_rule(event: dict, permissions: dict, scope: dict, action: str = ""):
+    """The Always-allow rule of this call's project or session that names this tool and target, else None.
+    A delete, spend or publish is answered only by a rule given for exactly that call."""
     tool, target = rule_target(event)
     if target == "python" or tool in _ALWAYS_ASK_NODES:
         return None  # code with no program switch, and gates he placed himself, always ask (SPEC 9.4)
+    if {action, standing_action(event, action)} & {"delete", "spend", "publish"}:
+        target = _exact_call(event)
     for rule in permissions.get("allow") or []:
         owner = scope.get("session") if rule["scope"] == "Session" else scope.get("project")
         if owner and rule["owner"] == owner and rule["tool"] == tool and rule["target"] == target:
@@ -5109,7 +5121,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
             return "refuse", "tool-off"
         if tool == "memory.write" and isinstance(data, dict) and str(data.get("kind") or "") == "mandate":
             return "ask", "mandate-approval"
-        if founder:
+        if founder and not remembered_rule(event, permissions, scope, action):
             return "ask", "founder-data-delete"
         if _money_or_deploy_anywhere(event, action, tool, action_name, data):
             return "ask", "money-or-deploy"
@@ -5120,6 +5132,8 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     if not permissions.get("runModeLocked") or _host_call_kind(event, action) == "host-model read":
         applies, decision = standing_verdict(event, action, permissions, scope, environment)
         if applies:
+            if decision == ("ask", "founder-data-delete") and remembered_rule(event, permissions, scope, action):
+                return None  # he allowed exactly this delete
             return decision
     if _public_post(event):
         return "ask", "public-post"  # posting publicly is never automatic, whatever the run mode or a tool rule
@@ -5167,7 +5181,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     tool_mode = _strictest(permissions, names)
     if tool_mode == "Off":
         return "refuse", "tool-off"  # always refused: no level and no remembered rule turns an Off tool on
-    if founder:
+    if founder and not remembered_rule(event, permissions, scope, action):
         return "ask", "founder-data-delete"  # his files: one Approve click runs it, in every run mode
     host = engine_host if (tool == "host.exec" or dispatches_engine) else (
         str(data.get("host") or "") if isinstance(data, dict) else "")
@@ -5176,7 +5190,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     allowed_host = host_write and tool_allowed(names | {host}, permissions)
     if host_write and not allowed_host:  # his Allowed for the tool or its program is his decision
         return "ask", "host-effect-approval"
-    if tool_mode == "Ask" and not remembered_rule(event, permissions, scope):
+    if tool_mode == "Ask" and not remembered_rule(event, permissions, scope, action):
         return "ask", "tool-ask"
     if action == "read":
         return None
@@ -5203,7 +5217,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     # added to names for its Off and Ask) does not skip the outbound-risk check below (effects r5, 4b0a22526a19 #2).
     if _strictest(permissions, names - {engine_host, _program_key(engine_host)}) == "Allowed":
         return None
-    remembered = remembered_rule(event, permissions, scope)
+    remembered = remembered_rule(event, permissions, scope, action)
     if remembered:
         scope["allowedBy"] = remembered["id"]  # the decision log names the rule that let it run
         return None  # a remembered rule of this project or session allows it (tool-ask was answered above)
@@ -5282,10 +5296,14 @@ def _rememberable(scope, rule: str, event: dict):
         return None
     tool, target = rule_target(event)
     offer = (rule in REMEMBERABLE or scope.get("standingClass")) and not scope.get('rememberForbidden') and target != "python" and tool not in _ALWAYS_ASK_NODES
+    kind = scope.get("standingClass")
+    action = classify(event, os.environ)[0]
+    offer = offer and kind not in ("spend", "publish") and action != "publish"  # money and publishing always ask
     remember = [level for level, owner in (("Project", scope.get("project")), ("Session", scope.get("session")))
                 if offer and owner]
     return {**{key: scope.get(key, "") for key in ("mode", "level", "session", "project", "sessionName", "projectName")},
             "rule": rule, "tool": tool, "target": target, "remember": remember,
+            **({"exact": _exact_call(event)} if "delete" in (kind, action) else {}),
             **({"standingClass": scope["standingClass"]} if scope.get("standingClass") else {})}
 
 
@@ -6418,7 +6436,14 @@ def _held_row(hold_id, digest, environment) -> dict:
 
 def _check_rememberable(hold_id, digest, level, environment) -> None:
     """Before anything runs: this card offers that level (its rule is not an always-ask class)."""
-    if level not in ((_held_row(hold_id, digest, environment).get("scope") or {}).get("remember") or []):
+    _check_level(_held_row(hold_id, digest, environment).get("scope") or {}, level)
+
+
+def _check_level(scope: dict, level: str) -> None:
+    """A card saved earlier may still offer a whole class: money and publishing never, a delete only as itself."""
+    kind = scope.get("standingClass")
+    if level not in (scope.get("remember") or []) or kind in ("spend", "publish") or (
+            kind == "delete" and not scope.get("exact")):
         raise ValueError("This action always asks, so it cannot be allowed for the whole %s." % level.lower())
 
 
@@ -6426,18 +6451,19 @@ def remember_rule(hold_id, level, environment=None, *, capability=None) -> dict:
     """Store the narrow Always-allow rule an approved card names: its tool and target, for its project or session."""
     environment = os.environ if environment is None else environment
     scope = (_read_holds(_ask_path(environment))["holds"].get(hold_id) or {}).get("scope") or {}
-    if level not in (scope.get("remember") or []):
-        raise ValueError("This action always asks, so it cannot be allowed for the whole %s." % level.lower())
-    if level == "Project" and scope.get("standingClass"):
+    _check_level(scope, level)
+    target = scope.get("exact") or scope["target"]
+    if level == "Project" and scope.get("standingClass") and not scope.get("exact"):
         set_standing_approval("Project", scope["project"], scope["standingClass"], "Allow",
                               capability=capability, environment=environment)
         return {"scope": "Project", "owner": scope["project"], "action": scope["standingClass"], "policy": "Allow"}
     owner = scope["project"] if level == "Project" else scope["session"]
-    rule = {"id": "allow-" + hashlib.sha256(json.dumps([level, owner, scope["tool"], scope["target"]]).encode()).hexdigest()[:16],
+    rule = {"id": "allow-" + hashlib.sha256(json.dumps([level, owner, scope["tool"], target]).encode()).hexdigest()[:16],
             "scope": level, "owner": owner, "ownerName": (scope.get("projectName") if level == "Project" else scope.get("sessionName"))
             or ("an unregistered folder" if level == "Project" else "this session"),
-            "tool": scope["tool"], "target": scope["target"],
-            "label": scope["tool"] + (" on " + scope["target"] if scope["target"] else ""), "at": _approval_now()}
+            "tool": scope["tool"], "target": target,
+            "label": scope["tool"] + (" on " + scope["target"] if scope["target"] else "")
+            + (" (this one delete)" if scope.get("exact") else ""), "at": _approval_now()}
 
     def change(held):
         return {"allow": [r for r in held["allow"] if r["id"] != rule["id"]] + [rule]}

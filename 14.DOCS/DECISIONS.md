@@ -1494,3 +1494,18 @@ Builder: Codex (first version), Claude (independent review, corrections and test
 ETA: with the next full release, which carries the verifier and the trust roots; the first fix can follow it.
 
 Implemented: partial; source and tests on this branch. Pending: one real signing run of release.yml, and a fix taken and undone on the installed app.
+## D-104 — A late safety check never stops routine work
+
+Request: F4 and the founder (2026-12-25): "المشكلة انه مش المفروض يعكل كسم الشغل" (the problem is that it must not stop the work).
+
+Prior art: Kubernetes admission webhooks -> a `timeoutSeconds` limit (1 to 30, default 10) with a `failurePolicy` of Ignore (the call goes on) or Fail (rejected, the default), an explicit rejection always denying (https://kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/); Envoy ext_authz -> `failure_mode_allow` (default false) accepts the request when the authorization service cannot be reached, else Forbidden (https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/filters/http/ext_authz/v3/ext_authz.proto).
+
+Replaces: the starter's refusal of every action whose check is late. After 14 s the check answers itself and lets through only a closed list: local reads, ordinary file writes, everyday shell lines, and messages and tasks inside ArchHub and between his own sessions.
+
+Still held when late: anything outside that list (delete, publish, pay, install, send to anyone else, host programs, connectors), secret, private and client paths, settings and hook files, a tool he set Off or Ask, a session card that forbids it, a run mode that asks, a read-only workspace (for writes), a message that carries a secret or goes outside, and anything that cannot be read. A check that crashes keeps its own refusal.
+
+Builder: the LIVEFIX approvals builder.
+
+ETA: on fix/live-7dec now; installed by the coordinator after review.
+
+Budgets: the session card is one read-only lookup of the existing Workshop database (no new store), 0.28 to 0.36 s on the real one (27,383 declarations).

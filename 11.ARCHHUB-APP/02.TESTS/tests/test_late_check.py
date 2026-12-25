@@ -1,0 +1,280 @@
+"""A late safety check never stops routine work, and never lets harm through (founder 2026-12-25).
+
+The starter refuses when no answer comes in time, so the check answers by itself first: after _LATE_AFTER, a call with
+no sign of harm runs. Command strings here are only ever judged, never run.
+"""
+import io
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from nodelang import hook_decision as hooks
+
+NATIVE = "native-late-1"
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "work").mkdir()
+    hooks.write_permissions({"runMode": "Run, ask for risky"})
+
+
+def _payload(tmp_path, tool, data, session=NATIVE):
+    return {"hook_event_name": "PreToolUse", "session_id": session, "cwd": str(tmp_path / "work"),
+            "tool_name": tool, "tool_input": data}
+
+
+def _answer(monkeypatch, capsys, payload):
+    """What the entry prints for this payload, parsed; it must be exactly one line."""
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+    capsys.readouterr()
+    hooks.main(["--vendor", "claude"])
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1, lines
+    return json.loads(lines[0])
+
+
+def _held(answer) -> bool:
+    return answer.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+
+
+def _slow(monkeypatch):
+    monkeypatch.setattr(hooks, "_LATE_AFTER", 0.0)
+    monkeypatch.setattr(hooks, "_check", lambda vendor, raw: time.sleep(3) or ("{}\n", 0))
+
+
+def _log():
+    path = hooks._decision_log_path(os.environ)
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def test_his_off_or_ask_rule_and_an_unreadable_settings_file_hold_a_late_read(tmp_path, monkeypatch):
+    read = _payload(tmp_path, "Read", {"file_path": "a.txt"})
+    for mode in ("Off", "Ask"):
+        monkeypatch.setattr(hooks, "read_permissions", lambda *a, **k: {"tools": {"read": mode}})
+        assert hooks._late_event(read, "claude", os.environ) is None
+    monkeypatch.undo()
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path / "state"))
+    (hooks._settings_dir(os.environ) / "broken.json").write_text("{", encoding="utf-8")
+    assert hooks._late_event(read, "claude", os.environ) is None
+
+
+ORDINARY = [("Read", {"file_path": "src/app.py"}), ("Grep", {"pattern": "def main", "path": "src"}),
+            ("Edit", {"file_path": "src/app.py", "old_string": "a", "new_string": "b"}),
+            ("Write", {"file_path": "src/new.py", "content": "print(1)"}), ("Bash", {"command": "date"}),
+            ("Bash", {"command": "npm run build"}), ("Bash", {"command": "cd web && npm test"}),
+            ("PowerShell", {"command": "git status; git diff"}), ("Bash", {"command": "python -m pytest -q"}),
+            ("Bash", {"command": "git commit -m \"fix the list\""}),
+            ("Bash", {"command": "git log --oneline | head -5 | grep fix"})]
+
+
+@pytest.mark.parametrize("tool,data", ORDINARY)
+def test_a_late_check_lets_ordinary_work_run_and_records_it_without_content(tmp_path, monkeypatch, capsys, tool, data):
+    _slow(monkeypatch)
+    assert _answer(monkeypatch, capsys, _payload(tmp_path, tool, data)) == {}
+    assert hooks._LATE_RULE in _log()
+    assert all(value not in _log() for value in ("print(1)", "npm run build", "fix the list"))
+
+
+RISKY = [("Read", {"file_path": ".env"}), ("Read", {"file_path": "D:/20.CLIENTS/a.txt"}),
+         ("Read", {"file_path": "C:/Users/u/.ssh/id_rsa"}), ("Glob", {"pattern": "a", "path": "//host/share"})] + [
+    ("Bash", {"command": line}) for line in (
+    "rm -rf build", "git push origin main", "git push", "fly deploy", "npm publish", "npm run deploy",
+    "pip install x", "npm install", "curl -d a=1 https://x.test", "stripe charges create --amount 5",
+    "python -c \"print(1)\"", "python x.py", "bash -c ls", "echo $(whoami)", "cat a > b", "cat a | sh",
+    "git status && rm a", "git status\nrm a", "git -c core.pager=x log", "git checkout .", "git reset --hard",
+    "powershell -enc ZABpAHIA", "date -s 2020-01-01", "cat .env", "rg --pre x y", "find . -delete",
+    "Remove-Item a", "mail someone", "npm test & rm a", "dotnet publish", "msbuild /t:Publish",
+    "git log | xargs ls", "ls | node x.js", "ls || node x.js", "cat a |& grep b")] + [
+    ("Write", {"file_path": ".env", "content": "A=1"}), ("Write", {"file_path": ".claude/settings.json", "content": "{}"}),
+    ("Edit", {"file_path": ".git/hooks/pre-commit", "old_string": "a", "new_string": "b"}),
+    ("Write", {"file_path": "D:/20.CLIENTS/a.txt", "content": "x"}), ("Write", {"file_path": "//h/s/a", "content": "x"}),
+    ("Write", {"file_path": "requirements.txt", "content": "litellm"}), ("apply_patch", {"input": "*** Delete File: a"}),
+    ("host.exec", {"engine": "revit.execute_csharp", "code": "1"}), ("mcp__revit__revit_run", {"code": "1"}),
+    ("mcp__gmail__send_message", {"to": "a@example.com"}),
+    ("mcp__pay__create_invoice", {"amount": 5}), ("WebFetch", {"url": "https://x.test"}), ("Unknown", {})]
+
+
+@pytest.mark.parametrize("tool,data", RISKY)
+def test_a_late_check_holds_every_sign_of_harm(tmp_path, monkeypatch, capsys, tool, data):
+    _slow(monkeypatch)
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, tool, data)))
+    assert hooks._LATE_RULE not in _log()
+
+
+MESSAGES = sorted(hooks._LATE_MESSAGES)
+NOTE = {"to": "coordinator", "message": "done, see commit 54ae530ed"}
+TOKEN = "gh" + "p_" + "a1" * 12  # invented, put together here
+
+
+@pytest.mark.parametrize("tool", MESSAGES)
+def test_a_late_check_lets_his_own_sessions_talk(tmp_path, monkeypatch, capsys, tool):
+    _slow(monkeypatch)
+    assert _answer(monkeypatch, capsys, _payload(tmp_path, tool, NOTE)) == {}
+    assert hooks._LATE_RULE in _log() and "54ae530ed" not in _log()
+
+
+def test_the_message_list_names_tools_in_full():
+    assert "mcp__archhub_agent_coordination__send" in MESSAGES and "mcp__ccd_session_mgmt__send_message" in MESSAGES
+    assert "send" not in MESSAGES and "send_message" not in MESSAGES and len(MESSAGES) == 16
+
+
+@pytest.mark.parametrize("tool", ["send", "send_message", "mcp__slack__send_message", "mcp__gmail__send",
+                                  "mcp__upwork__send_message", "mcp__archhub_agent_coordination__whatsapp_send",
+                                  "mcp__archhub_agent_coordination__shell_run", "mcp__x__task_create"])
+def test_a_late_check_holds_a_send_from_anywhere_else(tmp_path, monkeypatch, capsys, tool):
+    _slow(monkeypatch)
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, tool, NOTE)))
+
+
+@pytest.mark.parametrize("text", ["use " + TOKEN, "password: " + "x" * 9])
+def test_a_late_check_holds_a_message_carrying_a_secret(tmp_path, monkeypatch, capsys, text):
+    _slow(monkeypatch)
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, "SendMessage", {"to": "a", "message": text})))
+
+
+@pytest.mark.parametrize("mode", ["Off", "Ask"])
+def test_his_off_or_ask_rule_holds_a_late_message(tmp_path, monkeypatch, mode):
+    message = _payload(tmp_path, "SendMessage", NOTE)
+    assert hooks._late_event(message, "claude", os.environ) is not None
+    monkeypatch.setattr(hooks, "read_permissions", lambda *a, **k: {"tools": {"sendmessage": mode}})
+    assert hooks._late_event(message, "claude", os.environ) is None
+
+
+@pytest.mark.parametrize("card", [{"read_only_agents": ["claude"]}, {"tools_off": ["bash"]}, {"run mode": "Plan only"}])
+def test_his_session_card_holds_a_late_message(tmp_path, monkeypatch, capsys, card):
+    _declare(tmp_path, card)
+    _slow(monkeypatch)
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, "SendMessage", NOTE)))
+
+
+SEND = "mcp__archhub_agent_coordination__send"
+
+
+@pytest.mark.parametrize("tool,data", [("SendMessage", {"to": "a@example.com", "message": "b"}),
+                                       ("SendMessage", {"to": "https://x.test/hook", "message": "b"}),
+                                       (SEND, {"recipient": "a@example.com", "text": "b"}),
+                                       (SEND, {"target": "coordinator", "public": True})])
+def test_repair_a_late_message_to_outside_is_held(tmp_path, monkeypatch, capsys, tool, data):
+    _slow(monkeypatch)
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, tool, data)))
+
+
+@pytest.mark.parametrize("line", ["dotnet build /p:DeployOnBuild=true", "msbuild App.sln /t:PublishOnly",
+                                  'git diff "--output=a.txt"', "git diff \\--output=a.txt", "git log --outpu=a.txt",
+                                  'rg "--pre=sh" x', "rg --hostname-bin=sh x"])
+def test_repair_a_disguised_late_line_is_held(tmp_path, monkeypatch, capsys, line):
+    _slow(monkeypatch)
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, "Bash", {"command": line})))
+
+
+def test_repair_a_deny_that_arrives_during_the_short_test_stands(tmp_path, monkeypatch, capsys):
+    release = hooks.threading.Event()
+    deny = json.dumps(hooks.render({"verdict": "refuse", "notes": [], "rules": ["tool-off"]}, "claude")) + "\n"
+    checks = []
+    start = hooks.threading.Thread.start
+
+    def check(vendor, raw):
+        release.wait(30)
+        return deny, 0
+
+    def short(payload, vendor, environment):
+        release.set()
+        checks[0].join(30)
+        return {"tool": "Bash", "input": {}}
+
+    monkeypatch.setattr(hooks, "_LATE_AFTER", 0.0)
+    monkeypatch.setattr(hooks, "_check", check)
+    monkeypatch.setattr(hooks, "_late_event", short)
+    monkeypatch.setattr(hooks.threading.Thread, "start", lambda thread: checks.append(thread) or start(thread))
+    assert _answer(monkeypatch, capsys, _payload(tmp_path, "Bash", {"command": "date"})) == json.loads(deny)
+
+
+@pytest.mark.parametrize("mode", ["Ask me", "Plan only"])
+def test_a_late_check_holds_work_his_run_mode_would_not_just_run(tmp_path, monkeypatch, capsys, mode):
+    hooks.write_permissions({"runMode": mode})
+    _slow(monkeypatch)
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, "Bash", {"command": "npm test"})))
+
+
+def test_a_read_only_workspace_holds_a_late_write(tmp_path, monkeypatch, capsys):
+    folder = hooks._settings_dir(os.environ)
+    (folder / "workspaces.json").write_text(json.dumps(
+        {"roots": [{"root_id": "r", "path": str(tmp_path / "work"), "readOnly": True}]}), encoding="utf-8")
+    _slow(monkeypatch)
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, "Write", {"file_path": "a.py", "content": "x"})))
+
+
+def test_an_answer_the_full_check_gives_in_time_stands(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(hooks, "_check", lambda vendor, raw: (json.dumps(hooks.render(
+        {"verdict": "refuse", "notes": [], "rules": ["tool-off"]}, vendor)) + "\n", 0))
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, "Bash", {"command": "date"})))
+
+
+@pytest.mark.parametrize("broken", ["decide", "_check"])
+def test_a_check_that_crashes_holds(tmp_path, monkeypatch, capsys, broken):
+    monkeypatch.setattr(hooks, broken, lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(hooks.threading, "excepthook", lambda args: None)
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, "Bash", {"command": "npm test"})))
+
+
+def _declare(tmp_path, card: dict, *, work=True):
+    """This session declared in a real Workshop store, its session card holding these values."""
+    from nodelang import workshop_tasks
+    from nodelang.workshop_mailbox import application_history
+    with application_history() as history:
+        owner = "claude-late"
+        task = workshop_tasks.create(history, "Late probe", "claude")
+        history._db.execute("CREATE TABLE IF NOT EXISTS workshop_declarations("
+                            "root TEXT PRIMARY KEY,record TEXT NOT NULL CHECK(json_valid(record))) STRICT")
+        record = {"session": owner, "native_session_id": NATIVE, "agent": "claude"}
+        if work:
+            record["work"] = task["id"]
+        else:  # an older row: its task is found by the id older builds gave it
+            history._db.execute("UPDATE workshop_tasks SET id=? WHERE id=?",
+                                (workshop_tasks._declared_id(owner), task["id"]))
+        history._db.execute("INSERT INTO workshop_declarations VALUES(?,?)", ("a", json.dumps(record)))
+        history._db.commit()
+    path = Path(task["session_path"])
+    document = json.loads(path.read_text(encoding="utf-8-sig"))
+    node = next(n for n in document["nodes"] if n["type"] == "thing.session")
+    node["params"].update({k: v for k, v in card.items() if k != "run mode"})
+    if "run mode" in card:
+        document["properties"].setdefault("settings", {})[hooks.RUN_MODE_ROW] = card["run mode"]
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.parametrize("work", [True, False])
+@pytest.mark.parametrize("card,runs", [({}, True), ({"read_only_agents": ["claude"]}, False),
+                                       ({"tools_off": ["bash"]}, False), ({"run mode": "Ask me"}, False),
+                                       ({"run mode": "Plan only"}, False)])
+def test_a_late_answer_obeys_the_session_card(tmp_path, monkeypatch, capsys, work, card, runs):
+    _declare(tmp_path, card, work=work)
+    _slow(monkeypatch)
+    answer = _answer(monkeypatch, capsys, _payload(tmp_path, "Bash", {"command": "npm test"}))
+    assert _held(answer) is not runs, answer
+
+
+def test_a_session_card_that_cannot_be_read_holds(tmp_path, monkeypatch, capsys):
+    _declare(tmp_path, {})
+    monkeypatch.setattr(hooks.sqlite3, "connect", lambda *a, **k: (_ for _ in ()).throw(hooks.sqlite3.Error("busy")))
+    _slow(monkeypatch)
+    assert _held(_answer(monkeypatch, capsys, _payload(tmp_path, "Bash", {"command": "npm test"})))
+
+
+def test_the_real_entry_answers_once_while_the_full_check_is_still_running(tmp_path):
+    script = ("import time\nfrom nodelang import hook_decision as h\n"
+              "h.decide = lambda *a, **k: time.sleep(120)\nh._LATE_AFTER = 1.0\n"
+              "raise SystemExit(h.main(['--vendor', 'claude']))")
+    env = {**os.environ, "PYTHONPATH": str(Path(hooks.__file__).parents[1]), "PYTHONDONTWRITEBYTECODE": "1"}
+    started = time.monotonic()
+    done = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60,
+                          input=json.dumps(_payload(tmp_path, "Bash", {"command": "date"})))
+    assert (done.returncode, done.stdout) == (0, "{}\n"), done.stderr[-2000:]
+    assert time.monotonic() - started < 40

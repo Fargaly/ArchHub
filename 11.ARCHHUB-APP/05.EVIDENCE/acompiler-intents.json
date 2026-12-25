@@ -16158,6 +16158,10 @@
         "../.github/workflows/tests.yml",
         "01.APP/bridges/sources/acad_mcp/AcadMCP.csproj",
         "02.TESTS/tests_replica/test_fresh_machine_host_brokers.py",
+        "02.TESTS/tests/test_agent_parity_tools.py",
+        "02.TESTS/tests_replica/test_remote_agents_relay.py",
+        "02.TESTS/tests_replica/test_native_stop_codex_followup.py",
+        "02.TESTS/tests/test_approval_bypasses.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     }

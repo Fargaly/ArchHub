@@ -4527,8 +4527,10 @@ def _plain_local_call(payload, vendor: str, environment):
     if not isinstance(data, dict) or "host" in data or "connector" in data or _HOST_TOOL.search(tool):
         return None
     text = "\n".join(_strings(data))
-    said = [str(data.get(key) or "") for key in (
-        "command", "cmd", "file_path", "path", "filePath", "notebook_path", "pattern", "glob")]
+    said = [str(data.get(key) or "") for key in ("command", "cmd", "pattern", "glob")]
+    # a named file, without the agent's own worktree folder; ".." is folded first, so climbing out stays seen
+    said += [_AGENT_WORKTREE.sub("", os.path.normpath(str(data[key])))
+             for key in ("file_path", "path", "filePath", "notebook_path") if data.get(key)]
     # the folder it works in, without the agent's own worktree folder, each name in it a folder name
     folders = [_AGENT_WORKTREE.sub("", str(folder)) + "/" for folder in (
         data.get("workdir") or "", data.get("cwd") or "", event["cwd"]) if folder]

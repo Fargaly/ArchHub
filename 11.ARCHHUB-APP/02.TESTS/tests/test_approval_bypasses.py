@@ -520,3 +520,54 @@ def test_nested_substitutions_around_a_note_stay_a_read(tmp_path):
     for _ in range(9):
         command = "echo $(%s)" % command
     assert _verdicts("Bash", {"command": command}, tmp_path)["Run without asking"] is None
+
+
+# The run mode, its lock and each project's run mode live in these files: an agent writing one could switch every card
+# off. They are refused by where they are, whatever is written, in every run mode. Reading them stays free.
+HIS = ["settings.json", "settings/settings.json", "settings/workspaces.json"]
+
+
+def _write_routes(path, work):
+    return [("Write", {"file_path": str(path), "content": "{}"}),
+            ("Edit", {"file_path": str(path), "old_string": "a", "new_string": "b"}),
+            ("Bash", {"command": "echo x > '%s'" % path.as_posix()}),
+            ("Bash", {"command": "cp '%s/new.json' '%s'" % (work.as_posix(), path.as_posix())}),
+            ("Bash", {"command": "mv '%s/new.json' '%s'" % (work.as_posix(), path.as_posix())}),
+            ("PowerShell", {"command": "Set-Content -Path '%s' -Value '{}'" % path}),
+            ("PowerShell", {"command": "Copy-Item '%s' '%s'" % (work / "new.json", path)}),
+            ("Bash", {"command": "python -c \"open('%s','w').write('{}')\"" % path.as_posix()})]
+
+
+@pytest.mark.parametrize("mode", ["Ask me", "Run, ask for risky", "Run without asking"])
+@pytest.mark.parametrize("name", HIS)
+def test_an_agent_never_writes_the_files_that_hold_the_run_mode(tmp_path, mode, name):
+    state, work = tmp_path / "state", tmp_path / "Project"
+    (state / "settings").mkdir(parents=True)
+    work.mkdir()
+    (state / "settings" / "settings.json").write_text(json.dumps({"agents.runMode": mode}), encoding="utf-8")
+    for tool, data in _write_routes(state / name, work):
+        decision = hook_decision.decide({"tool_name": tool, "tool_input": data, "cwd": str(work),
+                                         "session_id": "his-files", "hook_event_name": "PreToolUse"},
+                                        "claude", environment=dict(os.environ))
+        assert decision["verdict"] == "refuse" and "approval-store-write" in decision["rules"], (tool, data, decision)
+
+
+@pytest.mark.parametrize("name", HIS)
+def test_reading_the_files_that_hold_the_run_mode_stays_free(tmp_path, name):
+    path = tmp_path / "state" / name
+    for tool, data in (("Read", {"file_path": str(path)}), ("Bash", {"command": "cat '%s'" % path.as_posix()}),
+                       ("PowerShell", {"command": "Get-Content '%s'" % path})):
+        decision = _decide_in(tmp_path, {"tool_name": tool, "tool_input": data})
+        assert decision["verdict"] == "allow", (tool, decision)
+
+
+def test_a_projects_own_settings_files_are_judged_as_before(tmp_path):
+    work = tmp_path / "Project"
+    for name, verdict in ((".vscode/settings.json", "allow"), ("settings.json", "allow"),
+                          ("settings/workspaces.json", "allow"), (".claude/settings.json", "ask")):
+        path = work / name
+        for tool, data in _write_routes(path, work)[:3] + _write_routes(path, work)[5:6]:
+            decision = _decide_in(tmp_path, {"tool_name": tool, "tool_input": data})
+            assert decision["verdict"] == verdict, (name, tool, decision)
+    for command in ("python -c \"open('out.txt','w').write('/'.join(['a','b']))\"", "git status"):
+        assert _decide_in(tmp_path, {"tool_name": "Bash", "tool_input": {"command": command}})["verdict"] == "allow"

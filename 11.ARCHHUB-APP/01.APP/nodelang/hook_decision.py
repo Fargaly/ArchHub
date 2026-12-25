@@ -64,7 +64,7 @@ if not globals().get('__package__'):
 from nodelang.hidden_children import install as _hide_children
 _hide_children()  # only under a console-less parent (Bun's pythonw): keyring->platform's `cmd /c ver` stays hidden
 from nodelang.user_paths import state_directory
-from nodelang.path_identity import canonical_path
+from nodelang.path_identity import _remote, canonical_path
 
 # The app runs windowless (pythonw); a console child would flash a window on the founder's screen.
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -5373,6 +5373,257 @@ _APPROVAL_INTERNALS = re.compile(
     r"\bhook_decision\s*\.\s*(?:ask_apply|group_apply|_ask_path|open_decision_capability|_CAPABILITY|_seal_key)\b")
 _SETTINGS_OWNER_TARGET = re.compile(r"(?i)(?<![\w.-])settings(?:\.json|-action)(?![\w.-])")
 
+# What only he changes, in ArchHub's own window, by its place in the state folder: the hook switches, permissions, tool
+# modes and run mode, the project list with its levels, its last good copy and the backups, the accounts' record.
+_HIS_FILES = ("settings.json", "settings/settings.json", "settings/workspaces.json", "settings/account.json",
+              "settings/sync-state.json", "settings/permissions.json", "settings/ask-approvals.json",
+              "settings/ask-approvals.lock", "settings/ask-approvals.seal", "Backups/project-list.json", "Backups/*.zip")
+_HIS_FOLDERS = ("", "settings", "Backups")
+
+
+def _same_file(path, held) -> bool:
+    """A hard link: another name for one of these files. Another machine's share is never opened from here."""
+    try:
+        return not _remote(str(path)) and os.stat(path).st_nlink > 1 and any(os.path.exists(each) and os.path.samefile(path, each) for each in held)
+    except (OSError, ValueError):
+        return False
+
+
+def _writes_his_file(targets, cwd, environment, files=_HIS_FILES) -> bool:
+    """A file tool's destination is one of the files only he changes, by any name for it: its content is not looked at."""
+    state = state_directory(environment)
+    held = {canonical_path(state / name) for name in files if "*" not in name}
+    backups = canonical_path(state / "Backups") if "Backups/*.zip" in files else None
+    for path in {canonical_path(_resolve_target(raw, cwd, environment, bash=bash)) for raw in targets for bash in (False, True)}:
+        if path in held or _same_file(path, held) or (
+                path.lower().endswith(".zip") and os.path.dirname(path) == backups):
+            return True
+    return False
+
+
+_COPIES = frozenset({"cp", "copy", "copy-item", "cpi", "install", "ln", "robocopy", "xcopy"})
+_MOVES = frozenset({"mv", "move", "move-item", "mi", "ren", "rename-item", "rni"})
+_FILE_WRITERS = _MOVES | {
+    "rm", "del", "erase", "remove-item", "ri", "set-content", "sc", "add-content", "ac", "out-file", "tee", "tee-object",
+    "touch", "truncate", "dd", "new-item", "ni", "clear-content", "clc", "icacls", "attrib", "chmod", "set-acl",
+    "curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm"}
+_RUNS_A_LINE = frozenset({"bash", "sh", "zsh", "wsl", "cmd", "pwsh", "powershell", "eval", "iex", "invoke-expression"})
+_BEFORE_A_PROGRAM = frozenset({"sudo", "env", "time", "nohup", "command", "exec", "then", "do", "else", "if", "try", "!"})
+_LINKS = frozenset({"ln", "mklink", "junction", "subst", "fsutil"})
+_ONLY_NAMES = frozenset({"ls", "dir", "gci", "get-childitem", "stat", "test", "test-path", "get-item", "gi", "echo", "write-host",
+                         "write-output"})  # they show a file's name, never what is in it
+_GIT_PUTS_BACK = frozenset({"checkout", "restore", "reset", "clean", "stash", "apply", "switch", "read-tree", "pull", "merge"})
+_CODE_WRITES_FILES = re.compile(
+    r"(?i)\bopen\s*\([^)]*['\"][rb]*[wax+]|write_(?:text|bytes)|writefile|(?:write|append)all\w+|\.write\s*\(|"
+    r"json\.dump\s*\(|shutil\.|copyfile|\[(?:system\.)?io\.file\]::(?:copy|move|replace|delete|create|open)|"
+    r"os\.(?:replace|rename|remove|unlink|rmdir|link|symlink)|(?:rename|unlink|copy|rm|link)(?:file)?sync|rmtree|extractall|"
+    r"Path\s*\([^)]*\)\s*\.(?:rename|replace|unlink|rmdir|symlink_to|hardlink_to)|\[(?:system\.)?io\.directory\]::(?:move|delete)")
+# Code that moves or deletes a folder, so a folder it names counts; a "/" in other code does not.
+_CODE_MOVES_FOLDERS = re.compile(r"(?i)os\.(?:replace|rename|rmdir|removedirs)|shutil\.(?:rmtree|move)|\brmtree\b|"
+                                 r"\.(?:rename|rmdir|renamesync|rmsync)\s*\(|io\.directory\]::(?:move|delete)")
+
+
+def _shell_writes_his_files(command, cwd, environment, depth=0, real=None) -> bool:
+    """A shell line that changes a file only he changes, as _writes_his_file has it for the file tools: a redirect, a copy,
+    move, archive or git checkout onto it, a program that changes the file it is given, a link to it, its folder moved or
+    deleted. Reading one, or copying it elsewhere, is none of these."""
+    if depth > 3 or not command.strip():
+        return False
+    real = environment if real is None else real  # where the settings really are, whatever the line sets
+    environment = {key.upper(): str(value) for key, value in environment.items()}
+    folder, state = cwd or ".", state_directory(real)
+    homes = {canonical_path(state / name): [tuple(each.split("/")) for each in _HIS_FILES] if not name else [
+        tuple(each.split("/")[1:]) for each in _HIS_FILES if each.startswith(name + "/")] for name in _HIS_FOLDERS}
+    root = canonical_path(state)
+    homes[os.path.dirname(root)] = [(state.name, *rest) for rest in homes[root]]  # a whole ArchHub folder put in its place
+
+    def places(word):
+        """The paths this word may name; none for a word that is no path."""
+        found = set()
+        for part in {word, *word.split(",")}:
+            if 0 < len(part) < 1000 and "\n" not in part:
+                try:
+                    found |= {canonical_path(_resolve_target(part, folder, real, bash=bash)) for bash in (False, True)}
+                except (OSError, ValueError) as unknown:
+                    logging.getLogger(__name__).debug("A word of the line is no path: %s", type(unknown).__name__)
+        return found
+
+    def fits(name, pattern):
+        """Could a file named (or itself patterned) name be among pattern?"""
+        return fnmatch.fnmatch(name.lower(), pattern) or "*" in name and fnmatch.fnmatch(pattern, name.lower())
+
+    def judged(words):
+        for word in words:
+            if any(_writes_his_file([path], folder, real) for path in places(word)):
+                return True
+            where, _, name = word.replace("\\", "/").rpartition("/")  # a wildcard that takes the file in
+            if re.search(r"[*?\[]", name) and len(word) < 1000 and any(
+                    fits(rel[0], name.lower()) for home in places(where or ".") for rel in homes.get(home, ())):
+                return True
+        return False
+
+    def takes_folder(words):
+        """One of these is the folder such a file lies in, or a folder above it."""
+        return any(path in homes and path != os.path.dirname(root) or root.startswith(path.rstrip("\\/") + os.sep)
+                   for word in words for path in places(word))
+
+    def delivers(source, deep, home):
+        """Copied into home, this source can put such a file there: its folder is listed. One that can't be read may."""
+        where, _, last = source.replace("\\", "/").rstrip("/").rpartition("/")
+        last, wild = last.lower(), re.search(r"[*?\[]", last)
+        rels = homes[home]
+        if last.endswith(":") or not wild and any(len(rel) == 1 and fnmatch.fnmatch(last, rel[0].lower()) for rel in rels):
+            return True
+        rels = [rel for rel in rels if (deep or wild and len(rel) == 1) and (not wild or fits(rel[0], last))]
+        if not rels:
+            return False  # files of other names
+        if re.match(r"[\\/]{2}", source) or any(_remote(path) for path in places(source)):
+            return True  # a network share is never opened from here
+        try:
+            place = _resolve_target((where or ".") if wild else source, folder, real)
+            if not wild and place.is_file():
+                return False
+            with os.scandir(place):
+                pass
+            for rel in rels:
+                if any(not wild or fnmatch.fnmatch(hit.relative_to(place).parts[0].lower(), last)
+                       for hit in place.glob("/".join(rel), case_sensitive=False)):
+                    return True
+                if not wild and len(rel) > 1 and rel[0].lower() == last and any(
+                        place.glob("/".join(rel[1:]), case_sensitive=False)):
+                    return True
+            return False
+        except (OSError, ValueError):
+            return True
+
+    text = re.sub(r"[`\\]\r?\n", " ", command)
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars="|;&<>()\n")
+        lexer.whitespace, lexer.whitespace_split, lexer.commenters, lexer.escape = " \t\r", True, "", ""
+        tokens = list(lexer)
+    except ValueError:  # a quote left open
+        tokens = [token.strip("\"'") for token in re.findall(r"[|;&<>()\n]+|[^\s|;&<>()]+", text)]
+    said = [_expand_vars(word, environment) for word in re.split(r"""['"\n]""", text)]
+    pieces = {word.lower() for word in said} if "archhub" in text.lower() else set()  # a path put together from parts
+    if _CODE_WRITES_FILES.search(text) and (judged(said) or _CODE_MOVES_FOLDERS.search(text) and takes_folder(said)
+                                            or pieces & {name.rpartition("/")[2] for name in _HIS_FILES}):
+        return True
+    commands, into, reads = [[]], [], False
+    for token in tokens:
+        if re.fullmatch(r"[|;&<>()\n]+", token):
+            into.append(">") if ">" in token else None
+            reads = "<" in token and ">" not in token
+            if ">" in token or reads:
+                if commands[-1] and commands[-1][-1] in ("1", "2", "*"):
+                    commands[-1].pop()  # the 2 of 2>
+            else:
+                commands.append([])
+        elif into and into[-1] == ">":
+            into[-1] = token
+            commands[-1].append((token,))  # a redirect's target, judged in its place
+        elif reads:
+            reads = False
+        elif token in ("{", "}"):
+            commands.append([])
+        else:
+            commands[-1].append(token)
+    names = {name.rpartition("/")[2] for name in _HIS_FILES if "*" not in name}
+    named = False  # an earlier command of this line names such a file: a folder listed now may hold it by then
+    for words in commands:
+        made = named
+        named = made or any(name in (word if type(word) is str else word[0]).lower()
+                            for word in words for name in names)
+        into = [_expand_vars(word[0], environment) for word in words if type(word) is tuple]
+        if judged(into):
+            return True
+        words = [word for word in words if type(word) is str]
+        given = re.fullmatch(r"\$?(?:env:)?(\w+)(=.*)?", words[0], re.I | re.S) if words else None
+        if given and (given.group(2) or words[1:2] == ["="]):  # $f = 'path', f=path, $env:F="path"
+            after = words[1:] if given.group(2) else words[2:]
+            value, rest = ([given.group(2)[1:]], after) if given.group(2) not in (None, "=") else (after[:1], after[1:])
+            if value and value[0].lower() == "join-path" and len(rest) == 2:
+                value, rest = ["/".join(rest)], []
+            if value and not rest:
+                environment[given.group(1).upper()] = _expand_vars(value[0], environment)
+            words = rest if not words[0].startswith("$") else value + rest
+        while words and (words[0].lower() in _BEFORE_A_PROGRAM or re.fullmatch(r"\w+=.*", words[0], re.S)):
+            words = words[1:]
+        if not words:
+            continue
+        name, rest = _program_name(words[0]), [_expand_vars(word, environment) for word in words[1:]]
+        if name in ("cd", "chdir", "pushd", "push-location", "set-location", "sl"):
+            plain = [word for word in rest if not re.match(r"-|/[dD]$", word)]
+            folder = _cd_target(plain[0], folder) if plain else folder
+            continue
+        if name in _RUNS_A_LINE:
+            line = [word for word in words[1:] if not re.match(r"-|/\w$", word)]
+            if any(_shell_writes_his_files(each, folder, environment, depth + 1, real)
+                   for each in {" ".join(line), *(word for word in line if " " in word)}):
+                return True
+            continue
+        if (name in _LINKS or name in ("new-item", "ni") and any(re.fullmatch(r"(?i)junction|symboliclink|hardlink", word)
+                                                                 for word in rest)) and (judged(rest) or takes_folder(rest)):
+            return True
+        if name == "git":
+            at = next((rest[index + 1] for index, word in enumerate(rest[:-1]) if word in ("-C", "--work-tree")), None) or next(
+                (word.split("=", 1)[1] for word in rest if word.startswith("--work-tree=")), None)
+            if _GIT_PUTS_BACK & set(rest):
+                was, folder = folder, _cd_target(at, folder) if at else folder
+                back = judged(rest) or os.path.isdir(os.path.join(folder, ".git")) and takes_folder(["."])
+                folder = was
+                if back:
+                    return True
+            continue
+        if name in ("expand-archive", "unzip") or name in ("tar", "bsdtar") and any(
+                re.fullmatch(r"-?[a-zA-Z]*x[a-zA-Z]*|--extract", word) for word in rest[:3]) or (
+                name in ("7z", "7za") and rest[:1] in (["x"], ["e"])):  # what an archive holds is not looked at
+            if any(path in homes for word in (".", *rest) for path in places(re.sub(r"^-[oC](?=.)", "", word))):
+                return True
+            continue
+        if name in ("copy", "xcopy", "robocopy", "move", "del", "erase", "rd", "rmdir"):
+            rest = [word for word in rest if not re.fullmatch(r"/[-\w]{1,5}(?::\S*)?", word)]
+        plain, dest, skip = [], [], ""
+        for word in rest:
+            option = re.match(r"(?i)(-dest\w*|--target-directory|-t|-newname)(?:[:=](.+))?$", word)
+            if skip:
+                dest += [word] if skip == "dest" else []
+                skip = ""
+            elif option and name in _COPIES | _MOVES:
+                dest += [option.group(2)] if option.group(2) else []
+                skip = "" if option.group(2) else "dest"
+            elif re.fullmatch(r"(?i)-(?:erroraction|ea|warningaction|wa|filter|include|exclude)", word):
+                skip = "other"
+            elif not word.startswith("-"):
+                plain.append(word)
+        if name in _COPIES | _MOVES and not dest and len(plain) > 1:
+            dest = [plain.pop(1 if name == "robocopy" else -1)]
+        if name in ("ren", "rename-item", "rni") and plain and dest:  # the new name stands beside the old one
+            dest.append(re.sub(r"[^\\/]*$", "", plain[0]) + dest[0])
+        if name in _COPIES and judged(dest) or name in _FILE_WRITERS and judged(
+                plain + dest + [word.split("=", 1)[-1] for word in rest if "=" in word]):
+            return True
+        if name in ("sed", "perl") and any(re.match(r"-\w*i|--in-place", word) for word in rest) and judged(plain):
+            return True
+        if name in _MOVES | {"rm", "del", "erase", "remove-item", "ri", "rd", "rmdir"} and takes_folder(plain):
+            return True
+        if name in _COPIES | _MOVES:
+            if any(path == root for word in plain for path in places(word)):
+                return True
+        into_homes = {path for word in dest for path in places(word) if path in homes} if name in _COPIES | _MOVES else ()
+        if into_homes:
+            deep = name in _MOVES | {"robocopy", "xcopy"} or any(
+                re.fullmatch(r"(?i)-\w?[ra]\w?|-recurse|--recursive|--archive", word) for word in rest)
+            only = []
+            if name == "robocopy":  # robocopy <from> <to> [names]; /MIR and /PURGE remove what <from> does not hold
+                plain, only = plain[:1], plain[1:]
+                if any(re.fullmatch(r"(?i)/(?:mir|purge)", word) for word in words):
+                    return True
+            if (made or not plain or any(delivers(word, deep, home) for word in plain for home in into_homes)) and (
+                    not only or any(fits(rel[-1], word.lower()) for word in only for home in into_homes for rel in homes[home])):
+                return True
+    return False
+
+
 def _approval_status_lookup(command: str) -> bool:
     """Only an explicit Python status read; never exempt a script with other work."""
     import ast
@@ -5549,6 +5800,8 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
         _release_routine_cards(environment)
     # A source edit or a saved patch may describe settings as data. Only its destinations change files.
     targets = _file_targets(event, action)
+    moved = targets + [event["input"][key] for key in ("source", "destination", "old_path", "new_path", "oldPath", "newPath")
+                       if isinstance(event["input"].get(key), str) and action != "read"]
     effect_text = "\n".join(targets) if targets or _WRITE.match(event["tool"]) else facts["text"]
     if action in ("send", "publish") and not _SHELL.match(event["tool"]):
         effect_text = ""  # Message bodies and attachments are not settings writes; sharing has its own boundary.
@@ -5558,7 +5811,9 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
     ) or _SETTINGS_OWNER_TARGET.search(effect_text)  # the destination is his settings: read what goes into it
             and _SETTINGS_OWNER_WRITE.search(facts["text"] + "\n" + _keys_text(event["input"]))
             or action in ("shell", "other") and _APPROVAL_INTERNALS.search(effect_text)
-            and not _approval_status_lookup(facts["command"])):
+            and not _approval_status_lookup(facts["command"])
+            or _writes_his_file(moved, event["cwd"], environment)
+            or _shell_writes_his_files(facts["command"], event["cwd"], environment)):
         # Tool modes, legacy tool_policies and the host_effects switches are his alone (Settings owner only).
         return {"verdict": "refuse", "vendor": vendor, "tool": event["tool"], "action": action,
                 "rules": ["approval-store-write"], "notes": [], "findings": [], "scanners": {}}

@@ -4496,8 +4496,14 @@ _LATE_MODES = ("Run, ask for risky", "Run without asking", APPROVED_UP_FRONT)
 _PROTECTED = re.compile(
     r"(?i)(?:^|[\\/\s\"'=])(?:\.env\b|\.ssh|\.aws|\.azure|\.git(?=[\\/\n]|$)|\.claude|\.codex|\.gemini|\.archhub|"
     r"\.config[\\/]|\.npmrc|\.pypirc|\.netrc|id_rsa|id_ed25519)|\.(?:pem|pfx|p12|key|kdbx)\b|"
-    r"secret|credential|passw|token|api_?key|approv|permission|settings|workspaces|hook|startup|profile\.ps1|"
+    r"secret|credential|passw|api_?key|approv|permission|workspaces|profile\.ps1|"
     r"\.bashrc|\.profile\b|\\\\|//|20\.CLIENTS|60\.PERSONAL|62\.LIFE-AREAS|AppData[\\/]+(?:Local|Roaming)[\\/]+ArchHub")
+# Anywhere in a path or folder name, except the two ordinary names "agent-hooks" and "tokeniz(er)".
+_PROTECTED_NAME = re.compile(r"(?i)(?<!agent[-_])hook|token(?!i[sz])|settings|startup")
+_AGENT_WORKTREE = re.compile(r"(?i)[\\/]\.(?:claude|codex|gemini)[\\/]worktrees[\\/](?!\.\.?(?:[\\/\n]|$))[^\\/\n]+")
+_LATE_SECRET = re.compile(r"(?:(?<![A-Za-z0-9])|(?<=%3[Dd])|(?<=\\n))sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|"
+                          r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+|"
+                          r"Bearer\s+(?=[A-Za-z0-9._~+/=|:\"%-]*\d)[A-Za-z0-9._~+/=|:\"%-]{16,}")
 _LATE_HARM = re.compile(
     r"(?i)deploy|publish|(?<![a-z])(?:rm|del|rmdir|unlink|delete|remove|erase|purge|clean|release|push|pay|send|upload|"
     r"install|uninstall|reset|restore|checkout|force)(?![a-z])")
@@ -4521,10 +4527,15 @@ def _plain_local_call(payload, vendor: str, environment):
     if not isinstance(data, dict) or "host" in data or "connector" in data or _HOST_TOOL.search(tool):
         return None
     text = "\n".join(_strings(data))
-    where = "\n".join([str(data.get(key) or "") for key in (
-        "command", "cmd", "file_path", "path", "filePath", "notebook_path", "workdir", "cwd", "pattern", "glob")]
-        + [str(event["cwd"])])
-    if (_PROTECTED.search(where) or _PRIVATE_PATH.search(text) or _OTHERS_PATH.search(text)
+    said = [str(data.get(key) or "") for key in (
+        "command", "cmd", "file_path", "path", "filePath", "notebook_path", "pattern", "glob")]
+    # the folder it works in, without the agent's own worktree folder, each name in it a folder name
+    folders = [_AGENT_WORKTREE.sub("", str(folder)) + "/" for folder in (
+        data.get("workdir") or "", data.get("cwd") or "", event["cwd"]) if folder]
+    # and where a relative path really lands, so ../.. out of a worktree is seen
+    where = "\n".join(said + folders + [_AGENT_WORKTREE.sub("", str(_call_path(event)))])
+    lines = "\n".join(str(data.get(key) or "") for key in ("command", "cmd", "pattern", "glob"))
+    if (_PROTECTED.search(where) or _PROTECTED_NAME.search(where) or re.search(r"(?i)token|settings|hook|startup", lines) or _PRIVATE_PATH.search(text) or _OTHERS_PATH.search(text)
             or BANNED_PACKAGES.search(text) or not _settings_allow(environment, {tool, tool.split("__")[-1]})):
         return None
     return event
@@ -4532,7 +4543,8 @@ def _plain_local_call(payload, vendor: str, environment):
 
 def _plain_work(command: str) -> bool:
     """Everyday shell work by a closed list: looking around, building, testing, a local commit."""
-    if not command.strip() or re.search(r"[$`<>(){}@%\r\n]|(?<!&)&(?!&)", command) or _LATE_HARM.search(command):
+    if (not command.strip() or re.search(r"[$`<>(){}@%\r\n]|(?<!&)&(?!&)", command)
+            or _LATE_HARM.search(command) or _LATE_HARM.search(re.sub(r"[\"'\\]", "", command))):
         return False
     for statement in re.split(r"&&|;|\|", command):  # a pipe runs only when every part is listed
         words = statement.split()
@@ -4563,7 +4575,8 @@ def _plain_work(command: str) -> bool:
 
 def _session_card_allows(event, environment) -> bool:
     """The asking session's card restricts nothing: no tool off, no read-only agent, a run mode that asks nothing for
-    routine work. A direct read-only lookup (no engine, no write, 0.5 s at most); anything not ruled out is False."""
+    routine work. A direct read-only lookup (no engine, no write); the query stops after 3 s, which
+    fits inside the starter's limit after the 14 s of the full check. Anything not ruled out is False or raises: held."""
     native = str(event.get("session") or "")
     database = state_directory(environment) / "workshop" / "messages.sqlite3"
     document = None
@@ -4571,7 +4584,7 @@ def _session_card_allows(event, environment) -> bool:
         # A locked store waits SQLite's own 5 s: the call is then held, here or by the starter's limit.
         reader = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)
         try:
-            deadline = time.monotonic() + 0.5
+            deadline = time.monotonic() + 3.0
             reader.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
             tables = {row[0] for row in reader.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             found = reader.execute(
@@ -4613,14 +4626,17 @@ def _late_event(payload, vendor: str, environment):
         to = data.get("recipient") or data.get("target") or data.get("to")
         if _outside_recipient(str(to or "")) or _public_target(data):
             return None
-        from nodelang.pc_maintenance import _TOKEN_PATTERNS
         from nodelang.runtime_credentials import _LOOKS_LIKE_A_SECRET
         if any(pattern.search(value) for value in _strings(data)
-               for pattern in (*_TOKEN_PATTERNS, _LOOKS_LIKE_A_SECRET)):
+               for pattern in (_LATE_SECRET, _LOOKS_LIKE_A_SECRET)):
             return None
         return event if _session_card_allows(event, environment) else None
     if tool in _LATE_WRITES:
-        plain = any(data.get(key) for key in ("file_path", "path", "filePath", "notebook_path"))
+        target = next((str(data[key]) for key in ("file_path", "path", "filePath", "notebook_path") if data.get(key)), "")
+        loose = read_permissions(environment)["rules"]["loose-root-file"]  # the full check refuses it: so does late
+        plain = bool(target) and not (loose["state"] == "On" and loose["onViolation"] == "Refuse"
+                                      and _rule_applies(loose, _ALIAS.get(vendor, vendor))
+                                      and loose_root_file(event["tool"], target, loose["params"]))
     else:
         plain = bool(_SHELL.match(tool) and isinstance(command, str) and _plain_work(command)
                      and not _money_or_deploy(tool, tool, data, event.get("cwd") or ""))

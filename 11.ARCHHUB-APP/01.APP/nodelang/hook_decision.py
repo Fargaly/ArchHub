@@ -405,7 +405,7 @@ def normalize(payload: dict, vendor: str) -> dict:
             data = json.loads(data)
         except ValueError:
             data = {"value": data}
-    return {"vendor": vendor, "session": str(payload.get("agent_id") or payload.get("session_id") or payload.get("sessionId") or ""),
+    return {"vendor": _ALIAS.get(vendor, vendor), "session": str(payload.get("agent_id") or payload.get("session_id") or payload.get("sessionId") or ""),
             "tool": str(tool), "input": data if isinstance(data, dict) else {"value": data},
             "cwd": str(payload.get("cwd") or os.getcwd())}
 
@@ -3190,6 +3190,16 @@ def _revit_model_call(event):
     return any(row['id'] == leaf and row['engine'] == 'revit.execute_csharp' for row in HOST_TOOLS)
 
 
+def _allowed_by_name(event, permissions) -> bool:
+    """His Settings > Hooks Allowed names this call: the tool, its leaf, or the program it runs in."""
+    tool, data = event["tool"].casefold(), event["input"]
+    names = {tool, tool.split("__")[-1], str(data.get("host") or "").casefold()}
+    engine = str(data.get("engine" if tool == "host.exec" else "name") or "")
+    if tool in ("host.exec", "connector.call") and "." in engine:
+        names.add(_program_key(engine.split(".")[0]))
+    return tool_allowed(names, permissions)
+
+
 def standing_verdict(event, action, permissions, scope, environment):
     kind = standing_action(event, action)
     if action == "delete" and kind == "delete" and event.get("_founder_ask") is False:
@@ -3237,7 +3247,9 @@ def standing_verdict(event, action, permissions, scope, environment):
     raw_boundary = (kind in ('host-model write', 'delete')
                     and (not _model_only_host_code(data) or not _new_project_save(data, event, project, environment)))
     if not scopes and kind not in policy.get("General", {}):
-        if kind == "host-model write":
+        # His Allowed for the tool or its program in Settings is his decision (founder 2026-12-01): no standing
+        # card here; the run-mode checks still judge deletes, sharing and money.
+        if kind == "host-model write" and not _allowed_by_name(event, permissions):
             scope.update(standingClass=kind, standingLevel="Unregistered host", project="")
             return True, ("ask", "host-effect-approval")
         return False, None

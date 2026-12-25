@@ -7,6 +7,9 @@ deploys, publishes and payments on those words; MCP tools are judged on what the
 """
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -346,3 +349,54 @@ def test_a_push_to_another_remote_asks(tmp_path):
                  upstream="https://github.com/someoneelse/ArchHub.git")
     decision = _call(env, repo, "Bash", "git push upstream main")
     assert decision["verdict"] == "ask", decision
+
+
+# Made-up samples with the answers the Presidio analyzer gave for them, before scan_pii ran its patterns directly.
+@pytest.mark.parametrize("text,kinds", [
+    ("mail someone@example.com today", ["EMAIL_ADDRESS"]),
+    ("a.b+c@sub.example.org.", ["EMAIL_ADDRESS"]),
+    ("nobody@invalid.zzzz", []),
+    ("at @home 2026", []),
+    ("4111 1111 1111 1111", ["CREDIT_CARD"]),
+    ("5500-0055-5555-5559", ["CREDIT_CARD"]),
+    ("4111 1111 1111 1112", []),
+    ("order 1234567890123456", []),
+    ("ssn 219-09-9999", ["US_SSN"]),
+    ("219 09 9999", ["US_SSN"]),
+    ("219-09 9999", []),
+    ("000-12-3456", []),
+    ("666-45-6789", []),
+    ("123-45-6789", []),
+    ("219099999", []),
+    ("nhs 943 476 5919", ["UK_NHS"]),
+    ("943-476-5918", []),
+    ("GB82 WEST 1234 5698 7654 32", ["IBAN_CODE"]),
+    ("gb82west12345698765432", ["IBAN_CODE"]),
+    ("DE89 3704 0044 0532 0130 00 2 days", ["IBAN_CODE"]),
+    ("GB83 WEST 1234 5698 7654 32", []),
+    ("XX82WEST12345698765432", []),
+    ("phone +1 212 555 0188", []),
+    ("passport 912345678", []),
+    ("report-2026-12-25.pdf", []),
+    ("someone@example.com paid with 4111111111111111, ssn 219-09-9999", ["CREDIT_CARD", "EMAIL_ADDRESS", "US_SSN"]),
+])
+def test_the_personal_data_scan_answers_as_presidio_did(monkeypatch, text, kinds):
+    import tldextract  # its bundled suffix list only: a test writes no cache into the profile and calls nobody
+    monkeypatch.setattr(tldextract, "extract", tldextract.TLDExtract(cache_dir=None, suffix_list_urls=()))
+    state, found = hook_decision.scan_pii(text)
+    assert (state, sorted(row["rule"] for row in found)) == ("ok", kinds)
+
+
+def test_a_file_hand_over_is_decided_without_loading_spacy_or_presidio(tmp_path):
+    report = tmp_path / "report-2026-12-25.pdf"
+    report.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    payload = {"hook_event_name": "PreToolUse", "session_id": "s", "cwd": str(tmp_path), "tool_name": "SendUserFile",
+               "tool_input": {"files": [str(report)], "caption": "report"}}
+    script = ("import json, sys\nfrom nodelang import hook_decision as h\nscan, seen = h.scan_pii, []\n"
+              "h.scan_pii = lambda text: seen.append(scan(text)) or seen[-1]\n"
+              "h.decide(json.load(sys.stdin), 'claude')\n"
+              "print(json.dumps([[s for s, _ in seen], sorted({'spacy', 'presidio_analyzer'} & set(sys.modules))]))")
+    env = {**os.environ, "PYTHONPATH": str(Path(hook_decision.__file__).parents[1]), "PYTHONDONTWRITEBYTECODE": "1"}
+    done = subprocess.run([sys.executable, "-c", script], env=env, input=json.dumps(payload), capture_output=True,
+                          text=True, timeout=300)
+    assert json.loads(done.stdout.splitlines()[-1]) == [["ok"], []], done.stderr[-2000:]

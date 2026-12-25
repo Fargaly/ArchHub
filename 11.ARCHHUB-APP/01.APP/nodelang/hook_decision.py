@@ -47,6 +47,7 @@ import fnmatch
 import functools
 import hashlib
 import hmac
+import importlib.util
 import json
 import logging
 import os
@@ -327,7 +328,6 @@ _DRAFT_NODE_CALL = re.compile(
 _DRAFT_NODES = ("library.draft_email", "outlook.reply_draft", "outlook.forward_draft")
 # Connector actions that only create a draft in his mailbox; "draft" in a name is not enough (send_draft sends).
 _DRAFT_ONLY_ACTIONS = frozenset(_DRAFT_NODES + ("outlook_reply_draft", "outlook_forward_draft", "draft_email"))
-_PII_PUBLIC = {"EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "US_SSN", "US_PASSPORT", "UK_NHS"}
 
 
 def _founder_roots(environment):
@@ -470,8 +470,11 @@ def session_file(event) -> tuple[str, dict, dict]:
             # the full declaration list rebuilds every row and asks each one's process whether it is alive (thousands
             # on his machine), which no part of this decision needs (B3p).
             found = history._db.execute(
-                "SELECT record FROM workshop_declarations WHERE json_extract(record,'$.native_session_id')=? "
-                "OR json_extract(record,'$.session')=? ORDER BY root LIMIT 1", (native, native)).fetchone() \
+                # instr first: rows without the id are never parsed as JSON. No index: an older build refuses a
+                # store holding a schema object it does not know.
+                "SELECT record FROM workshop_declarations WHERE CASE WHEN instr(record,?) THEN "
+                "json_extract(record,'$.native_session_id')=? OR json_extract(record,'$.session')=? END "
+                "ORDER BY root LIMIT 1", (json.dumps(native)[1:-1], native, native)).fetchone() \
                 if history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_declarations'").fetchone() \
                 else None
             row = json.loads(found[0]) if found else None
@@ -3008,33 +3011,72 @@ def scan_secrets(text: str, environment, *, git_cwd: str | None = None):
     return "ok", [{"kind": "secret", "rule": f.get("RuleID"), "where": f.get("File") or "input"} for f in found], scanner_version(exe)
 
 
-_ANALYZER = None
+# Presidio's pattern recognizers, run directly: importing Presidio and spaCy costs a hook process about 30 s. Only the
+# kinds Presidio ever scored 0.5 or more are here; its phone (0.4) and passport (0.1) hits were never reported.
+# shortcut: no name or place model, so person names and places are not detected.
+_PII_PATTERNS = (
+    ("EMAIL_ADDRESS", r"\b((([!#$%&'*+\-/=?^_`{|}~\w])|([!#$%&'*+\-/=?^_`{|}~\w][!#$%&'*+\-/=?^_`{|}~\.\w]{0,}"
+                      r"[!#$%&'*+\-/=?^_`{|}~\w]))[@]\w+(?:-+\w+)*(?:\.\w+(?:-+\w+)*)+)\b"),
+    ("CREDIT_CARD", r"\b(?!1\d{12}(?!\d))((4\d{3})|(5[0-5]\d{2})|(6\d{3})|(1\d{3})|(3\d{3}))[- ]?(\d{3,4})[- ]?"
+                    r"(\d{3,4})[- ]?(\d{3,5})\b"),
+    ("US_SSN", r"\b([0-9]{3})[- .]([0-9]{2})[- .]([0-9]{4})\b"),
+    ("UK_NHS", r"\b([0-9]{3})[- ]?([0-9]{3})[- ]?([0-9]{4})\b"),
+)
+_IBAN_PATTERN = (r"(?<![A-Z0-9])([A-Z]{2}[0-9]{2}(?:[ -]?[A-Z0-9]{4}){2,6})((?:[ -]?[A-Z0-9]{4})?)"
+                 r"((?:[ -]?[A-Z0-9]{1,3})?)(?![A-Z0-9])")
+
+
+def _pii_valid(kind: str, found: str) -> bool:
+    """The recognizer's checksum or rule for one match."""
+    if kind == "EMAIL_ADDRESS":
+        import tldextract
+        return tldextract.extract(found).fqdn != ""
+    digits = [int(char) for char in found if char not in " -."]
+    if kind == "CREDIT_CARD":  # Luhn
+        return (sum(digits[-1::-2]) + sum(sum(map(int, str(digit * 2))) for digit in digits[-2::-2])) % 10 == 0
+    if kind == "UK_NHS":
+        return sum(digit * weight for digit, weight in zip(digits, reversed(range(11)))) % 11 == 0
+    only = "".join(map(str, digits))  # US_SSN
+    return not (len({char for char in found if char in " -."}) > 1 or len(set(only)) == 1 or only[3:5] == "00"
+                or only[5:] == "0000" or only[:3] in ("000", "666")
+                or only in ("123456789", "987654320", "078051120"))
+
+
+def _has_iban(match, text: str, formats: dict) -> bool:
+    """The longest run of the match that passes the checksum and its country's format, in either letter case."""
+    import regex
+    for group in (3, 2, 1):
+        value = text[match.start():match.end(group)].replace("-", "").replace(" ", "")
+        upper = value.upper()
+        try:
+            number = int("".join(str(int(char, 36)) for char in upper[4:] + upper[:2] + "00"))
+        except ValueError:
+            continue
+        country = formats.get(upper[:2])
+        if value[2:4] == "%02d" % (98 - number % 97) and country and regex.match(
+                country, upper, flags=regex.DOTALL | regex.MULTILINE):
+            return True
+    return False
 
 
 def scan_pii(text: str):
-    """Presidio pattern recognizers on a blank spaCy pipeline (no model download).
-
-    shortcut: no NER model, so person names and places are not detected; ship
-    en_core_web_sm in the wheelhouse when names must be caught.
-    """
-    global _ANALYZER
+    """Emails, card numbers, IBANs, US social security and UK health numbers in the text."""
     try:
-        if _ANALYZER is None:
-            import spacy
-            from presidio_analyzer import AnalyzerEngine
-            from presidio_analyzer.nlp_engine import SpacyNlpEngine
-
-            class BlankEngine(SpacyNlpEngine):
-                def load(self):
-                    self.nlp = {"en": spacy.blank("en")}
-
-            engine = BlankEngine(models=[{"lang_code": "en", "model_name": "blank"}])
-            engine.load()
-            _ANALYZER = AnalyzerEngine(nlp_engine=engine, supported_languages=["en"])
-        results = _ANALYZER.analyze(text=text[:200000], language="en", entities=sorted(_PII_PUBLIC))
+        import regex
+        origin = Path(importlib.util.find_spec("presidio_analyzer").origin).parent  # found, never imported
+        spec = importlib.util.spec_from_file_location(
+            "archhub_iban_formats", origin / "predefined_recognizers" / "generic" / "iban_patterns.py")
+        ibans = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ibans)
+        text = text[:200000]
+        flags = regex.DOTALL | regex.MULTILINE | regex.IGNORECASE
+        kinds = [kind for kind, pattern in _PII_PATTERNS for match in regex.finditer(pattern, text, flags=flags)
+                 if _pii_valid(kind, match.group(0))]
+        kinds += ["IBAN_CODE" for match in regex.finditer(_IBAN_PATTERN, text, flags=flags)
+                  if _has_iban(match, text, ibans.regex_per_country)]
     except Exception:
         return "unavailable", []
-    return "ok", [{"kind": "pii", "rule": r.entity_type, "where": "input"} for r in results if r.score >= 0.5]
+    return "ok", [{"kind": "pii", "rule": kind, "where": "input"} for kind in kinds]
 
 
 def cedar_forbids(action: str, context: dict, vendor: str):
@@ -3152,7 +3194,7 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
             scanners["secrets"], found, seen = scan_secrets("", environment, git_cwd=git_cwd)
             secret_version = seen or secret_version
             findings += found
-    # Presidio costs ~7 s to load per hook process; text with no @, + or digit run has no PII it finds.
+    # Text with no @, + or digit run holds none of the kinds below.
     if action in ("publish", "send") and re.search(r"@|\+\d|\d{4,}", facts["text"]):
         scanners["pii"], found = scan_pii(facts["text"])
         findings += found

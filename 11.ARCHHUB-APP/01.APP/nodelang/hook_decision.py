@@ -3416,7 +3416,7 @@ _ANSI_C = re.compile(r"\$'((?:\\.|[^'\\])*)'")
 _CONCAT = re.compile(r"\(\s*((?:'[^']*'|\"[^\"$`]*\")(?:\s*\+\s*(?:'[^']*'|\"[^\"$`]*\"))*)\s*\)")
 _VAR = re.compile(r"\$\{?([A-Za-z_]\w*)\}?|%([A-Za-z_]\w*)%")
 _SCRIPT_EXT = re.compile(r"\.(ps1|psm1|sh|bash|zsh|ksh|bat|cmd)$", re.I)
-# A path to text or data: kept in a variable it is a value, never a script the line runs.
+# A path to text or data, and the PowerShell cmdlets that only read.
 _DATA_FILE = re.compile(r"[\\/][^\\/\n]*\.(md|txt|json|jsonl|diff|patch|log|csv|tsv|ya?ml|toml|xml|html)$", re.I)
 _PWSH_VALUE_FLAGS = ("-executionpolicy", "-windowstyle", "-workingdirectory", "-configurationname", "-outputformat",
                      "-inputformat", "-version", "-psconsolefile", "-settingsfile", "-custompipename")
@@ -3512,7 +3512,25 @@ def _split(value: str) -> list:
         return value.split() or [""]
 
 
-def _resolve(commands: list) -> list:
+_READ_CMDLETS = frozenset(("get-content", "gc", "get-childitem", "gci", "get-item", "select-string", "sls",
+                           "get-filehash", "test-path", "resolve-path", "import-csv"))
+# A line that could run what a variable holds: a call or dot operator, an eval, a shell, an interpreter, a process.
+_RUNS_A_VALUE = re.compile(r"(?i)&|(?:^|[;\n|{(])\s*\.\s|\b(?:iex|invoke-expression|invoke-command|icm|invoke-item|ii|"
+                           r"start-process|saps|start|scriptblock|invoke|xargs|eval|source|bash|sh|zsh|pwsh|powershell|"
+                           r"cmd|py|pythonw?[\d.]*|node|deno|bun|ruby|perl|php)\b")
+
+
+def _keeps_text(argv: list, body: str) -> bool:
+    """$x = "C:/notes.md" as typed, quoted: the line keeps a path and runs nothing (a later use is judged itself)."""
+    if len(argv) != 3 or argv[1] != "=" or not re.fullmatch(r"\$[\w:]+", argv[0]) or not _DATA_FILE.search(argv[2]):
+        return False
+    if re.search(r"(?:^|[;\n{(])\s*" + re.escape(argv[0]) + r"\s*(?=$|[;\n})])", body):
+        return False  # the variable also stands alone as a command: judged as before
+    return bool(re.search(r"(?:^|[;\n{(])\s*" + re.escape(argv[0]) + r"\s*=\s*([\"'])" + re.escape(argv[2])
+                          + r"\1\s*(?=$|[;\n|})])", body))
+
+
+def _resolve(commands: list, reads_only: bool = False) -> list:
     """Each command with the variables and aliases this line set replaced by their values: c=fly; $c deploy,
     $f = 'flyctl'; & $f deploy, alias f=flyctl; f deploy, Set-Alias f flyctl. An unknown $VAR stays as it is."""
     names, aliases, out = {}, {}, []
@@ -3523,9 +3541,7 @@ def _resolve(commands: list) -> list:
         return _split(names[name]) if name in names else [token]
 
     for argv in commands:
-        # $o=Get-Content notes.md; $o | Select-String x: a path in $o at the head of a command is piped, not run
-        argv = [word for index, token in enumerate(argv) for word in (
-            _expand(token) if index or not _DATA_FILE.search(names.get(token.lstrip("$"), "")) else [token])]
+        argv = [word for token in argv for word in _expand(token)]
         if not argv:
             continue
         head = argv[0].lower()
@@ -3547,6 +3563,10 @@ def _resolve(commands: list) -> list:
             if argv[0].lower() not in aliases:
                 break
             argv = _split(aliases[argv[0].lower()]) + argv[1:]
+        # $o=Get-Content notes.md glues a read to the name: judged as that read, not as a script named notes.md
+        glued = reads_only and re.fullmatch(r"\$[\w:]+=([\w-]+)", argv[0])
+        if glued and glued[1].lower() in _READ_CMDLETS and glued[1].lower() not in aliases:
+            argv = [glued[1]] + argv[1:]
         out.append(argv)
     return out
 
@@ -3702,18 +3722,21 @@ def _runs(argv: list, cwd: str, depth: int, leaf) -> bool:
     """One command, as words, does what leaf judges (a deploy, a publish), itself or through any shell, wrapper,
     runner, eval or interpreter one-liner it starts."""
     while argv:
-        glued = re.fullmatch(r"\$[\w:]+=(\S+)", argv[0])  # PowerShell $o=Get-Content f, $r=fly deploy
-        if glued and argv[1:] and (re.fullmatch(r"[A-Za-z][\w.-]*", glued[1]) or _SCRIPT_EXT.search(glued[1])):
-            argv = [glued[1]] + argv[1:]  # the command starts in the same word as the name
-        elif argv[0].lower() in ("%", "?", "foreach", "foreach-object", "where-object"):  # % { fly deploy }
-            argv = [word.strip("{}") for word in argv[1:] if word.strip("{}")]  # what the block runs
-        elif re.fullmatch(r"\w+=.*|\$[\w:]+=.*", argv[0], re.S) or argv[0] in (
+        # Two extra readings, each only able to hold more: $r=fly deploy starts in the same word as the name, and
+        # % { fly deploy } runs what its block says. The line is then judged as it always was.
+        glued = re.fullmatch(r"\$[\w:]+=(\S+)", argv[0])
+        if glued and argv[1:] and (re.fullmatch(r"[A-Za-z][\w.-]*", glued[1]) or _SCRIPT_EXT.search(glued[1])) \
+                and _runs([glued[1]] + argv[1:], cwd, depth, leaf):
+            return True
+        if argv[0].lower() in ("%", "?", "foreach", "foreach-object", "where-object"):
+            block = [word.strip("{}") for word in argv[1:] if word.strip("{}")]
+            if block and _runs(block, cwd, depth, leaf):
+                return True
+        if re.fullmatch(r"\w+=.*|\$[\w:]+=.*", argv[0], re.S) or argv[0] in (
                 "=", "{", "}", "!", "$", "@", "if", "then", "else", "elif", "do", "while", "until"):
             argv = argv[1:]  # VAR=x, { ... }, ! and shell keywords run the command after them
         elif re.fullmatch(r"\$[\w:]+", argv[0]) and argv[1:2] in (["="], ["+="]):
             argv = argv[2:]  # $x = <command>
-            if len(argv) == 1 and _DATA_FILE.search(argv[0]):
-                return False  # $x = "C:/notes.md" keeps a path
         else:
             break
     if not argv:
@@ -4052,10 +4075,12 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
     aliases, command substitution, and text (or base64) piped or redirected into a shell, iex or xargs."""
     if depth > 8:
         return True  # wrappers nested this deep are never waved through
-    if leaf is _deploy_leaf and any(_text_runs(inner, cwd, depth + 1, leaf) for inner in _quoted_runs(text)):
+    # each body is shorter than its line, so this ends; it spends none of the wrapper depth
+    if leaf is _deploy_leaf and any(_text_runs(inner, cwd, depth, leaf) for inner in _quoted_runs(text)):
         return True  # "$(fly deploy)": quoted, and still run
     for body in _reads(text):
-        commands = _resolve(_lines(body))
+        reads_only = not _RUNS_A_VALUE.search(text)
+        commands = _resolve(_lines(body), reads_only)
         # cd x && ./run.ps1: the script is read where it runs. A cd can fail (cd missing || ./run.ps1) and popd can
         # return, so every folder the line may be in is judged: any of them running it counts (fail closed).
         folders = [cwd]
@@ -4067,7 +4092,7 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
                 return True
             moved |= _program_name(argv[0]) in ("cd", "chdir", "pushd", "popd", "set-location", "sl", "push-location",
                                                 "pop-location")
-            if _runs(argv, cwd, depth + 1, leaf):
+            if not (reads_only and _keeps_text(argv, body)) and _runs(argv, cwd, depth + 1, leaf):
                 return True
         for argv in commands if CD_FOLLOWING else ():
             if _program_name(argv[0]) in ("cd", "chdir", "pushd", "set-location", "sl") and any(
@@ -4075,7 +4100,7 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
                 return True  # a network share: never followed (a file check there sends his NTLM hash); his card
             moved = [_cd(argv, here) for here in folders]
             folders += [folder for folder in moved if folder not in folders]
-            if any(_runs(argv, here, depth + 1, leaf) for here in folders):
+            if not (reads_only and _keeps_text(argv, body)) and any(_runs(argv, here, depth + 1, leaf) for here in folders):
                 return True
         # echo "fly deploy" | bash, bash <<< "fly deploy", 'fly deploy' | iex, echo deploy | xargs fly, echo <b64> |
         # base64 -d | bash: what reaches a command that runs its input is the words of the other commands

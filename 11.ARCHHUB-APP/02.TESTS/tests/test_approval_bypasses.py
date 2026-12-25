@@ -476,3 +476,32 @@ def test_a_deploy_assigned_to_a_variable_still_waits(tmp_path, command):
     note.write_text("# Notes\n", encoding="utf-8")
     verdicts = _verdicts("PowerShell", {"command": command.format(note=note)}, tmp_path)
     assert verdicts["Run without asking"] == ("ask", "money-or-deploy"), verdicts
+
+
+# Codex review of 668246a05: a file the line runs is read whatever its extension, and only a pure read lost its card.
+RUNS_THE_FILE = [
+    "x={f}; $x", 'x={f}; "$x"', "x={f}; & $x", "x={f}; . $x", "x={f}; source $x", "x={f}; bash $x", "x={f}; sh $x",
+    "x={f}; iex $x", '$x="{f}"; $x', '$x = "{f}"; $x', '$x = "{f}"; & $x', '$x = "{f}"; . $x', '$x = "{f}"; iex $x',
+    '$x = "{f}"; $x | iex', '$x = "{f}"; python $x', '$x = "{f}"; Start-Process $x', "$x = {f}", "$x=python {f}",
+    "$x=node {f}", "$x=bash {f}", "$x=source {f}", "$x=iex {f}", "$x=& {f}",
+    "$x=powershell -File {f}", "$o=Get-Content {f}; iex $o", "$o=Get-Content {f}; $o | iex",
+    "$o=Get-Content {f}; & $o", "$o=Get-Content {f}; $o | python -", "Set-Alias Get-Content python; $o=Get-Content {f}",
+    "$o=cat {f}; $o | bash",
+]
+
+
+@pytest.mark.parametrize("command", RUNS_THE_FILE)
+def test_a_data_named_file_the_line_runs_is_still_inspected(tmp_path, monkeypatch, command):
+    (tmp_path / "deploy.txt").write_text('fly deploy\nos.system("fly deploy")\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    for tool in ("Bash", "PowerShell"):
+        verdicts = _verdicts(tool, {"command": command.format(f="./deploy.txt")}, tmp_path)
+        assert verdicts["Run without asking"] == ("ask", "money-or-deploy"), (tool, verdicts)
+
+
+def test_nested_substitutions_around_a_note_stay_a_read(tmp_path):
+    (tmp_path / "notes.md").write_text("# How we deploy\n", encoding="utf-8")
+    command = "Get-Content notes.md"
+    for _ in range(9):
+        command = "echo $(%s)" % command
+    assert _verdicts("Bash", {"command": command}, tmp_path)["Run without asking"] is None

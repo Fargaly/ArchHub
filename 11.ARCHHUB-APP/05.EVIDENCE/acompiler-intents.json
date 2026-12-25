@@ -16147,6 +16147,7 @@
         "02.TESTS/tests_js/dock_single_owner_propagation.test.cjs",
         "02.TESTS/tests_js/wire_settings.test.cjs",
         "../15.RELEASES/windows/ci_tests.py",
+        "02.TESTS/tests_replica/test_no_window_default.py",
         "02.TESTS/tests_replica/test_update_release_path.py",
         "01.APP/nodelang/connector_operation_evidence.py",
         "02.TESTS/tests_replica/test_pack_runtime.py",

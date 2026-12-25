@@ -104,9 +104,14 @@ def case_id(path, case, root=None):
     return 'case-%s-%s-%s' % (digest(path)[:8], digest(path, function)[:10], digest(path, classname, name)[:12])
 
 
+XML_UNSAFE = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f]|&#(?:x0*(?:[0-8bcefBCEF]|1[0-9a-fA-F])|0*(?:[0-8]|1[124-9]|2[0-9]|3[01]));')
+
+
 def report(raw, public, code, path, root=None):
     """Publish only minimal JUnit; reject errors and incomplete runs."""
-    cases = list(ET.parse(raw).getroot().iter('testcase'))
+    # A failure text can hold terminal colour codes (Playwright's call log), which XML cannot: the counts stay readable.
+    text = XML_UNSAFE.sub('', Path(raw).read_bytes().decode('utf-8', 'replace'))
+    cases = list(ET.fromstring(text.encode('utf-8')).iter('testcase'))
     suite = ET.Element('testsuite', name=path, tests=str(len(cases)))
     failed, seen, errors = set(), set(), False
     for case in cases:

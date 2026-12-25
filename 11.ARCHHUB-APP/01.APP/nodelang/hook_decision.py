@@ -3163,10 +3163,9 @@ def standing_action(event, action):
         return "publish" if action == "publish" or _public_post(event) else "spend"
     if action == "delete" or re.search(r"(?:^|[._])delete(?:[._]|$)", tool.split("__")[-1]):
         return "delete"
-    if action == "publish" or _public_post(event):
-        return "publish"
-    if action == "send" and _leaves_his_account(action, event["tool"], data, event.get("cwd") or ""):
-        return "send"
+    # A push to his own origin stays in his account: it is routine work, never a publish card.
+    if action in ("publish", "send") and _leaves_his_account(action, event["tool"], data, event.get("cwd") or ""):
+        return action
     return "read" if action == "read" else "local write"
 
 

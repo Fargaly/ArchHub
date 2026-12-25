@@ -4,11 +4,13 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import types
 
 import pytest
 
-from nodelang import account_sync, brain_files, session_files, settings_owner
+from nodelang import account_sync, brain_files, canvas_documents, canvas_triggers, session_files, settings_owner
+from nodelang.enforce import guard_effect
 
 
 class Cloud:
@@ -16,6 +18,8 @@ class Cloud:
 
     def __init__(self):
         self.brain, self.items, self.seq, self.sent = {}, {}, 0, []
+        self.blobs, self.devices, self.blobs_down = {}, {}, False  # every version is kept, as the cloud owner does
+        self.deaf = False  # an upload arrives, but its answer is lost: that PC records no agreement
 
     def __call__(self, method, url, bearer=None, body=None):
         self.sent.append((method, url, body))
@@ -28,7 +32,8 @@ class Cloud:
             return 200, {'accepted': len(body['delta']['fragments']), 'rejected': [],
                          'merged': {'fragments': list(self.brain.values())}}
         if route.startswith('/v1/account-sync/manifest'):
-            return 200, {'items': [{'logical_path': path, 'sha256': sha, 'deleted': deleted}
+            return 200, {'items': [{'logical_path': path, 'sha256': sha, 'deleted': deleted,
+                                    'device_id': self.devices.get(path)}
                                    for path, (sha, _content, deleted) in self.items.items()]}
         if route == '/v1/account-sync/item':
             self.seq += 1
@@ -37,12 +42,20 @@ class Cloud:
                 return 200, {'sha256': ''}
             content = gzip.decompress(base64.b64decode(body['content_b64']))
             sha = hashlib.sha256(content).hexdigest()
+            head = self.items.get(body['logical_path'])
+            displaced = head[0] if head and not head[2] else ''
             self.items[body['logical_path']] = (sha, content, False)
+            self.blobs[sha], self.devices[body['logical_path']] = content, body.get('device_id')
+            if self.deaf:
+                return 503, {}
+            if displaced and displaced not in (body.get('base_sha256'), sha):  # last writer wins, the head is named
+                return 200, {'sha256': sha, 'conflict_sha256': displaced}
             return 200, {'sha256': sha}
         if route.startswith('/v1/account-sync/blob/'):
             sha = route.split('/blob/', 1)[1].split('?', 1)[0]
-            content = next(c for s, c, _d in self.items.values() if s == sha)
-            return 200, {'content_b64': base64.b64encode(gzip.compress(content)).decode()}
+            if self.blobs_down:
+                return 503, {}
+            return 200, {'content_b64': base64.b64encode(gzip.compress(self.blobs[sha])).decode()}
         return 404, {}
 
 
@@ -121,9 +134,10 @@ def test_brain_stays_on_this_pc_when_the_row_is_off(pcs):
 
 
 def _session(title):
-    document = session_files.new_document(title)
-    path = session_files.write_document(session_files.document_path(session_files.sessions_directory(), document), document)
-    return document, path
+    """A canvas created as the app creates one: with its first history row."""
+    path = session_files.document_path(session_files.sessions_directory(), {'title': title, 'id': ''})
+    document = canvas_documents.edit(path, 'You', 'create', lambda _document: [], create_title=title)[0]
+    return document, str(path)
 
 
 def test_a_session_saved_on_one_pc_opens_on_the_other(pcs):
@@ -156,6 +170,660 @@ def test_sessions_stay_on_this_pc_when_the_row_is_off(pcs):
     _session('Private sketch')
     assert account_sync.pull_and_restore('sessions/')['sessions/']['uploaded'] == 0
     assert pcs.cloud.items == {}
+
+
+@pytest.fixture
+def two(pcs, tmp_path, monkeypatch):
+    """Two named PCs. A save's own upload waits until sent(), as its thread would run it; lost() is an app that
+    closed before it ran."""
+    waiting = []
+    monkeypatch.setattr(session_files, '_FOLLOW', {})
+    monkeypatch.setattr(session_files, 'threading', types.SimpleNamespace(
+        Thread=lambda target, args=(), **_kw: types.SimpleNamespace(start=lambda: waiting.append((target, args)))))
+    monkeypatch.setattr(canvas_triggers.TriggerService, '_post', lambda self, *_args: {})  # no Workshop message here
+
+    def on(name, sync='ArchHub account'):
+        monkeypatch.setenv('COMPUTERNAME', name)
+        for variable in ('LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME'):  # a Run reads nothing of this machine's
+            folder = tmp_path / name / variable
+            folder.mkdir(parents=True, exist_ok=True)
+            monkeypatch.setenv(variable, str(folder))
+        pcs(name, syncFiles=sync)
+
+    def sent():
+        while waiting:
+            target, args = waiting.pop(0)
+            target(*args)
+
+    def lost():
+        waiting.clear()
+        session_files._FOLLOW.clear()
+    on.sent, on.lost, on.cloud = sent, lost, pcs.cloud
+    return on
+
+
+def _save(path, title):
+    """A change saved as the app saves one, with its history row. Signed by the PC: two saves of a test share one
+    second, which two people's saves do not."""
+    canvas_documents.edit(path, 'You on ' + os.environ.get('COMPUTERNAME', ''), 'rename',
+                          lambda document: document.__setitem__('title', title) or [])
+
+
+def _canvas(title):
+    held = (session_files.read_document(p) for p in session_files.sessions_directory().glob('*.archhub'))
+    return next(document for document in held if document['title'] == title)
+
+
+def _schedule(document):
+    item = next(row for row in session_files.catalogue() if row['id'] == 'tr_schedule')
+    params = {**item['params'], 'every_seconds': '600', 'armed': True, 'ask_before_running': False}
+    document['nodes'] = [{'id': 't', 'type': item['engine'], 'item': 'tr_schedule', 'title': 'Trigger',
+                          'params': params, 'position': {'x': 0, 'y': 0}}]
+    return []
+
+
+def _fire(path, reason='scheduled'):
+    """The schedule's fire, through the trigger service ('manual' is Run now)."""
+    fired = canvas_triggers.TriggerService().fire((str(path), 't'), 'trigger.schedule', reason=reason)
+    assert fired['outcome'] == 'ran', fired
+
+
+def _press_run(path):
+    """The Run button."""
+    session_files.SessionFiles().dispatch({'action': 'run', 'path': str(path), 'again': True,
+                                           'document': session_files.read_document(path)}, invoke=guard_effect)
+
+
+def _run_without_row(path):
+    """A Run that writes its record and no history row: canvas.run and Run to here before their last write, or a Run
+    cut short."""
+    session_files.run_document(session_files.read_document(path), path=str(path), again=True)
+
+
+def _sends_older(cloud, logical, content):
+    """A PC not updated yet sends its old file over the newer one."""
+    sha = hashlib.sha256(content).hexdigest()
+    cloud.items[logical], cloud.blobs[sha], cloud.devices[logical] = (sha, content, False), content, 'desktop-old'
+
+
+def _titles():
+    return sorted(session_files.read_document(p)['title']
+                  for p in session_files.sessions_directory().glob('*.archhub'))
+
+
+def _restore():
+    account_sync.pull_and_restore('sessions/')
+
+
+def _on_both(two):
+    """A canvas 'Tower' saved on A and restored on B: its account path and the file on each."""
+    two('A')
+    document, on_a = _session('Tower')
+    two.sent()
+    two('B')
+    _restore()
+    return 'sessions/' + document['id'] + '.archhub', on_a, session_files.sessions_directory() / 'Tower.archhub'
+
+
+def _newer_from_b(two):
+    logical, on_a, on_b = _on_both(two)
+    _save(on_b, 'Tower from B')
+    two.sent()
+    return logical, on_a, two.cloud.items[logical]
+
+
+def _as_the_installed_version_left_it(logical, cloud):
+    state = account_sync._state()
+    state['base'][logical] = cloud.items[logical][0]  # recorded although the file was never written
+    state['marks'].pop('had', None)                   # and it kept no record of what the file had
+    account_sync._save_state(state)
+
+
+def test_a_newer_canvas_arrives_when_sync_is_switched_back_on(two):
+    logical, _on_a, head = _newer_from_b(two)
+    two('A', sync='Off')
+    _restore()
+    two('A')  # a restart with the row back on
+    _restore()
+    two.sent()
+    assert two.cloud.items[logical] == head  # nothing went up
+    assert _titles() == ['Tower from B']
+
+
+def test_a_restore_that_writes_nothing_leaves_the_agreement_alone(two, monkeypatch):
+    logical, _on_a, _head = _newer_from_b(two)
+    two('A', sync='Off')
+    agreed = account_sync._state()['base'][logical]
+    monkeypatch.setitem(account_sync._NAMESPACES['sessions/'], 'enabled', None)  # switched off during a restore
+    _restore()
+    assert account_sync._state()['base'][logical] == agreed
+
+
+def test_a_change_on_both_sides_while_sync_was_off_keeps_both(two):
+    logical, on_a, head = _newer_from_b(two)
+    two('A', sync='Off')
+    _save(on_a, 'Tower from A')
+    two('A')
+    _restore()
+    two.sent()
+    assert two.cloud.items[logical] == head
+    assert _titles() == ['Tower from A (version from A)', 'Tower from B']
+
+
+def test_two_files_and_no_agreement_are_both_kept_once(two):
+    two('A')
+    _document, on_a = _session('Tower')
+    two.sent()
+    two('B')
+    on_b = session_files.sessions_directory() / 'Tower.archhub'
+    on_b.write_bytes(session_files.Path(on_a).read_bytes())
+    _save(on_b, 'Tower from B')
+    two.lost()
+    for _start in range(2):
+        _restore()
+        two.sent()
+    assert _titles() == ['Tower', 'Tower from B (version from B)']
+
+
+def test_the_same_file_on_both_pcs_makes_no_copy(two):
+    two('A')
+    _document, on_a = _session('Tower')
+    two.sent()
+    two('B')
+    (session_files.sessions_directory() / 'Tower.archhub').write_bytes(session_files.Path(on_a).read_bytes())
+    _restore()
+    two.sent()
+    assert _titles() == ['Tower']
+
+
+@pytest.mark.parametrize('named', [True, False])  # a server that sends no device_id: the history alone decides
+def test_an_older_file_on_a_wrong_agreement_takes_the_newer_one_without_a_copy(two, named):
+    logical, _on_a, head = _newer_from_b(two)
+    two('A')
+    _as_the_installed_version_left_it(logical, two.cloud)
+    if not named:
+        two.cloud.devices.clear()
+    _restore()
+    two.sent()
+    assert two.cloud.items[logical] == head  # the old file did not go up
+    assert _titles() == ['Tower from B']     # and what arrived holds everything edited in it
+
+
+def test_a_save_on_a_wrong_agreement_keeps_the_version_it_replaces(two):
+    logical, on_a, _head = _newer_from_b(two)
+    two('A')
+    _as_the_installed_version_left_it(logical, two.cloud)
+    _save(on_a, 'Tower from A')
+    two.sent()
+    assert _titles() == ['Tower from A', 'Tower from B (replaced by the save from A)']
+
+
+@pytest.mark.parametrize('named', [True, False])
+def test_this_pcs_own_unsent_change_goes_up_without_a_copy(two, named):
+    two('A')
+    document, on_a = _session('Tower')
+    two.sent()
+    _save(on_a, 'Tower later')
+    two.lost()
+    _as_the_installed_version_left_it('sessions/' + document['id'] + '.archhub', two.cloud)
+    if not named:
+        two.cloud.devices.clear()
+    assert account_sync.pull_and_restore('sessions/')['sessions/']['uploaded'] == 1
+    two.sent()
+    assert _titles() == ['Tower later']
+
+
+def test_a_save_from_a_pc_that_had_not_restored_leaves_both_versions_on_both_pcs(two):
+    _logical, on_a, _head = _newer_from_b(two)
+    two('A')
+    _save(on_a, 'Tower from A')
+    two.sent()
+    both = ['Tower from A', 'Tower from B (replaced by the save from A)']
+    for name in ('A', 'B'):
+        two(name)
+        _restore()
+        two.sent()
+        assert _titles() == both
+
+
+def test_a_replaced_version_not_fetched_is_fetched_after_a_restart_and_only_once(two):
+    _logical, on_a, _head = _newer_from_b(two)
+    two('A')
+    two.cloud.blobs_down = True
+    _save(on_a, 'Tower from A')
+    two.sent()
+    assert _titles() == ['Tower from A']
+    two.cloud.blobs_down = False
+    for _start in range(2):
+        two('A')
+        _restore()
+        two.sent()
+    assert _titles() == ['Tower from A', 'Tower from B (replaced by the save from A)']
+
+
+def _armed(two):
+    """The canvas of _on_both with a schedule switched on, held by both PCs."""
+    logical, on_a, on_b = _on_both(two)
+    two('A')
+    canvas_documents.edit(on_a, 'You', 'add', _schedule)
+    two.sent()
+    two('B')
+    _restore()
+    return logical, on_a, on_b
+
+
+def test_a_kept_copy_has_its_automations_off_and_the_canvas_keeps_them(two):
+    logical, on_a, on_b = _armed(two)
+    two('A')
+    _save(on_a, 'Tower from A')
+    two.lost()
+    two('B')
+    _save(on_b, 'Tower from B')
+    two.sent()
+    two('A')
+    _restore()
+    two.sent()
+    assert _canvas('Tower from A (version from A)')['nodes'][0]['params']['armed'] is False
+    assert session_files.Path(on_a).read_bytes() == two.cloud.items[logical][1]  # the canvas is as B saved it
+    assert _canvas('Tower from B')['nodes'][0]['params']['armed'] is True
+
+
+def test_six_alternating_fires_on_two_running_pcs_make_no_new_canvas(two):
+    logical, on_a, on_b = _armed(two)
+    for turn in range(6):  # neither restores in between: each fire replaces the other's
+        name, path = (('A', on_a), ('B', on_b))[turn % 2]
+        two(name)
+        _fire(path)
+        two.sent()
+    for name in ('A', 'B'):
+        two(name)
+        _restore()
+        two.sent()
+        assert _titles() == ['Tower']
+    assert list(two.cloud.items) == [logical]
+
+
+def test_one_real_edit_among_the_fires_makes_one_copy_and_one_he_removed_stays_removed(two):
+    _logical, on_a, on_b = _armed(two)
+    two('B')
+    _save(on_b, 'Tower from B')
+    two.sent()
+
+    def fire(turns):
+        for turn in turns:
+            name, path = (('A', on_a), ('B', on_b))[turn % 2]
+            two(name)
+            _fire(path)
+            two.sent()
+
+    fire(range(6))
+    both = ['Tower', 'Tower from B (replaced by the save from A)']
+    two('B')
+    assert _titles() == ['Tower from B']
+    two('A')
+    assert _titles() == both and len(two.cloud.items) == 2
+    kept = _canvas(both[1])
+    assert kept['nodes'][0]['params']['armed'] is False
+    session_files.document_path(session_files.sessions_directory(), kept).unlink()
+    account_sync.delete('sessions/' + kept['id'] + '.archhub')
+    fire(range(6, 10))
+    two('A')
+    assert _titles() == ['Tower']  # the same version comes round again: not made again
+    for name in ('A', 'B'):
+        two(name)
+        _restore()
+        two.sent()
+        assert _titles() == ['Tower from B']
+
+
+def test_an_older_file_another_pc_uploads_never_takes_the_newer_one_without_a_copy(two):
+    logical, on_a, on_b = _on_both(two)
+    old = on_b.read_bytes()
+    two('A')
+    _save(on_a, 'Tower newer')
+    two.sent()
+    _sends_older(two.cloud, logical, old)
+    _restore()
+    two.sent()
+    assert _titles() == ['Tower', 'Tower newer (version from A)']
+
+
+def test_the_first_start_sends_an_unsent_edit_of_a_canvas_from_the_other_pc(two):
+    logical, _on_a, on_b = _on_both(two)
+    two('B')
+    _save(on_b, 'Tower edited on B')
+    two.lost()
+    _as_the_installed_version_left_it(logical, two.cloud)
+    assert account_sync.pull_and_restore('sessions/')['sessions/']['uploaded'] == 1
+    two.sent()
+    assert _titles() == ['Tower edited on B']
+    assert two.cloud.items[logical][1] == on_b.read_bytes()
+
+
+def test_a_save_before_the_first_restore_makes_no_copy_of_its_own_earlier_version(two):
+    two('A')
+    document, on_a = _session('Tower')
+    two.sent()
+    _as_the_installed_version_left_it('sessions/' + document['id'] + '.archhub', two.cloud)
+    _save(on_a, 'Tower later')
+    two.sent()
+    assert _titles() == ['Tower later']
+
+
+def test_a_save_from_a_process_that_registered_nothing_keeps_the_version_it_replaces(two, monkeypatch):
+    _logical, on_a, _head = _newer_from_b(two)
+    two('A')
+    monkeypatch.delitem(account_sync._NAMESPACES, 'sessions/')  # an agent's MCP process starts no server
+    _save(on_a, 'Tower from A')
+    two.sent()
+    assert _titles() == ['Tower from A', 'Tower from B (replaced by the save from A)']
+
+
+def test_an_edit_the_account_never_got_is_kept_before_a_removal(two):
+    logical, _on_a, on_b = _on_both(two)
+    two('B')
+    _save(on_b, 'Tower edited on B')
+    two.lost()
+    two('A')
+    account_sync.delete(logical)
+    two('B')
+    _restore()
+    two.sent()
+    assert _titles() == ['Tower edited on B (version from B)']
+
+
+def test_a_canvas_only_fired_since_is_removed_without_a_copy(two):
+    logical, _on_a, on_b = _armed(two)
+    two('B')
+    _fire(on_b)
+    two.lost()
+    two('A')
+    account_sync.delete(logical)
+    two('B')
+    _restore()
+    two.sent()
+    assert _titles() == []
+
+
+def test_a_replaced_version_is_not_fetched_after_he_deleted_the_canvas(two):
+    logical, on_a, _head = _newer_from_b(two)
+    two('A')
+    two.cloud.blobs_down = True
+    _save(on_a, 'Tower from A')
+    two.sent()
+    session_files.Path(on_a).unlink()
+    account_sync.delete(logical)
+    two.cloud.blobs_down = False
+    _restore()
+    two.sent()
+    assert _titles() == []
+
+
+def test_a_save_made_while_a_restore_fetches_is_kept(two, monkeypatch):
+    _logical, on_a, _head = _newer_from_b(two)
+    two('A')
+    fetch = account_sync._fetch
+
+    def saved_meanwhile(path, sha):
+        content = fetch(path, sha)
+        _save(on_a, 'Tower from A')
+        return content
+    monkeypatch.setattr(account_sync, '_fetch', saved_meanwhile)
+    _restore()
+    two.lost()
+    assert _titles() == ['Tower from A (version from A)', 'Tower from B']
+
+
+def test_a_copy_has_no_task_link_and_is_made_however_long_or_large_the_canvas(two, monkeypatch):
+    two('A')
+    document = _session('Tower')[0]
+    linked = {**document, 'title': 'T' * 400, 'notes': [{'text': ''}] * 150,
+              'properties': {**document['properties'], 'taskContext': {'anchor': 'task-1'}}}
+    content = json.dumps(linked, separators=(',', ':')).encode('utf-8')
+    monkeypatch.setattr(session_files, 'MAX_BYTES', len(content) + 1000)  # near the limit: indented it would not fit
+    session_files._account_keep_mine('sessions/' + document['id'] + '.archhub', content)
+    kept = _canvas('T' * 80 + ' (version from A)')
+    assert 'taskContext' not in kept['properties'] and len(kept['notes']) == 150
+
+
+DOES = {'nothing': lambda _path: None, 'edit': lambda path: _save(path, 'Tower from A'), 'run': _press_run,
+        'run, no row': _run_without_row, 'fire': _fire}
+# session_files._kept's table: what A does, did A hear it reached the account, does what arrives hold it, is it kept.
+TABLE = [('nothing', True, True, False), ('nothing', True, False, False),
+         ('edit', False, True, False), ('edit', False, False, True),
+         ('edit', True, True, False), ('edit', True, False, True),
+         ('run', False, True, False), ('run', False, False, True),
+         ('run', True, True, False), ('run', True, False, False),
+         ('run, no row', False, True, False), ('run, no row', False, False, True),
+         ('run, no row', True, True, False), ('run, no row', True, False, False),
+         ('fire', False, True, False), ('fire', False, False, False),
+         ('fire', True, True, False), ('fire', True, False, False)]
+
+
+@pytest.mark.parametrize('full', [False, True])  # the history log full of fires on top of what A did
+@pytest.mark.parametrize('does, heard, held, kept', TABLE)
+def test_every_row_of_what_is_kept(two, monkeypatch, does, heard, held, kept, full):
+    logical, on_a, on_b = _armed(two)
+    two('A')
+    older = session_files.Path(on_a).read_bytes()
+    two.cloud.deaf = held and not heard  # it reaches the account, so B gets it, and A never hears
+    DOES[does](on_a)
+    if full:
+        monkeypatch.setitem(canvas_documents.DOCUMENT_NODE['params'], 'history_limit', 3)
+        for _turn in range(4):
+            _fire(on_a)
+    if heard or held:
+        two.sent()
+    else:
+        two.lost()
+    two.cloud.deaf = False
+    record = (session_files.read_document(on_a)['properties'].get('canvasRun') or {}).get('hand')
+    if heard and not held:
+        _sends_older(two.cloud, logical, older)
+    else:
+        two('B')
+        if held:
+            _restore()
+        _save(on_b, 'Tower from B')
+        two.sent()
+    two('A')
+    for _start in range(2):
+        _restore()
+        two.sent()
+    assert len(_titles()) == (2 if kept else 1), _titles()
+    if kept and does.startswith('run'):
+        beside = next(title for title in _titles() if title.endswith('(version from A)'))
+        assert _canvas(beside)['properties']['canvasRun']['hand'] == record
+
+
+@pytest.mark.parametrize('heard, kept', [(False, True), (True, False)])
+def test_a_log_with_no_edit_left_keeps_only_an_edit_the_account_never_got(two, monkeypatch, heard, kept):
+    logical, on_a, on_b = _armed(two)
+    two('A')
+    older = session_files.Path(on_a).read_bytes()
+    monkeypatch.setitem(canvas_documents.DOCUMENT_NODE['params'], 'history_limit', 1)  # as a log full of fires is
+    _save(on_a, 'Tower from A')
+    _fire(on_a)
+    if heard:
+        two.sent()
+        _sends_older(two.cloud, logical, older)
+    else:
+        two.lost()
+        two('B')
+        _save(on_b, 'Tower from B')
+        two.sent()
+    two('A')
+    _restore()
+    two.sent()
+    assert len(_titles()) == (2 if kept else 1), _titles()
+
+
+def test_300_alternating_fires_and_20_starts_end_with_one_canvas(two):
+    logical, on_a, on_b = _armed(two)
+    for turn in range(300):  # past the history limit, neither restoring in between
+        name, path = (('A', on_a), ('B', on_b))[turn % 2]
+        two(name)
+        _fire(path)
+        two.sent()
+    for start in range(20):
+        two(('A', 'B', 'C', 'A')[start % 4])  # C never fired
+        _restore()
+        two.sent()
+        assert _titles() == ['Tower']
+    assert list(two.cloud.items) == [logical]
+
+
+def test_run_now_is_his_run_and_the_schedule_is_not(two):
+    _logical, on_a, _on_b = _armed(two)
+    two('A')
+
+    def hand():
+        return session_files.read_document(on_a)['properties']['canvasRun']['hand']
+    _fire(on_a)
+    assert hand() == ''
+    _fire(on_a, 'manual')
+    his = hand()
+    assert his
+    _fire(on_a)
+    assert hand() == his  # carried on, so his unsent Run is still there to keep
+
+
+def _three_steps(document):
+    document['nodes'] = [{'id': 'step%d' % n, 'type': 'param.value', 'params': {'type': 'number', 'value': n},
+                          'position': {'x': n * 200, 'y': 0}} for n in (1, 2, 3)]
+    return []
+
+
+@pytest.mark.parametrize('lands', [False, True])  # does the Run's last upload reach the account
+def test_a_run_whose_steps_upload_as_it_goes_is_kept_only_when_its_end_did_not(two, monkeypatch, lands):
+    logical, on_a, on_b = _on_both(two)
+    two('A')
+    canvas_documents.edit(on_a, 'You', 'add', _three_steps)
+    two.sent()
+    two('B')
+    _restore()
+    two('A')
+    dispatch, during = session_files._dispatch_node, []
+
+    def step(*args, **kwargs):
+        two.sent()  # what the Run has saved so far reaches the account
+        during.append(_titles())
+        return dispatch(*args, **kwargs)
+    with monkeypatch.context() as running:
+        running.setattr(session_files, '_dispatch_node', step)
+        _press_run(on_a)
+    assert during == [['Tower']] * 3
+    half = json.loads(two.cloud.items[logical][1])
+    assert 'result' in half['nodes'][0] and 'result' not in half['nodes'][2]  # the account has a half-done Run
+    if lands:
+        two.sent()
+    else:
+        two.lost()
+    assert _titles() == ['Tower']
+    two('B')
+    _restore()
+    _save(on_b, 'Tower from B')
+    two.sent()
+    two('A')
+    _restore()
+    two.sent()
+    if lands:
+        assert _titles() == ['Tower from B']
+        assert list(two.cloud.items) == [logical]
+    else:
+        assert _titles() == ['Tower (version from A)', 'Tower from B']
+        kept = _canvas('Tower (version from A)')
+        assert [node['result']['status'] for node in kept['nodes']] == ['Done'] * 3
+
+
+def _linked(title):
+    """A parent canvas calling a saved session of one value: (the files owner, the session's path, parent, node)."""
+    files = session_files.SessionFiles()
+    child = session_files.new_document(title)
+    child['nodes'] = [{'id': 'input', 'type': 'param.value', 'params': {'type': 'number', 'value': 5},
+                       'position': {'x': 0, 'y': 0}}]
+    path = files.directory / (title + '.archhub')
+    session_files.write_document(path, child)
+    parent = session_files.new_document('Parent of ' + title)
+    node = session_files.insert_session(parent, str(path))
+    return files, path, parent, node
+
+
+def test_a_skill_an_automation_calls_is_not_taken_for_his_run_or_edit(two):
+    two('A')
+    _files, path, parent, _node = _linked('Step')
+    token = session_files.AUTOMATION_FIRE.set(True)
+    try:
+        assert session_files.run_document(parent)['succeeded']
+    finally:
+        session_files.AUTOMATION_FIRE.reset(token)
+    properties = session_files.read_document(path)['properties']
+    assert properties['canvasRun']['hand'] == ''
+    assert properties['history'][-1]['no_edit'] is True
+
+
+def _starter():
+    return session_files.SessionFiles().dispatch({'action': 'starter', 'id': 'starter:supply-air'})['path']
+
+
+def _detached():
+    files, _path, parent, node = _linked('Linked')
+    return files.dispatch({'action': 'detach-session', 'document': parent, 'node': node['id']})['path']
+
+
+@pytest.mark.parametrize('made', [_starter, _detached])
+def test_a_starter_and_a_detached_copy_are_known_by_their_first_row(two, made):
+    two('A')
+    two.cloud.deaf = True  # the first upload reaches the account and this PC never hears
+    on_a = session_files.Path(made())
+    [row] = session_files.read_document(on_a)['properties']['history']
+    assert row['undoable'] is False
+    two.sent()
+    two.cloud.deaf = False
+    two('B')
+    _restore()
+    canvases = len(_titles())
+    _save(session_files.sessions_directory() / on_a.name, 'Edited on B')
+    two.sent()
+    two('A')
+    _restore()
+    two.sent()
+    assert len(_titles()) == canvases
+    assert session_files.read_document(on_a)['title'] == 'Edited on B'
+
+
+def test_a_canvas_with_no_history_takes_the_other_pcs_change_without_a_copy(two):
+    two('A')
+    on_a = session_files.SessionFiles().dispatch({'action': 'save',
+                                                  'document': session_files.new_document('Bare')})['path']
+    assert not (session_files.read_document(on_a).get('properties') or {}).get('history')
+    two.sent()
+    two('B')
+    _restore()
+    _save(session_files.sessions_directory() / 'Bare.archhub', 'Bare from B')
+    two.sent()
+    two('A')
+    _restore()
+    two.sent()
+    assert _titles() == ['Bare from B']
+
+
+def test_two_edits_in_the_same_second_under_the_same_name_are_two_edits(two, monkeypatch):
+    monkeypatch.setattr(canvas_documents.time, 'strftime', lambda *_args: '2026-12-25T10:00:00Z')
+    _logical, on_a, on_b = _on_both(two)
+
+    def rename(path, title):
+        canvas_documents.edit(path, 'You', 'rename', lambda document: document.__setitem__('title', title) or [])
+    two('A')
+    rename(on_a, 'Tower from A')
+    two.lost()
+    two('B')
+    rename(on_b, 'Tower from B')
+    two.sent()
+    two('A')
+    _restore()
+    two.sent()
+    assert _titles() == ['Tower from A (version from A)', 'Tower from B']
 
 
 def test_onedrive_moves_the_sessions_folder_into_the_drive_and_off_brings_it_back(pcs, tmp_path, monkeypatch):

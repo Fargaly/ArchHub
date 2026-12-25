@@ -19,7 +19,7 @@ import re
 import tempfile
 import threading
 import time
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .computer_tools import needs_approval
 
@@ -2020,6 +2020,8 @@ def persist_run(document, path, source=None):
     canvasRun are merged under the lock: an edit or autosave made meanwhile is kept, never overwritten."""
     run = document['properties']['canvasRun']
     run.setdefault('start', time.time())
+    if not AUTOMATION_FIRE.get(None):
+        run['hand'] = uuid4().hex  # every save of his Run uploads: a half-done record that got up is not the finished one
     results = {node['id']: node.get('result') for node in document['nodes']}
     with canvas_documents.locked(path):
         try:
@@ -2081,6 +2083,8 @@ class TriggerWaitingForApproval(ValueError):
 _RUNS = threading.Condition()
 _RUNNING = [0]
 _HOLDING = ContextVar('run_slot_held')
+# Set by a trigger's own fire (not Run now, not Approve), for the run and every skill run inside it.
+AUTOMATION_FIRE = ContextVar('automation_fire')
 
 
 def _plan_only_run(document, *, roots=None, invoke=None, stopped=None, path=None, **_ignored):
@@ -2261,6 +2265,7 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
                        # A failed, blocked or stopped step runs again from itself; upstream results are reused.
                        and nodes[key]['result'].get('status') not in ('Idle', 'Running', 'Out of date', 'Error', 'Declined', 'Blocked', 'Stopped')
                        and not (nodes[key]['type'] == 'skill' and nodes[key]['params'].get('session_file'))}
+        _mark_run(run, document)
         document.setdefault('properties', {})['canvasRun'] = run
         # Uncertain effects survive edits and Run all again until explicitly reconciled.
         for key, attempt in run['attempts'].items():
@@ -2742,6 +2747,7 @@ class SessionFiles:
             child['id'], child['title'] = str(uuid4()), child['title'] + ' copy'
             for key in ('taskContext', 'history', 'revision', 'checkpoints'):
                 child.get('properties', {}).pop(key, None)
+            _first_row(child, 'detached copy')
             check_session_links(child, {document['id']})
             path = write_document(document_path(self.directory, child), child)
             node['params'] = {'skill': child['id'], 'session_file': path}
@@ -2842,6 +2848,7 @@ class SessionFiles:
             # A built-in starter becomes the founder's own new session file (the starter itself never changes).
             from .starters import document as starter_document
             document = dormant_copy(starter_document(str(body.get('id') or '')))
+            _first_row(document, 'new from a starter')
             path = write_document(document_path(self.directory, document), document)
             canvas_documents.remember(path, document)
             self.remember(path, document)
@@ -3047,6 +3054,7 @@ class SessionFiles:
                 for row in document['nodes']:
                     if row['id'] != identity and row['id'] in canvas_documents.downstream(document, [identity]):
                         row['result'] = {'status': 'Out of date', 'output': {}}
+                run['hand'] = uuid4().hex  # his decision on the step uploads with the record
                 return []
             document, _ = canvas_documents.edit(local_path(body['path']), 'You', 'resolve unconfirmed step', recover, solve_changed=False)
             return {'ok': True, 'document': document, 'revision': canvas_documents.revision(document)}
@@ -3847,7 +3855,7 @@ def _account_items():
 def _account_cache(logical, content):
     """The account's copy of one session lands in the Sessions folder byte for byte (so both sides hash alike)."""
     if not files_follow_account():
-        return
+        return False  # nothing written, so this PC has not got the account's copy
     document = json.loads(content)
     validate(document)
     identity = str(document.get('id') or '')
@@ -3855,6 +3863,143 @@ def _account_cache(logical, content):
         raise ValueError('The account item does not match its session id')
     held = _account_files().get(identity)
     _write_account_copy(held[0] if held else document_path(sessions_directory(), document), content)
+    return True
+
+
+def _first_row(document, op):
+    """A canvas made whole (a starter, a detached copy) gets its first history row, so a later version is known to hold
+    it. Not undoable: there is no canvas before it."""
+    canvas_documents._stamp(document, None, 'Studio', op)
+    document['properties']['history'][-1]['undoable'] = False
+
+
+def _rows(document, *, edits=False):
+    """The history rows by identity (a row from before rows had ids: revision, time and who), or only the edits."""
+    history = (document.get('properties') or {}).get('history') or []
+    return [row.get('id') or (row.get('revision'), row.get('at'), row.get('by'))
+            for row in history if not (edits and canvas_documents.left_no_edit(row))]
+
+
+def _holds(newer, older):
+    """Whether the newer canvas has what was edited in the older one: the same canvas, or its last edit's row."""
+    last = _rows(older, edits=True)[-1:]
+    return canvas_documents.authored(newer) == canvas_documents.authored(older) or bool(last) and last[0] in _rows(newer)
+
+
+def _descends(newer, older):
+    """_holds for two files' bytes; False when they cannot be read."""
+    try:
+        return _holds(json.loads(newer), json.loads(older))
+    except (ValueError, KeyError, TypeError, AttributeError) as unread:
+        logging.getLogger(__name__).warning('Two versions of a canvas not compared: %s', type(unread).__name__)
+        return False
+
+
+def _hand(document):
+    """Which Run of his a canvas's run record carries ('' none). A record with no mark, from before this version, is his
+    unless an automation has written here."""
+    properties = document.get('properties') or {}
+    run = properties.get('canvasRun')
+    if not run:
+        return ''
+    if 'hand' in run:
+        return run['hand']
+    if any(str(row.get('by')).startswith('trigger:') for row in properties.get('history') or []):
+        return ''
+    return hashlib.sha256(json.dumps(run, sort_keys=True).encode('utf-8')).hexdigest()
+
+
+def _mark_run(run, document):
+    """His Run gets its own mark; an automation's fire carries the last one on, so a fire is never taken for his."""
+    run['hand'] = _hand(document) if AUTOMATION_FIRE.get(None) else uuid4().hex
+
+
+def _kept(held, arriving, agreed):
+    """THE decision: is this version of a canvas kept as its own canvas before another takes its place?
+
+    held: the version about to go. arriving: the one taking its place (for a removal, the agreed one: only what the
+    account has survives). agreed: the version the account and this PC last both held; unsent means not in it. File
+    bytes; None: there is none. -> None for no copy, else what the copy is (the same answer is the same canvas).
+
+    His edit: anything in a canvas but the view, results, the run record and the save log. His Run: one he pressed
+    (Run, Run to here, Run now, Approve) or an agent started. An automation's fire is neither.
+
+        his edit    the arriving file holds it      copy
+        none        -                               no
+        unsent      yes                             no
+        unsent      no                              yes
+        sent        yes                             no
+        sent        no (an older file arrives)      yes
+
+        his Run     the arriving file holds it      copy
+        none        -                               no
+        unsent      yes                             no
+        unsent      no                              yes, once
+        sent        yes or no                       no (the account has it)
+
+    A copy when either part says yes. So fires alone never make a canvas, sent or not, and a fire on top of any row
+    above changes no answer: it carries his Run's mark on and edits nothing. A history full of fires gives the same
+    answers too: a run, a fire or a view save never pushes an edit's row out.
+
+    A canvas with no edit row (written whole, or a log the previous version had filled with fires) cannot say what
+    holds it: then only an edit the account never got is kept.
+    """
+    authored = canvas_documents.authored
+    mine, other, sent = (json.loads(raw) if raw else {} for raw in (held, arriving, agreed))
+    unsent = authored(mine) != authored(sent)
+    last = _rows(mine, edits=True)[-1:]
+    # Unsent with the last edit's row the agreed one already had: a change that left no row (Save As over itself).
+    edit = authored(mine) != authored(other) and (
+        unsent if not last else not _holds(other, mine) or unsent and last == _rows(sent, edits=True)[-1:])
+    hand = _hand(mine)
+    run = hand not in ('', _hand(other), _hand(sent))
+    if not (edit or run):
+        return None
+    return json.dumps([authored(mine), hand if run else ''], sort_keys=True)
+
+
+def _write_copy(document, identity, said):
+    """One kept copy, disarmed like every copy here and tied to no task. It can always be written: the name is kept
+    short, and one that would pass the size limit indented is written without indentation."""
+    properties = {key: value for key, value in (document.get('properties') or {}).items() if key != 'taskContext'}
+    kept = dormant_copy({**document, 'id': identity, 'properties': properties,
+                         'title': '%s (%s)' % (str(document.get('title') or 'Session')[:80], said)})
+    target = document_path(sessions_directory(), kept)
+    if len(json.dumps(kept, ensure_ascii=False, indent=2).encode('utf-8')) > MAX_BYTES:
+        _write_account_copy(target, json.dumps(kept, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+    else:
+        write_document(target, kept)
+
+
+def _keep_beside(content, arriving, agreed, said, removed=()):
+    """The copy _kept asks for, made once however often it is met: answers its account path, None when none is made.
+    removed: copies made before, which are not made again."""
+    document = json.loads(content)
+    validate(document)
+    what = _kept(content, arriving, agreed)
+    if what is None:
+        return None
+    identity = str(uuid5(NAMESPACE_URL, 'archhub-kept:' + what))
+    logical = _ACCOUNT_PREFIX + identity + '.archhub'
+    if logical in removed or identity in _session_files_by_id():
+        return None
+    _write_copy(document, identity, said)
+    return logical
+
+
+def _account_keep_mine(logical, content, arriving=None, agreed=None):
+    # This PC's own file is about to go: a copy that is not here now is made, whatever was made before.
+    return _keep_beside(content, arriving, agreed, 'version from ' + os.environ.get('COMPUTERNAME', 'this PC'))
+
+
+def _account_keep_theirs(logical, content):
+    """content: the account's version an upload of this PC replaced. It reached the account, so nothing in it is unsent."""
+    from . import account_sync
+    held = _account_files().get(logical[len(_ACCOUNT_PREFIX):-len('.archhub')])
+    # The other PC's version comes round again and again: one he removed stays removed.
+    return _keep_beside(content, held[1] if held else None, content if held else None,
+                        'replaced by the save from ' + os.environ.get('COMPUTERNAME', 'this PC'),
+                        account_sync.mark('made') or [])
 
 
 def _write_account_copy(target, content):
@@ -3939,6 +4084,8 @@ def _shared_cache(logical, content):
     if not match or str(document.get('id') or '') != match.group(1):
         raise ValueError('The shared item does not match its session id')
     held = _session_files_by_id().get(match.group(1))
+    if held and logical not in _shared_held() and _kept(held[1], content, None) is not None:
+        _shared_keep_copy(logical, held[1])  # this PC's own file with that id: never written over without a copy
     _write_account_copy(held[0] if held else document_path(sessions_directory(), document), content)
     _shared_update(lambda mine: mine['in'].__setitem__(logical, {'id': match.group(1),
                                                                  'sha': hashlib.sha256(content).hexdigest()}))
@@ -3946,9 +4093,7 @@ def _shared_cache(logical, content):
 
 def _shared_keep_copy(logical, content):
     """This PC's edit lost to the owner's newer head: it stays as this account's own session, next to theirs."""
-    document = json.loads(content)
-    document = {**document, 'id': str(uuid4()), 'title': str(document.get('title') or 'Session') + ' (my copy)'}
-    write_document(document_path(sessions_directory(), document), document)
+    _write_copy(json.loads(content), str(uuid4()), 'my copy')
 
 
 def _shared_drop(logical, meta):
@@ -4001,7 +4146,9 @@ def share_session(session, email, role_name, data_class):
 def register_sessions_sync():
     """The sessions/ and shared/ namespaces of the account-sync owner (idempotent), next to settings/ and connections/."""
     from . import account_sync
-    account_sync.register(_ACCOUNT_PREFIX, items=_account_items, cache=_account_cache, drop=_account_drop)
+    account_sync.register(_ACCOUNT_PREFIX, items=_account_items, cache=_account_cache, drop=_account_drop,
+                          keep_copy=_account_keep_mine, keep_theirs=_account_keep_theirs, enabled=files_follow_account,
+                          descends=_descends)
     account_sync.register(_SHARED_PREFIX, items=_shared_items, cache=_shared_cache, drop=_shared_drop,
                           keep_copy=_shared_keep_copy)
 
@@ -4022,6 +4169,7 @@ def follow_to_account(identity, removed=False):
     if not shared and not files_follow_account() and identity not in (whole.get(account) or {}).get('out', []):
         return
     from . import account_sync
+    register_sessions_sync()  # an agent's save runs in a process that started no server: the hooks go with the save
     logical = shared or _ACCOUNT_PREFIX + identity + '.archhub'
     if removed:
         threading.Thread(target=account_sync.delete, args=(logical,), name='archhub-session-account', daemon=True).start()

@@ -2670,12 +2670,12 @@ def _merge_workspaces(path, local, account):
 def _sync_cache(path, content):
     settings = _settings_file()
     if not settings.read().get('syncSettings', True):
-        return
+        return False
     if path == _WORKSPACES_PATH:
         _cache_workspaces(content)
-        return
+        return True
     if path != _SYNC_PATH:
-        return
+        return True
     rows = {row['storageKey']: row['id'] for row in preference_settings(settings=_PreferenceValues({}))['appearanceSettings']}
     admitted = {}
     for key, value in json.loads(content).items():
@@ -2686,6 +2686,7 @@ def _sync_cache(path, content):
             except ValueError:
                 continue
     settings.update(admitted)
+    return True
 
 
 def _policy_rows(held):

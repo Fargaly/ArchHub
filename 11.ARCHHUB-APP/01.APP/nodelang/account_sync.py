@@ -19,6 +19,7 @@ import logging
 import os
 import threading
 import urllib.parse
+from pathlib import Path
 
 from . import cloud_social_oauth as _cloud
 
@@ -31,17 +32,93 @@ _access = None   # tests replace the DesktopAccess admission
 _LOG = logging.getLogger(__name__)
 
 
-def register(prefix, *, items, cache, drop, conflict_copies=True, keep_copy=None, merge=None):
+def register(prefix, *, items, cache, drop, conflict_copies=True, keep_copy=None, merge=None, keep_theirs=None,
+             enabled=None, descends=None):
     """items() -> {logical_path: (meta, bytes)}; cache(path, bytes); drop(path, meta).
+
+    cache answers False when it wrote nothing here: the agreement then stays as it was.
+    enabled() False: a restore leaves the whole namespace alone.
+    keep_theirs(path, bytes) marks a namespace of documents, where no version may be lost: it keeps the account's version
+    an upload of this PC replaced. descends(newer, older) says whether newer holds what was edited in older. keep_copy
+    and keep_theirs may answer the account path of the copy they made: keep_theirs, which meets the same version again,
+    does not make a removed one twice.
 
     conflict_copies=False for items whose newest version is simply right (a rotated token).
     keep_copy(path, bytes) keeps a conflicting local copy on this PC instead of uploading it beside the head
-    (a shared item: only its owner's path exists on the account).
+    (a shared item: only its owner's path exists on the account). With descends, it is called before this PC's document
+    is written over or removed, as keep_copy(path, held, arriving, agreed): the owner decides there whether a copy is
+    needed (agreed: the bytes the account and this PC last both held, None when unknown).
     merge(path, local, account) -> bytes joins this PC's copy into the account's the first time this PC meets an
     item it already holds (no agreement yet), so joining an account never drops what was only on this PC.
     """
     _NAMESPACES[prefix] = {"items": items, "cache": cache, "drop": drop, "conflicts": conflict_copies,
-                           "keep_copy": keep_copy, "merge": merge}
+                           "keep_copy": keep_copy, "merge": merge, "keep_theirs": keep_theirs, "enabled": enabled,
+                           "descends": descends}
+
+
+def _hooks(path):
+    return next((hooks for prefix, hooks in _NAMESPACES.items() if path.startswith(prefix)), {})
+
+
+def _agreed(state, path, sha):
+    """Both sides hold sha, and this PC's own file really had it (remembered for documents, see _doubted)."""
+    state["base"][path] = sha
+    if _hooks(path).get("keep_theirs"):
+        state["marks"].setdefault("had", {})[path] = sha
+
+
+def _doubted(state, path):
+    """A document's agreement that nothing shows this PC's file ever had: the version before this one recorded the
+    account's hash also when it wrote nothing."""
+    base = state["base"].get(path)
+    return bool(base and _hooks(path).get("keep_theirs") and state["marks"].get("had", {}).get(path) != base)
+
+
+def _keep(hook, path, content, state, *compared):
+    """One version kept through its owner's hook. False: not kept, so nothing may take its place."""
+    try:
+        made = hook(path, content, *compared)
+    except Exception as refused:
+        _LOG.warning("copy of %s not kept yet (%s)", path, type(refused).__name__)
+        return False
+    if made and made not in state["marks"].get("made", []):
+        state["marks"].setdefault("made", []).append(made)
+    return True
+
+
+def _keep_replaced(state, only=None):
+    """Each version an upload of this PC replaced on the account is kept here; one not fetched stays on the list."""
+    for waiting in list(state["marks"].get("replaced", [])):
+        path, sha = waiting
+        hook = _hooks(path).get("keep_theirs") if only in (None, path) else None
+        content = _fetch(path, sha) if hook else None
+        if content is not None and _keep(hook, path, content, state):
+            state["marks"]["replaced"].remove(waiting)
+            _save_state(state)
+
+
+def _forget_replaced(state, gone):
+    """A removed document's waiting versions are not fetched any more: removed stays removed."""
+    if "replaced" in state["marks"]:
+        state["marks"]["replaced"] = [row for row in state["marks"]["replaced"] if row[0] not in gone]
+
+
+def _read_again(held):
+    """This PC's document as it is now: a save may have landed since the list was read."""
+    try:
+        return held[0], Path(held[0]["path"]).read_bytes()
+    except OSError as gone:
+        _LOG.debug("local item not read again (%s)", type(gone).__name__)
+        return held
+
+
+def _keep_unsent(hooks, path, held, state):
+    """Before a document removed elsewhere is removed here, what the account never got is kept. False: not kept."""
+    held = _read_again(held)
+    if hashlib.sha256(held[1]).hexdigest() == state["base"][path]:
+        return True
+    agreed = _fetch(path, state["base"][path])
+    return _keep(hooks["keep_copy"], path, held[1], state, agreed, agreed)  # only what the account has survives
 
 
 def canonical(record):
@@ -117,11 +194,16 @@ def _device():
 
 def _upload(path, content, state):
     code, answer = _call("PUT", "/v1/account-sync/item", {
-        "logical_path": path, "base_sha256": state["base"].get(path, ""), "device_id": _device(),
+        "logical_path": path, "base_sha256": "" if _doubted(state, path) else state["base"].get(path, ""),
+        "device_id": _device(),  # no base in doubt: the server then names whatever this upload replaces
         "content_b64": base64.b64encode(gzip.compress(content)).decode("ascii")})
     if code == 200 and isinstance(answer.get("sha256"), str):
-        state["base"][path] = answer["sha256"]
+        _agreed(state, path, answer["sha256"])
         state["pending_delete"].discard(path)
+        if answer.get("conflict_sha256") and _hooks(path).get("keep_theirs"):  # the server takes any upload of the owner
+            state["marks"].setdefault("replaced", []).append([path, answer["conflict_sha256"]])
+            _save_state(state)  # remembered before it is fetched: a failed fetch or a closed app retries
+            _keep_replaced(state, path)
         if len(state["base"]) % 25 == 0:  # a first upload of many sessions keeps its progress
             _save_state(state)
         return True
@@ -147,6 +229,7 @@ def delete(path):
         code, _answer = _call("PUT", "/v1/account-sync/item", {"logical_path": path, "deleted": True, "device_id": _device(),
                                               "base_sha256": state["base"].get(path, "")})
         state["base"].pop(path, None)
+        _forget_replaced(state, {path})
         (state["pending_delete"].discard if code == 200 else state["pending_delete"].add)(path)
         _save_state(state)
         return code == 200
@@ -213,6 +296,8 @@ def pull_and_restore(prefix=None):
         for path in list(state["pending_delete"]):
             if _call("PUT", "/v1/account-sync/item", {"logical_path": path, "deleted": True, "device_id": _device()})[0] == 200:
                 state["pending_delete"].discard(path)
+        _forget_replaced(state, {path for path, row in heads.items() if row.get("deleted")} | state["pending_delete"])
+        _keep_replaced(state)  # a fetch that failed earlier, this run or before a restart
         done = {}
         for name in ([prefix] if prefix else list(_NAMESPACES)):
             hooks = _NAMESPACES.get(name)
@@ -227,6 +312,8 @@ def pull_and_restore(prefix=None):
 
 def _restore(prefix, hooks, heads, state):
     counts = {"uploaded": 0, "pulled": 0, "dropped": 0}
+    if hooks.get("enabled") and not hooks["enabled"]():
+        return counts  # decided once: nothing listed as absent is then written over
     remote = {path: row for path, row in heads.items() if path.startswith(prefix) and not row.get("deleted")
               and path not in state["pending_delete"]}
     local = hooks["items"]()
@@ -234,6 +321,8 @@ def _restore(prefix, hooks, heads, state):
         if path in remote or path in state["pending_delete"]:
             continue
         if path in state["base"] and heads.get(path, {}).get("deleted") is True:  # removed on another PC (tombstone)
+            if hooks.get("descends") and not _keep_unsent(hooks, path, (meta, content), state):
+                continue
             hooks["drop"](path, meta)
             state["base"].pop(path)
             counts["dropped"] += 1
@@ -249,41 +338,64 @@ def _restore(prefix, hooks, heads, state):
             else:
                 _NEEDS_RECONNECT.add(path)
             continue
-        if held and hashlib.sha256(held[1]).hexdigest() == row["sha256"]:
-            state["base"][path] = row["sha256"]
+        mine = hashlib.sha256(held[1]).hexdigest() if held else None
+        if held and mine == row["sha256"]:
+            _agreed(state, path, row["sha256"])
             continue
-        if held and state["base"].get(path) == row["sha256"]:
+        agreed = state["base"].get(path)
+        # A head this PC uploaded itself is one it had; another PC's head on a doubted agreement proves nothing.
+        doubted = agreed == row["sha256"] and _doubted(state, path) and row.get("device_id") != _device()
+        if held and agreed == row["sha256"] and not doubted:
             # Only this PC changed since the last agreement (its follow never reached the account): send, never overwrite.
+            _agreed(state, path, agreed)
             if _upload(path, held[1], state):
                 counts["uploaded"] += 1
             continue
-        if hooks["conflicts"] and held and state["base"].get(path) not in (None, row["sha256"]) and \
-                hashlib.sha256(held[1]).hexdigest() != state["base"][path]:
-            # Both sides changed since the last agreement: the account's head wins (LWW); this PC's copy goes up
+        content = _fetch(path, row["sha256"])
+        if content is None:
+            continue
+        if held and hooks.get("keep_copy"):
+            held = _read_again(held)
+            mine = hashlib.sha256(held[1]).hexdigest()
+        descends, compared = hooks.get("descends"), ()
+        if held and descends:
+            if agreed == row["sha256"] and descends(held[1], content):  # this PC's file holds the head: it is newer
+                _agreed(state, path, agreed)
+                if _upload(path, held[1], state):
+                    counts["uploaded"] += 1
+                continue
+            sent = None if doubted or not agreed else held[1] if mine == agreed else _fetch(path, agreed)
+            compared, both = (content, sent), True  # the document owner decides whether a copy is needed
+        else:
+            both = bool(held) and agreed not in (None, row["sha256"]) and mine != agreed
+        if hooks["conflicts"] and both:
+            # Both sides changed, or cannot be told apart: the account's head wins (LWW); this PC's copy goes up
             # beside it (or stays on this PC as its own copy) so nothing is lost.
             if hooks.get("keep_copy"):
-                hooks["keep_copy"](path, held[1])
-                counts["kept"] = counts.get("kept", 0) + 1
+                if not _keep(hooks["keep_copy"], path, held[1], state, *compared):
+                    continue  # not kept, so not written over
+                if not compared:
+                    counts["kept"] = counts.get("kept", 0) + 1
             else:
                 _upload(path.rsplit(".", 1)[0] + " (conflict " + _device() + ")." + path.rsplit(".", 1)[-1],
                         held[1], state)
-        content = _fetch(path, row["sha256"])
-        if content is not None and held and path not in state["base"] and hooks.get("merge"):
+        if held and path not in state["base"] and hooks.get("merge"):
             content = hooks["merge"](path, held[1], content)
-        if content is not None:
-            try:
-                hooks["cache"](path, content)
-            except Exception as refused:  # one unreadable account item never fails the read; it shows as Reconnect
-                _LOG.warning("account item %s not cached on this PC (%s)", path, type(refused).__name__)
-                _NEEDS_RECONNECT.add(path)
-                continue
-            if hashlib.sha256(content).hexdigest() != row["sha256"] and _upload(path, content, state):
-                counts["uploaded"] += 1  # the merged copy becomes the account's head
-            else:
-                state["base"][path] = row["sha256"]
-            counts["pulled"] += 1
-            if sum(counts.values()) % 25 == 0:
-                _save_state(state)
+        try:
+            written = hooks["cache"](path, content)
+        except Exception as refused:  # one unreadable account item never fails the read; it shows as Reconnect
+            _LOG.warning("account item %s not cached on this PC (%s)", path, type(refused).__name__)
+            _NEEDS_RECONNECT.add(path)
+            continue
+        if written is False:
+            continue  # nothing was written here: the agreement stays as it was
+        if hashlib.sha256(content).hexdigest() != row["sha256"] and _upload(path, content, state):
+            counts["uploaded"] += 1  # the merged copy becomes the account's head
+        else:
+            _agreed(state, path, row["sha256"])
+        counts["pulled"] += 1
+        if sum(counts.values()) % 25 == 0:
+            _save_state(state)
     return counts
 
 

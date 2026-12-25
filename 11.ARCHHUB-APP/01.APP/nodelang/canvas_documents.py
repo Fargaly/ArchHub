@@ -25,6 +25,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from uuid import uuid4
 
 # The .archhub document owner node: its typed parameters.
 DOCUMENT_NODE = {'id': 'canvas.document', 'params': {'history_limit': 200, 'checkpoint_limit': 20, 'lock_poll_seconds': 0.02,
@@ -765,6 +766,27 @@ def revision(document):
     return int((document.get('properties') or {}).get('revision', 0))
 
 
+def authored(document):
+    """A canvas as it was made: the view, run results, the run record and the save log aside."""
+    return {**{key: value for key, value in document.items() if key != 'viewport'},
+            'nodes': [{key: value for key, value in node.items() if key != 'result'}
+                      for node in document.get('nodes', [])],
+            'properties': {key: value for key, value in (document.get('properties') or {}).items()
+                           if key not in ('revision', 'history', 'viewportSaved', 'canvasRun', '_test_writer')}}
+
+
+def left_no_edit(row):
+    """A history row of a change that edited nothing: the view alone, a run result or a run record."""
+    if row.get('view_only'):
+        return True
+    if 'no_edit' in row:
+        return row['no_edit']
+    # A row from before rows said so: an automation's fire that changed no node, wire, group or note.
+    undo = row.get('undo') or {}
+    return str(row.get('by')).startswith('trigger:') and not (
+        undo.get('nodes') or undo.get('wires') or 'groups' in undo or 'notes' in undo)
+
+
 def _stamp(document, before, by, op):
     """Bump the revision and record who changed which nodes/wires, with the values to undo it."""
     props = document.setdefault('properties', {})
@@ -783,9 +805,13 @@ def _stamp(document, before, by, op):
         undo['task_anchor'] = previous_context.get('anchor')
     if 'plan' in previous_context and 'plan' not in (props.get('taskContext') or {}):
         undo['legacy_plan'] = copy.deepcopy(previous_context['plan'])
-    history = [row for row in (before or {}).get('properties', {}).get('history', [])][-(DOCUMENT_NODE['params']['history_limit'] - 1):]
-    history.append({'revision': props['revision'], 'by': str(by)[:120], 'op': str(op)[:200],
-                    'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'undo': undo})
+    history = list((before or {}).get('properties', {}).get('history', []))
+    history.append({'id': uuid4().hex, 'revision': props['revision'], 'by': str(by)[:120], 'op': str(op)[:200],
+                    'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'undo': undo,
+                    'no_edit': before is not None and authored(before) == authored(document)})
+    # Over the limit, a run, a fire or a view save goes first: they never push an edit out of the log.
+    while len(history) > DOCUMENT_NODE['params']['history_limit']:
+        history.pop(next((index for index, row in enumerate(history[:-1]) if left_no_edit(row)), 0))
     props['history'] = history
     return document
 

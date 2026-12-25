@@ -167,6 +167,35 @@ def test_a_conflicting_edit_keeps_both_and_never_overwrites_the_owner(pcs):
     assert json.loads(pcs.cloud.items[('owner', 'sessions/' + document['id'] + '.archhub')][1])['title'] == 'Plan B owner'
 
 
+def test_a_shared_session_never_writes_over_the_colleagues_own_file_with_that_id(pcs):
+    pcs('owner')
+    _document, path = _session('Plan C')
+    _share(path)
+    pcs('colleague')
+    mine = {**json.loads(path.read_bytes()), 'title': 'Plan C mine'}
+    (session_files.sessions_directory() / 'Plan C.archhub').write_text(json.dumps(mine), encoding='utf-8')
+    account_sync.pull_and_restore('shared/')
+    titles = sorted(session_files.read_document(p)['title'] for p in session_files.sessions_directory().glob('*.archhub'))
+    assert titles == ['Plan C', 'Plan C mine (my copy)']
+
+
+def test_a_kept_copy_of_a_shared_canvas_has_its_automations_off(pcs):
+    pcs('owner')
+    _document, path = _session('Plan D')
+    _share(path)
+    pcs('colleague')
+    schedule = {'id': 't', 'type': 'trigger.schedule', 'item': 'tr_schedule',
+                'params': {'every_seconds': '600', 'armed': True}, 'position': {'x': 0, 'y': 0}}
+    mine = {**json.loads(path.read_bytes()), 'title': 'Plan D mine', 'nodes': [schedule]}
+    arrived = session_files.sessions_directory() / 'Plan D.archhub'
+    arrived.write_text(json.dumps(mine), encoding='utf-8')
+    account_sync.pull_and_restore('shared/')
+    held = [session_files.read_document(p) for p in session_files.sessions_directory().glob('*.archhub')]
+    kept = next(document for document in held if document['title'] == 'Plan D mine (my copy)')
+    assert kept['nodes'][0]['params']['armed'] is False
+    assert arrived.read_bytes() == path.read_bytes()  # the shared canvas is as its owner saved it
+
+
 def test_a_client_file_is_shared_only_when_the_card_names_client_data(pcs, tmp_path):
     pcs('owner')
     folder = tmp_path / '20.CLIENTS' / 'P-1'

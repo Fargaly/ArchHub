@@ -389,7 +389,7 @@ class TriggerService:
         from . import canvas_documents as docs
         from .cloud_session import DesktopAccessRefused
         from .enforce import guard_effect
-        from .session_files import TriggerWaitingForApproval, run_document, run_outcome
+        from .session_files import AUTOMATION_FIRE, TriggerWaitingForApproval, run_document, run_outcome
 
         try:
             admission = self.require_access() if self.require_access is not None else None
@@ -438,11 +438,13 @@ class TriggerService:
             # The asker is {key, label} since B7 (one card per connection); an automation is its own asker by name.
             label = 'automation: ' + str(document.get('title') or Path(path).stem)
             asker = RUN_ASKER.set({'key': label, 'label': label})
+            fired = AUTOMATION_FIRE.set(reason not in ('approved', 'manual'))  # Run now and Approve are his own Run
             try:
                 ran = run_document(document, invoke=invoke if admission is not None else guard_effect,
                                    roots=downstream, path=path, again=True,
                                    stopped=stopped if expected is not None else None, trigger_admission=admit_trigger)
             finally:
+                AUTOMATION_FIRE.reset(fired)
                 RUN_ASKER.reset(asker)
             run['id'] = ran['run']['id']
             run.update(run_outcome(ran))

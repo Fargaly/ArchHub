@@ -5493,8 +5493,8 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
     if action != "read" and (re.search(
         r"(?i)(?<![\w.-])(?:ask-approvals\.(?:json|lock|seal)|permissions\.json)(?![\w.-])",
         effect_text,
-    ) or _SETTINGS_OWNER_WRITE.search(effect_text + "\n" + _keys_text(event["input"]))
-            and _SETTINGS_OWNER_TARGET.search(effect_text)
+    ) or _SETTINGS_OWNER_TARGET.search(effect_text)  # the destination is his settings: read what goes into it
+            and _SETTINGS_OWNER_WRITE.search(facts["text"] + "\n" + _keys_text(event["input"]))
             or action in ("shell", "other") and _APPROVAL_INTERNALS.search(effect_text)
             and not _approval_status_lookup(facts["command"])):
         # Tool modes, legacy tool_policies and the host_effects switches are his alone (Settings owner only).

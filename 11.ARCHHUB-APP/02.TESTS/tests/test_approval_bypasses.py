@@ -522,6 +522,47 @@ def test_nested_substitutions_around_a_note_stay_a_read(tmp_path):
     assert _verdicts("Bash", {"command": command}, tmp_path)["Run without asking"] is None
 
 
+# The whole line that carded him: two commit ids, git diff, hashes of a listing, then the read of the note.
+THE_REPORTED_LINE = (
+    "$t='15b1d70a93ed1b0a266711bb289a4d52b0bc8bfd'; $b='1c8097c2a596a731f50f7f57e0fc0b03c574c8e8'; "
+    "git diff --stat $b $t; Get-ChildItem {folder}/brain-m*,{folder}/rows/brain* -ErrorAction SilentlyContinue | % "
+    "{{ \"$($_.FullName) $($_.Length) $((Get-FileHash $_ -Algorithm SHA256).Hash.Substring(0,8))\" }}; "
+    "$o=Get-Content {note}; $o | Select-String -Pattern '^#+ ' | Select-Object -Last 14 | % "
+    "{{ \"$($_.LineNumber) $($_.Line)\" }}")
+def test_the_reported_line_is_released_in_powershell(tmp_path):
+    note = tmp_path / "deploy.md"
+    note.write_text("# How we deploy and publish\n", encoding="utf-8")
+    line = THE_REPORTED_LINE.format(folder=tmp_path.as_posix(), note=note)
+    verdicts = _verdicts("PowerShell", {"command": line}, tmp_path)
+    assert verdicts["Run without asking"] is None, verdicts
+
+
+# Each of these can run what was read, so it waits.
+CAN_RUN_IT = [
+    "$o=Get-Content {f}; i`ex $o", "$o=Get-Content {f}; $o | wsl",
+    "$o=Get-Content {f}; $ExecutionContext.InvokeCommand.InvokeScript($o)", '$o=Get-Content {f}; .("ie"+"x") $o',
+    "$o=gc {f} > r.ps1; ./r.ps1", "function Get-Content {{ fly deploy }}; $o=Get-Content {f}",
+    "$o=Get-Content {f}; Set-Content alias:gc fly; $o=gc x",
+    "$o=Get-Content {f}; echo 'a | % {{ \"' ; fly deploy ; '\" }}'", "$o=Get-Content {f}; echo 'a\u2019; fly deploy; \u2018b'",
+] + ["$o=Get-Content {f}; $o | " + tail for tail in (
+    "% {{ fly deploy }}", "% {{ \"$(fly deploy)\" }}", "% {{ \"$($_.Delete())\" }}", "% {{ \"x\"; fly deploy }}")] + [
+    "$o=Get-Content {f}; " + more for more in ("git -c core.pager=x log", "git diff --output=f", "git push",
+                                               "git diff '--output=f'", "git diff $o")]
+
+
+@pytest.mark.parametrize("command", CAN_RUN_IT)
+def test_a_line_that_can_run_what_it_read_still_waits(tmp_path, monkeypatch, command):
+    (tmp_path / "deploy.txt").write_text('fly deploy\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    verdicts = _verdicts("PowerShell", {"command": command.format(f="./deploy.txt")}, tmp_path)
+    assert verdicts["Run without asking"] == ("ask", "money-or-deploy"), verdicts
+
+
+@pytest.mark.parametrize("command", ['grep "\\$(npm publish)" notes.md', '# "$(fly deploy)"', "$o=sls deploy f"])
+def test_a_line_that_only_names_a_deploy_is_not_held(tmp_path, command):
+    assert _verdicts("Bash", {"command": command}, tmp_path)["Run without asking"] is None
+
+
 # The run mode, its lock and each project's run mode live in these files: an agent writing one could switch every card
 # off. They are refused by where they are, whatever is written, in every run mode. Reading them stays free.
 HIS = ["settings.json", "settings/settings.json", "settings/workspaces.json"]

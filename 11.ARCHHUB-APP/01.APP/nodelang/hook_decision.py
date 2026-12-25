@@ -3416,8 +3416,6 @@ _ANSI_C = re.compile(r"\$'((?:\\.|[^'\\])*)'")
 _CONCAT = re.compile(r"\(\s*((?:'[^']*'|\"[^\"$`]*\")(?:\s*\+\s*(?:'[^']*'|\"[^\"$`]*\"))*)\s*\)")
 _VAR = re.compile(r"\$\{?([A-Za-z_]\w*)\}?|%([A-Za-z_]\w*)%")
 _SCRIPT_EXT = re.compile(r"\.(ps1|psm1|sh|bash|zsh|ksh|bat|cmd)$", re.I)
-# A path to text or data, and the PowerShell cmdlets that only read.
-_DATA_FILE = re.compile(r"[\\/][^\\/\n]*\.(md|txt|json|jsonl|diff|patch|log|csv|tsv|ya?ml|toml|xml|html)$", re.I)
 _PWSH_VALUE_FLAGS = ("-executionpolicy", "-windowstyle", "-workingdirectory", "-configurationname", "-outputformat",
                      "-inputformat", "-version", "-psconsolefile", "-settingsfile", "-custompipename")
 _PWSH_VALUE_SHORT = frozenset({"-ep", "-ex", "-w", "-wd", "-o", "-of", "-if", "-in", "-v"})
@@ -3488,7 +3486,9 @@ def _output(body: str) -> str:
 
 def _quoted_runs(text: str) -> list:
     """The body of every $(...) that runs, one inside "double quotes" included; '...' and here-doc text are data."""
-    text = re.sub(r"(\"(?:[^\"\\]|\\.)*\")|'[^']*'", lambda m: m.group(1) or "''", _HEREDOC.sub("", text))
+    text = re.sub(r"(?m)^[ \t]*#.*$", "", _HEREDOC.sub("", text))  # a comment line runs nothing
+    text = re.sub(r"(?<![\w.:~\\`$)}])[\\`]\$\(", "(", text)  # \$( and `$( are typed text, not a substitution
+    text = re.sub(r"(\"(?:[^\"\\]|\\.)*\")|'[^']*'", lambda m: m.group(1) or "''", text)
     return [body for start, _end, body in _substitutions(text) if text[start] == "$"]
 
 
@@ -3512,31 +3512,7 @@ def _split(value: str) -> list:
         return value.split() or [""]
 
 
-_READ_CMDLETS = frozenset(("get-content", "gc", "get-childitem", "gci", "get-item", "select-string", "sls",
-                           "get-filehash", "test-path", "resolve-path", "import-csv"))
-# A line that could run what a variable holds: a call or dot operator, an eval, a shell, an interpreter, a process.
-_RUNS_A_VALUE = re.compile(r"(?i)&|(?:^|[;\n|{(])\s*\.\s|\b(?:iex|invoke-expression|invoke-command|icm|invoke-item|ii|"
-                           r"start-process|saps|start|scriptblock|invoke|xargs|eval|source|bash|sh|zsh|pwsh|powershell|"
-                           r"cmd|py|pythonw?[\d.]*|node|deno|bun|ruby|perl|php)\b")
-
-
-# A line that renames what a command word means: no read on it is taken at its word.
-_DEFINES = re.compile(r"(?i)(?:^|[;\n|{}(&])\s*(?:function|filter|alias)\s|\b(?:function|alias):|\w[\w-]*\s*\(\s*\)\s*\{|"
-                      r"(?<![\w.-])(?:set-alias|new-alias|import-alias|sal|nal|ipal|import-module|ipmo|using\s+module|"
-                      r"add-type)(?![\w-])")
-
-
-def _keeps_text(argv: list, body: str) -> bool:
-    """$x = "C:/notes.md" as typed, quoted: the line keeps a path and runs nothing (a later use is judged itself)."""
-    if len(argv) != 3 or argv[1] != "=" or not re.fullmatch(r"\$[\w:]+", argv[0]) or not _DATA_FILE.search(argv[2]):
-        return False
-    if re.search(r"(?:^|[;\n{(])\s*" + re.escape(argv[0]) + r"\s*(?=$|[;\n})])", body):
-        return False  # the variable also stands alone as a command: judged as before
-    return bool(re.search(r"(?:^|[;\n{(])\s*" + re.escape(argv[0]) + r"\s*=\s*([\"'])" + re.escape(argv[2])
-                          + r"\1\s*(?=$|[;\n|})])", body))
-
-
-def _resolve(commands: list, reads_only: bool = False) -> list:
+def _resolve(commands: list) -> list:
     """Each command with the variables and aliases this line set replaced by their values: c=fly; $c deploy,
     $f = 'flyctl'; & $f deploy, alias f=flyctl; f deploy, Set-Alias f flyctl. An unknown $VAR stays as it is."""
     names, aliases, out = {}, {}, []
@@ -3569,10 +3545,6 @@ def _resolve(commands: list, reads_only: bool = False) -> list:
             if argv[0].lower() not in aliases:
                 break
             argv = _split(aliases[argv[0].lower()]) + argv[1:]
-        # $o=Get-Content notes.md glues a read to the name: judged as that read, not as a script named notes.md
-        glued = reads_only and re.fullmatch(r"\$[\w:]+=([\w-]+)", argv[0])
-        if glued and glued[1].lower() in _READ_CMDLETS and glued[1].lower() not in aliases:
-            argv = [glued[1]] + argv[1:]
         out.append(argv)
     return out
 
@@ -4085,8 +4057,7 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
     if leaf is _deploy_leaf and any(_text_runs(inner, cwd, depth, leaf) for inner in _quoted_runs(text)):
         return True  # "$(fly deploy)": quoted, and still run
     for body in _reads(text):
-        reads_only = not (_RUNS_A_VALUE.search(text) or _DEFINES.search(text))
-        commands = _resolve(_lines(body), reads_only)
+        commands = _resolve(_lines(body))
         # cd x && ./run.ps1: the script is read where it runs. A cd can fail (cd missing || ./run.ps1) and popd can
         # return, so every folder the line may be in is judged: any of them running it counts (fail closed).
         folders = [cwd]
@@ -4098,7 +4069,7 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
                 return True
             moved |= _program_name(argv[0]) in ("cd", "chdir", "pushd", "popd", "set-location", "sl", "push-location",
                                                 "pop-location")
-            if not (reads_only and _keeps_text(argv, body)) and _runs(argv, cwd, depth + 1, leaf):
+            if _runs(argv, cwd, depth + 1, leaf):
                 return True
         for argv in commands if CD_FOLLOWING else ():
             if _program_name(argv[0]) in ("cd", "chdir", "pushd", "set-location", "sl") and any(
@@ -4106,7 +4077,7 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
                 return True  # a network share: never followed (a file check there sends his NTLM hash); his card
             moved = [_cd(argv, here) for here in folders]
             folders += [folder for folder in moved if folder not in folders]
-            if not (reads_only and _keeps_text(argv, body)) and any(_runs(argv, here, depth + 1, leaf) for here in folders):
+            if any(_runs(argv, here, depth + 1, leaf) for here in folders):
                 return True
         # echo "fly deploy" | bash, bash <<< "fly deploy", 'fly deploy' | iex, echo deploy | xargs fly, echo <b64> |
         # base64 -d | bash: what reaches a command that runs its input is the words of the other commands
@@ -4157,6 +4128,85 @@ def _spends(name: str) -> bool:
     return bool(_SPEND.search(name)) and not _READ_VERB.search(name)
 
 
+# The one release from a deploy hold: a line that runs nothing it reads. Every command on it is one of these names,
+# plainly typed. Set-Content and Remove-Item run nothing either; a write and a delete keep their own judgement.
+_PURE_READS = frozenset(("get-content", "gc", "cat", "type", "select-string", "sls", "select-object", "where-object",
+                         "measure-object", "sort-object", "get-childitem", "gci", "ls", "dir", "test-path", "head",
+                         "tail", "grep", "wc", "split-path", "set-content", "remove-item"))
+_PLAIN_FILES = frozenset(("set-content", "remove-item"))
+# The one block allowed after ForEach-Object: a single double-quoted text that fills in only the item, a plain
+# property of it, or its file hash.
+_ITEM = r"\$_(?:\.(?:FullName|Name|Length|LineNumber|Line))?(?![\w(\[])"
+_ITEM_TEXT = (r'"(?:[^"`$\\\u201c-\u201e]|' + _ITEM + r"|\$\(\s*" + _ITEM + r"\s*\)|"
+              r"\$\(\(\s*Get-FileHash\s+\$_(?:\s+-Algorithm\s+SHA\d+)?\s*\)\.Hash(?:\.Substring\(\d+,\d+\))?\))*" + r'"')
+# Read left to right, so a mark inside an earlier quote stays that quote's: that ForEach-Object stage; a quoted text
+# that fills in nothing; or a mark that ends any release (a backtick, a redirect, &, a comment, an open quote, a
+# typographic quote or dash, a backslash that is not between the parts of a path).
+_READ_TOKEN = re.compile(r"(?i)(?P<each>\|\s*(?:%|foreach-object(?![\w-]))\s*\{\s*" + _ITEM_TEXT + r"\s*\})|"
+                         r"""(?P<text>'[^'\u2018-\u201b]*'|"(?:[^"`$\\\u201c-\u201e]|\$(?![({])|\\[\w.~-])*")|"""
+                         r"""(?P<bad>[`&<>#"'\u2013-\u2015\u2018-\u201f\x01\x02]|\\(?![\w.~-]))""")
+_PLAIN_WHERE = re.compile(r"(?i)(?<![\w-])(where-object)\s+\{\s*\$_(?:\.[a-z]\w*)?\s+-[a-z]+\s+(?:[\x01-\x03]|[\w.*-]+)\s*\}")
+_GIT_READS = frozenset(("diff", "log", "show", "status", "rev-parse"))
+
+
+def _pure_read(command: str, powershell: bool) -> bool:
+    """$o = Get-Content f | Select-String x; bash x=$(cat f); git diff; $p = "a/path"; printing what was read. Anything
+    else is not this. A quoted text becomes \x01, a quoted commit id \x02, a quoted path \x03."""
+    bad = []
+
+    def mark(found):
+        if found["bad"]:
+            bad.append(found["bad"])
+        if found["each"]:
+            return "| measure-object"
+        if re.fullmatch(r"""["'][0-9a-fA-F]{4,64}["']""", found[0]):
+            return "\x02"
+        path = re.fullmatch(r"""["']([\w.~:\\/ -]+)["']""", found[0])
+        return "\x03" if path and re.search(r"[\\/]|\.\w+$", path[1]) else "\x01"
+
+    line = _READ_TOKEN.sub(mark, command)
+    if bad:
+        return False
+    line = _PLAIN_WHERE.sub("\\1 \x01", line)
+    read, paths = set(), set()  # variables this line set from a pipeline; from a quoted path
+    for statement in filter(None, (part.strip() for part in re.split(r"[;\r\n]+", line))):
+        value = re.fullmatch(r"(\$[A-Za-z_]\w*)\s*=\s*([\x02\x03])", statement)
+        if value:
+            (paths if value[2] == "\x03" else set()).add(value[1].lower())
+            continue
+        shell = re.fullmatch(r"[A-Za-z_]\w*=\$\((.*)\)", statement)
+        given = shell or re.fullmatch(r"(\$[A-Za-z_]\w*)\s*=(.*)", statement)
+        stages = [stage.split() for stage in (given[given.lastindex] if given else statement).split("|")]
+        if not all(stages):
+            return False
+        if given and not shell:
+            read.add(given[1].lower())
+        first = stages[0]
+        said = len(first) == 2 and first[0].lower() in ("echo", "write-output")
+        if not given and len(first) <= 2 and re.fullmatch(r"\$[A-Za-z_]\w*", first[-1]) and (said or len(first) == 1):
+            name = first[-1].lower()
+            # Printing a variable. Alone and unsaid, bash would run it: only one this line read in the $o= form.
+            if not said and not (powershell and name not in paths or name in read
+                                 or len(stages) > 1 and name in paths):
+                return False
+            stages = stages[1:]
+        for name, *words in stages:
+            if name.lower() == "git":
+                if not words or words[0] not in _GIT_READS or any(
+                        re.match(r"(?i)-o|-c|--o|--ext|--textc", word) or re.search(r"[(){}@%\x01-\x03]|::", word)
+                        or "$" in word and (word.lower() in read | paths or not re.fullmatch(r"\$\w+", word))
+                        for word in words):
+                    return False
+            elif name.lower() not in _PURE_READS or any(
+                    re.search(r"[(){}@%]|::", word) or "$" in word
+                    and not re.fullmatch(r"\$(?:env:)?\w+(?:[\\/][\w.*\\/~-]*)?", word) for word in words):
+                return False
+            elif name.lower() in _PLAIN_FILES and any(
+                    re.search(r"[\x01-\x03$]|:(?![\\/])|[A-Za-z]{2,}:", word) for word in words):
+                return False  # a file by its plain name: never an alias: or function: drive
+    return True
+
+
 def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
     """A payment, a spend or a deploy, whether named by the tool (or the op it dispatches), carried as an amount in its
     arguments, or typed as a shell command (D-056: always asks)."""
@@ -4170,13 +4220,15 @@ def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
             str(key).lower() in _MONEY_KEYS for part in _call_parts(held) for key in part):
         return True
     command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
+    typed = isinstance(command, str)
     command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
     if not command:
         return False
     token = _RELEASE_ENV_SET.set(_sets_environment(command))
     try:
-        return _deploy_text(command, cwd or (str(data.get("cwd") or data.get("workdir") or "")
-                                             if isinstance(data, dict) else ""))
+        held_line = _deploy_text(command, cwd or (str(data.get("cwd") or data.get("workdir") or "")
+                                                  if isinstance(data, dict) else ""))
+        return held_line and not (typed and _pure_read(command, bool(re.search(r"(?i)powershell|pwsh", tool))))
     finally:
         _RELEASE_ENV_SET.reset(token)
 

@@ -76,7 +76,8 @@ $pins = Get-Content -LiteralPath $PinsPath -Raw | ConvertFrom-Json
 if ($pins.schema -cne 'archhub-host-api-pins/v1') { throw 'PinsPath is not a host API pins file.' }
 
 # The committed pins of one host year. An installed assembly that no longer
-# matches is reported: its pins file is due to be written again.
+# matches stops the build: the record is stale and must be written and committed
+# again. A year whose program is not installed builds from the committed record.
 function Get-HostApi($Row, [string]$HostDir, [string[]]$Names) {
     $result = [ordered]@{}
     foreach ($name in $Names) {
@@ -84,7 +85,7 @@ function Get-HostApi($Row, [string]$HostDir, [string[]]$Names) {
         if (-not ($pin.size -gt 0 -and $pin.sha256 -cmatch '^[0-9a-f]{64}$')) { throw "Host API pins lack $name for $HostDir." }
         $installed = Join-Path $HostDir $name
         if ((Test-Path -LiteralPath $installed -PathType Leaf) -and (Get-Pin $installed).sha256 -cne $pin.sha256) {
-            Write-Warning "$installed differs from the committed host API pin; run write_host_api_pins.py."
+            throw "$installed differs from the committed host API pin; run write_host_api_pins.py and commit the result."
         }
         $result[$name] = [ordered]@{ size = [int64]$pin.size; sha256 = [string]$pin.sha256 }
     }

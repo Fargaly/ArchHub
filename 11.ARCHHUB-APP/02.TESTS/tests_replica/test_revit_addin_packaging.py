@@ -436,3 +436,53 @@ def test_bridge_packager_omits_failed_year_and_keeps_supported_year(tmp_path, wi
     assert generated["host_api"] == {"RevitAPI.dll": pin, "RevitAPIUI.dll": pin}
     assert not list(out.rglob(".build-*"))
     assert not list((out / "bridges/revit/2020").rglob("*.dll"))
+
+
+@pytest.mark.parametrize("installed", ["matching", "differing", "absent"])
+def test_bridge_packager_refuses_a_stale_host_api_pin(tmp_path, installed):
+    import os
+    import subprocess
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    source = tmp_path / "sources"
+    (source / "max_mcp").mkdir(parents=True)
+    (source / "max_mcp/max_mcp_startup.py").write_text("# fixture")
+    program_files = tmp_path / "ProgramFiles"
+    program_files.mkdir()
+    pinned = b"pinned host api"
+    pin = {"size": len(pinned), "sha256": hashlib.sha256(pinned).hexdigest()}
+    if installed != "absent":
+        host = program_files / "Autodesk/Revit 2027"
+        host.mkdir(parents=True)
+        (host / "RevitAPI.dll").write_bytes(pinned if installed == "matching" else b"updated host api")
+        (host / "RevitAPIUI.dll").write_bytes(pinned)
+    pins = tmp_path / "host-api-pins.json"
+    pins.write_text(json.dumps({"schema": "archhub-host-api-pins/v1", "autocad": {}, "revit": {
+        "2027": {"RevitAPI.dll": pin, "RevitAPIUI.dll": pin}}}))
+    dotnet = tmp_path / "dotnet.ps1"
+    dotnet.write_text(
+        'if ($args[0] -eq "build") {\n'
+        '  [IO.File]::WriteAllText((Join-Path $args[[Array]::IndexOf($args, "-o") + 1] "RevitMCP.dll"), "fixture")\n'
+        '}\nexit 0\n')
+    runner = tmp_path / "build.ps1"
+    runner.write_text("$ErrorActionPreference = 'Stop'\n"
+                      "$env:ProgramFiles = $env:ARCHHUB_FIXTURE_PROGRAMFILES\n"
+                      "& $env:ARCHHUB_FIXTURE_BUILDER @args\n")
+    out = tmp_path / "payload"
+    result = subprocess.run([
+        str(powershell), "-NoProfile", "-File", str(runner),
+        "-SourceRoot", str(source), "-OutputRoot", str(out), "-SourceRevision", "a" * 40,
+        "-BuildId", "fixture", "-DotnetPath", str(dotnet), "-PinsPath", str(pins)],
+        env=dict(os.environ, PATH="", PSMODULEPATH=str(powershell.parent / "Modules"),
+                 ARCHHUB_FIXTURE_PROGRAMFILES=str(program_files),
+                 ARCHHUB_FIXTURE_BUILDER=str(ROOT / "../15.RELEASES/installer/build_host_bridges.ps1")),
+        capture_output=True, text=True, timeout=120)
+    # Windows PowerShell wraps error text at the console width.
+    message = "".join((result.stdout + result.stderr).splitlines())
+    if installed == "differing":
+        assert result.returncode != 0, message
+        assert "RevitAPI.dll differs from the committed host API pin" in message
+        assert "run write_host_api_pins.py and commit the result" in message
+        assert not (out / "HOST_ARTIFACTS.json").exists()
+    else:
+        assert result.returncode == 0, message
+        assert set(json.loads((out / "HOST_ARTIFACTS.json").read_text())["revit"]) == {"2027"}

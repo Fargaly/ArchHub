@@ -588,6 +588,19 @@ def test_a_revit_script_past_the_open_model_is_held(mode, data):
     assert hook_decision.host_effect_route("revit", data, mode, "revit.execute_csharp") == "risky-action", data
 
 
+@pytest.mark.parametrize("code", (
+    "Document window = app.Documents.Cast<Document>().First(); window.Close(false);",
+    "Document form = app.Documents.Cast<Document>().First(); form.Close();",
+    "foreach (Document dialog in app.Documents) dialog.Close();",
+    "app.Documents.Cast<Document>().ToList().ForEach(window => window.Close());",
+    "if (map.TryGetValue(k, out var window)) window.Close();", "if (o is Document window) window.Close();",
+    "var form = new Form(); form = other; form.Close();", "app.window.Close();", "app.Documents.First().Close();",
+    "(window as Document).Close();", "doc.Close();"))
+def test_a_close_that_may_save_a_model_is_held(code):
+    assert hook_decision.host_effect_route(
+        "revit", {"code": code}, "Run, ask for risky", "revit.execute_csharp") == "risky-action", code
+
+
 def test_bash_never_releases_its_own_last_argument(tmp_path, monkeypatch):
     (tmp_path / "deploy.sh").write_text("fly deploy\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)

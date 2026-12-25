@@ -2217,6 +2217,19 @@ def _ends_inside(token):
     return '$' in token[0][:2] and (bare.count('{') != bare.count('}') or re.search(r"\{[^{}]*(?:'|/[*/])", bare))
 
 
+def _without_form_close(code):
+    """`form.Close();` closes a window: every use of the name is a member of it or a new Form or Window.
+
+    A name the script declares, casts, receives or iterates into could be a model, and Close saves it.
+    """
+    own = r'\s*(?:\.|=\s*new\s+(?:\w+\s*\.\s*)*\w*(?:Form|Window)\s*\()'
+    for name in ('form', 'dialog', 'window'):
+        if all(re.compile(own).match(code, use.end()) for use in re.finditer(rf'\b{name}\b', code)):
+            code = re.sub(rf'\b{name}\s*\.\s*Close\s*\(\s*\)', lambda call: call[0]
+                          if call.string[:call.start()].rstrip().endswith('.') else name + '.Shut()', code)
+    return code
+
+
 def stays_in_revit_model(code) -> bool:
     """This Revit script reads or changes only the open model: nothing outside it is named."""
     import unicodedata
@@ -2228,7 +2241,7 @@ def stays_in_revit_model(code) -> bool:
         code = _CS_TOKEN.sub(_only_what_runs, code)  # else where a text ends is unclear, so every word counts
     code = re.sub(r'@(?=\w)', '', code)  # @Name is Name
     code = _REVIT_HARMLESS.sub('Harmless', code)
-    if _REVIT_OUTSIDE.search(code):
+    if _REVIT_OUTSIDE.search(_without_form_close(code)):
         return False
     if (re.search(r'\b(?:GetType|typeof)\s*\(', code)
             and re.search(r'\bGet(?:Propert(?:y|ies)|Events?|Runtime\w*)\s*\(', code)

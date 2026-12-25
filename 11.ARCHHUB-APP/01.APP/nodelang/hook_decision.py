@@ -405,7 +405,7 @@ def normalize(payload: dict, vendor: str) -> dict:
             data = json.loads(data)
         except ValueError:
             data = {"value": data}
-    return {"vendor": _ALIAS.get(vendor, vendor), "session": str(payload.get("agent_id") or payload.get("session_id") or payload.get("sessionId") or ""),
+    return {"vendor": vendor, "session": str(payload.get("agent_id") or payload.get("session_id") or payload.get("sessionId") or ""),
             "tool": str(tool), "input": data if isinstance(data, dict) else {"value": data},
             "cwd": str(payload.get("cwd") or os.getcwd())}
 
@@ -5009,7 +5009,8 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         if _money_or_deploy_anywhere(event, action, tool, action_name, data):
             return "ask", "money-or-deploy"
         return None
-    if _host_call_kind(event, action) == 'host-model read' and not _known_host_reader(event):
+    if (_host_call_kind(event, action) == 'host-model read' and not _known_host_reader(event)
+            and not _allowed_by_name(event, permissions)):
         return 'ask', 'host-effect-approval'
     if not permissions.get("runModeLocked") or _host_call_kind(event, action) == "host-model read":
         applies, decision = standing_verdict(event, action, permissions, scope, environment)

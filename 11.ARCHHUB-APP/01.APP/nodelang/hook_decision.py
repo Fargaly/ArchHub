@@ -3520,6 +3520,12 @@ _RUNS_A_VALUE = re.compile(r"(?i)&|(?:^|[;\n|{(])\s*\.\s|\b(?:iex|invoke-express
                            r"cmd|py|pythonw?[\d.]*|node|deno|bun|ruby|perl|php)\b")
 
 
+# A line that renames what a command word means: no read on it is taken at its word.
+_DEFINES = re.compile(r"(?i)(?:^|[;\n|{}(&])\s*(?:function|filter|alias)\s|\b(?:function|alias):|\w[\w-]*\s*\(\s*\)\s*\{|"
+                      r"(?<![\w.-])(?:set-alias|new-alias|import-alias|sal|nal|ipal|import-module|ipmo|using\s+module|"
+                      r"add-type)(?![\w-])")
+
+
 def _keeps_text(argv: list, body: str) -> bool:
     """$x = "C:/notes.md" as typed, quoted: the line keeps a path and runs nothing (a later use is judged itself)."""
     if len(argv) != 3 or argv[1] != "=" or not re.fullmatch(r"\$[\w:]+", argv[0]) or not _DATA_FILE.search(argv[2]):
@@ -4079,7 +4085,7 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
     if leaf is _deploy_leaf and any(_text_runs(inner, cwd, depth, leaf) for inner in _quoted_runs(text)):
         return True  # "$(fly deploy)": quoted, and still run
     for body in _reads(text):
-        reads_only = not _RUNS_A_VALUE.search(text)
+        reads_only = not (_RUNS_A_VALUE.search(text) or _DEFINES.search(text))
         commands = _resolve(_lines(body), reads_only)
         # cd x && ./run.ps1: the script is read where it runs. A cd can fail (cd missing || ./run.ps1) and popd can
         # return, so every folder the line may be in is judged: any of them running it counts (fail closed).

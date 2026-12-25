@@ -487,6 +487,10 @@ RUNS_THE_FILE = [
     "$x=powershell -File {f}", "$o=Get-Content {f}; iex $o", "$o=Get-Content {f}; $o | iex",
     "$o=Get-Content {f}; & $o", "$o=Get-Content {f}; $o | python -", "Set-Alias Get-Content python; $o=Get-Content {f}",
     "$o=cat {f}; $o | bash",
+    # Codex review of 85c66aeab: a line that redefines a command word is not a read
+    "function Get-Content {{ fly deploy }}; $o=Get-Content {f}", "filter Get-Content {{ fly deploy }}; $o=Get-Content {f}",
+    "Set-Item function:Get-Content {{ fly deploy }}; $o=Get-Content {f}", "New-Alias g fly; $o=Get-Content {f}",
+    "Import-Module ./m.psm1; $o=Get-Content {f}", "Get-Content() {{ fly deploy; }}; $o=Get-Content {f}",
 ]
 
 
@@ -497,6 +501,17 @@ def test_a_data_named_file_the_line_runs_is_still_inspected(tmp_path, monkeypatc
     for tool in ("Bash", "PowerShell"):
         verdicts = _verdicts(tool, {"command": command.format(f="./deploy.txt")}, tmp_path)
         assert verdicts["Run without asking"] == ("ask", "money-or-deploy"), (tool, verdicts)
+
+
+@pytest.mark.parametrize("tail", [
+    "; Set-Content marker.txt x", "; Set-Content marker.txt x; $o", "; Remove-Item C:/Users/x/a.txt", "; fly deploy",
+])
+def test_an_assigned_read_is_judged_like_the_read_itself(tmp_path, monkeypatch, tail):
+    (tmp_path / "deploy.txt").write_text("fly deploy\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    read = "Get-Content ./deploy.txt" + tail
+    assert _verdicts("PowerShell", {"command": "$o=" + read}, tmp_path) == _verdicts(
+        "PowerShell", {"command": read}, tmp_path)
 
 
 def test_nested_substitutions_around_a_note_stay_a_read(tmp_path):

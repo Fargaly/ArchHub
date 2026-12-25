@@ -2632,6 +2632,93 @@ def _spends(name: str) -> bool:
     return bool(_SPEND.search(name)) and not _READ_VERB.search(name)
 
 
+# The one release from a deploy hold: a line that runs nothing it reads. Every command on it is one of these names,
+# plainly typed. Set-Content and Remove-Item run nothing either; a write and a delete keep their own judgement.
+_PURE_READS = frozenset(("get-content", "gc", "cat", "type", "select-string", "sls", "select-object", "where-object",
+                         "measure-object", "sort-object", "get-childitem", "gci", "ls", "dir", "test-path", "head",
+                         "tail", "grep", "wc", "split-path", "set-content", "remove-item"))
+_PLAIN_FILES = frozenset(("set-content", "remove-item"))
+_POWERSHELL_ALIASES = frozenset(("sls", "gc", "gci"))  # elsewhere another program: sls is the Serverless Framework
+# The one block allowed after ForEach-Object: a single double-quoted text that fills in only the item, a plain
+# property of it, or its file hash.
+_ITEM = r"\$_(?:\.(?:FullName|Name|Length|LineNumber|Line))?(?![\w(\[])"
+_ITEM_TEXT = (r'"(?:[^"`$\\\u201c-\u201e]|' + _ITEM + r"|\$\(\s*" + _ITEM + r"\s*\)|"
+              r"\$\(\(\s*Get-FileHash\s+\$_(?:\s+-Algorithm\s+SHA\d+)?\s*\)\.Hash(?:\.Substring\(\d+,\d+\))?\))*" + r'"')
+# Read left to right, so a mark inside an earlier quote stays that quote's: that ForEach-Object stage; a quoted text
+# that fills in nothing; or a mark that ends any release (a backtick, a redirect, &, a comment, an open quote, a
+# typographic quote or dash, a backslash that is not between the parts of a path).
+_READ_TOKEN = re.compile(r"(?i)(?P<each>\|\s*(?:%|foreach-object(?![\w-]))\s*\{\s*" + _ITEM_TEXT + r"\s*\})|"
+                         r"""(?P<text>'[^'\u2018-\u201b]*'|"(?:[^"`$\\\u201c-\u201e]|\$(?![({])|\\[\w.~-])*")|"""
+                         r"""(?P<bad>[`&<>#"'\u2013-\u2015\u2018-\u201f\x01\x02]|\\(?![\w.~-]))""")
+_PLAIN_WHERE = re.compile(r"(?i)(?<![\w-])(where-object)\s+\{\s*\$_(?:\.[a-z]\w*)?\s+-[a-z]+\s+(?:[\x01-\x03]|[\w.*-]+)\s*\}")
+_GIT_READS = frozenset(("diff", "log", "show", "status", "rev-parse"))
+
+
+def _pure_read(command: str, powershell: bool) -> bool:
+    """$o = Get-Content f | Select-String x; bash x=$(cat f); git diff; $p = "a/path"; printing what was read. Anything
+    else is not this. A quoted text becomes \x01, a quoted commit id \x02, a quoted path \x03."""
+    bad = []
+
+    def mark(found):
+        if found["bad"]:
+            bad.append(found["bad"])
+        if found["each"]:
+            return "| measure-object"
+        if re.fullmatch(r"""["'][0-9a-fA-F]{4,64}["']""", found[0]):
+            return "\x02"
+        path = re.fullmatch(r"""["']([\w.~:\\/ -]+)["']""", found[0])
+        return "\x03" if path and re.search(r"[\\/]|\.\w+$", path[1]) else "\x01"
+
+    line = _READ_TOKEN.sub(mark, command)
+    if bad:
+        return False
+    line = _PLAIN_WHERE.sub("\\1 \x01", line)
+    read, paths = set(), set()  # variables this line set from a pipeline; from a quoted path
+    shell_set = set()  # and the bash way, name=$(...): outside PowerShell the two must never share a name
+    for statement in filter(None, (part.strip() for part in re.split(r"[;\r\n]+", line))):
+        value = re.fullmatch(r"(\$[A-Za-z_]\w*)\s*=\s*([\x02\x03])", statement)
+        if value:
+            (paths if value[2] == "\x03" else set()).add(value[1].lower())
+            continue
+        shell = re.fullmatch(r"[A-Za-z_]\w*=\$\((.*)\)", statement)
+        given = shell or re.fullmatch(r"(\$[A-Za-z_]\w*)\s*=(.*)", statement)
+        stages = [stage.split() for stage in (given[given.lastindex] if given else statement).split("|")]
+        if not all(stages):
+            return False
+        if shell:
+            shell_set.add("$" + shell[0].split("=", 1)[0].lower())
+        elif given:
+            read.add(given[1].lower())
+        first = stages[0]
+        said = len(first) == 2 and first[0].lower() in ("echo", "write-output")
+        if not given and len(first) <= 2 and re.fullmatch(r"\$[A-Za-z_]\w*", first[-1]) and (said or len(first) == 1):
+            name = first[-1].lower()
+            # Printing a variable. Alone and unsaid, bash would run it: only one this line read in the $o= form.
+            if not said and not powershell and name == "$_":
+                return False  # bash sets $_ itself
+            if not said and not (powershell and name not in paths or name in read
+                                 or len(stages) > 1 and name in paths):
+                return False
+            stages = stages[1:]
+        for at, (name, *words) in enumerate(stages):
+            if name.lower() == "git":
+                if not words or words[0] not in _GIT_READS or any(
+                        "\\" in word and (word[0] in "-\\" or not powershell) for word in words) or any(
+                        re.match(r"(?i)-o|-c|--o|--ext|--textc", word) or re.search(r"[(){}@%\x01-\x03]|::", word)
+                        or "$" in word and (word.lower() in read | paths or not re.fullmatch(r"\$\w+", word))
+                        for word in words):
+                    return False
+            elif name.lower() not in _PURE_READS or not powershell and name.lower() in _POWERSHELL_ALIASES and not (
+                    at == 0 and given and not shell) or any(
+                    re.search(r"[(){}@%]|::", word) or "$" in word
+                    and not re.fullmatch(r"\$(?:env:)?\w+(?:[\\/][\w.*\\/~-]*)?", word) for word in words):
+                return False
+            elif name.lower() in _PLAIN_FILES and any(
+                    re.search(r"[\x01-\x03$]|:(?![\\/])|[A-Za-z]{2,}:", word) for word in words):
+                return False  # a file by its plain name: never an alias: or function: drive
+    return powershell or not shell_set & (read | paths)
+
+
 def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
     """A payment, a spend or a deploy, whether named by the tool (or the op it dispatches), carried as an amount in its
     arguments, or typed as a shell command (D-056: always asks)."""
@@ -2645,9 +2732,11 @@ def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:
             str(key).lower() in _MONEY_KEYS for part in _call_parts(held) for key in part):
         return True
     command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
+    typed = isinstance(command, str)
     command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
-    return bool(command) and _deploy_text(command, cwd or (str(data.get("cwd") or data.get("workdir") or "")
-                                                          if isinstance(data, dict) else ""))
+    held_line = bool(command) and _deploy_text(command, cwd or (str(data.get("cwd") or data.get("workdir") or "")
+                                                               if isinstance(data, dict) else ""))
+    return held_line and not (typed and _pure_read(command, bool(re.search(r"(?i)powershell|pwsh", tool))))
 _PAYMENT_API = re.compile(r"(?i)\bapi(?:-m)?\.(?:stripe|paypal)\.com\b")
 # Ask verdicts an "Always allow in this project / session" may remember. Never the always-ask classes.
 REMEMBERABLE = frozenset({"ask-first", "tool-ask", "canvas"})

@@ -578,6 +578,23 @@ def test_a_bash_line_that_deploys_still_waits(tmp_path, monkeypatch, command):
     assert verdicts["Run without asking"] == ("ask", "money-or-deploy"), verdicts
 
 
+# Work inside the open Revit model runs; each of these reaches past it, or runs in a mode that asks.
+@pytest.mark.parametrize("mode, data", [("Run, ask for risky", {"code": code}) for code in (
+    "Document window = app.Documents.Cast<Document>().First(); window.Close(false);", "dialog.Close(false);",
+    "form.Close();", 'var r = FtpWebRequest.Create(u); w.Name = "A";')] + [
+    ("Run, ask for risky", {"code": '// new Transaction(Doc)\nw.Name = "A";', "transaction": False}),
+    ("Plan only", {"code": 'w.Name = "A";'}), ("Ask me", {"code": 'w.Name = "A";'})])
+def test_a_revit_script_past_the_open_model_is_held(mode, data):
+    assert hook_decision.host_effect_route("revit", data, mode, "revit.execute_csharp") == "risky-action", data
+
+
+def test_bash_never_releases_its_own_last_argument(tmp_path, monkeypatch):
+    (tmp_path / "deploy.sh").write_text("fly deploy\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    call = {"command": "$_=cat ./deploy.sh; $_"}
+    assert _verdicts("Bash", call, tmp_path)["Run without asking"] == ("ask", "money-or-deploy")
+
+
 # The run mode, its lock and each project's run mode live in these files: an agent writing one could switch every card
 # off. They are refused by where they are, whatever is written, in every run mode. Reading them stays free.
 HIS = ["settings.json", "settings/settings.json", "settings/workspaces.json"]

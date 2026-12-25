@@ -2181,7 +2181,7 @@ def host_engine_hold(name, params, environment=None) -> str:
 # Bringing a file into the open model (a family, an image, a link) changes only that model: it is model work.
 _REVIT_OUTSIDE = re.compile(
     r"\b(?:File|Directory|FileInfo|DirectoryInfo|DriveInfo|FileStream|Stream(?:Reader|Writer)|Process|ProcessStartInfo|"
-    r"Http\w*|Web(?:Client|Request|Socket)|\w*Socket|TcpClient|UdpClient|SmtpClient|Registry\w*|Environment|Marshal|"
+    r"Http\w*|Web(?:Client|Request|Socket)|\w*Web(?:Request|Response)|\w*Socket|TcpClient|UdpClient|SmtpClient|Registry\w*|Environment|Marshal|"
     r"Activator|AppDomain|Assembly|Reflection|(?:Method|Property|Field)Info|GetMethods?|GetConstructors?|GetMembers?|"
     r"InvokeMember|dynamic|unsafe|extern|DllImport|Thread|ThreadPool|Task|Timer|"
     r"PostCommand|PostRequestFor\w*|\w*Export\w*|Print\w*|SubmitPrint|\w*Central\w*|\w*Relinquish\w*|\w*Transmission\w*|"
@@ -2189,9 +2189,7 @@ _REVIT_OUTSIDE = re.compile(
     r"\w*SharedParameter(?:s?Filename|File)|ExtractPartAtom\w*|External(?:Event|Service)\w*|UpdaterRegistry|\w*Dialog\w*|"
     r"MessageBox|PromptFor\w*|PromptToPlace\w*|Checkout\w*|CopyModel|\w*Delegate|"
     r"Set\w*(?:Path|Paths|Folder)|Register\w*|Unregister\w*)\b"
-    # Closing a model reaches outside it; a form, window or dialog of the script's own that closes does not.
-    r"|\.\s*(?:Save|Pick|Publish)\w*|(?<![.\w])Close\w*\s*\(|\.\s*Close\w+\s*\(|(?<!\bform)(?<!\bdialog)(?<!\bwindow)\.\s*Close\b"
-    r"|\bType\s*\.\s*Get|::|\\[uU]"
+    r"|\.\s*(?:Save|Pick|Publish)\w*|\bClose\w*\s*\(|\.\s*Close\b|\bType\s*\.\s*Get|::|\\[uU]"
     r"|\.\s*\w+(?:ed|ing)\s*\+=|^[ \t]*#", re.M)
 # Named like the above, but they only read or build text.
 _REVIT_HARMLESS = re.compile(
@@ -2257,8 +2255,12 @@ def host_effect_route(host, data, run_mode, language_engine: str = "") -> str:
         # imports and links change host state even without SaveAs or a transaction on the active document.
         # An edit inside the open model runs as well: it has a transaction to edit in (without one a script that is
         # not a read can only reach past the model), names nothing outside it and deletes, saves or syncs nothing.
+        # Ask me and Plan only keep their old answer.
+        from .clean_revit_adapter import _CS_TOKEN
+        model_work = run_mode_name(run_mode) not in ("Ask me", "Plan only")
         edits = isinstance(data, dict) and data.get("transaction") is not False
-        return "" if all(_read_only_host_code({"code": code}) or (edits or "new Transaction" in code)
+        return "" if all(_read_only_host_code({"code": code}) or model_work
+                         and (edits or re.search(r"\bnew\s+Transaction\s*\(", _CS_TOKEN.sub(" ", code)))
                          and stays_in_revit_model(code) and not _risky_host_write({"code": code}, "csharp")
                          for _key, code in scripts) else "risky-action"
     if not _risky_host_write(
@@ -4265,6 +4267,8 @@ def _pure_read(command: str, powershell: bool) -> bool:
         if not given and len(first) <= 2 and re.fullmatch(r"\$[A-Za-z_]\w*", first[-1]) and (said or len(first) == 1):
             name = first[-1].lower()
             # Printing a variable. Alone and unsaid, bash would run it: only one this line read in the $o= form.
+            if not said and not powershell and name == "$_":
+                return False  # bash sets $_ itself
             if not said and not (powershell and name not in paths or name in read
                                  or len(stages) > 1 and name in paths):
                 return False

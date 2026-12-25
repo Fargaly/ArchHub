@@ -135,6 +135,17 @@ def test_declare_and_complete_write_ordered_steps_without_canvas_calls(history):
     assert len([n for n in updated['nodes'] if n.get('fixed')]) == 4
 
 
+def test_two_agents_declaring_one_step_title_keep_both_records(history):
+    from nodelang import workshop_tasks as tasks
+    from nodelang.session_files import read_document
+    task = tasks.create(history, 'Coordinate drawings', 'founder')
+    for owner, label in [('codex-session', 'Codex'), ('claude-session', 'Claude Code')]:
+        assert tasks.declared(history, 'root-' + owner, task['id'], 'Review drawings', 'working', owner, label)
+    steps = [n for n in read_document(task['session_path'])['nodes'] if n.get('params', {}).get('workshop_step')]
+    assert [(n['title'], n['params']['agent']) for n in steps] == [
+        ('Review drawings', 'Codex'), ('Review drawings', 'Claude Code')]
+
+
 def test_legacy_open_creates_start_once(history):
     from nodelang import workshop_tasks as tasks
     from nodelang.session_files import read_document

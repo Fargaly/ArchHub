@@ -1550,7 +1550,8 @@ def record_step(history, task, owner, label, title, status, result="", request="
                 context['workspace'] = next((key for key, value in roots.items() if value.get('label') == row['project']), '')
         steps = [n for n in document['nodes'] if n.get('params', {}).get('workshop_step') and n.get('workshopTask',root) == task]
         node = next((n for n in document['nodes'] if n.get('workshopTask', root) == task
-                     and type(n['params'].get('plan_order')) is int and n['title'] == step_title), None)
+                     and type(n['params'].get('plan_order')) is int and n['title'] == step_title
+                     and n['params'].get('session') in (None, owner)), None)  # another agent's record keeps its name
         node = node or next((n for n in steps if n['id'] == identity), None)
         if node is not None:
             node['type'] = 'thing.agent'

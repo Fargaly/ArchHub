@@ -16137,6 +16137,17 @@
         "15.RELEASES/windows/host-api-pins.json",
         "15.RELEASES/windows/write_host_api_pins.py"
       ]
+    },
+    "ALLGREEN": {
+      "source": "Coordinator order, 2026-12-25: the first run of every test file on GitHub finds files that passed on the baseline and fail now; find each cause and fix the product, the outdated expectation or the driver, without skipping or loosening a test.",
+      "scope": [
+        "02.TESTS/tests_replica/test_install_prune.py",
+        "02.TESTS/tests_replica/test_installer_product_license.py",
+        "02.TESTS/tests_replica/test_redact_pii.py",
+        "02.TESTS/tests_js/dock_single_owner_propagation.test.cjs",
+        "02.TESTS/tests_js/wire_settings.test.cjs",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

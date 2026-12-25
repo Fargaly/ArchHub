@@ -1510,7 +1510,7 @@ ETA: on fix/live-7dec now; installed by the coordinator after review.
 
 Budgets: the session card is one read-only lookup of the existing Workshop database (no new store), 0.28 to 0.36 s on the real one (27,383 declarations).
 
-## D-093 — The safety check loads only what the call needs
+## D-105 — The safety check loads only what the call needs
 
 Request: F4 and the founder (2026-12-25): "المشكلة انه مش المفروض يعكل كسم الشغل" (the problem is that it must not stop the work): `date` took 12 s through the installed starter.
 

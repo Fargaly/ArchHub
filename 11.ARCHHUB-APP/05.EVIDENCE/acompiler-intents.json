@@ -15319,6 +15319,7 @@
         "01.APP/nodelang/baboom_reactions.py",
         "03.TOOLS/tools/codex-hook-launcher/src/main.rs",
         "02.TESTS/tests/test_hook_latency.py",
+        "02.TESTS/tests_replica/test_hook_launcher_strict.py",
         "02.TESTS/tests_replica/hook_latency_probe.py",
         "05.EVIDENCE/acompiler-intents.json",
         "05.EVIDENCE/hook-latency/report.md"

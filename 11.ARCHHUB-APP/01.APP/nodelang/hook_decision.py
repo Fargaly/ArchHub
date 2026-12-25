@@ -2173,11 +2173,79 @@ def host_engine_hold(name, params, environment=None) -> str:
     return "card:risky-action" if route == "risky-action" else route
 
 
+# Work inside the open Revit model needs no approval (founder 2026-12-22 and 2026-12-23). A script stays inside the
+# model unless it names one of these: files, other programs, the network, reflection, saving, exporting, printing,
+# opening or closing models, the central model, the shared parameter file, or a dialog that waits for him.
+# Bringing a file into the open model (a family, an image, a link) changes only that model: it is model work.
+_REVIT_OUTSIDE = re.compile(
+    r"\b(?:File|Directory|FileInfo|DirectoryInfo|DriveInfo|FileStream|Stream(?:Reader|Writer)|Process|ProcessStartInfo|"
+    r"Http\w*|Web(?:Client|Request|Socket)|\w*Socket|TcpClient|UdpClient|SmtpClient|Registry\w*|Environment|Marshal|"
+    r"Activator|AppDomain|Assembly|Reflection|(?:Method|Property|Field)Info|GetMethods?|GetConstructors?|GetMembers?|"
+    r"InvokeMember|dynamic|unsafe|extern|DllImport|Thread|ThreadPool|Task|Timer|"
+    r"PostCommand|PostRequestFor\w*|\w*Export\w*|Print\w*|SubmitPrint|\w*Central\w*|\w*Relinquish\w*|\w*Transmission\w*|"
+    r"Enable\w*Worksharing|ReloadLatest|CreateNewLocal|Open\w*Document(?:File)?|New\w*Document|LoadAddIns?|"
+    r"\w*SharedParameter(?:s?Filename|File)|ExtractPartAtom\w*|External(?:Event|Service)\w*|UpdaterRegistry|\w*Dialog\w*|"
+    r"MessageBox|PromptFor\w*|PromptToPlace\w*|Checkout\w*|CopyModel|\w*Delegate|"
+    r"Set\w*(?:Path|Paths|Folder)|Register\w*|Unregister\w*)\b"
+    # Closing a model reaches outside it; a form, window or dialog of the script's own that closes does not.
+    r"|\.\s*(?:Save|Pick|Publish)\w*|(?<![.\w])Close\w*\s*\(|\.\s*Close\w+\s*\(|(?<!\bform)(?<!\bdialog)(?<!\bwindow)\.\s*Close\b"
+    r"|\bType\s*\.\s*Get|::|\\[uU]"
+    r"|\.\s*\w+(?:ed|ing)\s*\+=|^[ \t]*#", re.M)
+# Named like the above, but they only read or build text.
+_REVIT_HARMLESS = re.compile(
+    r"(?:global\s*::\s*)?\bRevitMCPCore\s*\.\s*RevitIds\b|(?:\bSystem\s*\.\s*)?\bEnvironment\s*\.\s*NewLine\b|"
+    r"\bGetWorksharingCentralModelPath\b|"
+    r"\bSystem\s*\.\s*IO\s*\.\s*Path\s*\.\s*(?:GetFileName|GetFileNameWithoutExtension|GetExtension|GetDirectoryName|Combine)\b")
+_REVIT_INSIDE_NAMES = re.compile(
+    r"(?:System(?:\.(?:Linq|Random|Collections|Text|Globalization|Math|String\w*|Guid|Convert|DateTime|TimeSpan|Object|Int32|Int64|"
+    r"Double|Boolean|Func|Action|Tuple|Enum|Array|Diagnostics\.Stopwatch|\w*Exception)(?:\.\w+)*)?"
+    r"|Autodesk\.Revit\.(?:DB|UI|ApplicationServices|Creation|Exceptions)(?:\.\w+)*)")
+def _only_what_runs(token):
+    """A comment and a plain text run nothing; of a filled text ($"...{x}...") only what stands in the braces does."""
+    text = token[0]
+    if token['note']:
+        return ' '
+    if '$' not in text[:2]:
+        return '""'
+    bare = text.replace('{{', '').replace('}}', '')
+    return text if re.search(r'\{[^{}]*\{', bare) else '(' + ' ; '.join(re.findall(r'\{([^{}]*)\}', bare)) + ')'
+
+
+def _ends_inside(token):
+    """A filled text that seems to end inside its own braces: where it really ends is unclear."""
+    bare = token[0].replace('{{', '').replace('}}', '')
+    return '$' in token[0][:2] and (bare.count('{') != bare.count('}') or re.search(r"\{[^{}]*(?:'|/[*/])", bare))
+
+
+def stays_in_revit_model(code) -> bool:
+    """This Revit script reads or changes only the open model: nothing outside it is named."""
+    import unicodedata
+    from .clean_revit_adapter import _CS_NESTED_TEXT, _CS_TOKEN
+    code = re.sub('\r\n?|[\x85\u2028\u2029]', '\n', str(code or ''))
+    if not code.strip() or any(unicodedata.category(c) == 'Cf' for c in code):
+        return False
+    if not _CS_NESTED_TEXT.search(code) and not any(map(_ends_inside, _CS_TOKEN.finditer(code))):
+        code = _CS_TOKEN.sub(_only_what_runs, code)  # else where a text ends is unclear, so every word counts
+    code = re.sub(r'@(?=\w)', '', code)  # @Name is Name
+    code = _REVIT_HARMLESS.sub('Harmless', code)
+    if _REVIT_OUTSIDE.search(code):
+        return False
+    if (re.search(r'\b(?:GetType|typeof)\s*\(', code)
+            and re.search(r'\bGet(?:Propert(?:y|ies)|Events?|Runtime\w*)\s*\(', code)
+            or re.search(r'\bGetType\s*\(', code) and re.search(r'\bGetFields?\s*\(', code)):
+        return False  # reflection: what runs is not seen
+    names = re.findall(r'\busing\s+(?:static\s+)?(?:\w+\s*=\s*)?([A-Za-z_][\w.\s]*?)\s*;', code)
+    names += re.findall(r'(?<![\w.])((?:System|Microsoft|Windows|Autodesk|RevitMCPCore|Newtonsoft)(?:\s*\.\s*\w+)+)', code)
+    names += re.findall(r'\bnew\s+([A-Za-z_]\w*(?:\s*\.\s*\w+)+)\s*[({\[<]', code)  # another add-in's class by its full name
+    return all(_REVIT_INSIDE_NAMES.fullmatch(re.sub(r'\s+', '', found)) for found in names)
+
+
 def host_effect_route(host, data, run_mode, language_engine: str = "") -> str:
     """The one risky decision every Allowed or Approved-up-front host effect passes (coordinator e81cf):
     '' runs it; 'risky-action' holds it on the Approve card; 'effect_check' runs a typed Revit verb (no script in the
     call) marked for Revit's effect check. A Revit script cards like every program (effects review 853be2354b30 #3,
-    accepted for scripts only by the design owner). Run without asking skips it."""
+    accepted for scripts only by the design owner). Run without asking skips it. A Revit edit that stays inside the
+    open model and deletes nothing runs too."""
     engine = str(data.get("engine") or "") if isinstance(data, dict) else ""
     if run_mode_name(run_mode) == "Run without asking":
         return ""
@@ -2185,7 +2253,12 @@ def host_effect_route(host, data, run_mode, language_engine: str = "") -> str:
     if _program_key(host) == "revit" and scripts:
         # Judge the whole script before dispatch, not after a live rollback probe. New/open documents,
         # imports and links change host state even without SaveAs or a transaction on the active document.
-        return "" if all(_read_only_host_code({"code": code}) for _key, code in scripts) else "risky-action"
+        # An edit inside the open model runs as well: it has a transaction to edit in (without one a script that is
+        # not a read can only reach past the model), names nothing outside it and deletes, saves or syncs nothing.
+        edits = isinstance(data, dict) and data.get("transaction") is not False
+        return "" if all(_read_only_host_code({"code": code}) or (edits or "new Transaction" in code)
+                         and stays_in_revit_model(code) and not _risky_host_write({"code": code}, "csharp")
+                         for _key, code in scripts) else "risky-action"
     if not _risky_host_write(
             data, _script_language(_program_key(host), engine or language_engine)):
         return ""

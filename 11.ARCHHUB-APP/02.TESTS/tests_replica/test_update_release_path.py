@@ -1695,6 +1695,8 @@ def test_publish_reads_back_latest_through_the_real_parser_in_both_layouts(tmp_p
     if layout != "no_parser":
         (app / "nodelang").mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "01.APP/nodelang/quiet_update.py", app / "nodelang" / "quiet_update.py")
+        for name in ("hotfix_security.py", "hotfix-trust.json"):   # the publisher checks the trust root first
+            shutil.copyfile(ROOT / "01.APP/nodelang" / name, app / "nodelang" / name)
         (app / "nodelang" / "__init__.py").write_text(_STUB_NETWORK, encoding="utf-8")
         (app / "nodelang" / "published-release.json").write_text(json.dumps(published), encoding="utf-8")
     (tmp_path / "bin").mkdir()

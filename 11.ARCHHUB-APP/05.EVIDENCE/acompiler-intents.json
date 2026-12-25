@@ -16187,8 +16187,10 @@
       "scope": [
         "01.APP/nodelang/__init__.py",
         "01.APP/nodelang/body.py",
+        "01.APP/nodelang/brain_files.py",
         "01.APP/nodelang/host_addin_retarget.py",
         "01.APP/nodelang/launcher.py",
+        "01.APP/nodelang/nograph_launcher.py",
         "01.APP/nodelang/quiet_update.py",
         "02.TESTS/tests_replica/test_pack_body.py",
         "03.TOOLS/packaging/check_body.py",

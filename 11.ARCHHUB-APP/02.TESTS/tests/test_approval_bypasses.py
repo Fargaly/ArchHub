@@ -563,6 +563,21 @@ def test_a_line_that_only_names_a_deploy_is_not_held(tmp_path, command):
     assert _verdicts("Bash", {"command": command}, tmp_path)["Run without asking"] is None
 
 
+# Under Bash sls is the Serverless Framework, and $o=... does not set o.
+RUNS_IN_BASH = [
+    "sls deploy", "sls deploy --stage prod", "git status; sls deploy | tail -5",
+    "$o=gc {f}; o=$(cat {f}); $o", "o=$(cat {f}); $o=cat {f}; $o", "git status; git diff \\--output=fly; fly deploy",
+]
+
+
+@pytest.mark.parametrize("command", RUNS_IN_BASH)
+def test_a_bash_line_that_deploys_still_waits(tmp_path, monkeypatch, command):
+    (tmp_path / "deploy.txt").write_text('fly deploy\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    verdicts = _verdicts("Bash", {"command": command.format(f="./deploy.txt")}, tmp_path)
+    assert verdicts["Run without asking"] == ("ask", "money-or-deploy"), verdicts
+
+
 # The run mode, its lock and each project's run mode live in these files: an agent writing one could switch every card
 # off. They are refused by where they are, whatever is written, in every run mode. Reading them stays free.
 HIS = ["settings.json", "settings/settings.json", "settings/workspaces.json"]

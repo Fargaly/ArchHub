@@ -835,7 +835,9 @@ def classify(event: dict, environment) -> tuple[str, dict]:
             return "publish", facts
         if _deletes_files(command):
             return "delete", facts
-        if _workspace_read_commands(command):
+        # sls reads (Select-String) only in PowerShell; under another shell it is the Serverless Framework
+        if _workspace_read_commands(command) and (re.search(r"(?i)powershell|pwsh", tool) or not any(
+                part.split()[:1] == ["sls"] for part in _commands(command))):
             return "read", facts
         return "shell", facts
     if _WRITE.match(tool):
@@ -4207,6 +4209,7 @@ _PURE_READS = frozenset(("get-content", "gc", "cat", "type", "select-string", "s
                          "measure-object", "sort-object", "get-childitem", "gci", "ls", "dir", "test-path", "head",
                          "tail", "grep", "wc", "split-path", "set-content", "remove-item"))
 _PLAIN_FILES = frozenset(("set-content", "remove-item"))
+_POWERSHELL_ALIASES = frozenset(("sls", "gc", "gci"))  # elsewhere another program: sls is the Serverless Framework
 # The one block allowed after ForEach-Object: a single double-quoted text that fills in only the item, a plain
 # property of it, or its file hash.
 _ITEM = r"\$_(?:\.(?:FullName|Name|Length|LineNumber|Line))?(?![\w(\[])"
@@ -4242,6 +4245,7 @@ def _pure_read(command: str, powershell: bool) -> bool:
         return False
     line = _PLAIN_WHERE.sub("\\1 \x01", line)
     read, paths = set(), set()  # variables this line set from a pipeline; from a quoted path
+    shell_set = set()  # and the bash way, name=$(...): outside PowerShell the two must never share a name
     for statement in filter(None, (part.strip() for part in re.split(r"[;\r\n]+", line))):
         value = re.fullmatch(r"(\$[A-Za-z_]\w*)\s*=\s*([\x02\x03])", statement)
         if value:
@@ -4252,7 +4256,9 @@ def _pure_read(command: str, powershell: bool) -> bool:
         stages = [stage.split() for stage in (given[given.lastindex] if given else statement).split("|")]
         if not all(stages):
             return False
-        if given and not shell:
+        if shell:
+            shell_set.add("$" + shell[0].split("=", 1)[0].lower())
+        elif given:
             read.add(given[1].lower())
         first = stages[0]
         said = len(first) == 2 and first[0].lower() in ("echo", "write-output")
@@ -4263,21 +4269,23 @@ def _pure_read(command: str, powershell: bool) -> bool:
                                  or len(stages) > 1 and name in paths):
                 return False
             stages = stages[1:]
-        for name, *words in stages:
+        for at, (name, *words) in enumerate(stages):
             if name.lower() == "git":
                 if not words or words[0] not in _GIT_READS or any(
+                        "\\" in word and (word[0] in "-\\" or not powershell) for word in words) or any(
                         re.match(r"(?i)-o|-c|--o|--ext|--textc", word) or re.search(r"[(){}@%\x01-\x03]|::", word)
                         or "$" in word and (word.lower() in read | paths or not re.fullmatch(r"\$\w+", word))
                         for word in words):
                     return False
-            elif name.lower() not in _PURE_READS or any(
+            elif name.lower() not in _PURE_READS or not powershell and name.lower() in _POWERSHELL_ALIASES and not (
+                    at == 0 and given and not shell) or any(
                     re.search(r"[(){}@%]|::", word) or "$" in word
                     and not re.fullmatch(r"\$(?:env:)?\w+(?:[\\/][\w.*\\/~-]*)?", word) for word in words):
                 return False
             elif name.lower() in _PLAIN_FILES and any(
                     re.search(r"[\x01-\x03$]|:(?![\\/])|[A-Za-z]{2,}:", word) for word in words):
                 return False  # a file by its plain name: never an alias: or function: drive
-    return True
+    return powershell or not shell_set & (read | paths)
 
 
 def _money_or_deploy(tool: str, action_name: str, data, cwd: str = "") -> bool:

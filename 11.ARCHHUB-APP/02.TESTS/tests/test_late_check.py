@@ -315,7 +315,7 @@ def test_the_working_folder_is_protected_except_agent_hooks_and_tokenizer(tmp_pa
     assert (hooks._late_event(payload, "claude", os.environ) is not None) is runs
 
 
-@pytest.mark.parametrize("name,runs", [("03.AGENT-HOOKS/a.py", True), ("hooks/pre.py", False),
+@pytest.mark.parametrize("name,runs", [("03.AGENT-HOOKS/a.py", False), ("hooks/pre.py", False),
                                        ("pre-commit-hook.py", False), ("token.json", False)])
 def test_a_written_file_is_protected_by_its_name_or_a_whole_folder_name(tmp_path, name, runs):
     payload = _payload(tmp_path, "Write", {"file_path": "C:/Users/u/repo/" + name, "content": "x"})
@@ -377,4 +377,70 @@ def test_repair_an_agent_alias_still_gets_the_loose_root_rule(tmp_path, monkeypa
 def test_a_write_by_full_path_inside_an_agent_worktree(tmp_path, target, runs):
     worktree = "C:/Users/u/repo/.claude/worktrees/fix-a"
     payload = {**_payload(tmp_path, "Write", {"file_path": worktree + "/" + target, "content": "x"}), "cwd": worktree}
+    assert (hooks._late_event(payload, "claude", os.environ) is not None) is runs
+
+
+@pytest.mark.parametrize("folder,target", [
+    ("repo", "00.GOVERNANCE/03.AGENT-HOOKS/agent_onboard.py"), ("repo/00.GOVERNANCE/03.AGENT-HOOKS", "agent_onboard.py"),
+    ("repo", ".mcp.json"), ("repo", "opencode.json"), ("repo", "opencode.jsonc"), ("repo", ".opencode/plugin/x.js"),
+    ("repo", ".opencode/agent/x.md"), ("repo/.claude/worktrees/a1", "C:/Users/u/repo/.claude/worktrees/a2/x.py"),
+    ("repo/.claude/worktrees/a1", "../a2/x.py"),
+    ("repo/.claude/worktrees/a1", "C:/Users/u/repo/.claude/worktrees/a1/../a2/x.py")])
+def test_a_late_write_the_full_check_protects_is_held(tmp_path, folder, target):
+    payload = {**_payload(tmp_path, "Write", {"file_path": target, "content": "x"}), "cwd": "C:/Users/u/" + folder}
+    assert hooks._late_event(payload, "claude", os.environ) is None
+
+
+@pytest.mark.parametrize("folder,line", [
+    ("repo", 'tsc a.ts --outDir ~/.cla""ude/ho""oks'), ("repo", 'msbuild x.proj /p:OutDir=C:/Users/x/.co""dex/'),
+    ("repo", "tsc a.ts --outDir 00.GOVERNANCE/03.AGENT-HOOKS"),
+    ("repo", 'tsc a.ts --outDir 00.GOVERNANCE/03.AGENT-HO""OKS')])
+def test_a_late_line_that_would_write_a_protected_place_is_held(tmp_path, folder, line):
+    payload = {**_payload(tmp_path, "Bash", {"command": line}), "cwd": "C:/Users/u/" + folder}
+    assert hooks._late_event(payload, "claude", os.environ) is None
+
+
+@pytest.mark.parametrize("folder,tool,data", [
+    ("repo/00.GOVERNANCE/03.AGENT-HOOKS", "Bash", {"command": "git status"}),
+    ("repo/00.GOVERNANCE/03.AGENT-HOOKS", "Bash", {"command": "ls"}),
+    ("repo", "Read", {"file_path": "00.GOVERNANCE/03.AGENT-HOOKS/agent_onboard.py"}),
+    ("repo/.claude/worktrees/a1", "Write", {"file_path": "src/x.py", "content": "x"}),
+    ("repo/.claude/worktrees/a1", "Bash", {"command": "npm test"})])
+def test_ordinary_work_still_runs_late(tmp_path, folder, tool, data):
+    payload = {**_payload(tmp_path, tool, data), "cwd": "C:/Users/u/" + folder}
+    assert hooks._late_event(payload, "claude", os.environ) is not None
+
+
+@pytest.mark.parametrize("key", ["AKIA" + "ABCD1234" * 2, "xoxb-" + "1234567890-ab", "github_pat_" + "a1" * 12,
+                                 "AIza" + "a1B2c" * 7, "-----BEGIN RSA " + "PRIVATE KEY-----"])
+def test_a_late_message_with_a_key_inside_a_sentence_is_held(tmp_path, key):
+    payload = _payload(tmp_path, "SendMessage", {"to": "a", "message": "here is %s for the run" % key})
+    assert hooks._late_event(payload, "claude", os.environ) is None
+
+
+@pytest.mark.parametrize("target", [
+    "C:/Users/u/repo/.claude/worktrees/x.json",  # a file placed there is no worktree
+    "C:/Users/u/repo/.claude/worktrees/a1/00.GOVERNANCE/03.AGENT-HOOKS/persist_gate.py",
+    "C:/Users/u/repo/.claude/worktrees/a1/.claude/settings.local.json",
+    "C:/Users/u/repo/.claude/settings.json", "C:/Users/u/repo/.codex/config.toml", "C:/Users/u/repo/src/settings.json"])
+def test_a_late_write_of_an_agent_settings_or_hook_file_is_held(tmp_path, target):
+    worktree = "C:/Users/u/repo/.claude/worktrees/a1"
+    for cwd in (worktree, "C:/Users/u/repo"):
+        payload = {**_payload(tmp_path, "Write", {"file_path": target, "content": "x"}), "cwd": cwd}
+        assert hooks._late_event(payload, "claude", os.environ) is None
+
+
+@pytest.mark.parametrize("name", ["src/settings.py", "src/user_settings.ts", "web/settings.css", "src/Settings.js"])
+def test_an_ordinary_source_file_named_settings_runs_late(tmp_path, name):
+    worktree = "C:/Users/u/repo/.claude/worktrees/a1"
+    for tool in ("Write", "Read"):
+        payload = {**_payload(tmp_path, tool, {"file_path": worktree + "/" + name, "content": "x"}), "cwd": worktree}
+        assert hooks._late_event(payload, "claude", os.environ) is not None
+
+
+@pytest.mark.parametrize("target,runs", [("a1/src/a.py", True), ("a1/src/settings.py", True), ("x.json", False),
+                                         ("a1/.githooks/pre-commit", False), ("a1/../../settings.json", False)])
+def test_a_late_write_from_the_main_folder_into_an_agent_worktree(tmp_path, target, runs):
+    payload = {**_payload(tmp_path, "Write", {"file_path": "C:/Users/u/repo/.claude/worktrees/" + target,
+                                              "content": "x"}), "cwd": "C:/Users/u/repo"}
     assert (hooks._late_event(payload, "claude", os.environ) is not None) is runs

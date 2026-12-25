@@ -4503,7 +4503,26 @@ _PROTECTED_NAME = re.compile(r"(?i)(?<!agent[-_])hook|token(?!i[sz])|settings|st
 _AGENT_WORKTREE = re.compile(r"(?i)[\\/]\.(?:claude|codex|gemini)[\\/]worktrees[\\/](?!\.\.?(?:[\\/\n]|$))[^\\/\n]+")
 _LATE_SECRET = re.compile(r"(?:(?<![A-Za-z0-9])|(?<=%3[Dd])|(?<=\\n))sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|"
                           r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+|"
-                          r"Bearer\s+(?=[A-Za-z0-9._~+/=|:\"%-]*\d)[A-Za-z0-9._~+/=|:\"%-]{16,}")
+                          r"Bearer\s+(?=[A-Za-z0-9._~+/=|:\"%-]*\d)[A-Za-z0-9._~+/=|:\"%-]{16,}|"
+                          r"\bAKIA[0-9A-Z]{16}|\bxox[abposr]-[A-Za-z0-9-]{10,}|\bgithub_pat_[A-Za-z0-9_]{22,}|"
+                          r"\bAIza[0-9A-Za-z_-]{30,}|-----BEGIN[A-Z ]*PRIVATE KEY-----")
+# "settings" in the name of an ordinary source file is a word, not his settings; .json and .toml stay protected.
+_SOURCE_SETTINGS = re.compile(r"(?i)settings(?=[^\\/\n]*\.(?:py|js|jsx|mjs|ts|tsx|css|scss|html|cs|rs|go|java|vue)$)")
+# Files that start programs or set permissions for an agent: a late answer never writes them.
+_PATH_END = r"(?=$|[\\/\s\"'`;|&)<>,]|\\n)"
+# In his home and in any repository or workspace: a project's own agent settings declare hooks and permissions too,
+# a project hook script is what those hooks run, and .mcp.json declares MCP servers (programs an agent starts).
+_SECURITY_FILES = (r"\.claude[\\/]+settings[^\\/\s\"'`;|&<>]*\.json", r"\.claude[\\/]+hooks[\\/]+[^\\/\s\"'`;|&<>]+",
+                   r"\.codex[\\/]+hooks\.json", r"\.codex[\\/]+config[^\\/\s\"'`;|&<>]*",
+                   r"\.gemini[\\/]+settings\.json", r"\.mcp\.json",
+                   # OpenCode (spec 1.6, provider agnostic): its config, its project folder (plugins, agents) and
+                   # its home folder ~/.config/opencode.
+                   r"opencode\.jsonc?", r"\.opencode(?:[\\/]+[^\s\"'`;|&<>]+)?",
+                   r"\.config[\\/]+opencode(?:[\\/]+[^\s\"'`;|&<>]+)?")
+_ANY_FOLDER = r"(?i)(?:^|(?<=[\\/\s\"'`=]))"  # the name starts a path or a path segment, in any folder
+_SECURITY_ANYWHERE = re.compile(_ANY_FOLDER + r"(?:" + "|".join(_SECURITY_FILES) + r")" + _PATH_END)
+# A write into an agent-hooks folder is never a late one, whatever stands above the folder.
+_HOOK_FOLDER = re.compile(r"(?i)(?<![\w.])03\.AGENT-HOOKS" + _PATH_END)
 _LATE_HARM = re.compile(
     r"(?i)deploy|publish|(?<![a-z])(?:rm|del|rmdir|unlink|delete|remove|erase|purge|clean|release|push|pay|send|upload|"
     r"install|uninstall|reset|restore|checkout|force)(?![a-z])")
@@ -4527,16 +4546,35 @@ def _plain_local_call(payload, vendor: str, environment):
     if not isinstance(data, dict) or "host" in data or "connector" in data or _HOST_TOOL.search(tool):
         return None
     text = "\n".join(_strings(data))
+    # the worktree the call itself works in: only that one is taken out of a path; another one stays held
+    owns = set()
+    for folder in (data.get("workdir"), event["cwd"]):
+        found = _AGENT_WORKTREE.search(os.path.normpath(str(folder))) if folder else None
+        if found:
+            own = found.string[:found.end()]
+            owns |= {os.path.normcase(own), os.path.normcase(str(Path(own).resolve()))}
+
+    def inside(path: str) -> str:
+        normal = os.path.normcase(os.path.normpath(path))
+        # a call from outside any worktree may write inside one; one agent's worktree never writes into another's
+        found = _AGENT_WORKTREE.search(normal)
+        mine = bool(found and normal[found.end():]) if not owns else any(
+            normal == own or normal.startswith(own + os.sep) for own in owns)
+        return _AGENT_WORKTREE.sub("", path, count=1) if mine else path
+
     said = [str(data.get(key) or "") for key in ("command", "cmd", "pattern", "glob")]
-    # a named file, without the agent's own worktree folder; ".." is folded first, so climbing out stays seen
-    said += [_AGENT_WORKTREE.sub("", os.path.normpath(str(data[key])))
+    # a command as the shell reads it, so quotes or backslashes never split a protected name
+    bare = re.sub(r"[\"'\\]", "", "\n".join(said[:2]))
+    # a named file, without the call's own worktree folder; ".." is folded first, so climbing out stays seen
+    said += [_SOURCE_SETTINGS.sub("", inside(os.path.normpath(str(data[key]))))
              for key in ("file_path", "path", "filePath", "notebook_path") if data.get(key)]
-    # the folder it works in, without the agent's own worktree folder, each name in it a folder name
-    folders = [_AGENT_WORKTREE.sub("", str(folder)) + "/" for folder in (
+    # the folder it works in, without the call's own worktree folder, each name in it a folder name
+    folders = [inside(str(folder)) + "/" for folder in (
         data.get("workdir") or "", data.get("cwd") or "", event["cwd"]) if folder]
     # and where a relative path really lands, so ../.. out of a worktree is seen
-    where = "\n".join(said + folders + [_AGENT_WORKTREE.sub("", str(_call_path(event)))])
-    lines = "\n".join(str(data.get(key) or "") for key in ("command", "cmd", "pattern", "glob"))
+    where = "\n".join(said + [bare] + folders + [_SOURCE_SETTINGS.sub("", inside(str(_call_path(event))))])
+    text += "\n" + bare
+    lines = "\n".join([str(data.get(key) or "") for key in ("command", "cmd", "pattern", "glob")] + [bare])
     if (_PROTECTED.search(where) or _PROTECTED_NAME.search(where) or re.search(r"(?i)token|settings|hook|startup", lines) or _PRIVATE_PATH.search(text) or _OTHERS_PATH.search(text)
             or BANNED_PACKAGES.search(text) or not _settings_allow(environment, {tool, tool.split("__")[-1]})):
         return None
@@ -4639,10 +4677,16 @@ def _late_event(payload, vendor: str, environment):
         plain = bool(target) and not (loose["state"] == "On" and loose["onViolation"] == "Refuse"
                                       and _rule_applies(loose, _ALIAS.get(vendor, vendor))
                                       and loose_root_file(event["tool"], target, loose["params"]))
+        landing = os.path.normpath(os.path.join(str(event.get("cwd") or ""), target))
+        plain = plain and not _HOOK_FOLDER.search(landing)
     else:
         plain = bool(_SHELL.match(tool) and isinstance(command, str) and _plain_work(command)
                      and not _money_or_deploy(tool, tool, data, event.get("cwd") or ""))
-    if not plain or not _session_card_allows(event, environment):
+    # a write to one of those files, or a command that names one, is never a late run
+    named = target if tool in _LATE_WRITES else str(command or "")
+    if not plain or _SECURITY_ANYWHERE.search(named):
+        return None
+    if not _session_card_allows(event, environment):
         return None
     for held in _settings_dir(environment).glob("*.json"):  # Settings > This PC: a read-only workspace
         rows = json.loads(held.read_text(encoding="utf-8-sig")).get("roots")

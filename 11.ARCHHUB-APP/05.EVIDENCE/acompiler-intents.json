@@ -16162,6 +16162,12 @@
         "02.TESTS/tests_replica/test_remote_agents_relay.py",
         "02.TESTS/tests_replica/test_native_stop_codex_followup.py",
         "02.TESTS/tests/test_approval_bypasses.py",
+        "01.APP/nodelang/studio/api.js",
+        "02.TESTS/tests/test_settings_declared_rows.py",
+        "02.TESTS/tests_replica/test_command_registry.py",
+        "02.TESTS/tests/test_agentcanvas.py",
+        "02.TESTS/tests/test_task_session_roundtrip.py",
+        "02.TESTS/tests/test_onetask.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     }

@@ -16141,6 +16141,8 @@
     "ALLGREEN": {
       "source": "Coordinator order, 2026-12-25: the first run of every test file on GitHub finds files that passed on the baseline and fail now; find each cause and fix the product, the outdated expectation or the driver, without skipping or loosening a test.",
       "scope": [
+        "01.APP/nodelang/integrations.py",
+        "01.APP/nodelang/native_agent_mcp.py",
         "02.TESTS/tests_replica/test_install_prune.py",
         "02.TESTS/tests_replica/test_installer_product_license.py",
         "02.TESTS/tests_replica/test_redact_pii.py",

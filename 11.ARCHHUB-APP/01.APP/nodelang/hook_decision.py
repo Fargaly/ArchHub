@@ -461,13 +461,20 @@ def session_file(event) -> tuple[str, dict, dict]:
     native = str(event.get("session") or "")
     if not native:
         return "", {}, {}
-    from .workshop_mailbox import application_history, read_declarations
-    from .workshop_tasks import _declared_id, rows
+    from .workshop_mailbox import application_history
     try:
         with application_history(read_only=True) as history:
-            # Archived rows too: a native session id names one agent session, live or not.
-            row = next((d for d in read_declarations(history._db, include_archived=True)
-                        if native in (d.get("native_session_id"), d.get("session"))), None)
+            # Archived rows too: a native session id names one agent session, live or not. Only that one row is read:
+            # the full declaration list rebuilds every row and asks each one's process whether it is alive (thousands
+            # on his machine), which no part of this decision needs (B3p).
+            found = history._db.execute(
+                "SELECT record FROM workshop_declarations WHERE json_extract(record,'$.native_session_id')=? "
+                "OR json_extract(record,'$.session')=? ORDER BY root LIMIT 1", (native, native)).fetchone() \
+                if history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_declarations'").fetchone() \
+                else None
+            row = json.loads(found[0]) if found else None
+            if row:
+                from .workshop_tasks import _declared_id, rows
             held = next(iter(rows(history, row.get("work") or _declared_id(row["session"]), settle=False)), None) if row else None
     except sqlite3.Error:
         logging.getLogger(__name__).debug("Session policy database unavailable", exc_info=True)

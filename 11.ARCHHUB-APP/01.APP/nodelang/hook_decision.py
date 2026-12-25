@@ -4352,7 +4352,11 @@ def _pure_expression(command: str, depth: int = 0) -> bool:
             return False
         if value == "=" and after[0] in ("text", "filled"):
             quoted.add(before[1].lower())
-        if kind == "word" and command_next and not re.fullmatch(r"\d+(?:\.\.\d+)?", value):
+        # where a command may start, a leading / .. * or ! is a program's path or name, not an operator
+        if command_next and kind == "op" and value not in ("(", ")", "{", "}", "$(", "@(", "++", "--") \
+                and low != "-not" and not (value == "!" and (after[0] == "var" or after[1] == "(")):
+            return False
+        if kind == "word" and command_next and not re.fullmatch(r"\d+(?:\.\.\d*)?", value):
             if low not in _PS_COMMANDS and low not in ("if", "else", "elseif", "foreach"):
                 return False
             piped = before[1] == "|"
@@ -4379,7 +4383,7 @@ def _pure_expression(command: str, depth: int = 0) -> bool:
                     end += 1
                 if level or not _pure_expression(value[opening.end():end - 1], depth + 1):
                     return False
-        command_next = kind == "end" or value in ("|", "{", "}", "(", "$(", "@(", "=", "+=")
+        command_next = kind == "end" or value in ("|", "{", "}", "(", "$(", "@(", "=", "+=", "-=") or low == "in"
         before = (kind, value, start)
     return True
 

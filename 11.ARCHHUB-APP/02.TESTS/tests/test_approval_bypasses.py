@@ -805,3 +805,21 @@ def test_a_file_hand_over_is_decided_without_loading_spacy_or_presidio(tmp_path)
     assert json.loads(done.stdout.splitlines()[-1]) == [["ok"], []], done.stderr[-2000:]
 
 
+
+
+# Review of f1ccc4a87: -= and the word after "in" start a command, and a leading / .. * ! names a program.
+STARTS_A_PROGRAM = ["$x -= fly deploy", r"$x -= C:\tools\deploy.ps1", "foreach($a in fly deploy){}",
+                    r"foreach($a in C:\tools\deploy.ps1){ $a }", "/tools/deploy.ps1", "../deploy.ps1",
+                    "$x = ../deploy.ps1", "gc a.txt | ../deploy.ps1", "*deploy.ps1", "!deploy.ps1"]
+
+
+@pytest.mark.parametrize("program", STARTS_A_PROGRAM)
+@pytest.mark.parametrize("shape", ["{}", "gc a.txt; {}", "if(1){{ {} }}", "gc a.txt | % {{ {} }}", "({})", '"$({})"'])
+def test_a_line_that_starts_a_program_is_not_a_read(program, shape):
+    assert not hook_decision._pure_expression(shape.format(program))
+
+
+@pytest.mark.parametrize("line", ["foreach($l in $p){ if(!$l){ $l } }", "foreach($i in 0..($n-1)){ $p[$i] }",
+                                  "foreach($i in 1..5){ $i }", "$n -= 1", "if(!($a)){ 'none' }", "$p[($a)..($b)]"])
+def test_reading_with_minus_in_and_not_stays_a_read(line):
+    assert hook_decision._pure_expression(line)

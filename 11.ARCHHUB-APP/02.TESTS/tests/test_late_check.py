@@ -370,3 +370,11 @@ def test_repair_an_agent_alias_still_gets_the_loose_root_rule(tmp_path, monkeypa
     alias = next(iter(hooks._ALIAS))
     hooks._late_event(_payload(tmp_path, "Write", {"file_path": str(tmp_path / "a.txt"), "content": "x"}), alias, os.environ)
     assert seen == [hooks._ALIAS[alias]]
+
+
+@pytest.mark.parametrize("target,runs", [("src/a.py", True), ("../../settings.json", False),
+                                         (".claude/settings.json", False), ("../../commands/a.md", False)])
+def test_a_write_by_full_path_inside_an_agent_worktree(tmp_path, target, runs):
+    worktree = "C:/Users/u/repo/.claude/worktrees/fix-a"
+    payload = {**_payload(tmp_path, "Write", {"file_path": worktree + "/" + target, "content": "x"}), "cwd": worktree}
+    assert (hooks._late_event(payload, "claude", os.environ) is not None) is runs

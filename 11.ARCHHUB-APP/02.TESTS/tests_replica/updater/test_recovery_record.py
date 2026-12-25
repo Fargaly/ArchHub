@@ -19,8 +19,10 @@ INSTALLER = PRODUCT.parent / '15.RELEASES/installer'
 SECOND = 1_000_000_000
 MADE = 1_797_000_000 * SECOND
 SHARED = ('nodelang/__init__.py', 'nodelang/README.md', 'app/__init__.py', 'LICENSE.md')
-OLD, NEW, LATER = '20261207-0900-aaaaaaa', '20261220-0900-bbbbbbb', '20261222-0900-eeeeeee'
-BUILT = {OLD: '2026-12-07T05:00:00Z', NEW: '2026-12-20T05:00:00Z', LATER: '2026-12-22T05:00:00Z'}
+# OLD is past the build where an update stops marking addresses as written (host_addin_retarget.keep_addresses);
+# that mark has its own court in test_install_prune.py.
+OLD, NEW, LATER = '20261207-2200-aaaaaaa', '20261220-0900-bbbbbbb', '20261222-0900-eeeeeee'
+BUILT = {OLD: '2026-12-07T18:00:00Z', NEW: '2026-12-20T05:00:00Z', LATER: '2026-12-22T05:00:00Z'}
 
 
 def _names(build):

@@ -16146,6 +16146,7 @@
         "02.TESTS/tests_replica/test_redact_pii.py",
         "02.TESTS/tests_js/dock_single_owner_propagation.test.cjs",
         "02.TESTS/tests_js/wire_settings.test.cjs",
+        "../15.RELEASES/windows/ci_tests.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     }

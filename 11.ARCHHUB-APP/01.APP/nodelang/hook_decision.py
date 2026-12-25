@@ -2309,6 +2309,16 @@ def _risky_code(text: str, leaf) -> bool:
 
 def _wrapped(argv: list, cwd: str, depth: int, leaf) -> bool:
     """The program a wrapper or runner starts: its first plain word, or any known program or script after it."""
+    if leaf is _delete_leaf:  # sudo -u x, xargs -n 1, timeout 5: the verb after the wrapper's own options
+        for index in range(1, len(argv)):
+            word, name = argv[index], _program_name(argv[index])
+            if name in _DELETE_VERBS or name == "find":
+                if _runs(argv[index:], cwd, depth, leaf):
+                    return True
+                break
+            if not (word.startswith(("-", "/")) or re.fullmatch(r"\w+=.*|\d+[smhd]?", word)
+                    or argv[index - 1].startswith("-") and name not in _KNOWN):
+                break  # sudo docker rm, xargs git rm: that word is the program, what follows is its own
     first = next((index for index, arg in enumerate(argv) if index and not arg.startswith("-")
                   and not re.fullmatch(r"\w+=.*", arg)), None)
     return any(_runs(argv[index:], cwd, depth, leaf) for index in range(1, len(argv)) if index == first
@@ -2595,12 +2605,51 @@ def _ships_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
     return name == "gh" and _gh_writes(low) and any(re.search(r"repos/[^/]+/[^/]+/releases", arg) for arg in low)
 
 
+def _delete_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
+    """A program and its words delete files: a delete verb, find -delete / -exec rm, git clean -f or reset --hard,
+    a format, or a removal call. git rm and docker rm are subcommands, not this."""
+    if name in _DELETE_VERBS or name.endswith("]::delete"):
+        return True
+    low = [arg.lower() for arg in args]
+    if any(arg.startswith("{") and " " not in arg and _runs([arg[1:]] + args[index + 1:], cwd, depth + 1, _delete_leaf)
+           for index, arg in enumerate(args)):
+        return True  # ForEach-Object { rm $_ }
+    if name == "find":
+        return "-delete" in low or any(arg in ("-exec", "-execdir", "-ok") and _program_name(after) in _DELETE_VERBS
+                                       for arg, after in zip(low, args[1:]))
+    if name == "git":
+        index = 0
+        while index < len(args) and args[index].startswith("-"):
+            index += 2 if args[index] in _GIT_VALUE_FLAGS else 1
+        sub, rest = low[index:index + 1], low[index + 1:]
+        return (sub == ["clean"] and any(re.match(r"-\w*f|--force", arg) for arg in rest)
+                or sub == ["reset"] and "--hard" in rest)
+    if name == "format":
+        return any(re.fullmatch(r"[a-z]:", arg) for arg in low)
+    code = _code(args) if _INTERPRETER.fullmatch(name) else None
+    return bool(code and (_FILE_REMOVAL_CALL.search(code) or _QUOTED_DELETE.search(code)))
+
+
+# A quoted text (kept whole), or a comment to the end of its line.
+_QUOTED_OR_COMMENT = re.compile(_QUOTED.pattern + r"|(?<![^\s;&|()])#[^\n]*")
+
+
+def _line_deletes(command: str) -> bool:
+    """A delete at command position somewhere on this line: not a word in a message, a comment or a subcommand."""
+    text = _QUOTED_OR_COMMENT.sub(lambda m: "" if m.group(0).startswith("#") else m.group(0), command)
+    unquoted = _QUOTED.sub(lambda m: "''" if re.search(r"\s", m.group(0)) else m.group(0), text)
+    live = _QUOTED.sub(lambda m: "''" if m.group(2) is not None else m.group(0), text)  # single quotes run nothing
+    return (bool(_FILE_REMOVAL_CALL.search(unquoted)) or _text_runs(text, "", 0, _delete_leaf)
+            or any(_text_runs(body, "", 1, _delete_leaf) for _start, _end, body in _substitutions(live)))
+
+
 def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
     """Some command this shell text runs does what leaf judges, at any depth of shell wrappers, through variables,
     aliases, command substitution, and text (or base64) piped or redirected into a shell, iex or xargs."""
     if depth > 8:
         return True  # wrappers nested this deep are never waved through
-    for body in _reads(text):
+    # _reads joins ('x') to x, which would unmake a removal call: a delete is also read as typed
+    for body in ([text] if leaf is _delete_leaf else []) + _reads(text):
         commands = _resolve(_lines(body))
         if any(_runs(argv, cwd, depth + 1, leaf) for argv in commands):
             return True
@@ -2787,7 +2836,7 @@ def _deletes(action: str, data) -> bool:
     if action != "publish" or not isinstance(data, dict):
         return action == "delete"
     command = data.get("command") or data.get("cmd") or ""
-    return _deletes_files(" ".join(map(str, command)) if isinstance(command, list) else str(command))
+    return _line_deletes(" ".join(map(str, command)) if isinstance(command, list) else str(command))
 
 
 def mode_verdict(event: dict, action: str, permissions: dict, environment, scope: dict | None = None):

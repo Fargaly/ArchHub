@@ -464,6 +464,62 @@ def test_a_delete_outside_his_folders_with_a_private_push_is_still_risky(tmp_pat
     assert (joined["verdict"], joined["rules"]) == (alone["verdict"], alone["rules"]), (alone, joined)
 
 
+# A delete word that is not a delete command leaves an ordinary push as it was.
+_NOT_A_DELETE = ["git rm old.py && git commit -m x && " + _PUSH, "git rm -r --cached build && " + _PUSH,
+                 "docker rm x && " + _PUSH, _PUSH + " # rm later", 'git commit -m "drop the rm step" && ' + _PUSH,
+                 'git commit -m "del old rows; rd fix" && ' + _PUSH, "git commit -m 'remove rm calls' && " + _PUSH,
+                 "sudo docker rm x && " + _PUSH, "git log | xargs git rm && " + _PUSH]
+
+
+@pytest.mark.parametrize("visibility", ["PRIVATE", "PUBLIC"])
+def test_a_delete_word_that_is_no_command_leaves_the_push_as_it_was(tmp_path, monkeypatch, visibility):
+    _, _, judge = _push_rig(tmp_path, monkeypatch, visibility)
+    for mode in hook_decision.RUN_MODES:
+        alone = judge(mode, "Bash", _PUSH)
+        for line in _NOT_A_DELETE:
+            decision = judge(mode, "Bash", line)
+            assert (decision["verdict"], decision["rules"]) == (alone["verdict"], alone["rules"]), (mode, line, decision)
+
+
+_WRAPPED = ["sudo rm -r {x}", "sudo -u root rm -r {x}", "cmd /c del {x}", 'bash -c "rm -r {x}"',
+            'powershell -Command "Remove-Item {x}"', "ls {x} | xargs rm", "find {x} -delete", "find {x} -exec rm {{}} ;",
+            "FOO=1 rm {x}", "C:/tools/rm.exe {x}", "(rm {x})", "$(rm {x})", 'python -c "shutil.rmtree(\'{x}\')"',
+            "git clean -fdx", "git reset --hard", "echo start\nrm {x}\necho done",
+            # an import first: the code holds a semicolon and a space
+            'python -c "import shutil; shutil.rmtree(\'{x}\')"', 'python -c "import os; os.remove(\'{x}\')"',
+            'bash -c "python -c \\"import os; os.remove(\'{x}\')\\""']
+
+
+# The module reads no Node removal call, alone or joined: a push line with one is only never looser than it alone.
+@pytest.mark.parametrize("removal", ["node -e \"const fs = require('fs'); fs.rmSync('{x}')\"",
+                                     "node -e \"import('fs'); shutil.rmtree('{x}')\""])
+def test_node_code_joined_to_a_push_is_never_looser_than_alone(tmp_path, monkeypatch, removal):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    removal = removal.format(x=(work / "90.ARCHIVE" / "mixed").as_posix())
+    rank = {"allow": 0, "organize": 0, "ask": 1, "refuse": 2}
+    for mode in ("Ask me", "Run, ask for risky", "Run without asking"):
+        alone, push = judge(mode, "Bash", removal), judge(mode, "Bash", _PUSH)
+        for line in (removal + " && " + _PUSH, _PUSH + " && " + removal):
+            joined = judge(mode, "Bash", line)
+            assert rank[joined["verdict"]] >= max(rank[alone["verdict"]], rank[push["verdict"]]), (mode, line, joined)
+
+
+@pytest.mark.parametrize("removal", _WRAPPED)
+def test_a_wrapped_delete_joined_to_a_push_is_never_looser_than_alone(tmp_path, monkeypatch, removal):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    held = work / "90.ARCHIVE" / "mixed"
+    held.mkdir(parents=True)
+    (held / "brief.docx").write_bytes(b"x")
+    removal = removal.format(x=held.as_posix())
+    rank = {"allow": 0, "organize": 0, "ask": 1, "refuse": 2}
+    assert hook_decision._line_deletes(removal + " && " + _PUSH)
+    for mode in ("Ask me", "Run, ask for risky", "Run without asking"):
+        alone, push = judge(mode, "Bash", removal), judge(mode, "Bash", _PUSH)
+        for line in (removal + " && " + _PUSH, _PUSH + " && " + removal):
+            joined = judge(mode, "Bash", line)
+            assert rank[joined["verdict"]] >= max(rank[alone["verdict"]], rank[push["verdict"]]), (mode, line, joined)
+
+
 @pytest.mark.parametrize("command", ["rm -rf out && git push", "git status; rm x", "ls | rd x",
                                      "echo ok && Remove-Item x && git push origin main"])
 def test_a_late_check_never_lets_a_delete_or_push_through(command):

@@ -554,3 +554,22 @@ def test_one_failed_decision_never_ends_a_pipe_worker(monkeypatch):
                 win32file.ReadFile(handle, 65536)
         finally:
             handle.Close()
+
+
+# The label and one word were cut off and the rest was never read: a real password passed (made-up shapes).
+AFTER_A_WORD = ["secret: " + "correct horse Tr0ub4dor&3", "secret: " + "is Hunter2!", "secret = " + "use Zx9!kLm2pQ",
+                "client secret: " + "qwertyuiopasdf", "password: " + "secret: hunter",
+                "token: " + "is 9f8a7b6c5d4e3f2a1b0c"]
+SENTENCES = ["secret: " + "tomorrow", "secret: " + "hunter", "token: " + "12,000 used",
+             "token: " + "40% of budget used", "token: " + "OK", "tokens: " + "12,000 used"]
+
+
+@pytest.mark.parametrize("text", AFTER_A_WORD)
+def test_a_password_after_a_first_word_is_held(text):
+    assert hooks._carries_a_key({"message": text})
+    assert hooks._carries_a_key({"message": text}, late=True)
+
+
+@pytest.mark.parametrize("text", SENTENCES)
+def test_a_plain_sentence_or_a_count_after_the_label_passes(text):
+    assert not hooks._carries_a_key({"message": text})

@@ -9471,9 +9471,23 @@ _LATE_SECRET = re.compile(r"(?:(?<![A-Za-z0-9])|(?<=%3[Dd])|(?<=\\n))sk-[A-Za-z0
                           r"\bAIza[0-9A-Za-z_-]{30,}|-----BEGIN[A-Z ]*PRIVATE KEY-----")
 
 
-# "secret: tomorrow" is a sentence: a bare secret or token label before a short plain lowercase word.
-_PLAIN_LABEL = re.compile(r"(?<![\w-])(?<!(?i:access) )(?<!(?i:refresh) )(?i:secret|token)\s*[:=]\s*[a-z]{1,15}"
-                          r"(?=[.,;!?)]*(?:\s|$))")
+# "secret: tomorrow" is a sentence. It is let pass only when the WHOLE rest of its line is plain words: one word
+# with a digit, a symbol, an inner capital or 16 letters holds the message, and so does a named kind of secret.
+_PLAIN_LABEL = re.compile(r"(?i)(?<![\w-])(secret|token)[ \t]*[:=][ \t]*([^\n]*)")
+_COMPOUND_LABEL = re.compile(r"(?i)(?:client|access|refresh|api|app|auth|session|private|signing|webhook|consumer|"
+                             r"password|passwd|pwd|key|secret|token)[\s_:=-]*$")
+_PLAIN_WORD = re.compile(r"[a-z]{0,15}")
+_QUANTITY = re.compile(r"\d{1,6}%?|\d{1,3}(?:,\d{3})+|OK")  # "token: 12,000 used": a count, not a token
+
+
+def _without_plain_sentence(found) -> str:
+    words = [word.strip(".,;!?()'\"") for word in found.group(2).split()]
+    counts = found.group(1).lower() == "token"
+    plain = words and not _COMPOUND_LABEL.search(found.string[:found.start()]) and all(
+        _PLAIN_WORD.fullmatch(word) or counts and _QUANTITY.fullmatch(word) for word in words)
+    return " " if plain else found.group(0)
+
+
 _TOKEN_LABEL = re.compile(r"(?i)(?<![\w-])token\s*[:=]\s*\S")
 
 
@@ -9484,7 +9498,7 @@ def _carries_a_key(data, late: bool = False) -> bool:
     for value in _strings(data):
         if _LATE_SECRET.search(value):
             return True
-        rest = _PLAIN_LABEL.sub(" ", value)
+        rest = _PLAIN_LABEL.sub(_without_plain_sentence, value)
         if _TOKEN_LABEL.search(rest):
             return True
         value = value if late else rest

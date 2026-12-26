@@ -13,6 +13,9 @@
 ; Not signed (code-signing is geo-blocked for the founder's region);
 ; distributed on the firm share. The setup never runs a bare-named program.
 
+#ifndef BodyPath
+#error Build with installer/build_release.ps1: BodyPath is required.
+#endif
 #ifndef InstalledManifestPath
 #error Build with installer/build_release.ps1: InstalledManifestPath is required.
 #endif
@@ -123,7 +126,9 @@ Source: "..\LICENSE.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\SPEC.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "..\packaging\windows\licenses\Hermes-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "..\nodelang\*"; DestDir: "{app}\nodelang"; Excludes: "{#PayloadExcludes}"; Flags: recursesubdirs ignoreversion
+; Everything else of nodelang is inside archhub.body (packaging\pack_body.py, nodelang\body.py).
+Source: "{#BodyPath}\archhub.body"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BodyPath}\folder\nodelang\*"; DestDir: "{app}\nodelang"; Excludes: "{#PayloadExcludes}"; Flags: recursesubdirs ignoreversion
 ; The connector runtime packed by packaging\pack_runtime.py: one file read per start, not hundreds.
 Source: "..\packed\*"; DestDir: "{app}\packed"; Flags: ignoreversion
 Source: "{#CompilerPayloadPath}\archhub-compiler.exe"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion; BeforeInstall: StageLockedRuntimeBinary

@@ -23,12 +23,12 @@ from __future__ import annotations
 from .user_paths import state_directory
 
 import hashlib
+import importlib.util
 import json
 import math
 import os
 import re
 import sqlite3
-import sqlite_vec  # requirements.txt pins it; preload at import so Windows DLL init never races HTTP threads
 import struct
 import threading
 import time
@@ -41,6 +41,11 @@ _FOLDERS = (('user', 'User', ('fact',)), ('feedback', 'Feedback', ('mandate', 'p
             ('projects', 'Projects', ('document',)), ('reference', 'Reference', ('setup', 'spatial', 'hook')))
 _WORD = re.compile(r'\w{2,}', re.UNICODE)
 _TOOL_CALL = re.compile(r'^[\w.:-]+\(keys\{[^{}\r\n]*\}\)\s*→\s*', re.UNICODE)
+# requirements.txt pins sqlite-vec. Located, never imported: importing it loads all of numpy (over a second of every
+# start) for one function ArchHub does not call, and numpy's DLLs must not first load on an HTTP thread either.
+_VEC = importlib.util.find_spec('sqlite_vec')
+if _VEC is None:
+    raise ImportError("No module named 'sqlite_vec'", name='sqlite_vec')
 _LOCK = threading.RLock()
 _OPEN: dict[str, sqlite3.Connection] = {}
 _RRF = 60  # reciprocal-rank-fusion constant (Cormack et al. 2009)
@@ -78,7 +83,7 @@ def _db():
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
     connection.enable_load_extension(True)
-    sqlite_vec.load(connection)
+    connection.load_extension(os.path.join(os.path.dirname(_VEC.origin), 'vec0'))
     connection.enable_load_extension(False)
     connection.execute('PRAGMA busy_timeout=5000')  # another ArchHub process may hold the write lock
     connection.execute('PRAGMA journal_mode=WAL')

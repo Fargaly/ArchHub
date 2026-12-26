@@ -269,3 +269,27 @@ def test_reopened_while_connectors_finish_never_swaps_under_it(place, program, w
     else:
         assert "ArchHub is open" in stopped[0]
     assert not done.is_alive() and not (app / ".archhub-installing").exists()
+
+
+def pack(app, files):
+    spec = importlib.util.spec_from_file_location("pack_body", TOOL.parents[1] / "packaging/pack_body.py")
+    packer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(packer)
+    packer.pack(files, "build", 1, app / "archhub.body")
+
+
+@pytest.mark.parametrize("known", ([], ["--known", "nodelang/b.py"]))
+def test_a_file_inside_the_body_is_refused_by_name(place, known):
+    _, call, state, app, _ = place
+    (app / "nodelang/b.py").unlink()
+    pack(app, {"nodelang/b.py": OLD["b.py"]})
+    for action in ("check", "apply"):
+        with pytest.raises(SystemExit, match=r"inside archhub\.body.*nodelang/b\.py"):
+            call(action, *known)
+        assert state() == {"a.py": OLD["a.py"]}
+
+
+def test_a_fix_outside_the_body_still_goes_in(place):
+    _, call, state, app, _ = place
+    pack(app, {"nodelang/other.py": b"O = 1\n"})
+    call("apply"); assert state() == NEW

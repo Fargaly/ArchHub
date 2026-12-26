@@ -1,0 +1,52 @@
+name: Body check
+# Builds archhub.body from this commit and starts ArchHub from it beside a normal install. Publishes nothing.
+on:
+  push:
+    branches: ['slime/**']
+permissions:
+  contents: read
+jobs:
+  body:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the check also starts the files of the commit before the body came in
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14.7'
+          architecture: x64
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.13.0'
+          package-manager-cache: false
+      - name: Pinned packages for the Studio compiler and the check
+        working-directory: 11.ARCHHUB-APP
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          $psutil = @(Get-Content requirements.txt | Where-Object { $_ -match '^psutil(?:[<=>!~]|$)' })
+          if ($psutil.Count -ne 1) { throw 'requirements.txt must name psutil once' }
+          python -m pip install --disable-pip-version-check -q $psutil
+          if ($LASTEXITCODE -ne 0) { throw 'psutil could not be installed' }
+      - name: Tests of the body, with the fixes
+        working-directory: 11.ARCHHUB-APP
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP/tests"
+          & "$env:RUNNER_TEMP/tests/Scripts/python.exe" -m pip install --disable-pip-version-check -q -r requirements.txt pytest
+          if ($LASTEXITCODE -ne 0) { throw 'the test packages could not be installed' }
+          & "$env:RUNNER_TEMP/tests/Scripts/python.exe" -B -m pytest -q --tb=short -p no:cacheprovider 02.TESTS/tests_replica/test_pack_body.py 02.TESTS/tests_replica/test_live_fix.py
+          if ($LASTEXITCODE -ne 0) { throw 'a test failed' }
+      - name: Build the body, start the three copies, measure
+        if: ${{ !cancelled() }}  # also after a failed test step, which still fails the job
+        shell: pwsh
+        run: python -B 11.ARCHHUB-APP/03.TOOLS/packaging/check_body.py --work "$env:RUNNER_TEMP/body-check" --out "$env:RUNNER_TEMP/body-measurements.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: body-measurements
+          path: ${{ runner.temp }}/body-measurements.json

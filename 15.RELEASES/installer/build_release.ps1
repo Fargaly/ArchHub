@@ -106,7 +106,7 @@ $selectedInputs = @(
     'requirements.txt', 'installer', 'packaging/windows/Test-SourcePortability.ps1',
     'packaging/windows/publish_release.ps1', 'packaging/windows/check_update_offer.py',
     'packaging/windows/host-api-pins.json',
-    'package.json', 'packaging/compile_studio.cjs', 'packaging/design_source.cjs', 'packaging/preflight_imports.py', 'packaging/pack_runtime.py',
+    'package.json', 'packaging/compile_studio.cjs', 'packaging/design_source.cjs', 'packaging/preflight_imports.py', 'packaging/pack_runtime.py', 'packaging/pack_body.py',
     'tools/real_app_check/real_app_check.py', 'tools/real_app_check/profile_guard.py',
     'tools/real_app_check/graph_owner.py',
     'app/secrets_store.py', 'app/credential_lock.py', 'app/__init__.py', 'bridges', 'archhub.ico',
@@ -222,7 +222,7 @@ function Test-CandidateInput([string]$Source, [string]$Path) {
             'nodelang/launcher.py', 'nodelang/studio/style.css', 'nodelang/studio/design-tokens.json', 'nodelang/studio/app-manifest.json', 'colleague_setup.py', 'requirements.txt',
             'LICENSE.md', 'NOTICE', 'docs/SPEC.md',
             'packaging/windows/betterleaks-pin.json', 'packaging/windows/stage_betterleaks.py',
-            'package.json', 'packaging/compile_studio.cjs', 'packaging/design_source.cjs', 'packaging/preflight_imports.py', 'packaging/pack_runtime.py',
+            'package.json', 'packaging/compile_studio.cjs', 'packaging/design_source.cjs', 'packaging/preflight_imports.py', 'packaging/pack_runtime.py', 'packaging/pack_body.py',
     'tools/real_app_check/real_app_check.py', 'tools/real_app_check/profile_guard.py',
     'tools/real_app_check/graph_owner.py',
             'installer/ArchHub.iss', 'installer/ArchHub.bat', 'installer/ArchHub.vbs', 'installer/README.md', 'nodelang/README.md', 'app/README.md',
@@ -931,6 +931,13 @@ if ($LASTEXITCODE -ne 0) { throw 'A bridges folder the app opens at runtime is m
 if (-not ([IO.File]::ReadAllLines($installedManifest) -ccontains "runtime/hooks/codex_hook_launcher.exe`t$hookLauncherSha")) {
     throw 'The installed source manifest does not list the packaged hook launcher with its sha256.'
 }
+# ArchHub's own code and screens become one file, archhub.body; the manifest then lists it and the files that stay real.
+$bodyPath = Join-Path $output 'body'
+$trackedList = Join-Path $output 'source-files.txt'
+[IO.File]::WriteAllLines($trackedList, [string[]]@($snapshot.Rows | ForEach-Object { $_.Path }), $utf8)
+$bodyTime = [DateTimeOffset]::Parse($builtAt, [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
+& $RuntimePythonPath -I -B (Join-Path $selectedRoot 'packaging/pack_body.py') --manifest $installedManifest --source $selectedRoot --tracked $trackedList --build $BuildId --time $bodyTime --out $bodyPath
+if ($LASTEXITCODE -ne 0) { throw 'The ArchHub body could not be packed and read back; no installer was compiled.' }
 $installedManifestSha = (Get-FileHash -LiteralPath $installedManifest -Algorithm SHA256).Hash.ToLowerInvariant()
 if (-not $candidate) {
     $hostChecker = Join-Path $selectedRoot 'packaging/windows/check_update_offer.py'
@@ -938,7 +945,7 @@ if (-not $candidate) {
     & $PythonPath -E -s -B -c $checkHostCoverage $hostChecker $installedManifest $BuildId check_host_payloads
     if ($global:LASTEXITCODE -ne 0) { throw 'Stable release native host coverage failed; no installer was compiled.' }
 }
-& $compiler "/DInstalledManifestPath=$installedManifest" "/DInstalledManifestSha256=$installedManifestSha" "/DBuildId=$BuildId" "/DRequirementsSha256=$requirementsSha" "/DBuildMetadataPath=$buildMetadataPath" "/DNodeRuntimePath=$node" "/DNodeLicensePath=$nodeLicense" "/DBetterleaksPayloadPath=$betterleaksPayload" "/DCompilerPayloadPath=$(Join-Path $selectedRoot 'runtime/acompiler')" "/DHookLauncherPath=$(Join-Path $selectedRoot 'runtime/hooks')" "/DWheelhousePath=$wheelhouse" "/DHostPayloadPath=$hostPayload" "/DPreflightFilesPath=$(Join-Path $preflightOutput 'preflight-files.iss')" "/DPreflightCodePath=$(Join-Path $preflightOutput 'preflight-code.iss')" "/O$output" $installer
+& $compiler "/DInstalledManifestPath=$installedManifest" "/DBodyPath=$bodyPath" "/DInstalledManifestSha256=$installedManifestSha" "/DBuildId=$BuildId" "/DRequirementsSha256=$requirementsSha" "/DBuildMetadataPath=$buildMetadataPath" "/DNodeRuntimePath=$node" "/DNodeLicensePath=$nodeLicense" "/DBetterleaksPayloadPath=$betterleaksPayload" "/DCompilerPayloadPath=$(Join-Path $selectedRoot 'runtime/acompiler')" "/DHookLauncherPath=$(Join-Path $selectedRoot 'runtime/hooks')" "/DWheelhousePath=$wheelhouse" "/DHostPayloadPath=$hostPayload" "/DPreflightFilesPath=$(Join-Path $preflightOutput 'preflight-files.iss')" "/DPreflightCodePath=$(Join-Path $preflightOutput 'preflight-code.iss')" "/O$output" $installer
 if ($LASTEXITCODE -ne 0) { throw "Selected installer compilation failed with exit code $LASTEXITCODE." }
 if ((Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant() -cne $nodeRuntimeSha) {
     throw 'Node runtime changed during installer compilation; retain artifact for inspection only.'

@@ -223,8 +223,9 @@ def test_launcher_turns_off_the_bun_crash_upload(tmp_path):
             "paths = types.ModuleType('nodelang.user_paths'); paths.state_directory = stop\n"
             "hidden = types.ModuleType('nodelang.hidden_children'); hidden.install = lambda: None\n"
             "quiet = types.ModuleType('nodelang.quiet_update'); quiet.install_hotfix_imports = lambda *a, **k: None\n"
+            "body = types.ModuleType('nodelang.body'); body.damage = lambda root: ''\n"
             "sys.modules.update({'nodelang': package, 'nodelang.user_paths': paths, 'nodelang.hidden_children': hidden,"
-            " 'nodelang.quiet_update': quiet})\n"
+            " 'nodelang.quiet_update': quiet, 'nodelang.body': body})\n"
             "runpy.run_path(%r)\n") % (str(seen), str(ROOT / "01.APP/nodelang/launcher.py"))
     env = {k: v for k, v in os.environ.items() if k != "DO_NOT_TRACK"}
     subprocess.run([sys.executable, "-c", stub], env=env, timeout=60, capture_output=True,

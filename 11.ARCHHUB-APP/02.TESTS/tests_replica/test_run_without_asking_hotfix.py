@@ -265,3 +265,17 @@ def test_a_gh_release_is_a_deploy_but_a_public_gh_post_runs():
     assert _verdict("Bash", public, action="publish") is None
     assert _verdict("Bash", {"command": "gh pr create --fill"}, action="publish") is None
     assert _verdict("Bash", {"command": "git push https://github.com/someoneelse/repo main"}, action="publish") is None
+
+
+def test_agent_command_is_judged_by_the_sessions_run_mode_not_everywhere(monkeypatch):
+    from nodelang import command_registry
+
+    _project("Run, ask for risky")
+    hook_decision.write_permissions({"tools": {"revit_execute_csharp": "Allowed"}},
+                                    capability=founder_decision.CAPABILITY)
+    edit = 'doc.GetElement(id).get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS).Set("x");'
+    monkeypatch.setattr(command_registry, "_run_mode_scope", lambda *args: (
+        {"tool": "revit_execute_csharp", "input": {"code": edit}, "session": "", "cwd": os.getcwd()},
+        {"mode": "Ask me"}))
+    ran, answer = _call_command(monkeypatch, {"code": edit})
+    assert not ran and answer["approvalId"]

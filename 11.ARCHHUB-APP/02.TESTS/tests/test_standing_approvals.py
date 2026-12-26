@@ -1706,3 +1706,15 @@ def test_a_delete_allow_he_sets_in_settings_stays(project):
     policy(project, 'Project', 'p1', 'delete', 'Allow')
     assert not _shell(project, 'rm a.txt').get('hold')
     assert not _shell(project, 'rm b.txt').get('hold')
+
+
+@pytest.mark.parametrize('rule, tool, arguments', [
+    ('bash', 'Bash', {'command': 'echo x > a.txt'}),
+    ('revit', 'mcp__archhub__revit_execute_csharp',
+     {'code': 'doc.GetElement(id).get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS).Set("x");'}),
+])
+def test_his_ask_on_a_tool_comes_before_the_projects_standing_allow(project, rule, tool, arguments):
+    assert not call(project, tool, arguments, vendor='claude-code').get('hold')
+    hooks.write_permissions({'tools': {rule: 'Ask'}}, capability=founder_decision.CAPABILITY)
+    result = call(project, tool, arguments, vendor='claude-code')
+    assert result.get('hold') and 'tool-ask' in result['rules'], result

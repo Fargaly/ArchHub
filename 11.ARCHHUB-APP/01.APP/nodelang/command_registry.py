@@ -288,14 +288,16 @@ def _guard_agent_effects(server, commands):
             # The one risky decision (hook_decision.host_effect_route): a delete, save, close, sync, reset or a method
             # named at run time on another program goes to the Approve card below; on Revit it runs marked for the
             # effect check. Run without asking skips it.
-            route = (host_effect_route(host, params, permissions['runMode'], str(spec.get('engine') or ''))
+            resolved = _run_mode_scope(name, params, context)
+            # the run mode of this session or project, not the Everywhere one; unreadable is judged as "Ask me"
+            route = (host_effect_route(host, params, resolved[1]['mode'] if resolved else 'Ask me',
+                                       str(spec.get('engine') or ''))
                      if host in HOST_EFFECT_PROGRAMS else '')
             allowed = tool_allowed((name, name.split('__')[-1], host, HOST_EFFECT_PROGRAMS.get(host, ''),
                                     str(spec.get('engine') or '')), permissions)  # the names its strictest rule read
             # Founder 2026-12-24: "stop the approvals and make Run without asking work": ArchHub's own agent commands
             # follow the effective run mode too. Only what mode_verdict still asks there makes a card below.
             quiet = False
-            resolved = _run_mode_scope(name, params, context)
             if resolved and resolved[1]['mode'] == 'Run without asking':
                 from .hook_decision import mode_verdict
                 verdict = mode_verdict(resolved[0], 'write', permissions, os.environ, resolved[1])

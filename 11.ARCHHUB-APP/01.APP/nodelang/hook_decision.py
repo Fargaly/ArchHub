@@ -5357,6 +5357,12 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         if applies and not (founder and decision is None and action == "publish"):
             if decision == ("ask", "founder-data-delete") and remembered_rule(event, permissions, scope, action):
                 return None  # he allowed exactly this delete
+            # his own Ask on this tool or program is asked before the project's standing allow answers
+            if (decision is None and action != "read" and _host_call_kind(event, action) != "host-model read"
+                    and _strictest(permissions, names | {_program_key(re.split(r"[._]", name.split("__")[-1])[0])
+                                                         for name in names}) == "Ask"
+                    and not remembered_rule(event, permissions, scope, action)):
+                return "ask", "tool-ask"
             return decision
     if _public_post(event):
         return "ask", "public-post"  # posting publicly is never automatic, whatever the run mode or a tool rule

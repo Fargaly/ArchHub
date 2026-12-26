@@ -823,3 +823,203 @@ def test_a_line_that_starts_a_program_is_not_a_read(program, shape):
                                   "foreach($i in 1..5){ $i }", "$n -= 1", "if(!($a)){ 'none' }", "$p[($a)..($b)]"])
 def test_reading_with_minus_in_and_not_stays_a_read(line):
     assert hook_decision._pure_expression(line)
+
+
+# A delete on the same line as a push is still judged as a delete (the push side is judged as before).
+_JOINED = [("Bash", "rm -rf '{t}'", "&&"), ("Bash", "rm -rf '{t}'", ";"), ("Bash", "rm -rf '{t}'", "|"),
+           ("PowerShell", "Remove-Item -LiteralPath '{t}' -Recurse", ";"),
+           ("PowerShell", "Remove-Item -LiteralPath '{t}' -Recurse", "|")]
+_PUSH = "git push origin main"
+
+
+def _push_rig(tmp_path, monkeypatch, visibility):
+    monkeypatch.setattr(hook_decision, "_repo_visibility", lambda owner, repo: visibility)
+    hook_decision._private_pushes.cache_clear()
+    work, env = _guard_rig(tmp_path)
+    repo = _repo(work / "10.PRODUCT" / "app", origin="https://github.com/me/ArchHub.git")
+
+    def judge(mode, tool, command):
+        (tmp_path / "state" / "settings" / "settings.json").write_text(
+            json.dumps({hook_decision.RUN_MODE_KEY: mode}), encoding="utf-8")
+        return _call(env, repo, tool, command)
+
+    return work, env, judge
+
+
+@pytest.mark.parametrize("visibility", ["PRIVATE", "PUBLIC"])
+@pytest.mark.parametrize("tool, delete, join", _JOINED)
+def test_a_delete_joined_to_a_push_keeps_the_delete_check(tmp_path, monkeypatch, visibility, tool, delete, join):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, visibility)
+    held = work / "90.ARCHIVE" / "mixed"
+    held.mkdir(parents=True)
+    (held / "brief.docx").write_bytes(b"x")
+    for target, verdict, rule in ((held, "ask", "founder-data-delete"), (work, "refuse", "delete-founder-data")):
+        removal = delete.format(t=target.as_posix())
+        for line in ("%s %s %s" % (removal, join, _PUSH), "%s %s %s" % (_PUSH, join, removal)):
+            for mode in hook_decision.RUN_MODES:
+                decision = judge(mode, tool, line)
+                if mode == "Plan only" and verdict == "ask":
+                    assert decision["verdict"] == "refuse", (mode, line, decision)
+                    continue
+                assert decision["verdict"] == verdict and rule in decision["rules"], (mode, line, decision)
+
+
+@pytest.mark.parametrize("visibility", ["PRIVATE", "PUBLIC"])
+def test_a_push_alone_or_with_scratch_cleanup_is_judged_as_before(tmp_path, monkeypatch, visibility):
+    _, env, judge = _push_rig(tmp_path, monkeypatch, visibility)
+    scratch = Path(env["TEMP"]) / "made-by-the-agent.txt"
+    scratch.write_text("x", encoding="utf-8")
+    for mode in hook_decision.RUN_MODES:
+        alone = judge(mode, "Bash", _PUSH)
+        joined = judge(mode, "Bash", "rm '%s' && %s" % (scratch.as_posix(), _PUSH))
+        assert not {"founder-data-delete", "delete-founder-data"} & set(alone["rules"] + joined["rules"]), mode
+        assert (joined["verdict"], joined["rules"]) == (alone["verdict"], alone["rules"]), (mode, alone, joined)
+        if visibility == "PRIVATE" and mode in ("Run, ask for risky", "Run without asking"):
+            assert joined["verdict"] in ("allow", "organize"), (mode, joined)
+
+
+def test_a_delete_outside_his_folders_with_a_private_push_is_still_risky(tmp_path, monkeypatch):
+    _, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    removal = "rm '%s'" % (tmp_path / "elsewhere" / "old.log").as_posix()
+    alone = judge("Run, ask for risky", "Bash", removal)
+    joined = judge("Run, ask for risky", "Bash", removal + " && " + _PUSH)
+    assert alone["verdict"] != "allow"
+    assert (joined["verdict"], joined["rules"]) == (alone["verdict"], alone["rules"]), (alone, joined)
+
+
+# A delete word that is not a delete command leaves an ordinary push as it was.
+_NOT_A_DELETE = ["git rm old.py && git commit -m x && " + _PUSH, "git rm -r --cached build && " + _PUSH,
+                 "docker rm x && " + _PUSH, _PUSH + " # rm later", 'git commit -m "drop the rm step" && ' + _PUSH,
+                 'git commit -m "del old rows; rd fix" && ' + _PUSH, "git commit -m 'remove rm calls' && " + _PUSH,
+                 "sudo docker rm x && " + _PUSH, "git log | xargs git rm && " + _PUSH]
+
+
+@pytest.mark.parametrize("visibility", ["PRIVATE", "PUBLIC"])
+def test_a_delete_word_that_is_no_command_leaves_the_push_as_it_was(tmp_path, monkeypatch, visibility):
+    _, _, judge = _push_rig(tmp_path, monkeypatch, visibility)
+    for mode in hook_decision.RUN_MODES:
+        alone = judge(mode, "Bash", _PUSH)
+        for line in _NOT_A_DELETE:
+            decision = judge(mode, "Bash", line)
+            assert (decision["verdict"], decision["rules"]) == (alone["verdict"], alone["rules"]), (mode, line, decision)
+
+
+_WRAPPED = ["sudo rm -r {x}", "sudo -u root rm -r {x}", "cmd /c del {x}", 'bash -c "rm -r {x}"',
+            'powershell -Command "Remove-Item {x}"', "ls {x} | xargs rm", "find {x} -delete", "find {x} -exec rm {{}} ;",
+            "FOO=1 rm {x}", "C:/tools/rm.exe {x}", "(rm {x})", "$(rm {x})", 'python -c "shutil.rmtree(\'{x}\')"',
+            "git clean -fdx", "git reset --hard", "echo start\nrm {x}\necho done",
+            # an import first: the code holds a semicolon and a space
+            'python -c "import shutil; shutil.rmtree(\'{x}\')"', 'python -c "import os; os.remove(\'{x}\')"',
+            'bash -c "python -c \\"import os; os.remove(\'{x}\')\\""']
+
+
+# The module reads no Node removal call, alone or joined: a push line with one is only never looser than it alone.
+@pytest.mark.parametrize("removal", ["node -e \"const fs = require('fs'); fs.rmSync('{x}')\"",
+                                     "node -e \"import('fs'); shutil.rmtree('{x}')\""])
+def test_node_code_joined_to_a_push_is_never_looser_than_alone(tmp_path, monkeypatch, removal):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    removal = removal.format(x=(work / "90.ARCHIVE" / "mixed").as_posix())
+    rank = {"allow": 0, "organize": 0, "ask": 1, "refuse": 2}
+    for mode in ("Ask me", "Run, ask for risky", "Run without asking"):
+        alone, push = judge(mode, "Bash", removal), judge(mode, "Bash", _PUSH)
+        for line in (removal + " && " + _PUSH, _PUSH + " && " + removal):
+            joined = judge(mode, "Bash", line)
+            assert rank[joined["verdict"]] >= max(rank[alone["verdict"]], rank[push["verdict"]]), (mode, line, joined)
+
+
+@pytest.mark.parametrize("removal", _WRAPPED)
+def test_a_wrapped_delete_joined_to_a_push_is_never_looser_than_alone(tmp_path, monkeypatch, removal):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    held = work / "90.ARCHIVE" / "mixed"
+    held.mkdir(parents=True)
+    (held / "brief.docx").write_bytes(b"x")
+    removal = removal.format(x=held.as_posix())
+    rank = {"allow": 0, "organize": 0, "ask": 1, "refuse": 2}
+    assert hook_decision._line_deletes(removal + " && " + _PUSH)
+    for mode in ("Ask me", "Run, ask for risky", "Run without asking"):
+        alone, push = judge(mode, "Bash", removal), judge(mode, "Bash", _PUSH)
+        for line in (removal + " && " + _PUSH, _PUSH + " && " + removal):
+            joined = judge(mode, "Bash", line)
+            assert rank[joined["verdict"]] >= max(rank[alone["verdict"]], rank[push["verdict"]]), (mode, line, joined)
+
+
+@pytest.mark.parametrize("command", ["rm -rf out && git push", "git status; rm x", "ls | rd x",
+                                     "echo ok && Remove-Item x && git push origin main"])
+def test_a_late_check_never_lets_a_delete_or_push_through(command):
+    assert not hook_decision._plain_work(command)
+
+
+# A shell started with -c and a deleting find, alone on the line: judged like the plain verb on the same target.
+_STARTED = [("Bash", 'bash -c "rm -r \'{t}\'"'), ("Bash", "sh -c 'rm -r \"{t}\"'"), ("Bash", "find '{t}' -delete"),
+            ("Bash", "find '{t}' -exec rm {{}} +"), ("PowerShell", "try {{ Remove-Item '{t}' -Recurse }} catch {{}}"),
+            ("PowerShell", "Get-ChildItem '{t}' | ForEach-Object {{ Remove-Item $_ }}")]
+
+
+@pytest.mark.parametrize("tool, started", _STARTED)
+def test_a_started_delete_is_judged_like_the_plain_one(tmp_path, monkeypatch, tool, started):
+    work, env, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    held = work / "90.ARCHIVE" / "mixed"
+    held.mkdir(parents=True)
+    (held / "brief.docx").write_bytes(b"x")
+    scratch = Path(env["TEMP"]) / "lane-scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    plain = "rm -r '{t}'" if tool == "Bash" else "Remove-Item '{t}' -Recurse"
+    for target, rule in ((held, "founder-data-delete"), (work, "delete-founder-data"), (scratch, None)):
+        path = target.as_posix()
+        for mode in hook_decision.RUN_MODES:
+            want, got = judge(mode, tool, plain.format(t=path)), judge(mode, tool, started.format(t=path))
+            assert (got["verdict"], got["rules"]) == (want["verdict"], want["rules"]), (mode, target, want, got)
+            if rule and mode != "Plan only":
+                assert rule in got["rules"], (mode, target, got)
+            if not rule:
+                assert not {"founder-data-delete", "delete-founder-data"} & set(got["rules"]), (mode, got)
+
+
+def test_a_find_for_caches_in_his_project_stays_as_free_as_rm_of_them(tmp_path, monkeypatch):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    project = (work / "10.PRODUCT" / "app").as_posix()
+    want = judge("Run, ask for risky", "Bash", "rm -rf '%s/__pycache__'" % project)
+    got = judge("Run, ask for risky", "Bash", "find '%s' -name __pycache__ -exec rm -rf {} +" % project)
+    assert (got["verdict"], got["rules"]) == (want["verdict"], want["rules"]), (want, got)
+
+
+@pytest.mark.parametrize("line", ["try {{ Remove-Item '{t}' -Recurse }} catch {{}}",
+                                  "try{{rm '{t}'}}catch{{}}",
+                                  "Get-ChildItem '{t}' | ForEach-Object {{ Remove-Item $_ }}"])
+def test_a_blocked_delete_joined_to_a_push_keeps_the_delete_check(tmp_path, monkeypatch, line):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    held = work / "90.ARCHIVE" / "mixed"
+    held.mkdir(parents=True)
+    (held / "brief.docx").write_bytes(b"x")
+    removal = line.format(t=held.as_posix())
+    for joined in (removal + "; " + _PUSH, _PUSH + "; " + removal):
+        for mode in hook_decision.RUN_MODES:
+            decision = judge(mode, "PowerShell", joined)
+            if mode == "Plan only":
+                assert decision["verdict"] == "refuse", (mode, joined, decision)
+                continue
+            assert decision["verdict"] == "ask" and "founder-data-delete" in decision["rules"], (mode, joined, decision)
+
+
+def test_a_delete_and_push_from_a_read_only_workspace_is_refused_like_the_delete(tmp_path, monkeypatch):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    (tmp_path / "state" / "settings" / "workspaces.json").write_text(
+        json.dumps({"roots": [{"root_id": "r", "path": str(work), "readOnly": True}]}), encoding="utf-8")
+    old = (work / "10.PRODUCT" / "app" / "old.log").as_posix()
+    for line in ("rm '%s'" % old, "rm '%s' && %s" % (old, _PUSH), 'bash -c "rm \'%s\'"' % old):
+        decision = judge("Run without asking", "Bash", line)
+        assert decision["verdict"] == "refuse" and "workspace-read-only" in decision["rules"], (line, decision)
+    assert "workspace-read-only" not in judge("Run without asking", "Bash", _PUSH)["rules"]
+
+
+def test_a_delete_and_push_card_says_the_delete_first_then_the_push(tmp_path, monkeypatch):
+    work, _, _ = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    held = work / "90.ARCHIVE" / "mixed"
+    held.mkdir(parents=True)
+    (held / "brief.docx").write_bytes(b"x")
+    line = "rm -r '%s' && %s" % (held.as_posix(), _PUSH)
+    event = {"tool": "Bash", "input": {"command": line}, "cwd": str(work / "10.PRODUCT" / "app")}
+    card = hook_decision.ask_payload(event, "publish", event["input"])
+    assert card["what"].startswith("Delete mixed") and ", then Push" in card["what"], card
+    assert card["undo"].startswith("No. A deleted item does not come back"), card
+    assert str(held) in card["target"], card

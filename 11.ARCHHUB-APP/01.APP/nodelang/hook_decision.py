@@ -96,7 +96,7 @@ when { context.client_data };
 // Deleting client or personal files, a workspace root, or his files outside his registered workspaces.
 // Any other delete of his files is his Approve card (founder-data-delete), never a refusal.
 @id("delete-founder-data")
-forbid (principal, action == Action::"delete", resource)
+forbid (principal, action, resource)
 when { context.founder_data };
 
 // Driving the founder's screen (mouse, keyboard, apps) while he works.
@@ -838,7 +838,8 @@ def classify(event: dict, environment) -> tuple[str, dict]:
     if _SHELL.match(tool):
         if _publishes(command) or (command and _publish_text(command, event.get("cwd") or "")):
             return "publish", facts
-        if _deletes_files(command):
+        # bash -c "rm x" and find -delete carry their verb where _deletes_files does not look
+        if _deletes_files(command) or (_WRAPPED_HINT.search(command) and _line_deletes(_HEREDOC.sub(" ", command))):
             return "delete", facts
         # sls reads (Select-String) only in PowerShell; under another shell it is the Serverless Framework
         if _workspace_read_commands(command) and (re.search(r"(?i)powershell|pwsh", tool) or not any(
@@ -1274,15 +1275,59 @@ def _deletes_files(command: str) -> bool:
     return bool(_DELETE_CMD.search(shell))
 
 
+_TRY_BLOCK = re.compile(r"(?i)(?<![\w-])try\s*\{")
+_WRAPPED_HINT = re.compile(r"(?i)\bfind\b|sh(?:\.exe)?[\"']?\s+(?:-{1,2}[\w-]+\s+)*-[a-z]*c\b|\btry\s*\{|(?:pwsh|powershell)\b[^\n]*?\s-c(?:ommand)?\b|\bcmd(?:\.exe)?[\"\']?\s+/[ck]\b")
+_HEREDOC = re.compile(r"(?ms)<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?^\1\s*$")
+
+
+def _wrapped_delete_targets(tokens: list[str], cwd: str):
+    """What bash -c, pwsh -Command, cmd /c or a deleting find removes; None when the stage is none of these."""
+    while tokens and (_program_name(tokens[0]) in ("sudo", "doas", "env") or re.fullmatch(r"\w+=.*", tokens[0])):
+        tokens = tokens[1:]
+    if not tokens:
+        return None
+    name, args = _program_name(tokens[0]), tokens[1:]
+    flag = (r"-[a-zA-Z]*c[a-zA-Z]*" if name in _SHELLS else r"(?i)-c|-command" if name in _PWSH
+            else r"(?i)/[ck]" if name == "cmd" else None)
+    if flag:
+        for index, arg in enumerate(args[:-1]):
+            if re.fullmatch(flag, arg):
+                rest = args[index + 1:]
+                return _delete_targets(rest[0] if name in _SHELLS else " ".join(rest), cwd)
+        return None
+    if name != "find" or not _delete_leaf(name, args, cwd, 0):
+        return None
+    roots = []
+    for arg in args:
+        if arg in ("-H", "-L", "-P"):
+            continue
+        if arg.startswith(("-", "(", "!", "\\")):
+            break
+        roots.append(arg)
+    roots = roots or [cwd]
+    wanted = [after for arg, after in zip(args, args[1:]) if arg in ("-name", "-iname")]
+    if len(wanted) == 1 and not {"-o", "-or", "-not", "!", "(", "\\("} & set(args):
+        # one name filter: judged as rm of that name under each start, so caches stay as free as under rm
+        roots = [root.rstrip("/\\") + "/" + wanted[0] for root in roots]
+    return roots
+
+
 def _delete_targets(command: str, cwd: str) -> list[str]:
     """Paths a delete will actually remove. Filters, expressions, and other quotes are ignored."""
     targets = [match.group("path") for match in _QUOTED_DELETE.finditer(command)]
     for match in _PY_REMOVAL_PATH.finditer(command):
         targets.append(match.group("path") or match.group("path2"))
     targets += ["%s:\\" % match.group(1) for match in _FORMAT_DRIVE.finditer(command)]
-    for statement in _groups(_tokenize(command), _STATEMENT):
+    # try {x} catch {}: the braces are blocks, so what they hold is its own statement
+    blocks = re.sub(r"[{}]", " ; ", command) if _TRY_BLOCK.search(command) else command
+    for statement in _groups(_tokenize(blocks), _STATEMENT):
         previous = None
         for stage in _groups(statement, {"|"}):
+            inner = _wrapped_delete_targets(stage, cwd)
+            if inner is not None:
+                targets.extend(inner)
+                previous = None
+                continue
             kind, paths, repo = _classify_stage(stage, cwd)
             if kind == "list":
                 previous = paths
@@ -3386,7 +3431,7 @@ def _call_path(event: dict):
 
 def read_only_workspace(event: dict, action: str, environment) -> str:
     """The read-only workspace a write or delete lands in (Settings > This PC > Read-only for agents), else ''."""
-    if action not in ("write", "delete"):
+    if action != "write" and not _deletes(action, event["input"]):
         return ""
     from .settings_owner import read_only_workspace_roots
     path = _call_path(event)
@@ -3785,6 +3830,16 @@ def _risky_code(text: str, leaf) -> bool:
 
 def _wrapped(argv: list, cwd: str, depth: int, leaf) -> bool:
     """The program a wrapper or runner starts: its first plain word, or any known program or script after it."""
+    if leaf is _delete_leaf:  # sudo -u x, xargs -n 1, timeout 5: the verb after the wrapper's own options
+        for index in range(1, len(argv)):
+            word, name = argv[index], _program_name(argv[index])
+            if name in _DELETE_VERBS or name == "find":
+                if _runs(argv[index:], cwd, depth, leaf):
+                    return True
+                break
+            if not (word.startswith(("-", "/")) or re.fullmatch(r"\w+=.*|\d+[smhd]?", word)
+                    or argv[index - 1].startswith("-") and name not in _KNOWN):
+                break  # sudo docker rm, xargs git rm: that word is the program, what follows is its own
     first = next((index for index, arg in enumerate(argv) if index and not arg.startswith("-")
                   and not re.fullmatch(r"\w+=.*", arg)), None)
     return any(_runs(argv[index:], cwd, depth, leaf) for index in range(1, len(argv)) if index == first
@@ -4143,6 +4198,45 @@ def _ships_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
     return name == "gh" and _gh_writes(low) and any(re.search(r"repos/[^/]+/[^/]+/releases", arg) for arg in low)
 
 
+def _delete_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
+    """A program and its words delete files: a delete verb, find -delete / -exec rm, git clean -f or reset --hard,
+    a format, or a removal call. git rm and docker rm are subcommands, not this."""
+    if name in _DELETE_VERBS or name.endswith("]::delete"):
+        return True
+    low = [arg.lower() for arg in args]
+    if any(arg.startswith("{") and " " not in arg and _runs([arg[1:]] + args[index + 1:], cwd, depth + 1, _delete_leaf)
+           for index, arg in enumerate(args)):
+        return True  # ForEach-Object { rm $_ }
+    if name == "find":
+        return "-delete" in low or any(arg in ("-exec", "-execdir", "-ok") and _program_name(after) in _DELETE_VERBS
+                                       for arg, after in zip(low, args[1:]))
+    if name == "git":
+        index = 0
+        while index < len(args) and args[index].startswith("-"):
+            index += 2 if args[index] in _GIT_VALUE_FLAGS else 1
+        sub, rest = low[index:index + 1], low[index + 1:]
+        return (sub == ["clean"] and any(re.match(r"-\w*f|--force", arg) for arg in rest)
+                or sub == ["reset"] and "--hard" in rest)
+    if name == "format":
+        return any(re.fullmatch(r"[a-z]:", arg) for arg in low)
+    code = _code(args) if _INTERPRETER.fullmatch(name) else None
+    return bool(code and (_FILE_REMOVAL_CALL.search(code) or _QUOTED_DELETE.search(code)))
+
+
+# A quoted text (kept whole), or a comment to the end of its line.
+_QUOTED_OR_COMMENT = re.compile(_QUOTED.pattern + r"|(?<![^\s;&|()])#[^\n]*")
+
+
+def _line_deletes(command: str) -> bool:
+    """A delete at command position somewhere on this line: not a word in a message, a comment or a subcommand."""
+    text = _QUOTED_OR_COMMENT.sub(lambda m: "" if m.group(0).startswith("#") else m.group(0), command)
+    unquoted = _QUOTED.sub(lambda m: "''" if re.search(r"\s", m.group(0)) else m.group(0), text)
+    live = _QUOTED.sub(lambda m: "''" if m.group(2) is not None else m.group(0), text)  # single quotes run nothing
+    return (bool(_FILE_REMOVAL_CALL.search(unquoted)) or _text_runs(text, "", 0, _delete_leaf)
+            or bool(_TRY_BLOCK.search(unquoted)) and _text_runs(re.sub(r"[{}]", ";", text), "", 0, _delete_leaf)
+            or any(_text_runs(body, "", 1, _delete_leaf) for _start, _end, body in _substitutions(live)))
+
+
 def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
     """Some command this shell text runs does what leaf judges, at any depth of shell wrappers, through variables,
     aliases, command substitution, and text (or base64) piped or redirected into a shell, iex or xargs."""
@@ -4151,7 +4245,8 @@ def _text_runs(text: str, cwd: str, depth: int, leaf) -> bool:
     # each body is shorter than its line, so this ends; it spends none of the wrapper depth
     if leaf is _deploy_leaf and any(_text_runs(inner, cwd, depth, leaf) for inner in _quoted_runs(text)):
         return True  # "$(fly deploy)": quoted, and still run
-    for body in _reads(text):
+    # _reads joins ('x') to x, which would unmake a removal call: a delete is also read as typed
+    for body in ([text] if leaf is _delete_leaf else []) + _reads(text):
         commands = _resolve(_lines(body))
         # cd x && ./run.ps1: the script is read where it runs. A cd can fail (cd missing || ./run.ps1) and popd can
         # return, so every folder the line may be in is judged: any of them running it counts (fail closed).
@@ -5055,6 +5150,14 @@ def _strictest(permissions: dict, names) -> str | None:
     return next((mode for mode in ("Off", "Ask", "Allowed") if mode in modes), None)
 
 
+def _deletes(action: str, data) -> bool:
+    """A delete, or a push or post whose command line also deletes files: its targets are judged as a delete's."""
+    if action != "publish" or not isinstance(data, dict):
+        return action == "delete"
+    command = data.get("command") or data.get("cmd") or ""
+    return _line_deletes(" ".join(map(str, command)) if isinstance(command, list) else str(command))
+
+
 def mode_verdict(event: dict, action: str, permissions: dict, environment, scope: dict | None = None):
     """(verdict, rule) from the Settings parameters, or None when they change nothing.
 
@@ -5068,8 +5171,9 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     data = event["input"]
     if run == "Plan only" and action != "read":
         return "refuse", "plan-only"
-    founder = action == "delete" and event.get("_founder_ask")
-    if action == "delete" and founder is None:  # a card judged again (no decide() before it): judge the delete here
+    deletes = _deletes(action, data)
+    founder = deletes and event.get("_founder_ask")
+    if deletes and founder is None:  # a card judged again (no decide() before it): judge the delete here
         command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
         command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
         founder = founder_data_targeted(command, event.get("cwd") or "", environment, session=event.get("session") or "")
@@ -5221,7 +5325,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     if remembered:
         scope["allowedBy"] = remembered["id"]  # the decision log names the rule that let it run
         return None  # a remembered rule of this project or session allows it (tool-ask was answered above)
-    if run == "Run, ask for risky" and (action == "delete" and _deletes_elsewhere(data, event.get("cwd") or "", environment)
+    if run == "Run, ask for risky" and (deletes and _deletes_elsewhere(data, event.get("cwd") or "", environment)
                                         or action in ("publish", "send") and leaves_account):
         return "ask", "risky-action"
     if run in ("Run, ask for risky", "Run without asking"):
@@ -5597,7 +5701,7 @@ def cedar_forbids(action: str, context: dict, vendor: str):
     named = [rule for rule, hit in (
         ("secret-going-public", leaves and context.get("secret")),
         ("client-data-going-public", leaves and context.get("client_data")),
-        ("delete-founder-data", action == "delete" and context.get("founder_data")),
+        ("delete-founder-data", context.get("founder_data")),
         ("use-founder-screen", action == "screen"),
         ("lethal-trifecta", leaves and context.get("trifecta")),
         ("banned-package", context.get("banned_package"))) if hit]
@@ -6203,8 +6307,9 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
     # Categorize, drafts, his Drive, his Notion and Workshop stay in his account.
     # A secret on any outbound send is still refused. Ask first can hold a real send.
     goes_public = _leaves_his_account(action, event["tool"], event["input"], event.get("cwd") or "")
+    deletes = _deletes(action, event["input"])
     founder = (_founder_targets(facts["command"], event["cwd"], environment, session=event['session'])
-               if action == "delete" else [])
+               if deletes else [])
     hard = any(_hard_delete(path, environment) for path in founder)
     event["_founder_ask"] = bool(founder) and not hard  # mode_verdict turns it into his Approve card
     # A push to his own public repository is routine, but client folders named in it still never go out.
@@ -6357,7 +6462,7 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
         decision["route"] = "effect_check"  # B11's Revit bridge runs the effect check on this typed verb
     # a call carrying a secret never has its paths copied into the decision or its log (Codex 6b3fa1d1f22e)
     if verdict == "refuse" and not secret:
-        paths = _delete_targets(facts["command"], event["cwd"]) if action == "delete" else []
+        paths = _delete_targets(facts["command"], event["cwd"]) if deletes else []
         for key in ("file_path", "path", "filePath"):
             if isinstance(event["input"], dict) and isinstance(event["input"].get(key), str):
                 paths.append(event["input"][key])
@@ -7484,6 +7589,14 @@ def ask_payload(event, action, data, *, git=True, script_binding=None) -> dict:
             payload.update(_git_push_payload(run, str(event.get("cwd") or ""), git))
         if action == "delete" and git:  # measured once, when the card is made
             payload.update(_delete_payload(run, str(event.get("cwd") or "")))
+        elif action == "publish" and git and _line_deletes(run):
+            # the delete runs first and cannot be taken back: the card says it first, then names the push or post
+            removed = _delete_payload(run, str(event.get("cwd") or "")) or {"what": "Delete files"}
+            removed["what"] += ", then " + (payload.get("what") or ("post to %s" % payload["to"] if payload.get("to")
+                                                                    else "post"))
+            removed["undo"] = "No. A deleted item does not come back from here. " + (
+                "After it: " + payload["undo"] if payload.get("undo") else "What is posted is seen at once.")
+            payload.update(removed)
     code = '\n\n'.join(src['code'] for src in sources if isinstance(src.get('code'), str))
     if code:
         change = pick(('transaction_name', 'summary', 'description'))

@@ -1023,3 +1023,43 @@ def test_a_delete_and_push_card_says_the_delete_first_then_the_push(tmp_path, mo
     assert card["what"].startswith("Delete mixed") and ", then Push" in card["what"], card
     assert card["undo"].startswith("No. A deleted item does not come back"), card
     assert str(held) in card["target"], card
+
+
+# Every one of these names no path where the plain delete reader looks: each must still ask for his files.
+_HIDDEN = [("PowerShell", "try {{ Get-ChildItem '{t}' | ForEach-Object {{ Remove-Item $_ }} }} catch {{}}"),
+           ("PowerShell", "Get-ChildItem '{t}' | ForEach-Object {{ $n = 1; Remove-Item $_ }}"),
+           ("PowerShell", "Get-ChildItem '{t}' | ForEach-Object {{Remove-Item $_}}"),
+           ("PowerShell", "Get-ChildItem '{t}' | %{{Remove-Item $_.FullName}}"),
+           ("Bash", "find '{t}' -type f | xargs rm"), ("Bash", "find '{t}' -type f -print0 | xargs -0 rm"),
+           ("Bash", 'cmd //c "rd /s /q {t}"'), ("Bash", 'cmd /r "rd /s /q {t}"'), ("Bash", "(rm -r '{t}')"),
+           ("Bash", "(cd . && rm -rf '{t}')"), ("Bash", "powershell \"Remove-Item '{t}' -Recurse\""),
+           ("Bash", "bash -o pipefail -c \"rm -r '{t}'\""),
+           ("Bash", "find '{t}' -type f -exec sh -c 'rm \"$1\"' _ {{}} +")]
+
+
+@pytest.mark.parametrize("tool, hidden", _HIDDEN)
+def test_a_hidden_delete_of_his_files_asks_alone_and_joined(tmp_path, monkeypatch, tool, hidden):
+    work, env, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    held = work / "90.ARCHIVE" / "mixed"
+    held.mkdir(parents=True)
+    (held / "brief.docx").write_bytes(b"x")
+    line = hidden.format(t=held.as_posix())
+    for command in (line, line + "; " + _PUSH, _PUSH + "; " + line):
+        for mode in ("Ask me", "Run, ask for risky", "Run without asking"):
+            decision = judge(mode, tool, command)
+            assert decision["verdict"] == "ask" and "founder-data-delete" in decision["rules"], (mode, command, decision)
+    scratch = Path(env["TEMP"]) / "lane-scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    free = judge("Run without asking", tool, hidden.format(t=scratch.as_posix()))
+    assert free["verdict"] in ("allow", "organize"), free
+
+
+def test_a_filtered_find_above_or_at_his_folder_is_judged(tmp_path, monkeypatch):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    (work / "10.PRODUCT" / "brief.docx").write_bytes(b"x")
+    above = judge("Run without asking", "Bash", "find '%s' -name '*.docx' -delete" % work.parent.as_posix())
+    assert above["verdict"] in ("ask", "refuse") and above["rules"], above
+    at = judge("Run without asking", "Bash", "find '%s' -type f -delete" % work.as_posix())
+    assert at["verdict"] == "ask" and "founder-data-delete" in at["rules"], at
+    caches = judge("Run without asking", "Bash", "find '%s' -name __pycache__ -exec rm -rf {} +" % work.parent.as_posix())
+    assert caches["verdict"] in ("allow", "organize"), caches

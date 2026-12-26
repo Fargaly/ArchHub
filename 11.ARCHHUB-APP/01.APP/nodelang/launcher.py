@@ -5,6 +5,7 @@ This is the sole installed Qt entry. Normal state is selected beneath
 Explicit fixture runs select ARCHHUB_TEST_STATE_DIR and never publish the
 machine's active pointer. Closing keeps it in the tray by default; Quit exits.
 """
+import ctypes
 import faulthandler
 import os, sys, time, traceback
 from pathlib import Path
@@ -34,7 +35,6 @@ for _recovery_name in ('.setup-recovery/recover.py', 'nodelang/host_addin_retarg
         _recovery_refusal, _recovery_busy = _recovery_error, isinstance(_recovery_error, _recovery.InstallBusy)
     break
 if _recovery_busy or (not _recovered and _recovery_record.exists()):
-    import ctypes
     ctypes.windll.user32.MessageBoxW(
         None, "An ArchHub update is being installed.\n\nOpen ArchHub again in a few minutes. Your work is not affected."
         if _recovery_busy else
@@ -58,6 +58,12 @@ os.environ.setdefault("QT_OPENGL", "software")
 os.environ.setdefault("DO_NOT_TRACK", "1")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nodelang.body import damage as _body_damage
+if _damage := _body_damage(_recovery_root):
+    ctypes.windll.user32.MessageBoxW(
+        None, "ArchHub cannot open because its main file, archhub.body, is damaged.\n\n"
+        "Run ArchHub Setup again to repair it. Your work is not affected.\n\n" + _damage, "ArchHub", 0x30)
+    raise SystemExit(1)
 # Windowless app: every child it starts (and Python's own `cmd /c ver`) gets no console window.
 from nodelang.hidden_children import install as _hide_children
 _hide_children()

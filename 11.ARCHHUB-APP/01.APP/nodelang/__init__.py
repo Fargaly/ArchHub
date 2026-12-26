@@ -1,5 +1,14 @@
 """File-based ArchHub runtime; importing the package executes no graph."""
 
+def _use_body():
+    """Installed ArchHub keeps its code and screens in one file, archhub.body; a checkout has none."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    if (root / "archhub.body").is_file():
+        from nodelang import body
+        body.attach(root)
+
+
 def _use_packed_runtime():
     """An agent connector reads its runtime from two zips (03.TOOLS/packaging/pack_runtime.py):
     one file read instead of hundreds, so it answers initialize fast. Only connector processes
@@ -42,4 +51,5 @@ def _use_packed_runtime():
     sys.path[0:0] = [str(folder / "site.zip"), str(folder / "stdlib.zip")]
 
 
+_use_body()
 _use_packed_runtime()

@@ -16196,6 +16196,29 @@
         "01.APP/nodelang/settings_owner.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "SLIMEBODY": {
+      "source": "Founder request, 2026-12-25: the next ArchHub update and every later one ships as the Slime ArchHub, one body file.",
+      "scope": [
+        "01.APP/nodelang/__init__.py",
+        "01.APP/nodelang/body.py",
+        "01.APP/nodelang/brain_files.py",
+        "01.APP/nodelang/hook_decision.py",
+        "01.APP/nodelang/host_addin_retarget.py",
+        "01.APP/nodelang/launcher.py",
+        "01.APP/nodelang/nograph_launcher.py",
+        "01.APP/nodelang/quiet_update.py",
+        "02.TESTS/tests_replica/test_live_fix.py",
+        "02.TESTS/tests_replica/test_pack_body.py",
+        "03.TOOLS/packaging/check_body.py",
+        "03.TOOLS/packaging/pack_body.py",
+        "03.TOOLS/tools/live_fix.py",
+        "03.TOOLS/tools/real_app_check/scenarios/first_screen.mjs",
+        "../.github/workflows/body-check.yml",
+        "../15.RELEASES/installer/ArchHub.iss",
+        "../15.RELEASES/installer/build_release.ps1",
+        "../14.DOCS/DECISIONS.md"
+      ]
     }
   }
 }

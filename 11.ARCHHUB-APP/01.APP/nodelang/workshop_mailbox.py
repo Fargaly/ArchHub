@@ -370,6 +370,45 @@ def _message_project(message):
     return str((_routing(message) or {}).get("project") or "")
 
 
+_HOOK_ROLE = re.compile(r"builder:mcp-[0-9a-f]{8}")
+
+
+def _sub_session(row):
+    """The stand-in row a hook declares for a session of no recognised app: never named, never given a task. It has no
+    door to be pushed through, so it is not a delivery address."""
+    return (row.get("runtime") in ("archhub", "mcp") and row.get("task") == "Session start"
+            and not row.get("display_name") and not row.get("title")
+            and _HOOK_ROLE.fullmatch(str(row.get("role") or "")) is not None)
+
+
+def _due(message, recipient, declarations, late=False):
+    """May this note be pushed to, or chased with, this recipient? No for a sub-session, and no for a session first
+    declared after the note was sent. The recipients stored with the note were there when it was sent."""
+    session, index = recipient.get("session"), getattr(declarations, "by_session", None)
+    row = (index.get(session) if index is not None
+           else next((value for value in declarations if value.get("session") == session), None))
+    if row is None:
+        return True   # an address, or a session found live that never declared: resolved when the note was sent
+    if _sub_session(row):
+        return False
+    if late or str(row.get("first_declared") or row.get("updated_at") or "") <= str(message.get("created_at") or ""):
+        return True
+    identity = recipient_identity(row)
+    return any(recipient_identity(kept, declarations) == identity
+               for kept in (_routing(message) or {}).get("recipients") or [])
+
+
+_BACKFILL_MINUTES = 10.0   # the loop's first-delivery window: how far back a note is still pushed for the first time
+
+
+def _due_rows(message, rows, declarations, now):
+    """The rows a note may be pushed to: those there when it was sent; with none, a recent note goes to a later one."""
+    due = [row for row in rows if _due(message, row, declarations)]
+    if due or now - datetime.fromisoformat(str(message["created_at"])).timestamp() > _BACKFILL_MINUTES * 60:
+        return due
+    return [row for row in rows if _due(message, row, declarations, late=True)]
+
+
 def _replied_author(history, message):
     """(label, session key) the answered message was written under; None for a first message."""
     reply = message.get("reply_to")
@@ -987,15 +1026,20 @@ def _acknowledged(history, message, identity, declaration=None):
                       (ROOM, message["id"], identity["sender"])).fetchone() is not None
 
 
-def _settle_waiting(history, message, declarations):
+def _settle_waiting(history, message, declarations, now=None):
     """Keep a waiting address until every named holder has received it."""
     if not history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_waiting'").fetchone():
         return True
     targets = [part for part in _header_targets(message) if part.casefold() not in _room_targets()]
     for target in targets:
         rows = _resolve(history, {**message, "content": "To " + target + ":\nx"}, declarations)
-        if not rows or not all(_acknowledged(history, message, {"sender_key": row["session"],
-                "sender": row["agent"] + " [" + row["session"] + "]"}, row) for row in rows):
+
+        def had(row):
+            return _acknowledged(history, message, {"sender_key": row["session"],
+                                 "sender": row["agent"] + " [" + row["session"] + "]"}, row)
+        due = _due_rows(message, rows, declarations, time.time() if now is None else now)
+        # Nobody due: one later holder that has read it ends the wait, so it does not stay on the list for ever.
+        if not (all(map(had, due)) if due else any(map(had, rows))):
             return False
     history._db.execute("DELETE FROM workshop_waiting WHERE message_id=?", (message["id"],))
     return True
@@ -1012,7 +1056,7 @@ def _seen(history, body, identity, runtime):
     # The roster (process liveness probes) is read before the writer is taken; receipts and settlement stay atomic.
     known = _Known(_identities(history._db))   # addressee identities only: rebuilt rows are not needed for them
     declaration = _declaration(history, identity, runtime)
-    declarations = read_declarations(history._db)
+    declarations = _Known(read_declarations(history._db))
     with history._transaction(write=True):
         history._db.execute(SCHEMA)
         for message_id in ids:
@@ -1264,7 +1308,7 @@ class WorkshopInjection:
     """Application-owned delivery of existing public room rows, with durable receipts."""
     def __init__(self, owner, transport, *, tick_seconds: float = 1.0,
                  injection_timeout_seconds: float = 10.0, coordinator_title: str = "717 coordinator (live)",
-                 backfill_minutes: float = 10.0):
+                 backfill_minutes: float = _BACKFILL_MINUTES):
         values = (tick_seconds, injection_timeout_seconds)
         if any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0 for value in values):
             raise ValueError("Workshop delivery timings must be positive")
@@ -1339,11 +1383,21 @@ class WorkshopInjection:
                 "SELECT id FROM messages m WHERE conversation_id=? AND idempotency_key>=? AND idempotency_key<? "
                 "AND author=?" + (
                 " AND NOT EXISTS (SELECT 1 FROM workshop_claims c WHERE c.message_id=m.id AND c.step='escalation')"
-                if claims else "") + " ORDER BY sequence LIMIT ?",
+                if claims else "") + " ORDER BY sequence DESC LIMIT ?",
                 (ROOM, _ESCALATION_KEY, _ESCALATION_KEY[:-1] + ";", DELIVERY_AUTHOR, params["escalation_batch"]))]
         for note_id in unclaimed:
             note = history.get(ROOM, note_id, principal=DELIVERY_AUTHOR)
-            if note is not None and self._push_escalation(history, note, declarations, now):
+            if note is None:
+                continue
+            asked = history.get(ROOM, note["reply_to"], principal=DELIVERY_AUTHOR) if note["reply_to"] else None
+            if asked is not None and note["refs"] and not _due(asked, {"session": note["refs"][0]}, declarations):
+                # About a sub-session or a later session: closed here, never pushed.
+                if claim_delivery(history, note, {**_ESCALATION_CLAIM, "agent": "not pushed"}, "escalation",
+                                  "watch", now=now)[0]:
+                    record_claim_outcome(history, note_id, _ESCALATION_CLAIM, "escalation", "refused",
+                                         "its session was not there when the message was sent")
+                continue
+            if self._push_escalation(history, note, declarations, now):
                 return True   # one effect per pass
         with history._transaction():
             rows = history._db.execute("SELECT reply_to, content, created_at FROM messages WHERE conversation_id=? "
@@ -1376,6 +1430,8 @@ class WorkshopInjection:
             runtime = addressed.get("runtime") or attempt.get("runtime")
             native_id = addressed.get("native_session_id") or attempt.get("native_session_id")
             target = {"session":session, "runtime":runtime, "native_session_id":native_id}
+            if not _due(message, target, declarations):
+                continue   # an attempt recorded for a sub-session or a later session is never followed up
             # The latest claimed or recorded delivery step decides what happens next, not the initial one alone.
             identity, order = recipient_identity(target, declarations), ("initial",) + WATCH_STEPS[:-1]
             with history._transaction():
@@ -1438,15 +1494,24 @@ class WorkshopInjection:
         return False
 
     def _escalate(self, history, message, target, recipient, elapsed, declarations, now):
-        """Escalate once: the shared claim, the escalated receipt and the coordinator note commit together (a stop
-        leaves none of them, and the next pass redoes it); the coordinator push follows, under its own claim. The
-        recipient is not pushed again, and the message's outcome stays uncertain. False when another watcher won."""
+        """Escalate once per message: the shared claim, the escalated receipt and the coordinator note commit together
+        (a stop leaves none of them, and the next pass redoes it); the coordinator push follows, under its own claim.
+        The recipient is not pushed again, and the message's outcome stays uncertain. False when the message already
+        has its note, under any session, or another watcher won."""
         label, separator, _session = message["author"].removesuffix("]").rpartition(" [")
         to = "717" + (", " + label if separator and label else "")  # the asking agent too; never the founder
         text = ("%s has not answered Workshop message %s after %d s and %d follow-ups. Reach it another way "
                 "or reassign the work." % (recipient["agent"], message["id"], elapsed, len(WATCH_STEPS) - 1))
+        others = [row.get("agent") or row.get("session") for row in (_routing(message) or {}).get("recipients") or []
+                  if row.get("session") != recipient["session"]]
+        if others:
+            text += " Also addressed: " + ", ".join(others) + "."
         key = _ESCALATION_KEY + sha256((message["id"] + "\0" + recipient["session"]).encode()).hexdigest()
         with history._transaction(write=True):
+            if history._db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND reply_to=? AND author=? "
+                    "AND idempotency_key>=? AND idempotency_key<? LIMIT 1",
+                    (ROOM, message["id"], DELIVERY_AUTHOR, "workshop-escalation:", "workshop-escalation;")).fetchone():
+                return False
             if not claim_delivery(history, message, target, "escalated", "watch", now=now, declarations=declarations)[0]:
                 return False
             _delivery_receipt(history, message, recipient, "escalated", now=now, via="workshop", status="not-pushed",
@@ -1636,7 +1701,7 @@ class WorkshopInjection:
                     self._pending.pop(message_id, None)
                     continue
                 recorded = delivery_events(history, message)
-            if message["id"] in waiting_ids and _settle_waiting(history, message, declarations):
+            if message["id"] in waiting_ids and _settle_waiting(history, message, declarations, now):
                 self._pending.pop(message["id"], None)
                 self._progress = True
                 continue
@@ -1672,6 +1737,8 @@ class WorkshopInjection:
             live = _resolver(declarations).live
             if not recipients or not any(recipient_identity(row, declarations) in live for row in recipients):
                 recipients = _resolve(history, message, declarations)
+            # A sub-session, or a session first declared after the note, is not pushed; the note stays in the room.
+            recipients = _due_rows(message, recipients, declarations, now)
             controls = [events["native-control"] for events in recorded.values() if "native-control" in events]
             asks_for_reply = _asks_for_reply(message)
             settled = bool(recipients)
@@ -2115,6 +2182,9 @@ def _declare(history, body, context, identity, runtime, peer, native_session):
         changed = old is None or any(old.get(key) != value for key, value in row.items())
         row.update(version=(old["version"] if old else 0) + int(changed),
                    updated_at=datetime.now(timezone.utc).isoformat())
+        # first_declared: when this session first appeared, kept by every re-declare. A row written before the field has
+        # only its last declaration's time, the earliest one still known.
+        row["first_declared"] = (old or {}).get("first_declared") or (old or {}).get("updated_at") or row["updated_at"]
         history._db.execute("INSERT INTO workshop_declarations VALUES(?,?) ON CONFLICT(root) "
                             "DO UPDATE SET record=excluded.record", (root, json.dumps(row)))
         for archived in expired:
@@ -2554,7 +2624,7 @@ def _deliver_now(database, result, body, identity):
         message = selected.get(ROOM, result["message_id"], principal=DELIVERY_AUTHOR)
         recipients = [row for row in (_routing(message) or {}).get("recipients", [])
                       if row.get("session") != identity["sender_key"]]
-        current = read_declarations(selected._db)
+        current = _Known(read_declarations(selected._db))
         live = {recipient_identity(row) for row in current}
         if not recipients or not any(recipient_identity(row, current) in live or row["session"].startswith("native:")
                                      for row in recipients):
@@ -2578,8 +2648,12 @@ def _deliver_now(database, result, body, identity):
                 recipients = found if len(found) == 1 else []
         # The sender passed the agent-session check in call(): one of the founder's own agents, so its message lands
         # mid-turn like his chat does ('prompting' is held for approval in a bypass-mode Claude session).
-        rows = deliver(selected, result["message_id"], recipients, identity["sender_label"], body["text"],
+        due = _due_rows(message, recipients, current, time.time())
+        rows = deliver(selected, result["message_id"], due, identity["sender_label"], body["text"],
                        permission_mode="bypass")
+        if recipients and not due:
+            rows = [{"agent": body["to"], "state": "pending",
+                     "reason": "Recorded; do not send it again. No session to push to now."}]
         if recipients:
             _settle_waiting(selected, message, current)
         if not recipients and not founder:

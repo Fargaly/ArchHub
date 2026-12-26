@@ -54,7 +54,7 @@ _INSTALLER_BYTES = 1024 * 1024 * 1024
 _THREAD_LOCK = threading.Lock()
 _PAYLOAD_DIRS = ("nodelang", "app", "runtime", "tools", "bridges", "licenses", "wheelhouse")
 _PAYLOAD_FILES = ("BUILD_ID", "BUILD_METADATA.json", "colleague_setup.py",
-                  "requirements.txt", "ArchHub.vbs", "ArchHub.bat", "archhub.ico", "NOTICE", "HOST_ARTIFACTS.json")
+                  "requirements.txt", "ArchHub.vbs", "ArchHub.bat", "archhub.ico", "NOTICE", "HOST_ARTIFACTS.json", "archhub.body")
 _ROLLBACK_BYTES = 2 * 1024 * 1024 * 1024
 
 # The installed payload and the current plain-file owners. User documents are

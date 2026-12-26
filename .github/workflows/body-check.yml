@@ -55,6 +55,7 @@ jobs:
           if ($said[-1] -notmatch '^9 failed' -or $said[-1] -match 'passed|skipped|error') { throw 'a new test does not fail without its fix' }
           exit 0
       - name: Build the body, start the three copies, measure
+        if: ${{ !cancelled() }}  # also after a failed test step, which still fails the job
         shell: pwsh
         run: python -B 11.ARCHHUB-APP/03.TOOLS/packaging/check_body.py --work "$env:RUNNER_TEMP/body-check" --out "$env:RUNNER_TEMP/body-measurements.json"
       - uses: actions/upload-artifact@v7

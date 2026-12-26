@@ -122,10 +122,11 @@ sys.stdout.reconfigure(encoding='utf-8'); print(baboom_approval_html({'id': 'a'}
 
 
 def test_programs_started_by_their_path_are_on_the_disk(packed):
-    for name in ('pdftoppm.py', 'daily_work_worker.py'):
-        done = subprocess.run([sys.executable, '-I', '-B', str(packed / 'one/folder/nodelang' / name)],
-                              capture_output=True, text=True, timeout=60)
-        assert "can't open file" not in done.stderr, name
+    # Asked of the disk: the test harness starts scripts through its own guard, so Python's message for a missing one differs.
+    folder = packed / 'one/folder/nodelang'
+    assert [name for name in ('pdftoppm.py', 'daily_work_worker.py') if not (folder / name).is_file()] == []
+    done = subprocess.run([sys.executable, '-I', '-B', str(folder / 'pdftoppm.py'), '-v'], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
 
 
 def test_the_safety_hook_reads_its_list_beside_a_damaged_body(packed, tmp_path):

@@ -1351,16 +1351,20 @@ def _find_roots(args: list, cwd: str, environment) -> list:
         if arg.startswith(("-", "(", "!", "\\")):
             break
         starts.append(arg)
-    wanted = [after for arg, after in zip(args, args[1:]) if arg in ("-name", "-iname")]
+    # a filter narrows only what stands before the action: find . -delete -name x removes everything first
+    acts = next((at for at, arg in enumerate(args) if arg in ("-delete", "-exec", "-execdir", "-ok")), len(args))
+    wanted = [after for arg, after in zip(args[:acts], args[1:acts]) if arg in ("-name", "-iname")]
     one = wanted[0] if len(wanted) == 1 and not {"-o", "-or", "-not", "!", "(", "\\("} & set(args) else ""
     filtered = bool({"-name", "-iname", "-path", "-regex", "-type", "-mtime", "-mmin", "-size", "-newer",
                      "-empty"} & set(args))
     protected = [_norm(root) for root in _founder_roots(environment) + _registered_workspaces(environment)]
     found = []
+    # Windows cannot look up a path with a wildcard, so a stand-in names "what the filter matches" in that folder
+    glob = any(char in one for char in "*?[")
     for start in starts or [cwd]:
         base = start.rstrip("/\\") or start
         if one in _CACHE_NAMES:
-            found.append(base + "/" + one)
+            found.append(base + "/" + ("__pycache__" if glob else one))
             continue
         here = _resolve_target(start, cwd, environment)
         # a start folder above one of his folders reaches into it: the folder itself is judged
@@ -1368,9 +1372,9 @@ def _find_roots(args: list, cwd: str, environment) -> list:
         if above:
             found.append(start)
         elif one:
-            found.append(base + "/" + one)
+            found.append(base + "/" + ("(matched)" if glob else one))
         elif filtered and _norm(here) in protected:
-            found.append(base + "/*")  # some of what his folder holds: he is asked, the folder itself is not refused
+            found.append(base + "/(matched)")  # some of what his folder holds: he is asked, the folder itself is not refused
         else:
             found.append(start)
     return found
@@ -1396,7 +1400,13 @@ def _wrapped_delete_targets(tokens: list[str], cwd: str, environment):
         return None
     if name != "find" or not _delete_leaf(name, args, cwd, 0):
         return None
-    return _find_roots(args, cwd, environment)
+    found = _find_roots(args, cwd, environment)
+    for index, arg in enumerate(args[:-1]):
+        if arg.lower() in ("-exec", "-execdir", "-ok") and _program_name(args[index + 1]) in _DELETE_VERBS:
+            tail = args[index + 2:]
+            stop = next((at for at, word in enumerate(tail) if word in ("+", "\\", ";")), len(tail))
+            found += _parse_paths(tail[:stop])
+    return found
 
 
 def _delete_targets(command: str, cwd: str, environment=None) -> list[str]:
@@ -1424,8 +1434,7 @@ def _delete_targets(command: str, cwd: str, environment=None) -> list[str]:
             if kind == "list":
                 previous = listed = paths
             elif kind == "delete":
-                paths = [path for path in paths if not _PIPED.fullmatch(path)]
-                if previous is None and split:
+                if previous is None and split and any(_PIPED.search(word) for word in stage):
                     previous = listed  # the list feeds a block: its statements stand apart from the pipe
                 if paths:
                     targets.extend(paths)
@@ -1535,7 +1544,7 @@ def _plot_publish_override(command: str, cwd: str, environment) -> bool | None:
     True when the delete hits PAT/hatch, settings, an active profile, a model,
     or first90 under the isolate profile or the Autodesk local folder.
     """
-    resolved = [_resolve_target(raw, cwd, environment) for raw in _delete_targets(command, cwd)]
+    resolved = [_resolve_target(raw, cwd, environment) for raw in _delete_targets(command, cwd, environment)]
     # The isolate profile folder itself, found by name inside a personal area (no personal path literal in this public
     # repo), raises a card as the base did (19dfced26ac8). A name match never opens the log-cleanup exemption: deletes
     # inside any such folder are judged like the rest of his data (8e7b9dcb18cf), and the folder or anything in it
@@ -4295,6 +4304,14 @@ def _ships_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
     return name == "gh" and _gh_writes(low) and any(re.search(r"repos/[^/]+/[^/]+/releases", arg) for arg in low)
 
 
+def _cache_find(args: list) -> bool:
+    """find ... -name <one rebuildable cache> ... -delete: the name filter stands before the delete, nothing widens it."""
+    before = args[:args.index("-delete")] if "-delete" in args else []
+    names = [after for arg, after in zip(before, before[1:]) if arg in ("-name", "-iname")]
+    return (len(names) == 1 and names[0] in _CACHE_NAMES and args.count("-delete") == 1
+            and not {"-o", "-or", "-not", "!", "(", "\\(", ",", "-exec", "-execdir", "-ok"} & set(args))
+
+
 def _delete_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
     """A program and its words delete files: a delete verb, find -delete / -exec rm, git clean -f or reset --hard,
     a format, or a removal call. git rm and docker rm are subcommands, not this."""
@@ -4305,7 +4322,7 @@ def _delete_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
            for index, arg in enumerate(args)):
         return True  # ForEach-Object { rm $_ }
     if name == "find":
-        return "-delete" in low or any(
+        return "-delete" in low and not _cache_find(args) or any(
             arg in ("-exec", "-execdir", "-ok") and (
                 _program_name(args[index + 1]) in _DELETE_VERBS
                 or _program_name(args[index + 1]) in _SHELLS and _runs(args[index + 1:], cwd, depth + 1, _delete_leaf))
@@ -5336,7 +5353,8 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         return 'ask', 'host-effect-approval'
     if not permissions.get("runModeLocked") or _host_call_kind(event, action) == "host-model read":
         applies, decision = standing_verdict(event, action, permissions, scope, environment)
-        if applies:
+        # a standing rule that lets a push run says nothing about the delete on the same line: it is judged below
+        if applies and not (founder and decision is None and action == "publish"):
             if decision == ("ask", "founder-data-delete") and remembered_rule(event, permissions, scope, action):
                 return None  # he allowed exactly this delete
             return decision

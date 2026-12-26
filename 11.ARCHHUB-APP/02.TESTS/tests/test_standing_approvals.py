@@ -1744,3 +1744,95 @@ def test_his_ask_on_a_tool_comes_before_the_projects_standing_allow(project, rul
     hooks.write_permissions({'tools': {rule: 'Ask'}}, capability=founder_decision.CAPABILITY)
     result = call(project, tool, arguments, vendor='claude-code')
     assert result.get('hold') and 'tool-ask' in result['rules'], result
+
+
+def test_review_a_quoted_value_counts_and_many_labels_stay_quick():
+    assert hooks._carries_a_key({'message': 'token: "swordfish"'})
+    assert not hooks._carries_a_key({'message': 'token: used up'})
+    started = time.perf_counter()
+    hooks._carries_a_key({'message': 'token: abc\n' * 3000})
+    assert time.perf_counter() - started < 2
+
+
+def test_review_plan_only_of_the_session_stops_a_command(project, monkeypatch):
+    import asyncio
+    from nodelang import command_registry, native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    reached = []
+    hooks.write_permissions({'runMode': 'Run without asking'}, capability=founder_decision.CAPABILITY)
+    monkeypatch.setattr(command_registry, '_host_policy_call', lambda *args: None)
+    monkeypatch.setattr(command_registry, '_run_mode_scope', lambda *args: ({}, {'mode': 'Plan only'}))
+    monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs:
+                        reached.append(args) or {'ok': True, 'result': []})
+    server = build_server(mailbox_call=lambda *args, **kwargs: {})
+    with pytest.raises(Exception, match='Plan only'):
+        asyncio.run(server.call_tool('revit_execute_csharp', card_input({'code': 'Doc.Save();', 'transaction': False})))
+    assert reached == []
+
+
+def test_review_a_short_database_lock_keeps_the_run_mode(project, monkeypatch):
+    import sqlite3
+    from nodelang import command_registry
+    real, tries = hooks.approval_scope, []
+
+    def locked_once(*args, **kwargs):
+        tries.append(1)
+        if len(tries) == 1:
+            raise sqlite3.OperationalError('database is locked')
+        return real(*args, **kwargs)
+    monkeypatch.setattr(hooks, 'approval_scope', locked_once)
+    assert command_registry._run_mode_scope('revit_execute_csharp', {}, None) and len(tries) == 2
+
+
+@pytest.mark.parametrize('rule, tool, arguments', [
+    ('excel', 'mcp__archhub__excel_write_cells', {'path': 'a.xlsx', 'cells': {'A1': 1}}),
+    ('autocad', 'mcp__archhub__autocad_run', {'tool': 'layer_create', 'args': {'name': 'x'}}),
+])
+def test_review_his_ask_written_as_the_program_name_is_asked(project, rule, tool, arguments):
+    policy(project, 'Project', 'p1', 'host-model write', 'Allow')
+    assert not call(project, tool, arguments, vendor='claude-code').get('hold')
+    hooks.write_permissions({'tools': {rule: 'Ask'}}, capability=founder_decision.CAPABILITY)
+    result = call(project, tool, arguments, vendor='claude-code')
+    assert result.get('hold') and 'tool-ask' in result['rules'], result
+
+
+def test_review_a_send_allow_never_pays_a_named_person(project):
+    policy(project, 'Project', 'p1', 'send', 'Allow')
+    paid = call(project, 'mcp__paypal__create_payment', {'recipient': '@sam', 'amount': 500}, vendor='claude-code')
+    assert paid.get('hold') and 'money-or-deploy' in paid['rules'], paid
+    assert not next(row for row in hooks.ask_reviews(os.environ) if row['id'] == paid['hold'])['remember']
+    mail = call(project, 'mcp__slack__send_message', {'recipient': '@sam', 'text': 'see you'}, vendor='claude-code')
+    assert not mail.get('hold'), mail
+
+
+def test_review_a_project_delete_allow_covers_only_its_own_folder(project, monkeypatch):
+    monkeypatch.setattr(hooks, '_founder_roots', lambda environment: [project[0].parent])
+    _two_files(project)
+    other = project[0].parent / 'Other'
+    other.mkdir(exist_ok=True)
+    (other / 'b.txt').write_text('x', encoding='utf-8')
+    policy(project, 'Project', 'p1', 'delete', 'Allow')
+    assert not _shell(project, 'rm a.txt').get('hold')
+    for command in ('rm ../Other/b.txt', 'rm %s' % (other / 'b.txt').as_posix(), 'rm a.txt ../Other/b.txt'):
+        assert _shell(project, command).get('hold'), command
+
+
+@pytest.mark.parametrize('code, carded', [
+    ('doc.GetElement(id).get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS).Set("x");', False),
+    ('Doc.Delete(id);', True),
+])
+def test_review_an_unreadable_run_mode_takes_everywhere_but_never_the_loosest(project, monkeypatch, code, carded):
+    import asyncio
+    from nodelang import command_registry, native_host_tools
+    from nodelang.native_agent_mcp import build_server
+    reached = []
+    hooks.write_permissions({'runMode': 'Run without asking', 'tools': {'revit': 'Allowed'}},
+                            capability=founder_decision.CAPABILITY)
+    monkeypatch.setattr(command_registry, '_host_policy_call', lambda *args: None)
+    monkeypatch.setattr(command_registry, '_run_mode_scope', lambda *args: None)
+    monkeypatch.setattr(native_host_tools, '_broker', lambda *args, **kwargs:
+                        reached.append(args) or {'ok': True, 'result': []})
+    server = build_server(mailbox_call=lambda *args, **kwargs: {})
+    answer = asyncio.run(server.call_tool('revit_execute_csharp', card_input({'code': code})))
+    assert ('Waiting for approval' in json.dumps(answer, default=str)) is carded, answer
+    assert bool(reached) is not carded

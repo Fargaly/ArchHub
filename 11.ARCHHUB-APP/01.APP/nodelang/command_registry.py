@@ -166,14 +166,16 @@ def _run_mode_scope(name, params, context):
     import sqlite3
     from .hook_decision import _call_path, approval_scope, normalize, session_document
     from .native_agent_mcp import _caller_context, _default_context
-    try:
-        caller = _default_context() if context is None else _caller_context(context)
-        event = normalize({'tool_name': name, 'tool_input': params,
-                           'session_id': next(iter(caller.values()), '')}, 'archhub')
-        return event, approval_scope(session_document(event)[0], os.environ, _call_path(event))
-    except (OSError, ValueError, sqlite3.Error) as unreadable:
-        _LOG.warning('Run mode not read for %s: %s', name, unreadable)
-        return None
+    for _ in (1, 2, 3):
+        try:
+            caller = _default_context() if context is None else _caller_context(context)
+            event = normalize({'tool_name': name, 'tool_input': params,
+                               'session_id': next(iter(caller.values()), '')}, 'archhub')
+            return event, approval_scope(session_document(event)[0], os.environ, _call_path(event))
+        except (OSError, ValueError, sqlite3.Error) as unreadable:
+            failed = unreadable
+    _LOG.warning('Run mode not read for %s: %s', name, failed)
+    return None
 
 
 def _guard_agent_effects(server, commands):
@@ -283,14 +285,16 @@ def _guard_agent_effects(server, commands):
                                                  str(spec.get('engine') or '').casefold()} - {''})  # its engine too
             if strictest == 'Off':
                 raise ToolError('Refused: %s is switched off in Settings > Hooks.' % name)
-            if permissions['runMode'] == 'Plan only':
-                raise ToolError('Refused: Plan only runs no effects.')
             # The one risky decision (hook_decision.host_effect_route): a delete, save, close, sync, reset or a method
             # named at run time on another program goes to the Approve card below; on Revit it runs marked for the
             # effect check. Run without asking skips it.
             resolved = _run_mode_scope(name, params, context)
-            # the run mode of this session or project, not the Everywhere one; unreadable is judged as "Ask me"
-            route = (host_effect_route(host, params, resolved[1]['mode'] if resolved else 'Ask me',
+            if (resolved[1]['mode'] if resolved else permissions['runMode']) == 'Plan only':
+                raise ToolError('Refused: Plan only runs no effects.')
+            # the run mode of this session or project; unreadable takes the Everywhere one, never the loosest
+            everywhere = permissions['runMode']
+            unread = 'Run, ask for risky' if everywhere == 'Run without asking' else everywhere
+            route = (host_effect_route(host, params, resolved[1]['mode'] if resolved else unread,
                                        str(spec.get('engine') or ''))
                      if host in HOST_EFFECT_PROGRAMS else '')
             allowed = tool_allowed((name, name.split('__')[-1], host, HOST_EFFECT_PROGRAMS.get(host, ''),

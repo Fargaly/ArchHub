@@ -3399,7 +3399,8 @@ def standing_action(event, action):
     if _public_post(event):
         return "publish"
     if any(_outside_recipient(part.get(key)) for part in _call_parts(data) for key in _RECIPIENT_KEYS):
-        return "send"
+        money = _money_or_deploy(tool, _draft_action(event["tool"], data).lower(), data, event.get("cwd") or "")
+        return "spend" if money else "send"
     host = _host_call_kind(event, action)
     if host:
         return host
@@ -3442,6 +3443,23 @@ def _allowed_by_name(event, permissions) -> bool:
     if tool in ("host.exec", "connector.call") and "." in engine:
         names.add(_program_key(engine.split(".")[0]))
     return tool_allowed(names, permissions)
+
+
+def _allow_row_covers(event, scope, environment) -> bool:
+    """A standing row answers for a delete of his files only as the delete row, and only inside its own folder
+    (a General row covers every folder, as he set it). A target that could not be judged is not inside."""
+    if scope.get("standingClass") != "delete":
+        return False
+    if scope.get("standingLevel") == "General":
+        return True
+    from .settings_owner import read_workspace_roots
+    row = _project_row(read_workspace_roots(_settings_dir(environment)), event.get("_standing_owner"))
+    targets = event.get("_founder_paths") or [None]
+    try:
+        return bool(row and row.get("path")) and all(
+            target is not None and _under(Path(target).resolve(), Path(row["path"]).resolve()) for target in targets)
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 def standing_verdict(event, action, permissions, scope, environment):
@@ -3499,13 +3517,15 @@ def standing_verdict(event, action, permissions, scope, environment):
         return False, None
     # _standing_context already bound the resolved target to a registered root. Do not probe shell operands again.
     value, level = ("Allow" if kind in ("read", "local write", "host-model read") else "Ask"), "Workspace default"
+    owner = ""
     if kind in policy.get("General", {}):
         value, level = policy["General"][kind], "General"
     for workspace in scopes:
         if kind in policy.get("Workspace", {}).get(workspace, {}):
-            value, level = policy["Workspace"][workspace][kind], "Workspace"
+            value, level, owner = policy["Workspace"][workspace][kind], "Workspace", workspace
     if kind in policy.get("Project", {}).get(project, {}):
-        value, level = policy["Project"][project][kind], "Project"
+        value, level, owner = policy["Project"][project][kind], "Project", project
+    event["_standing_owner"] = owner
     if kind == "host-model read":
         value = "Allow"
     if raw_boundary:
@@ -5296,7 +5316,9 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     if deletes and founder is None:  # a card judged again (no decide() before it): judge the delete here
         command = data.get("command") or data.get("cmd") or "" if isinstance(data, dict) else ""
         command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
-        founder = founder_data_targeted(command, event.get("cwd") or "", environment, session=event.get("session") or "")
+        event["_founder_paths"] = _founder_targets(command, event.get("cwd") or "", environment,
+                                                  session=event.get("session") or "")
+        founder = bool(event["_founder_paths"])
     # host.exec runs the engine it names, so the engine's program is the host; a "host" the caller supplies grants
     # nothing and must name that same program (Codex B8 P1: revit Allowed must not admit max.exec).
     # The relay's connector.call dispatches the engine in its "name" (cloud_relay.run_remote_effect): bound the same way.
@@ -5356,15 +5378,16 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     if not permissions.get("runModeLocked") or _host_call_kind(event, action) == "host-model read":
         applies, decision = standing_verdict(event, action, permissions, scope, environment)
         # a standing rule that lets a push run says nothing about the delete on the same line: it is judged below
-        if applies and not (founder and decision is None and action == "publish"):
+        if applies and not (founder and decision is None and not _allow_row_covers(event, scope, environment)):
             if decision == ("ask", "founder-data-delete") and remembered_rule(event, permissions, scope, action):
                 return None  # he allowed exactly this delete
             # his own Ask on this tool or program is asked before the project's standing allow answers
-            if (decision is None and action != "read" and _host_call_kind(event, action) != "host-model read"
-                    and _strictest(permissions, names | {_program_key(re.split(r"[._]", name.split("__")[-1])[0])
-                                                         for name in names}) == "Ask"
-                    and not remembered_rule(event, permissions, scope, action)):
-                return "ask", "tool-ask"
+            if (decision is None and action != "read" and "Ask" in permissions["tools"].values()
+                    and _host_call_kind(event, action) != "host-model read"):
+                prefixes = {re.split(r"[._]", name.split("__")[-1])[0] for name in names}
+                if (_strictest(permissions, names | prefixes | {_program_key(prefix) for prefix in prefixes}) == "Ask"
+                        and not remembered_rule(event, permissions, scope, action)):
+                    return "ask", "tool-ask"
             return decision
     if _public_post(event):
         return "ask", "public-post"  # posting publicly is never automatic, whatever the run mode or a tool rule
@@ -6441,6 +6464,7 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
                if deletes else [])
     hard = any(_hard_delete(path, environment) for path in founder)
     event["_founder_ask"] = bool(founder) and not hard  # mode_verdict turns it into his Approve card
+    event["_founder_paths"] = founder
     # A push to his own public repository is routine, but client folders named in it still never go out.
     context = {"secret": secret, "client_data": bool(client and goes_public or action == "publish" and facts["others"]),
                "founder_data": hard, "trifecta": trifecta, "banned_package": facts["banned_package"]}
@@ -9490,7 +9514,8 @@ _QUANTITY = re.compile(r"\d{1,6}%?|\d{1,3}(?:,\d{3})+|OK")  # "token: 12,000 use
 def _without_plain_sentence(found) -> str:
     words = [word.strip(".,;!?()'\"") for word in found.group(2).split()]
     counts = found.group(1).lower() == "token"
-    plain = words and not _COMPOUND_LABEL.search(found.string[:found.start()]) and all(
+    plain = (words and not found.group(2).startswith(('"', "'")) and not
+             _COMPOUND_LABEL.search(found.string, max(0, found.start() - 40), found.start())) and all(
         _PLAIN_WORD.fullmatch(word) or counts and _QUANTITY.fullmatch(word) for word in words)
     return " " if plain else found.group(0)
 

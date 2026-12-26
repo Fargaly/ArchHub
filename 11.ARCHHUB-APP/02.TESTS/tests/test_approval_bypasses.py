@@ -1063,3 +1063,38 @@ def test_a_filtered_find_above_or_at_his_folder_is_judged(tmp_path, monkeypatch)
     assert at["verdict"] == "ask" and "founder-data-delete" in at["rules"], at
     caches = judge("Run without asking", "Bash", "find '%s' -name __pycache__ -exec rm -rf {} +" % work.parent.as_posix())
     assert caches["verdict"] in ("allow", "organize"), caches
+
+
+def test_find_exec_is_judged_on_the_paths_after_the_verb_too(tmp_path, monkeypatch):
+    work, env, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    held = work / "90.ARCHIVE" / "mixed"
+    held.mkdir(parents=True)
+    (held / "brief.docx").write_bytes(b"x")
+    scratch = Path(env["TEMP"]) / "lane-scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    line = "find '%s' -maxdepth 0 -exec rm -rf '%s' \\;" % (scratch.as_posix(), held.as_posix())
+    decision = judge("Run without asking", "Bash", line)
+    assert decision["verdict"] == "ask" and "founder-data-delete" in decision["rules"], decision
+
+
+def test_a_cache_sweep_in_his_workspace_runs_and_a_wider_one_asks(tmp_path, monkeypatch):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    app = work / "10.PRODUCT" / "app"
+    (app / "brief.docx").write_bytes(b"x")
+    free = judge("Run without asking", "Bash", "find . -name '*.pyc' -delete")
+    assert free["verdict"] in ("allow", "organize"), free
+    for line in ("find . -delete -name '*.pyc'", "find . -name '*.pyc' -o -name '*.docx' -delete"):
+        decision = judge("Run without asking", "Bash", line)
+        assert decision["verdict"] == "ask" and "founder-data-delete" in decision["rules"], (line, decision)
+
+
+def test_a_try_around_a_named_delete_takes_no_listing(tmp_path, monkeypatch):
+    work, _, judge = _push_rig(tmp_path, monkeypatch, "PRIVATE")
+    held = work / "90.ARCHIVE" / "mixed"
+    held.mkdir(parents=True)
+    (held / "brief.docx").write_bytes(b"x")
+    listed = "Get-ChildItem '%s'; " % held.as_posix()
+    for mode in hook_decision.RUN_MODES:
+        want = judge(mode, "PowerShell", listed + "Remove-Item $tmp")
+        got = judge(mode, "PowerShell", listed + "try { Remove-Item $tmp } catch {}")
+        assert (got["verdict"], got["rules"]) == (want["verdict"], want["rules"]), (mode, want, got)

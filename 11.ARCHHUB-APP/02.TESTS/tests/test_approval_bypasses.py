@@ -722,7 +722,7 @@ def _write_routes(path, work):
 @pytest.mark.parametrize("name", HIS)
 def test_an_agent_never_writes_the_files_that_hold_the_run_mode(tmp_path, mode, name):
     state, work = tmp_path / "state", tmp_path / "Project"
-    (state / "settings").mkdir(parents=True)
+    (state / "settings").mkdir(parents=True, exist_ok=True)
     work.mkdir()
     (state / "settings" / "settings.json").write_text(json.dumps({"agents.runMode": mode}), encoding="utf-8")
     for tool, data in _write_routes(state / name, work):
@@ -744,7 +744,7 @@ def test_reading_the_files_that_hold_the_run_mode_stays_free(tmp_path, name):
 @pytest.mark.parametrize("mode", ["Ask me", "Run, ask for risky", "Run without asking"])
 def test_an_agent_never_writes_which_model_runs_a_step(tmp_path, mode):
     state, work = tmp_path / "state", tmp_path / "Project"
-    (state / "settings").mkdir(parents=True)
+    (state / "settings").mkdir(parents=True, exist_ok=True)
     work.mkdir()
     (state / "settings" / "settings.json").write_text(json.dumps({"agents.runMode": mode}), encoding="utf-8")
     data = {"file_path": str(state / "settings" / "step-models.json"), "content": "{}"}

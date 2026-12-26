@@ -194,6 +194,51 @@ def _split_each_wires(wired, nodes, outputs, engine, target_id):
     return shaped, streams
 
 
+# The declared types that hold text.
+_TEXT_TYPES = frozenset({'text', 'string', 'file', 'folder', 'path', 'color', 'date', 'choice', 'enum'})
+
+
+def _checked(kind, value, definition, label):
+    """node_params.coerce's refusal, naming the input."""
+    from .node_params import coerce
+    try:
+        coerce(kind, value, definition)
+    except ValueError as refused:
+        raise ValueError('%s: %s' % (label, refused)) from None
+
+
+def _inner_input(node, socket):
+    """(type, definition) declared by the inner input a saved node feeds; no type when it declares none. A Script's
+    own socket type wins over the hidden parameter the window keeps for it."""
+    from .node_params import PARAM_ENGINE
+    name = socket.removeprefix('param:')
+    definition = next((d for d in node.get('paramDefs', []) if d['id'] == name), {})
+    if node['type'] == PARAM_ENGINE and name == 'value':
+        return node['params'].get('type'), definition
+    port = next((p for p in node.get('ports', {}).get('target', []) if p['id'] == name), {})
+    first, second = (port, definition) if node['type'] == 'script.python' else (definition, port)
+    return first.get('type') or second.get('type'), definition
+
+
+def _as_input(typed, kind, definition, value, label):
+    """What goes into the json Parameter that feeds a saved node's input; it reads text as JSON. A node type marked
+    "typed" keeps text as text on a text input. Otherwise only text that reading refuses changes: on a text input it
+    goes in as the plain text."""
+    if not isinstance(value, str):
+        return value
+    try:
+        json.loads(value)
+    except ValueError:
+        if kind in ('date', 'color') or kind in ('choice', 'enum') and definition.get('options'):
+            _checked(kind, value, definition, label)
+        if kind in _TEXT_TYPES:
+            return json.dumps(value)
+        if typed and kind not in (None, 'any', 'elements', 'event'):
+            raise ValueError('%s: the text %r cannot be read as %s.' % (label, value[:80], kind)) from None
+        return value
+    return json.dumps(value) if typed and kind in _TEXT_TYPES else value
+
+
 def _params_and_feeds(node, engine, feeds):
     """Base sockets and param:<id> set the same value; param:<id> takes precedence."""
     from .canvas_documents import THING_ENGINES
@@ -208,6 +253,8 @@ def _params_and_feeds(node, engine, feeds):
         extra[socket[6:]] = feeds.pop(socket)
         if engine == 'library.publish_pdf' and socket == 'param:sheets':
             feeds['sheets'] = extra['sheets']
+        if engine == 'skill' and socket.startswith('param:public_'):
+            feeds.setdefault(socket[6:], extra[socket[6:]])  # a saved node tells a wired value from a typed one by this
     if engine == 'thing.file.write':
         # Imported file-write nodes may have base sockets without parameter definitions.
         for name in ('path', 'content'):
@@ -1570,6 +1617,10 @@ def node_type_document(document, ids, name, category='Scripts', public=(), kind=
     if kind not in (None, 'pure', 'effect') or kind == 'pure' and not pure:
         raise ValueError('This definition contains effects and cannot be saved as Pure.')
     saved['properties'] = {'nodeType': {'category': str(category)[:80], 'public': public_parameters, 'kind': kind or ('pure' if pure else 'effect')}, 'sessionPorts': ports}
+    # "typed": text stays text on a text input (_as_input). A type file opened and saved again keeps how it reads.
+    source = (document.get('properties') or {}).get('nodeType')
+    if not source or source.get('text') == 'typed':
+        saved['properties']['nodeType']['text'] = 'typed'
     validate(saved)
     return saved
 
@@ -1612,9 +1663,22 @@ def _run_skill(params, *, invoke, stopped, depth, feeds=None, parent=None, trigg
     original = {n['id']: dict(n['params']) for n in skill['nodes']}
     inputs = {n['id']: n for n in skill['nodes'] if n['type'] in (PARAM_ENGINE, 'thing.session') and not n.get('bind')}
     feeds = dict(feeds or {})
+    typed = (skill.get('properties', {}).get('nodeType') or {}).get('text') == 'typed'  # no mark: saved before
+    public, hint = {}, ''
     for index, entry in enumerate(skill.get('properties', {}).get('nodeType', {}).get('public', [])):
-        key = 'public_' + str(index)
-        feeds[entry['socket']] = feeds.pop(key, params.get(key, entry['value']))
+        key, socket = 'public_' + str(index), entry['socket']
+        public[socket] = entry
+        if not typed:
+            feeds[socket] = feeds.pop(key, params.get(key, entry['value']))
+        elif key in feeds:
+            feeds[socket] = feeds.pop(key)
+        elif socket not in feeds:  # set on the node, not wired: its limits and choices
+            value = feeds[socket] = params.get(key, entry['value'])
+            definition = entry.get('definition') or {}
+            kind = definition.get('type')
+            if value not in (None, '') and (kind in ('number', 'integer')
+                                            or kind in ('choice', 'enum') and definition.get('options')):
+                _checked(kind, value, definition, definition.get('name') or socket)
     for socket, value in feeds.items():
         held = inputs.get(str(socket)[3:]) if str(socket).startswith('in:') else None
         if held is None:
@@ -1626,12 +1690,28 @@ def _run_skill(params, *, invoke, stopped, depth, feeds=None, parent=None, trigg
                     break
             if len(endpoint) != 2 or not any(n['id'] == endpoint[0] for n in skill['nodes']):
                 raise ValueError('This skill has no input %s' % socket)
+            node = next(n for n in skill['nodes'] if n['id'] == endpoint[0])
+            kind, declared = _inner_input(node, endpoint[1])
+            saved = public.get(socket, {}).get('value')
+            if kind in _TEXT_TYPES and isinstance(saved, (list, dict)):  # a list or object filed as text stays one
+                kind = 'list' if isinstance(saved, list) else 'object'
+            if typed and kind == 'text' and node['type'] == 'script.python' and isinstance(value, str) \
+                    and re.fullmatch(r'\s*-?\d+(\.\d+)?\s*', value):
+                hint = (' The Script got the text %r. If it needs a number, set that Script input to number and save'
+                        ' the node type again, or set the wire\'s Conversion to Number.' % value)
+            value = _as_input(typed, kind, declared, value, declared.get('name') or endpoint[1].removeprefix('param:'))
             identity = 'input-' + hashlib.sha256(str(socket).encode()).hexdigest()[:24]
             skill['nodes'].append({'id': identity, 'type': PARAM_ENGINE, 'params': {'type': 'json', 'value': value}, 'position': {'x': 0, 'y': 0}})
             skill['wires'] = [w for w in skill['wires'] if w['to'] != {'node': endpoint[0], 'socket': endpoint[1]}]
             skill['wires'].append({'id': identity, 'from': {'node': identity, 'socket': 'value'}, 'to': {'node': endpoint[0], 'socket': endpoint[1]}})
             continue
-        held['params']['value'] = coerce(held['params'].get('type', 'json'), value)   # a wired value sets the inner Parameter
+        try:
+            value = coerce(held['params'].get('type', 'json'), value)
+        except ValueError:
+            # Plain text into Task parameters (no type) or a Choice goes in; a Choice checks it when it runs.
+            if held['params'].get('type') not in (None, 'choice', 'enum'):
+                raise
+        held['params']['value'] = value   # a wired value sets the inner Parameter
     # A pure call computes outputs without recording a run in its definition file.
     only = {node['id'] for node in skill['nodes']} if pure else None
     inner = run_document(skill, invoke=invoke, stopped=stopped, depth=depth+1, path=path,
@@ -1655,7 +1735,7 @@ def _run_skill(params, *, invoke, stopped, depth, feeds=None, parent=None, trigg
         from .host_exec import UNCONFIRMED_HOST_MESSAGE, UnconfirmedHostRun
         raise UnconfirmedHostRun(UNCONFIRMED_HOST_MESSAGE)
     if not inner['succeeded']:
-        raise ValueError('Skill failed: '+'; '.join(r.get('error','') for r in inner['results'].values() if r.get('error')))
+        raise ValueError('Skill failed: '+'; '.join(r.get('error','') for r in inner['results'].values() if r.get('error')) + hint)
     return skill_result(inner)
 
 

@@ -502,3 +502,55 @@ def test_a_value_after_a_label_stays_held_by_both_checks(tmp_path, text):
 def test_the_late_check_stays_as_strict_about_a_sentence(tmp_path):
     message = _payload(tmp_path, "SendMessage", {"to": "a", "message": "secret: " + "tomorrow"})
     assert hooks._late_event(message, "claude", os.environ) is None
+
+
+def test_a_remembered_push_answer_never_outlives_one_decision(tmp_path, monkeypatch):
+    seen = ["PRIVATE"]
+    monkeypatch.setattr(hooks, "_repo_visibility", lambda owner, repo: seen[0])
+    monkeypatch.setattr(hooks, "_github_login", lambda: "me")
+    payload = _payload(tmp_path, "Bash", {"command": "git push https://github.com/someone/else.git main"})
+    assert hooks.decide(payload, "claude-code")["verdict"] == "allow"
+    seen[0] = "PUBLIC"  # git remote set-url, or the repository made public
+    assert hooks.decide(payload, "claude-code")["verdict"] != "allow"
+
+
+@pytest.mark.parametrize("command", ["kubectl delete pod web", "git push https://github.com/someone/else.git main"])
+def test_the_running_app_leaves_what_the_callers_environment_decides_to_the_hook(tmp_path, monkeypatch, command):
+    config = tmp_path / "kube.yaml"
+    config.write_text("current-context: docker-desktop\n", encoding="utf-8")
+    monkeypatch.setenv("KUBECONFIG", str(config))
+    monkeypatch.setattr(hooks, "_repo_visibility", lambda owner, repo: "PRIVATE")
+    monkeypatch.setattr(hooks, "_github_login", lambda: "me")
+    payload = _payload(tmp_path, "Bash", {"command": command})
+    assert hooks.decide(payload, "claude-code")["verdict"] == "allow"
+    assert hooks._broker_read_decision({"payload": payload, "vendor": "claude-code"}, os.environ) == {}
+
+
+def test_the_running_app_answers_nothing_once_the_rule_files_differ(tmp_path, monkeypatch):
+    request = {"payload": _payload(tmp_path, "Read", {"file_path": str(tmp_path / "a.py")}), "vendor": "claude-code"}
+    assert "decision" in hooks._broker_read_decision(request, os.environ)
+    monkeypatch.setattr(hooks, "_LOADED_RULES", hooks._LOADED_RULES[:-1])
+    assert hooks._broker_read_decision(request, os.environ) == {}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the decision pipe is Windows only")
+def test_one_failed_decision_never_ends_a_pipe_worker(monkeypatch):
+    import founder_decision
+    import pywintypes
+    import win32file
+    import win32pipe
+
+    def broken(request, environment):
+        raise ZeroDivisionError("one bad decision")
+
+    monkeypatch.setattr(hooks, "_broker_read_decision", broken)
+    name = hooks.serve_decisions(os.environ, founder_decision.CAPABILITY)
+    for _turn in range(hooks._PIPE_INSTANCES + 2):
+        win32pipe.WaitNamedPipe(name, 3000)
+        handle = win32file.CreateFile(name, hooks._CLIENT_RIGHTS, 0, None, win32file.OPEN_EXISTING, 0, None)
+        try:
+            win32file.WriteFile(handle, json.dumps({"op": "decide_tool", "payload": {}}).encode())
+            with pytest.raises(pywintypes.error):
+                win32file.ReadFile(handle, 65536)
+        finally:
+            handle.Close()

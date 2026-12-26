@@ -41,10 +41,12 @@ _STARTED = time.monotonic()  # the late answer counts from here, the first line 
 
 import base64
 import builtins
+import contextlib
 import contextvars
 from datetime import datetime
 import fnmatch
 import functools
+import itertools
 import hashlib
 import hmac
 import importlib.util
@@ -73,6 +75,48 @@ from nodelang.path_identity import _remote, canonical_path
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 HERE = Path(__file__).resolve().parent
+
+
+def _rule_files() -> list:
+    """Name, time and size of the files that hold the rules."""
+    found = []
+    for folder in (HERE, HERE / "data"):
+        try:
+            with os.scandir(folder) as entries:
+                found += [(entry.path, held.st_mtime_ns, held.st_size) for entry in entries
+                          if entry.name.endswith((".py", ".txt")) for held in [entry.stat()]]
+        except OSError:
+            found.append((str(folder), 0, 0))
+    return sorted(found)
+
+
+_LOADED_RULES = _rule_files()  # what this process runs; the running app answers nothing once the disk differs
+
+
+_TURN = threading.local()  # the decision this thread is making, and whether the running app is the one making it
+_TURNS = itertools.count(1)
+
+
+@contextlib.contextmanager
+def _one_decision(warm=False):
+    before = getattr(_TURN, "now", None)
+    _TURN.now = (before[0] if before else next(_TURNS), warm or bool(before and before[1]))
+    try:
+        yield
+    finally:
+        _TURN.now = before
+
+
+def _turn():
+    """A key for an answer remembered within one decision only; outside a decision nothing is remembered."""
+    now = getattr(_TURN, "now", None)
+    return now[0] if now else object()
+
+
+def _warm() -> bool:
+    """The running app is answering: its environment is not the asking agent's."""
+    now = getattr(_TURN, "now", None)
+    return bool(now and now[1])
 # Scans carry no own timeout: each agent's hook entry has its visible "timeout" setting.
 # The Cedar perimeter, kept as policy text (any forbid wins; every statement has an @id).
 POLICY = r'''
@@ -217,9 +261,13 @@ def _cd_target(target: str, folder: str) -> str:
     return target if Path(target).is_absolute() else str(Path(folder or ".") / target)
 
 
-@functools.lru_cache(maxsize=1)
 def _github_login() -> str:
     """The GitHub account gh is signed in as on this PC (his account); "" when it cannot be read."""
+    return _github_login_in(_turn())
+
+
+@functools.lru_cache(maxsize=8)
+def _github_login_in(turn) -> str:
     try:
         seen = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True,
                               creationflags=_NO_WINDOW)  # bounded by the hook entry's own timeout (line 60)
@@ -240,8 +288,13 @@ def _registered_repo(folder: str) -> bool:
         _same_tree(checkout, root) for root in _registered_workspaces(os.environ))
 
 
-@functools.lru_cache(maxsize=32)  # one decision asks up to three times; GitHub is read once
 def _private_pushes(command: str, cwd: str) -> bool:
+    # gh and git answer from the caller's environment and config: the running app leaves this to the hook
+    return not _warm() and _private_pushes_in(command, cwd, _turn())
+
+
+@functools.lru_cache(maxsize=32)  # one decision asks up to three times; GitHub is read once
+def _private_pushes_in(command: str, cwd: str, turn) -> bool:
     """True when every publishing command in this line is a git push to a repository of his own: one his signed-in
     GitHub account owns (F1/A14: pushing our own repo is routine work), or a private one. Anything else, or a
     remote that cannot be read, keeps the card."""
@@ -286,6 +339,10 @@ def _private_pushes(command: str, cwd: str) -> bool:
                 and _repo_visibility(repo.group(1), repo.group(2)) != "PRIVATE":
             return False
     return True
+
+
+_private_pushes.cache_clear = _private_pushes_in.cache_clear
+_github_login.cache_clear = _github_login_in.cache_clear
 
 
 _DELETE_CMD = re.compile(
@@ -3849,6 +3906,8 @@ def _kube_local(args: list) -> bool:
         elif arg == "--context" and index + 1 < len(args):
             context = args[index + 1]
     if not context:
+        if _warm():
+            return False  # KUBECONFIG is the caller's, not the app's: the hook reads it
         config = (os.environ.get("KUBECONFIG") or "").split(os.pathsep)[0] or str(Path.home() / ".kube" / "config")
         try:
             found = re.search(r"^current-context:\s*['\"]?([^'\"\s]+)", Path(config).read_text(encoding="utf-8"), re.M)
@@ -6232,8 +6291,9 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None, _r
            _native_request=None):
     """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
     environment = os.environ if environment is None else environment
-    result = _decide(payload, vendor, environment=environment, replay=replay, _read_broker=_read_broker,
-                     _native_request=_native_request)
+    with _one_decision():
+        result = _decide(payload, vendor, environment=environment, replay=replay, _read_broker=_read_broker,
+                         _native_request=_native_request)
     # The running app answers routine work only: an effect that is not a plain allow is decided again by the hook.
     if result.get("_cold_required") or _read_broker and result.get("action") != "read" and not _plain_allow(result):
         return {"_cold_required": True}
@@ -6956,6 +7016,11 @@ def _broker_read_decision(request, environment):
     It never accepts an Approve. A read gets whatever decide() says; anything else only a plain allow, else the
     native launcher runs its local Python path, as it does for oversized requests and older servers.
     """
+    with _one_decision(warm=True):
+        return _warm_decision(request, environment) if _rule_files() == _LOADED_RULES else {}
+
+
+def _warm_decision(request, environment):
     payload, vendor = request.get("payload"), request.get("vendor")
     if type(payload) is not dict or vendor not in ("codex", "claude", "claude-code", "gemini", "gemini-cli"):
         return {}
@@ -7081,7 +7146,7 @@ def serve_decisions(environment=None, capability=None) -> str:
             except TimeoutError as stalled:
                 fairness.stalled(key)
                 logging.getLogger(__name__).warning("Decision broker connection dropped: %s", stalled)
-            except (pywintypes.error, ValueError, TypeError, OSError, sqlite3.Error, builtins.MemoryError) as failed:
+            except Exception as failed:  # noqa: BLE001 - whatever one decision raised, this worker stays
                 # A failed store/scan must not permanently remove one of the broker's bounded worker slots.
                 logging.getLogger(__name__).warning("Decision broker connection dropped: %s", failed)
             finally:

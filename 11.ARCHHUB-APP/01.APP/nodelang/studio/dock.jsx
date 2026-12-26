@@ -763,7 +763,7 @@
               <p>{card.waiting} waiting</p>
               <ol role="list" aria-label="Requests in this group">{card.members.filter(m => m.status === 'pending').map(m => {
                 const member={...m,who:card.who,...s.approvals.find(c=>c.id===m.id)};
-                return <li key={m.id} data-ws-groupitem={m.id}>{selection.tick(member)}<window.UI.ApprovalDescription card={member} />
+                return <li key={m.id} data-ws-groupitem={m.id}>{selection.tick(member)}<window.UI.ApprovalDescription card={member} group="ws" member={m} />
                   <div className="wsca"><Btn p sm onClick={event=>executeAction('ui.select',()=>run(m.id,()=>api.approve(m.id)),event)}>Approve</Btn><Btn sm onClick={event=>executeAction('ui.select',()=>run(m.id,()=>api.decline(m.id)),event)}>Reject</Btn></div></li>;})}</ol>
               <div className="wsca">{selection.buttons(api.pendingApprovals([card,...s.approvals.filter(c=>c.group===card.id)]))}
                 <Btn sm disabled={busy === card.id} onClick={event => executeAction('ui.select', () => run(card.id, () => api.decideGroup(card.id, 'deny')), event)}>Reject all</Btn></div></div>;

@@ -1196,8 +1196,8 @@
       const detail = !grp && r.notice.detail && fix !== 'done' ? <details className="ah-disclosure hbr3" data-hbnoticedetail={r.approval}><summary>Advanced</summary><span dir="auto" style={{overflowWrap: 'anywhere'}}>{r.notice.detail}</span></details> : null;
       const items = grp ? grp.members.filter(m => m.status === 'pending').map(m => {
         const card = {...m,who:grp.who,...s.approvals.find(c => c.id === m.id)};
-        return <div key={m.id} className="hbr4" role="listitem" data-hbgroupitem={m.id}>{selection.tick(card)}<window.UI.ApprovalDescription card={card} /><span className="fill" />
-          <span className="hbacts"><Btn p sm plain disabled={!!m.missing} data-hbok={m.id} onClick={ev => executeAction('ui.select', () => approve(m.id), ev)}>Approve</Btn><Btn sm plain data-hbno={m.id} onClick={ev => executeAction('ui.select', () => reject(m.id), ev)}>Reject</Btn></span></div>; }) : null;
+        return <div key={m.id} className="hbr4" role="listitem" data-hbgroupitem={m.id}>{selection.tick(card)}<window.UI.ApprovalDescription card={card} group="hb" member={m} /><span className="fill" />
+          <span className="hbacts"><Btn p sm plain disabled={!!m.missing || !grp.members.every(o => o.status !== 'pending' || o.text || o.missing)} data-hbok={m.id} onClick={ev => executeAction('ui.select', () => approve(m.id), ev)}>Approve</Btn><Btn sm plain data-hbno={m.id} onClick={ev => executeAction('ui.select', () => reject(m.id), ev)}>Reject</Btn></span></div>; }) : null;
       return <div key={r.id} className={'hbrow s-' + (rows.needs(r) ? 'need' : 'plan') + (kid ? ' kid' : '') + (show.includes('Agent') ? '' : ' noav')} data-hbrow={r.id} data-hbgroup={grp ? grp.id : undefined} data-home-state={rows.sectionOf(r)} role="treeitem" aria-level={kid ? 2 : 1} tabIndex={0}>
         {show.includes('Agent') ? <window.UI.Av id={who} size={kid ? 22 : 26} /> : null}
         <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{fix === 'done' ? who + ' safety check repaired' : titleOf(r)}</b></div>

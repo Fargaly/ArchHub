@@ -1342,8 +1342,13 @@
     };
     return {pending, selected, tick, buttons, confirm};
   };
-  window.UI.ApprovalDescription = ({card}) => { const context=window.ArchHubAPI.approvalContext(card); return <div className="approval-description">
+  window.UI.ApprovalDescription = ({card, group, member}) => { const context=window.ArchHubAPI.approvalContext(card);
+    // in a group card (group = 'hb' on Home, 'ws' in the dock) each request shows who it goes to and its exact text
+    const to = group && (member.to ?? card.payload?.to), text = group && (member.text ?? card.payload?.text);
+    return <div className="approval-description">
     <div data-approval-summary="" dir="auto">{window.ArchHubAPI.approvalSummary(card)}</div>
+    {to ? <div dir="auto" {...{['data-' + group + (group === 'hb' ? 'groupto' : '-groupto')]: card.id}}>To {to}</div> : null}
+    {text ? <div dir="auto" {...{['data-' + group + (group === 'hb' ? 'grouptext' : '-grouptext')]: card.id}} style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{text}</div> : null}
     <div className="soft approval-meta">{window.ArchHubAPI.approvalMeta(card)}</div>
     <div data-approval-context="" className="grid" style={{gap:2}}>
       {context.project && <span><b>Project:</b> {context.project}</span>}{context.requester && <span><b>Requested by:</b> {context.requester}</span>}

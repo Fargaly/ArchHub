@@ -1275,63 +1275,101 @@ def _deletes_files(command: str) -> bool:
     return bool(_DELETE_CMD.search(shell))
 
 
-_TRY_BLOCK = re.compile(r"(?i)(?<![\w-])try\s*\{")
-_WRAPPED_HINT = re.compile(r"(?i)\bfind\b|sh(?:\.exe)?[\"']?\s+(?:-{1,2}[\w-]+\s+)*-[a-z]*c\b|\btry\s*\{|(?:pwsh|powershell)\b[^\n]*?\s-c(?:ommand)?\b|\bcmd(?:\.exe)?[\"\']?\s+/[ck]\b")
+# try {..}, catch {..}, ForEach-Object {..}, % {..}: each block is read as its own statements
+_BLOCKS = re.compile(r"(?i)(?<![\w-])(?:(?:try|catch|finally|foreach(?:-object)?)(?![\w-])|%)(?:\s+-\w+)*\s*\{")
+_SUBSHELL = re.compile(r"(^|[;&|\n]\s*)\(([^()]*)\)")
+_PIPED = re.compile(r"(?i)\$_(?:\.\w+)?|\$PSItem(?:\.\w+)?|\{\}")
+_WRAPPED_HINT = re.compile(r"(?i)\bfind\b|sh(?:\.exe)?[\"']?\s[^;&|\n]*-[a-z]*c\b|\btry\s*\{|(?:foreach(?:-object)?|%)\s*\{|(?:^|[;&|\n])\s*\(|\b(?:pwsh|powershell)\b|\bcmd(?:\.exe)?[\"']?\s+/{1,2}[ckr]\b")
 _HEREDOC = re.compile(r"(?ms)<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?^\1\s*$")
+# rebuilt by the next run of the tools that made them: a find for one of these is judged by the name, from anywhere
+_CACHE_NAMES = frozenset({"__pycache__", "*.pyc", "*.pyo", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"})
 
 
-def _wrapped_delete_targets(tokens: list[str], cwd: str):
-    """What bash -c, pwsh -Command, cmd /c or a deleting find removes; None when the stage is none of these."""
+def _find_roots(args: list, cwd: str, environment) -> list:
+    """What a find reaches: its start folders, narrowed to start/name by one plain name filter."""
+    starts = []
+    for arg in args:
+        if arg in ("-H", "-L", "-P"):
+            continue
+        if arg.startswith(("-", "(", "!", "\\")):
+            break
+        starts.append(arg)
+    wanted = [after for arg, after in zip(args, args[1:]) if arg in ("-name", "-iname")]
+    one = wanted[0] if len(wanted) == 1 and not {"-o", "-or", "-not", "!", "(", "\\("} & set(args) else ""
+    filtered = bool({"-name", "-iname", "-path", "-regex", "-type", "-mtime", "-mmin", "-size", "-newer",
+                     "-empty"} & set(args))
+    protected = [_norm(root) for root in _founder_roots(environment) + _registered_workspaces(environment)]
+    found = []
+    for start in starts or [cwd]:
+        base = start.rstrip("/\\") or start
+        if one in _CACHE_NAMES:
+            found.append(base + "/" + one)
+            continue
+        here = _resolve_target(start, cwd, environment)
+        # a start folder above one of his folders reaches into it: the folder itself is judged
+        above = not _remote_drive(here) and any(root != _norm(here) and _same_tree(Path(root), here) for root in protected)
+        if above:
+            found.append(start)
+        elif one:
+            found.append(base + "/" + one)
+        elif filtered and _norm(here) in protected:
+            found.append(base + "/*")  # some of what his folder holds: he is asked, the folder itself is not refused
+        else:
+            found.append(start)
+    return found
+
+
+def _wrapped_delete_targets(tokens: list[str], cwd: str, environment):
+    """What bash -c, pwsh, cmd /c or a deleting find removes; None when the stage is none of these."""
     while tokens and (_program_name(tokens[0]) in ("sudo", "doas", "env") or re.fullmatch(r"\w+=.*", tokens[0])):
         tokens = tokens[1:]
     if not tokens:
         return None
     name, args = _program_name(tokens[0]), tokens[1:]
     flag = (r"-[a-zA-Z]*c[a-zA-Z]*" if name in _SHELLS else r"(?i)-c|-command" if name in _PWSH
-            else r"(?i)/[ck]" if name == "cmd" else None)
+            else r"(?i)/{1,2}[ckr]" if name == "cmd" else None)
     if flag:
         for index, arg in enumerate(args[:-1]):
             if re.fullmatch(flag, arg):
                 rest = args[index + 1:]
-                return _delete_targets(rest[0] if name in _SHELLS else " ".join(rest), cwd)
+                return _delete_targets(rest[0] if name in _SHELLS else " ".join(rest), cwd, environment)
+        if name in _PWSH:  # powershell "Remove-Item x": the quoted line is the command
+            line = " ".join(arg for arg in args if not arg.startswith("-"))
+            return _delete_targets(line, cwd, environment) if " " in line else None
         return None
     if name != "find" or not _delete_leaf(name, args, cwd, 0):
         return None
-    roots = []
-    for arg in args:
-        if arg in ("-H", "-L", "-P"):
-            continue
-        if arg.startswith(("-", "(", "!", "\\")):
-            break
-        roots.append(arg)
-    roots = roots or [cwd]
-    wanted = [after for arg, after in zip(args, args[1:]) if arg in ("-name", "-iname")]
-    if len(wanted) == 1 and not {"-o", "-or", "-not", "!", "(", "\\("} & set(args):
-        # one name filter: judged as rm of that name under each start, so caches stay as free as under rm
-        roots = [root.rstrip("/\\") + "/" + wanted[0] for root in roots]
-    return roots
+    return _find_roots(args, cwd, environment)
 
 
-def _delete_targets(command: str, cwd: str) -> list[str]:
+def _delete_targets(command: str, cwd: str, environment=None) -> list[str]:
     """Paths a delete will actually remove. Filters, expressions, and other quotes are ignored."""
     targets = [match.group("path") for match in _QUOTED_DELETE.finditer(command)]
     for match in _PY_REMOVAL_PATH.finditer(command):
         targets.append(match.group("path") or match.group("path2"))
     targets += ["%s:\\" % match.group(1) for match in _FORMAT_DRIVE.finditer(command)]
-    # try {x} catch {}: the braces are blocks, so what they hold is its own statement
-    blocks = re.sub(r"[{}]", " ; ", command) if _TRY_BLOCK.search(command) else command
+    environment = os.environ if environment is None else environment
+    blocks, listed = _SUBSHELL.sub(r"\1 ; \2 ; ", command), None
+    split = bool(_BLOCKS.search(blocks))
+    if split:
+        blocks = re.sub(r"[{}]", " ; ", blocks)
     for statement in _groups(_tokenize(blocks), _STATEMENT):
         previous = None
         for stage in _groups(statement, {"|"}):
-            inner = _wrapped_delete_targets(stage, cwd)
+            inner = _wrapped_delete_targets(stage, cwd, environment)
             if inner is not None:
                 targets.extend(inner)
                 previous = None
                 continue
             kind, paths, repo = _classify_stage(stage, cwd)
+            if kind == "other" and stage and _program_name(stage[0]) == "find":
+                kind, paths = "list", _find_roots(stage[1:], cwd, environment)  # find x | xargs rm
             if kind == "list":
-                previous = paths
+                previous = listed = paths
             elif kind == "delete":
+                paths = [path for path in paths if not _PIPED.fullmatch(path)]
+                if previous is None and split:
+                    previous = listed  # the list feeds a block: its statements stand apart from the pipe
                 if paths:
                     targets.extend(paths)
                 elif previous is not None:
@@ -1731,7 +1769,7 @@ def _deletes_elsewhere(data, cwd: str, environment) -> bool:
     roots = _founder_roots(environment) + _registered_workspaces(environment) + _disposable_roots(environment)
     # replaces a tag-era network probe with a no-probe guard, less SMB exposure than base
     probed, by_name = [], []
-    for raw in _delete_targets(command, cwd):
+    for raw in _delete_targets(command, cwd, environment):
         # As in _founder_targets: the native reading is probed (as the base did); the Git Bash reading by name only.
         native = _native_reading(raw, cwd, environment)
         probed.append(native if native is not None else _resolve_target(raw, cwd, environment))
@@ -1763,7 +1801,7 @@ def _founder_targets(command: str, cwd: str, environment, cleanup_candidates=Non
     roots = _founder_roots(environment)
     # replaces a tag-era network probe with a no-probe guard, less SMB exposure than base
     targets, link_only, by_name = [], set(), []
-    for raw in _delete_targets(command, cwd):
+    for raw in _delete_targets(command, cwd, environment):
         # One path is probed, the one the base probed (for a /c/x operand its native reading, C:\c\x); the Git Bash
         # reading (C:\x) is judged by its name only, never opened (Codex release review edc47a96888b).
         native = _native_reading(raw, cwd, environment)
@@ -4208,8 +4246,11 @@ def _delete_leaf(name: str, args: list, cwd: str, depth: int) -> bool:
            for index, arg in enumerate(args)):
         return True  # ForEach-Object { rm $_ }
     if name == "find":
-        return "-delete" in low or any(arg in ("-exec", "-execdir", "-ok") and _program_name(after) in _DELETE_VERBS
-                                       for arg, after in zip(low, args[1:]))
+        return "-delete" in low or any(
+            arg in ("-exec", "-execdir", "-ok") and (
+                _program_name(args[index + 1]) in _DELETE_VERBS
+                or _program_name(args[index + 1]) in _SHELLS and _runs(args[index + 1:], cwd, depth + 1, _delete_leaf))
+            for index, arg in enumerate(low[:-1]))
     if name == "git":
         index = 0
         while index < len(args) and args[index].startswith("-"):
@@ -4230,10 +4271,11 @@ _QUOTED_OR_COMMENT = re.compile(_QUOTED.pattern + r"|(?<![^\s;&|()])#[^\n]*")
 def _line_deletes(command: str) -> bool:
     """A delete at command position somewhere on this line: not a word in a message, a comment or a subcommand."""
     text = _QUOTED_OR_COMMENT.sub(lambda m: "" if m.group(0).startswith("#") else m.group(0), command)
+    text = re.sub(r"(?i)(\bcmd(?:\.exe)?\s+)(?://c|/r)\b", r"\1/c", text)  # Git Bash writes //c; /r is /c
     unquoted = _QUOTED.sub(lambda m: "''" if re.search(r"\s", m.group(0)) else m.group(0), text)
     live = _QUOTED.sub(lambda m: "''" if m.group(2) is not None else m.group(0), text)  # single quotes run nothing
     return (bool(_FILE_REMOVAL_CALL.search(unquoted)) or _text_runs(text, "", 0, _delete_leaf)
-            or bool(_TRY_BLOCK.search(unquoted)) and _text_runs(re.sub(r"[{}]", ";", text), "", 0, _delete_leaf)
+            or bool(_BLOCKS.search(unquoted)) and _text_runs(re.sub(r"[{}]", ";", text), "", 0, _delete_leaf)
             or any(_text_runs(body, "", 1, _delete_leaf) for _start, _end, body in _substitutions(live)))
 
 

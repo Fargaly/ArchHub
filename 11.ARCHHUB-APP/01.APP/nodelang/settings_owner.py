@@ -1259,7 +1259,7 @@ ROW_TEXT = {
     "Agents.Effort": {"help":"How hard models think before answering","presentation":"seg"},
     "Agents.Switch when a model hits its limit": {"help":"Moves to the next model in the fallback order instead of waiting"},
     "Agents.Run local models": {"help":"Ollama on this PC or the office server. On adds local models to every model choice"},
-    "Agents.Run mode": {"help":"Ask me: every write waits for Approve. Run, ask for risky: sends, publishes and deletes still wait. Run without asking: nothing waits. Approved up front: you agreed ahead; only money, deploys, public sends and writes into Revit, AutoCAD or 3ds Max wait. Plan only: agents plan, nothing changes","presentation":"seg"},
+    "Agents.Run mode": {"help":"Ask me: every write waits for Approve. Run, ask for risky: sends, publishes and deletes still wait. Run without asking: only money, a deploy and deleting your files still wait. Approved up front: you agreed ahead; only money, deploys, public sends and writes into Revit, AutoCAD or 3ds Max wait. Plan only: agents plan, nothing changes","presentation":"seg"},
     "Agents.Agents finish and report": {"help":"They close the task and post the result instead of stopping halfway"},
     "Agents.Time per run": {"help":"A workflow run stops and asks after this"},
     "Agents.Model calls per run": {"help":"Above it the run asks before calling again"},

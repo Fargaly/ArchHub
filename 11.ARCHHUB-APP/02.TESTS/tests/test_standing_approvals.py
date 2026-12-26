@@ -1787,6 +1787,8 @@ def test_review_a_short_database_lock_keeps_the_run_mode(project, monkeypatch):
 @pytest.mark.parametrize('rule, tool, arguments', [
     ('excel', 'mcp__archhub__excel_write_cells', {'path': 'a.xlsx', 'cells': {'A1': 1}}),
     ('autocad', 'mcp__archhub__autocad_run', {'tool': 'layer_create', 'args': {'name': 'x'}}),
+    ('autocad', 'mcp__archhub__acad_execute_csharp', {'code': 'Doc.Database.Ltscale = 2.0;'}),
+    ('3ds max', 'mcp__archhub__max_execute_maxscript', {'code': 'box width:10'}),
 ])
 def test_review_his_ask_written_as_the_program_name_is_asked(project, rule, tool, arguments):
     policy(project, 'Project', 'p1', 'host-model write', 'Allow')
@@ -1815,6 +1817,31 @@ def test_review_a_project_delete_allow_covers_only_its_own_folder(project, monke
     assert not _shell(project, 'rm a.txt').get('hold')
     for command in ('rm ../Other/b.txt', 'rm %s' % (other / 'b.txt').as_posix(), 'rm a.txt ../Other/b.txt'):
         assert _shell(project, command).get('hold'), command
+
+
+def test_review_a_delete_allow_covers_nothing_it_cannot_place_inside(project, monkeypatch):
+    monkeypatch.setattr(hooks, '_founder_roots', lambda environment: [project[0]])
+    _two_files(project)
+    outside = project[0].parent / 'Elsewhere'
+    outside.mkdir()
+    (outside / 'b.txt').write_text('x', encoding='utf-8')
+    policy(project, 'Project', 'p1', 'delete', 'Allow')
+    assert not _shell(project, 'rm a.txt').get('hold')
+    for command in ('cd ../Elsewhere && rm b.txt', 'pushd ../Elsewhere; rm b.txt',
+                    'rm a.txt %s' % (outside / 'b.txt').as_posix()):
+        assert _shell(project, command).get('hold'), command
+    hooks.write_permissions({'runMode': 'Run without asking'})
+    assert not _shell(project, 'rm a.txt').get('hold')
+    assert _shell(project, 'rm a.txt %s' % (outside / 'b.txt').as_posix()).get('hold')
+
+
+def test_review_his_program_ask_holds_outside_a_registered_project(project, tmp_path):
+    hooks.write_permissions({'tools': {'excel': 'Ask'}}, capability=founder_decision.CAPABILITY)
+    loose = tmp_path / 'loose'
+    loose.mkdir()
+    result = call((loose, project[1]), 'mcp__archhub__excel_write_cells', {'path': 'a.xlsx', 'cells': {'A1': 1}},
+                  vendor='claude-code')
+    assert result.get('hold') and 'tool-ask' in result['rules'], result
 
 
 @pytest.mark.parametrize('code, carded', [

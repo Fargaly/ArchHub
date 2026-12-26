@@ -3445,19 +3445,35 @@ def _allowed_by_name(event, permissions) -> bool:
     return tool_allowed(names, permissions)
 
 
+_CHANGES_FOLDER = re.compile(r"(?i)(?<![\w./\\-])(?:cd|pushd|chdir|sl|set-location|push-location)(?![\w./\\-])")
+
+
 def _allow_row_covers(event, scope, environment) -> bool:
     """A standing row answers for a delete of his files only as the delete row, and only inside its own folder
-    (a General row covers every folder, as he set it). A target that could not be judged is not inside."""
+    (a General row covers every folder, as he set it). Every target must be inside, his data or not: none, one that
+    could not be judged, or a line that changes folder first is not covered."""
     if scope.get("standingClass") != "delete":
         return False
     if scope.get("standingLevel") == "General":
         return True
     from .settings_owner import read_workspace_roots
     row = _project_row(read_workspace_roots(_settings_dir(environment)), event.get("_standing_owner"))
-    targets = event.get("_founder_paths") or [None]
+    data, cwd = event["input"], event.get("cwd") or ""
+    command = data.get("command") or data.get("cmd") or ""
+    command = " ".join(map(str, command)) if isinstance(command, list) else str(command)
     try:
-        return bool(row and row.get("path")) and all(
-            target is not None and _under(Path(target).resolve(), Path(row["path"]).resolve()) for target in targets)
+        if not (row and row.get("path")) or _CHANGES_FOLDER.search(command) or None in (event.get("_founder_paths") or []):
+            return False
+        targets = []
+        for raw in _delete_targets(command, cwd, environment):
+            if "$" in raw or "`" in raw:
+                return False  # what it names is decided when it runs
+            native = _native_reading(raw, cwd, environment)
+            targets += [_resolve_target(raw, cwd, environment), *([native] if native is not None else [])]
+        if any(_remote_drive(target) for target in targets):
+            return False  # a network drive is never probed before he decides
+        inside = Path(row["path"]).resolve()
+        return bool(targets) and all(_under(target.resolve(), inside) for target in targets)
     except (OSError, ValueError, RuntimeError):
         return False
 
@@ -5290,6 +5306,15 @@ def _strictest(permissions: dict, names) -> str | None:
     return next((mode for mode in ("Off", "Ask", "Allowed") if mode in modes), None)
 
 
+def _with_program_names(names) -> set:
+    """These tool names, plus the program each belongs to as he may have typed it (excel, autocad, 3ds max)."""
+    from .host_brokers import HOST_EFFECT_PROGRAMS
+    prefixes = {re.split(r"[._]", name.split("__")[-1])[0] for name in names}
+    keys = {_program_key(prefix) for prefix in prefixes}
+    labels = {HOST_EFFECT_PROGRAMS.get(key, "").casefold() for key in keys} - {""}
+    return set(names) | prefixes | keys | labels
+
+
 def _deletes(action: str, data) -> bool:
     """A delete, or a push or post whose command line also deletes files: its targets are judged as a delete's."""
     if action != "publish" or not isinstance(data, dict):
@@ -5368,7 +5393,11 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
         if tool == "memory.write" and isinstance(data, dict) and str(data.get("kind") or "") == "mandate":
             return "ask", "mandate-approval"
         if founder and not remembered_rule(event, permissions, scope, action):
-            return "ask", "founder-data-delete"
+            held = dict(scope)  # his stored Delete=Allow covers it here as it does in "Run, ask for risky"
+            applies, decision = (False, None) if permissions.get("runModeLocked") else standing_verdict(
+                event, action, permissions, held, environment)
+            if not (applies and decision is None and _allow_row_covers(event, held, environment)):
+                return "ask", "founder-data-delete"
         if _money_or_deploy_anywhere(event, action, tool, action_name, data):
             return "ask", "money-or-deploy"
         return None
@@ -5384,8 +5413,7 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
             # his own Ask on this tool or program is asked before the project's standing allow answers
             if (decision is None and action != "read" and "Ask" in permissions["tools"].values()
                     and _host_call_kind(event, action) != "host-model read"):
-                prefixes = {re.split(r"[._]", name.split("__")[-1])[0] for name in names}
-                if (_strictest(permissions, names | prefixes | {_program_key(prefix) for prefix in prefixes}) == "Ask"
+                if (_strictest(permissions, _with_program_names(names)) == "Ask"
                         and not remembered_rule(event, permissions, scope, action)):
                     return "ask", "tool-ask"
             return decision
@@ -5444,7 +5472,11 @@ def mode_verdict(event: dict, action: str, permissions: dict, environment, scope
     allowed_host = host_write and tool_allowed(names | {host}, permissions)
     if host_write and not allowed_host:  # his Allowed for the tool or its program is his decision
         return "ask", "host-effect-approval"
-    if tool_mode == "Ask" and not remembered_rule(event, permissions, scope, action):
+    # his Ask typed as the program's name counts in a folder that is no registered project too
+    program_ask = (action != "read" and "Ask" in permissions["tools"].values()
+                   and _host_call_kind(event, action) != "host-model read"
+                   and _strictest(permissions, _with_program_names(names)) == "Ask")
+    if (tool_mode == "Ask" or program_ask) and not remembered_rule(event, permissions, scope, action):
         return "ask", "tool-ask"
     if action == "read":
         return None

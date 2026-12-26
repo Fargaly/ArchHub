@@ -206,3 +206,30 @@ def test_transcript_calls_belong_to_the_step_that_recorded_them(tmp_path, monkey
         for title in ('Tag', 'Compare'):
             tasks.record_step(history, row['id'], 'builder', 'Builder', title, 'done', request='request', settle=False)
     assert projected == {'Tag': ['d1', 't1'], 'Compare': ['d2', 't2']}
+
+
+def _run_with_steps(tmp_path, monkeypatch, *steps):
+    path = setup_task(tmp_path, monkeypatch)['session_path']
+
+    def add(document):  # a normal edit: the record wiring adds its own empty host
+        document['nodes'].extend({'id': 'step%d' % at, 'type': kind, 'title': kind, 'params': dict(params),
+                                  'position': {'x': 300 * at, 'y': 400}} for at, (kind, params) in enumerate(steps))
+        return []
+    docs.edit(path, 'Builder', 'add steps', add, solve_changed=False)
+    document = files.read_document(path)
+    assert any(n['type'] == 'thing.host' and not n['params'].get('host') for n in document['nodes'])
+    return files.SessionFiles(tmp_path / 'sessions').dispatch(
+        {'action': 'run', 'path': str(path), 'document': document}, invoke=lambda *args, **kwargs: {})
+
+
+@pytest.mark.parametrize('kind', ['approval.gate', 'ai.master', 'thing.file.write'])
+def test_run_admits_a_session_canvas_with_no_program_in_it(tmp_path, monkeypatch, kind):
+    try:
+        _run_with_steps(tmp_path, monkeypatch, (kind, {}))
+    except ValueError as refused:  # the step itself may lack input; admission must not be what stops it
+        assert 'Work record' not in str(refused)
+
+
+def test_run_still_refuses_a_program_step_with_no_named_host(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match='explicit host'):
+        _run_with_steps(tmp_path, monkeypatch, ('approval.gate', {}), ('revit.create_sheets', {}))

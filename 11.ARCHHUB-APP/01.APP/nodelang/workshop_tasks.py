@@ -657,6 +657,22 @@ def _wire_work_record(document):
                 node['params']['status'] = status
 
 
+_HOST_ALIASES = {'cad': 'acad', 'autocad': 'acad'}
+_HOST_PROGRAMS = ('revit', 'acad', 'rhino', 'blender', 'max', 'excel', 'word', 'outlook')
+# Step types that reach a program without carrying its name.
+_PROGRAM_STEPS = frozenset({'host.exec', 'connector.call', 'library.tag_rooms', 'library.place_tags',
+                            'library.place_on_sheet', 'library.publish_pdf', 'library.draft_email'})
+
+
+def _writes_a_program(node):
+    from .host_brokers import BROKER_ACTIONS, HOST_EFFECT_PROGRAMS
+    from .native_host_tools import HOST_TOOLS
+    kind = node['type']
+    prefix = _HOST_ALIASES.get(kind.split('.')[0], kind.split('.')[0])
+    return (kind in _PROGRAM_STEPS or prefix in _HOST_PROGRAMS or prefix in HOST_EFFECT_PROGRAMS
+            or prefix == 'powerpoint' or any(row.get('engine') == kind for row in (*BROKER_ACTIONS, *HOST_TOOLS)))
+
+
 def check_work_record(document):
     """Run admission for ordinary workflow nodes, using only their real declared wires.
 
@@ -701,15 +717,17 @@ def check_work_record(document):
     for task in {n.get('workshopTask', root) for n in actual}:
         local = [n for n in actual if n.get('workshopTask', root) == task]
         hosts = [n for n in local if n['type'] == 'thing.host']
+        if not any(n['params'].get('host') for n in hosts) and not any(map(_writes_a_program, local)):
+            continue  # no program is involved: no host or document to name (the empty placeholder is ours)
         if len(hosts) != 1 or not hosts[0]['params'].get('host') or not hosts[0]['params'].get('document'):
             raise ValueError('Work record needs one explicit host and exact document location for each task.')
         host = hosts[0]
-        aliases = {'cad': 'acad', 'autocad': 'acad'}
+        aliases = _HOST_ALIASES
         selected_host = aliases.get(host['params']['host'], host['params']['host'])
         for node in local:
             expected_host = node['type'].split('.')[0]
             expected_host = aliases.get(expected_host, expected_host)
-            if expected_host in ('revit', 'acad', 'rhino', 'blender', 'max', 'excel', 'word', 'outlook') and expected_host != selected_host:
+            if expected_host in _HOST_PROGRAMS and expected_host != selected_host:
                 raise ValueError('Work record step uses the wrong host: ' + node['title'])
         if selected_host in ('revit', 'acad', 'rhino', 'blender', 'max') and len(local) > 1 and not any(
                 n['type'].startswith('library.filter_') or n['type'] == 'shape.filter' for n in local):

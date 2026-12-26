@@ -142,8 +142,9 @@ def test_the_launcher_installs_the_default_before_anything_else(tmp_path):
             "hidden = types.ModuleType('nodelang.hidden_children'); hidden.install = lambda: log('hidden')\n"
             "paths = types.ModuleType('nodelang.user_paths'); paths.state_directory = stop\n"
             "quiet = types.ModuleType('nodelang.quiet_update'); quiet.install_hotfix_imports = lambda *a, **k: None\n"
+            "body = types.ModuleType('nodelang.body'); body.damage = lambda root: ''\n"
             "sys.modules.update({'nodelang': package, 'nodelang.user_paths': paths, 'nodelang.hidden_children': hidden,\n"
-            "                    'nodelang.quiet_update': quiet})\n"
+            "                    'nodelang.quiet_update': quiet, 'nodelang.body': body})\n"
             "runpy.run_path(%r)\n") % (str(seen), str(APP / "nodelang" / "launcher.py"))
     subprocess.run([sys.executable, "-c", stub], timeout=60, capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

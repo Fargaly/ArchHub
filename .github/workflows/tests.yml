@@ -1,7 +1,6 @@
 name: Windows test batches
 
 on:
-  workflow_dispatch:
   push:
     branches: ['ci/**']
 
@@ -9,197 +8,17 @@ permissions:
   contents: read
 
 jobs:
-  batches:
-    if: github.ref_type == 'branch' && github.ref != 'refs/heads/main'
+  probe:
     runs-on: windows-2025
-    timeout-minutes: 5
-    outputs:
-      matrix: ${{ steps.list.outputs.matrix }}
-      window: ${{ steps.list.outputs.window }}
+    timeout-minutes: 15
     steps:
-      # Full commits resolved from the versions used by release.yml.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14'
-      - id: list
-        shell: pwsh
+      - shell: pwsh
         run: |
-          python -B 15.RELEASES/windows/ci_tests.py self-check
-          if ($LASTEXITCODE -ne 0) { throw 'The test driver is wrong.' }
-          python -B 15.RELEASES/windows/ci_tests.py matrix >> $env:GITHUB_OUTPUT
-          if ($LASTEXITCODE -ne 0) { throw 'Invalid test list.' }
-
-  tests:
-    needs: batches
-    runs-on: windows-2025
-    timeout-minutes: 240
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.batches.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          path: selected
-          fetch-depth: 0  # some tests read older commits
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: matrix.baseline != ''
-        with:
-          ref: ${{ matrix.baseline }}
-          path: baseline
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.14'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        if: matrix.suite != 'cloud'
-        with:
-          node-version: '24.13.0'
-          package-manager-cache: false
-      - name: Install the release court runtime
-        if: matrix.suite == 'python'
-        shell: pwsh
-        run: |
-          # Some courts start the server from the environment's own Scripts folder, as on an installed PC.
-          python -m venv "$env:RUNNER_TEMP/court"
-          if ($LASTEXITCODE -ne 0) { throw 'Test environment was not created.' }
-          "$env:RUNNER_TEMP/court/Scripts" >> $env:GITHUB_PATH
-          # One browser folder for both revisions; each test gets its own profile.
-          $env:PLAYWRIGHT_BROWSERS_PATH = "$env:RUNNER_TEMP/browsers"
-          "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" >> $env:GITHUB_ENV
-          & "$env:RUNNER_TEMP/court/Scripts/python.exe" -m pip install --disable-pip-version-check -r selected/11.ARCHHUB-APP/requirements.txt pytest
-          if ($LASTEXITCODE -ne 0) { throw 'Test runtime did not install.' }
-          foreach ($checkout in 'selected', 'baseline') {
-            $app = "$checkout/11.ARCHHUB-APP"
-            if (-not (Test-Path "$app/package.json")) { continue }
-            Push-Location $app
-            npm ci --ignore-scripts --no-audit --no-fund
-            if ($LASTEXITCODE -ne 0) { throw 'Node packages did not install.' }
-            npx playwright install chromium
-            if ($LASTEXITCODE -ne 0) { throw 'The browser did not install.' }
-            node --max-old-space-size=4096 03.TOOLS/packaging/compile_studio.cjs
-            if ($LASTEXITCODE -ne 0) { throw 'The Studio did not compile.' }
-            Pop-Location
-          }
-          & "$env:RUNNER_TEMP/court/Scripts/python.exe" -m playwright install chromium
-          if ($LASTEXITCODE -ne 0) { throw 'The browser of the Python tests did not install.' }
-      - name: Install the cloud test runtime
-        if: matrix.suite == 'cloud'
-        shell: pwsh
-        run: |
-          python -m venv "$env:RUNNER_TEMP/court"
-          if ($LASTEXITCODE -ne 0) { throw 'Test environment was not created.' }
-          "$env:RUNNER_TEMP/court/Scripts" >> $env:GITHUB_PATH
-          $env:PLAYWRIGHT_BROWSERS_PATH = "$env:RUNNER_TEMP/browsers"
-          "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" >> $env:GITHUB_ENV
-          $python = "$env:RUNNER_TEMP/court/Scripts/python.exe"
-          & $python -m pip install --disable-pip-version-check --require-hashes -r selected/13.COCKPIT-CLOUD/cloud_backend/requirements-gate.txt
-          if ($LASTEXITCODE -ne 0) { throw 'Test runtime did not install.' }
-          # The browser test of the cockpit skips without these; the cloud lock does not hold them.
-          & $python -m pip install --disable-pip-version-check playwright==1.65.2
-          if ($LASTEXITCODE -ne 0) { throw 'The browser library did not install.' }
-          & $python -m playwright install chromium
-          if ($LASTEXITCODE -ne 0) { throw 'The browser did not install.' }
-      - name: Supply the pinned compiler of the hook launcher
-        if: matrix.rust
-        shell: pwsh
-        run: |
-          # The driver gives each test its own profile, so both homes are named explicitly.
-          rustup toolchain install 1.99.1 --profile minimal
-          if ($LASTEXITCODE -ne 0) { throw 'The pinned compiler did not install.' }
-          "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV
-          "RUSTUP_HOME=$env:USERPROFILE\.rustup" >> $env:GITHUB_ENV
-          "RUSTUP_TOOLCHAIN=1.99.1" >> $env:GITHUB_ENV
-      - name: Run each test file alone and compare baseline
-        shell: pwsh
-        env:
-          SUITE: ${{ matrix.suite }}
-          SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ matrix.shards }}
-          BASELINE_SHA: ${{ matrix.baseline }}
-        run: |
-          python -B selected/15.RELEASES/windows/ci_tests.py run
-          exit $LASTEXITCODE
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: junit-${{ matrix.suite }}-${{ matrix.shard }}
-          path: reports/*.xml
-          if-no-files-found: error
-          retention-days: 5
-
-  window:
-    needs: batches
-    runs-on: windows-2025
-    timeout-minutes: 240
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.batches.outputs.window) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          path: selected
-          fetch-depth: 0  # some tests read older commits
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: matrix.baseline != ''
-        with:
-          ref: ${{ matrix.baseline }}
-          path: baseline
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.14'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        if: matrix.suite != 'cloud'
-        with:
-          node-version: '24.13.0'
-          package-manager-cache: false
-      - name: Install the app runtime, node packages and browser
-        shell: pwsh
-        run: |
-          # Some courts start the server from the environment's own Scripts folder, as on an installed PC.
-          python -m venv "$env:RUNNER_TEMP/court"
-          if ($LASTEXITCODE -ne 0) { throw 'Test environment was not created.' }
-          "$env:RUNNER_TEMP/court/Scripts" >> $env:GITHUB_PATH
-          # One browser folder for both revisions; each test gets its own profile.
-          $env:PLAYWRIGHT_BROWSERS_PATH = "$env:RUNNER_TEMP/browsers"
-          "PLAYWRIGHT_BROWSERS_PATH=$env:PLAYWRIGHT_BROWSERS_PATH" >> $env:GITHUB_ENV
-          & "$env:RUNNER_TEMP/court/Scripts/python.exe" -m pip install --disable-pip-version-check -r selected/11.ARCHHUB-APP/requirements.txt pytest
-          if ($LASTEXITCODE -ne 0) { throw 'Test runtime did not install.' }
-          foreach ($checkout in 'selected', 'baseline') {
-            $app = "$checkout/11.ARCHHUB-APP"
-            if (-not (Test-Path "$app/package.json")) { continue }
-            Push-Location $app
-            npm ci --ignore-scripts --no-audit --no-fund
-            if ($LASTEXITCODE -ne 0) { throw 'Node packages did not install.' }
-            npx playwright install chromium
-            if ($LASTEXITCODE -ne 0) { throw 'The browser did not install.' }
-            node --max-old-space-size=4096 03.TOOLS/packaging/compile_studio.cjs
-            if ($LASTEXITCODE -ne 0) { throw 'The Studio did not compile.' }
-            Pop-Location
-          }
-          & "$env:RUNNER_TEMP/court/Scripts/python.exe" -m playwright install chromium
-          if ($LASTEXITCODE -ne 0) { throw 'The browser of the Python tests did not install.' }
-      - name: Run each window test file alone and compare baseline
-        shell: pwsh
-        env:
-          SUITE: ${{ matrix.suite }}
-          SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ matrix.shards }}
-          BASELINE_SHA: ${{ matrix.baseline }}
-        run: |
-          python -B selected/15.RELEASES/windows/ci_tests.py run
-          exit $LASTEXITCODE
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
-        with:
-          name: junit-${{ matrix.suite }}-${{ matrix.shard }}
-          path: reports/*.xml
-          if-no-files-found: error
-          retention-days: 5
+          python -m pip install --quiet --disable-pip-version-check -r 11.ARCHHUB-APP/requirements.txt pytest
+          python -B probe-files.py

@@ -63,6 +63,111 @@ def rhino_bake_held(engine):
     return not _rhino_effect_allowed()
 
 
+# A write sent to a program that got no reply: the program may have done it.
+NO_REPLY_MESSAGE = ('No reply from the program, so this step may have run. Look in the model, then press '
+                    'Run this step again to send it again.')
+
+
+def _step_models_path():
+    from .hook_decision import _settings_dir
+    return _settings_dir(os.environ) / 'step-models.json'
+
+
+def _step_models():
+    """The model each bound step last ran on, kept on this PC only. None: the record cannot be read just now.
+    False: it is damaged."""
+    try:
+        held = json.loads(_metadata_io(_step_models_path().read_text, encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    except OSError as broken:
+        logging.getLogger(__name__).warning('The record of step models cannot be read: %s', broken)
+        return None
+    except ValueError as broken:
+        logging.getLogger(__name__).warning('The record of step models is damaged: %s', broken)
+        return False
+    return held if type(held) is dict else False
+
+
+def _step_key(document, node, continuation):
+    """The record belongs to the calling canvas: its id and file, each placed saved node on the way down, the step."""
+    link, placed = continuation or {}, [node['id']]
+    while link.get('parent'):
+        link = link['parent']
+        placed.insert(0, link['node']['id'])
+    canvas = link.get('document') or document
+    path = os.path.normcase(os.path.abspath(link['path'])) if link.get('path') else ''
+    return json.dumps([canvas['id'], path, *placed])
+
+
+def _step_records(held, step):
+    """What the step is known by: its own record, else the same step under this canvas's other file names (renamed,
+    moved or copied), so none of those runs on another model without asking."""
+    if step in held:
+        return [held[step]]
+    canvas, _path, *placed = json.loads(step)
+    rows = [(json.loads(key), model) for key, model in held.items()]
+    return [model for row, model in rows if row[0] == canvas and row[2:] == placed]
+
+
+def _open_token(bound):
+    """Revit's one-time token for the open, never-saved model; nothing when the add-in cannot give one. The script
+    is not run: the add-in only reads which model it would run on."""
+    from . import clean_revit_adapter as revit
+    try:
+        answer = revit._call(bound['port'], '/exec-binding', {'code': 'result = null;', 'transaction': False},
+                             timeout=revit._PING_TIMEOUT)
+        model = answer['effects']['document']
+        if answer.get('status') == 'ok' and not model['path'] and model['title'] == bound.get('document') \
+                and model['incarnation']:
+            return {'token': str(model['incarnation'])}
+    except Exception as failed:  # an older add-in or no answer: no token, so the card asks
+        logging.getLogger(__name__).info('Revit gave no token for the open model (%s)', type(failed).__name__)
+    return {}
+
+
+def _saved_model(model):
+    # A new drawing reports the template it was made from, so a .dwt path names no drawing of its own.
+    path = str(model.get('path') or '')
+    return bool(path) and not path.lower().endswith('.dwt')
+
+
+def _other_model(first, now):
+    """What the card says when the open model is not the step's; empty for the same saved model, or the same
+    never-saved Revit model still open."""
+    same_file = first is not None and _saved_model(first) and first['path'].casefold() == now['path'].casefold()
+    if first is not None and first.get('project_id') == now['project_id'] and (
+            same_file or now.get('token') and first.get('token') == now['token']):
+        return ''
+    def name(model):
+        return model['path'] if _saved_model(model) else '%s (never saved)' % (model.get('document') or 'a model')
+    if first is None:
+        return ('ArchHub cannot read which model this step last ran on. Open now: %s. Approve only if that is the '
+                'right model.' % name(now))
+    if same_file:
+        return 'This step last ran on %s under another project.' % name(first)
+    words = 'This step last ran on %s. Open now: %s.' % (name(first), name(now))
+    if _saved_model(first) and _saved_model(now):
+        return words
+    return words + ' A model that was never saved cannot be recognised again.'
+
+
+def _keep_step_model(step, model):
+    from app.credential_lock import exclusive
+    target = _step_models_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with exclusive(target):
+        held = _step_models()
+        if held is False:  # damaged, and this run of the step was released: set it aside and start the record again
+            _metadata_io(os.replace, target, target.with_name(target.name + '.damaged'))
+            held = {}
+        if held is None or held.get(step) == model:  # an unreadable record is left as it is: later runs keep asking
+            return
+        temporary = target.with_name(target.name + '.tmp')
+        temporary.write_text(json.dumps({**held, step: model}, ensure_ascii=False), encoding='utf-8')
+        _metadata_io(os.replace, temporary, target)
+
+
 MAX_BYTES = 8 * 1024 * 1024
 # Windows readers must close metadata handles before another request replaces the file.
 _METADATA_LOCK = threading.RLock()
@@ -265,13 +370,24 @@ def _params_and_feeds(node, engine, feeds):
     return {**params, **extra}, feeds
 
 
+def _refuse_if_off(node, engine, data, *, program='', refused=False):
+    """A program or tool switched off in Settings refuses, whatever card or release follows."""
+    from .hook_decision import _program_key, _strictest, host_switched_off, read_permissions
+    from .host_brokers import HOST_EFFECT_PROGRAMS
+    program = program or engine.split('.')[0]
+    key = _program_key(program)
+    names = {engine.lower(), program, key, HOST_EFFECT_PROGRAMS.get(key, '').casefold()} - {''}
+    if (refused or _strictest(read_permissions(os.environ), names) == 'Off'
+            or host_switched_off({program, key, str(data.get('host') or '')}, os.environ)):
+        raise ValueError('Refused: %s is switched off in Settings.' % node.get('title', engine))
+
+
 def _runs_without_asking(document, node, engine, params, feeds) -> bool:
     """Founder 2026-12-24 "Run without asking": a canvas effect runs with no card in that run mode, except what
     mode_verdict still asks there, a mandate, and a write into the approval store or a read-only workspace. An
     Approve gate he placed still waits; a switched-off program or tool refuses."""
-    from .hook_decision import (RUN_DOCUMENT, _settings_dir, _strictest, _under, approval_scope,
-                                founder_data_targeted, host_switched_off, log_decision, mode_verdict,
-                                read_only_workspace, read_permissions)
+    from .hook_decision import (RUN_DOCUMENT, _settings_dir, _under, approval_scope, founder_data_targeted,
+                                log_decision, mode_verdict, read_only_workspace, read_permissions)
     scope = approval_scope(RUN_DOCUMENT.get() or document, os.environ)
     if scope['mode'] != 'Run without asking' or engine == 'approval.gate':
         return False
@@ -289,12 +405,8 @@ def _runs_without_asking(document, node, engine, params, feeds) -> bool:
         if (not path.is_absolute() or _under(path.resolve(), _settings_dir(os.environ))
                 or read_only_workspace(event, 'write', os.environ)):
             return False
-    permissions = read_permissions(os.environ)
-    program = engine.split('.')[0]
-    verdict = mode_verdict(event, action, permissions, os.environ, scope)
-    if (verdict and verdict[0] == 'refuse' or _strictest(permissions, {engine.lower(), program}) == 'Off'
-            or host_switched_off({program, str(data.get('host') or '')}, os.environ)):
-        raise ValueError('Refused: %s is switched off in Settings.' % node.get('title', engine))
+    verdict = mode_verdict(event, action, read_permissions(os.environ), os.environ, scope)
+    _refuse_if_off(node, engine, data, refused=bool(verdict and verdict[0] == 'refuse'))
     if verdict:
         return False
     if not log_decision(os.environ, event=event, action=action, verdict='allow', rules=['canvas-run-mode'],
@@ -303,9 +415,43 @@ def _runs_without_asking(document, node, engine, params, feeds) -> bool:
     return True
 
 
-def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, depth, continuation=None,
-                   trigger_admission=None, pure_only=False):
-    """One engine call. Effect engines receive the application invoke boundary."""
+def _only_reads(engine, params):
+    """The step's own declaration says it reads: nothing is left unknown, so it stays an Error and may run again.
+    One engine can serve reads and writes, so the declared operation is matched too."""
+    if canvas_documents.is_pure(engine, params):
+        return True
+    from .host_brokers import BROKER_ACTIONS
+    from .native_host_tools import HOST_TOOLS
+    operation = params.get('operation')
+    kinds = {spec.get('kind') for spec in (*BROKER_ACTIONS, *HOST_TOOLS)
+             if spec.get('engine') == engine and spec.get('op', operation) == operation}
+    return kinds == {'read'}
+
+
+def _dispatch_node(document, node, engine, params, feeds, **options):
+    """One engine call. A write sent with no reply is Unconfirmed, whatever the adapter made of the silence."""
+    from .host_bridge_auth import LOST_REPLIES
+    from .host_exec import UnconfirmedHostRun
+    lost = []
+    token = LOST_REPLIES.set(lost)
+    try:
+        answer = _run_engine(document, node, engine, params, feeds, **options)
+    except UnconfirmedHostRun:
+        raise
+    except Exception as failure:
+        if lost and not _only_reads(engine, {**params, **feeds}):
+            raise UnconfirmedHostRun(NO_REPLY_MESSAGE) from failure
+        raise
+    finally:
+        LOST_REPLIES.reset(token)
+    if lost and not _only_reads(engine, {**params, **feeds}):
+        raise UnconfirmedHostRun(NO_REPLY_MESSAGE)
+    return answer
+
+
+def _run_engine(document, node, engine, params, feeds, *, invoke, stopped, depth, continuation=None,
+                trigger_admission=None, pure_only=False):
+    """The engine itself. Effect engines receive the application invoke boundary."""
     from .canvas_documents import THING_ENGINES, run_thing
     from .library_engines import STEM_RUN_ENGINES
     from .node_params import PARAM_ENGINE, bound_value, coerce
@@ -386,6 +532,8 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
                             'feeds': copy.deepcopy(feeds), 'effect': effect}}
         if _RELEASING.get(False) and params.get(effect_key) != effect:
             raise ValueError(export.upper() + ' inputs or workspace changed after approval. Run again.')
+        # The values before the open model's path was filled in: the card and the release carry the filled ones.
+        asked = ((continuation or {}).get(binding_key) or {}).get('params') or params
         params = {**params, **{key: value for key, value in effect.items() if key != 'pending_write'}, effect_key: effect}
     bcf_write = False
     if engine == 'daily.ifc_check_bcf':
@@ -433,8 +581,29 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
         if _RELEASING.get(False) and params.get('_quantities_model') != model:
             raise ValueError('The Revit model changed after approval. Run again.')
         params = {**params, '_quantities_model': model}
+    # A typed write, a quantities workbook and a DWG export of whatever is open stay on the model they last ran on;
+    # another one waits at its card, in every run mode.
+    step, other, bound = '', '', None
+    if sheet_write or param_write or renumber_write or layer_write:
+        bound = effect.get('model_target') or effect.get('sheet_target') or effect.get('drawing_target')
+    elif quantities_write:
+        bound = model
+    elif export == 'dwg' and not str({**asked, **feeds}.get('document') or ''):
+        bound = {'path': effect['document'], 'project_id': effect['project_id']}
+    if bound or export:
+        _refuse_if_off(node, engine, {**params, **feeds}, program='revit' if quantities_write else '')
+    if bound:
+        opened = {key: str(bound.get(key) or '') for key in ('document', 'path', 'project_id')}
+        if not layer_write and not opened['path'] and bound.get('port'):
+            opened.update(_open_token(bound))
+        step = _step_key(document, node, continuation)
+        held = _step_models()
+        if not isinstance(held, dict):
+            other = _other_model(None, opened)
+        else:
+            other = next(filter(None, (_other_model(first, opened) for first in _step_records(held, step))), '')
     asks = not _RELEASING.get(False) and (engine == 'approval.gate' or not pure and (work.get('role') == 'step' or node.get('approvalRequired') or bcf_write or export or sheet_write or param_write or renumber_write or layer_write or quantities_write or engine in ('thing.file.write', 'script.python', 'account.share') or rhino_bake_held(engine) or needs_approval(engine, params) or _host_engine_card(engine, params)))
-    if asks and _runs_without_asking(document, node, engine, params, feeds):
+    if asks and not other and _runs_without_asking(document, node, engine, params, feeds):
         token = _RELEASING.set(True)  # the same release an Approve runs, with the same values
         try:
             return _dispatch_node(document, node, engine, params, feeds, invoke=invoke, stopped=stopped, depth=depth,
@@ -443,8 +612,11 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
             _RELEASING.reset(token)
     if asks:
         from .agent_work import request_approval
-        card = request_approval(node, params, feeds, continuation=continuation)
+        named = {'summary': other, 'canvas': document['id']} if step else {}
+        card = request_approval(node, params, feeds, continuation=continuation, **named)
         return {'approvalId': card['id']}, 'Waiting for approval'
+    if step:  # released: on his card, or by Run without asking on this same model; this is now the step's model
+        _keep_step_model(step, opened)
     if sheet_write:
         params = {**params, 'title_block': selected}
         feeds = {**feeds, 'title_block': selected}
@@ -1727,6 +1899,7 @@ def _run_skill(params, *, invoke, stopped, depth, feeds=None, parent=None, trigg
             return []
         recorded = copy.deepcopy(source)
         record(recorded)
+        _leave_unconfirmed_to_caller(recorded)
         canvas_documents._stamp(recorded, source, 'Session', 'called by ' + str(params.get('called_by') or 'canvas'))
         write_document(path, recorded)
     if inner.get('approvalId'):
@@ -2082,7 +2255,21 @@ def input_signature(node, incoming, path):
         sort_keys=True).encode()).hexdigest()
 
 
-def persist_run(document, path, source=None):
+def _leave_unconfirmed_to_caller(document):
+    """A called saved node's own file never keeps an unknown result: the calling canvas holds it. Kept in the shared
+    file it would stick every canvas that uses the node."""
+    properties = document.get('properties', {})
+    run = properties.get('canvasRun')
+    if run:
+        properties['canvasRun'] = {**run, 'state': 'Ended' if run.get('state') == 'Unconfirmed' else run.get('state'),
+                                   'attempts': {key: row for key, row in run.get('attempts', {}).items()
+                                                if 'outcome' in row}}
+    for node in document['nodes']:
+        if (node.get('result') or {}).get('status') == 'Unconfirmed':
+            node['result'] = {'status': 'Out of date', 'output': {}}  # not reused: the caller's retry runs it again
+
+
+def persist_run(document, path, source=None, called=False):
     """Record the run's results and state into the file as it is now; retain portable inputs for linked invocations.
 
     A run may execute outside the document lock (canvas.run, Studio run to node), so only node results and
@@ -2104,6 +2291,8 @@ def persist_run(document, path, source=None):
             if results.get(node['id']) is not None:
                 node['result'] = copy.deepcopy(results[node['id']])
         saved.setdefault('properties', {})['canvasRun'] = copy.deepcopy(document['properties']['canvasRun'])
+        if called:
+            _leave_unconfirmed_to_caller(saved)
         write_document(path, saved)
     order = set(run.get('order', (node['id'] for node in document['nodes'])))
     results = {node['id']: node.get('result') or {} for node in document['nodes'] if node['id'] in order}
@@ -2142,7 +2331,7 @@ def begin_attempt(continuation, node, params, feeds):
         if row['id'] == node['id']:
             row['result'] = {'status': 'Unconfirmed', 'output': {},
                              'error': 'This step may have run. Check result or Run this step again.'}
-    persist_run(document, continuation['path'], continuation.get('source'))
+    persist_run(document, continuation['path'], continuation.get('source'))  # on disk until the reply, also in a saved node
 
 
 class TriggerWaitingForApproval(ValueError):
@@ -2352,9 +2541,15 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
         if run is not None:
             for key, result in results.items():
                 nodes[key]['result'] = copy.deepcopy(result)
+                # An Unconfirmed step keeps an open attempt, so Run again and Run all do not send it again.
+                attempt = run['attempts'].get(key)
+                if result['status'] == 'Unconfirmed' and (attempt is None or 'outcome' in attempt):
+                    history = [*attempt.get('history', []), {k: v for k, v in attempt.items() if k != 'history'}
+                               ] if attempt else []
+                    run['attempts'][key] = {'runId': run['id'], 'nodeId': key, 'history': history}
             run['state'] = 'Unconfirmed' if any(r['status'] == 'Unconfirmed' for r in results.values()) else 'Waiting' if approval_id else 'Ended'
             if path:
-                persist_run(document, path, _source)
+                persist_run(document, path, _source, depth > 0)
         answer = {'ok': True, 'succeeded': all(r['status'] in ('Done', 'Disabled', 'Skipped') for r in results.values()),
                   'results': results, 'order': order}
         if run is not None:
@@ -2448,7 +2643,7 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
                     run['attempts'][key]['outcome'] = copy.deepcopy(outcome)
                     nodes[key]['result'] = copy.deepcopy(outcome)
                     if path:
-                        persist_run(document, path, _source)
+                        persist_run(document, path, _source, depth > 0)
                 return produced, display
 
             if plans is None:
@@ -2510,7 +2705,7 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
             if key in run['attempts'] and results[key]['status'] != 'Unconfirmed':
                 run['attempts'][key]['outcome'] = copy.deepcopy(results[key])
             if path:
-                persist_run(document, path, _source)
+                persist_run(document, path, _source, depth > 0)
     return finish(results)
 
 

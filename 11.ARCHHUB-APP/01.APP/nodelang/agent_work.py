@@ -407,7 +407,7 @@ def history(node):
     return {**transcript, 'calls': [c for c in transcript['calls'] if c['id'] in meta.get('calls', [])]}
 
 
-def request_approval(node, params, feeds, *, continuation=None, summary='', effects=None):
+def request_approval(node, params, feeds, *, continuation=None, summary='', effects=None, canvas=''):
     """Use the existing one-shot Ask owner and Approve card, with an exact immutable input. summary (a held host
     effect's reason and counts) replaces the plain 'Run <title>' line on the card. effects (B11: the held run's code,
     model, counts and save targets) ride on the replay; the release sends them to the bridge as its receipt."""
@@ -418,6 +418,8 @@ def request_approval(node, params, feeds, *, continuation=None, summary='', effe
     payload = {'node': clean, 'feeds': feeds}
     if continuation:
         payload['continuation'] = copy.deepcopy(continuation)
+    elif canvas:  # a run with no file: the release keeps the step's record under this canvas
+        payload['canvas'] = canvas
     digest = sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     # The asker is the run's verified caller (never a node parameter): an agent's run and a human's never share a card.
     asker = RUN_ASKER.get() or {}
@@ -470,7 +472,8 @@ def release(payload):
     continuation = payload.get('continuation')
     if continuation:
         from . import canvas_documents
-        from .session_files import read_document, run_document, skill_result, approval_current, persist_run
+        from .session_files import (read_document, run_document, skill_result, approval_current, persist_run,
+                                    _leave_unconfirmed_to_caller)
         from .hook_decision import _RELEASING
         from .host_exec import UnconfirmedHostRun
         def inputs(document):
@@ -515,7 +518,7 @@ def release(payload):
             elif attempt:
                 attempt['outcome'] = {'status': status, 'output': output, 'display': display}
                 next(row for row in execution['nodes'] if row['id'] == node['id'])['result'] = copy.deepcopy(attempt['outcome'])
-                persist_run(execution, continuation['path'], document)
+                persist_run(execution, continuation['path'], document, bool(continuation.get('depth')))
             token = _RELEASING.set(False)
             try:
                 result = run_document(execution, invoke=guard_effect, roots=continuation['roots'], path=continuation['path'],
@@ -528,6 +531,8 @@ def release(payload):
                     row['result'] = result['results'][row['id']]
             if result.get('run'):
                 document.setdefault('properties', {})['canvasRun'] = result['run']
+            if continuation.get('depth'):
+                _leave_unconfirmed_to_caller(document)
             outcome.update(result)
             return list(result['results'])
         parent = continuation.get('parent')
@@ -555,6 +560,7 @@ def release(payload):
                             'unconfirmed': outcome.get('run', {}).get('state') == 'Unconfirmed'})
         return {**outcome, 'path': continuation['path']}
     document = new_document('Approved step')
+    document['id'] = payload.get('canvas') or document['id']
     document['nodes'] = [node]
     validate(document)
     if node.get('agentWork', {}).get('runnable') is False:

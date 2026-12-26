@@ -741,6 +741,19 @@ def test_reading_the_files_that_hold_the_run_mode_stays_free(tmp_path, name):
         assert decision["verdict"] == "allow", (tool, decision)
 
 
+@pytest.mark.parametrize("mode", ["Ask me", "Run, ask for risky", "Run without asking"])
+def test_an_agent_never_writes_which_model_runs_a_step(tmp_path, mode):
+    state, work = tmp_path / "state", tmp_path / "Project"
+    (state / "settings").mkdir(parents=True)
+    work.mkdir()
+    (state / "settings" / "settings.json").write_text(json.dumps({"agents.runMode": mode}), encoding="utf-8")
+    data = {"file_path": str(state / "settings" / "step-models.json"), "content": "{}"}
+    decision = hook_decision.decide({"tool_name": "Write", "tool_input": data, "cwd": str(work),
+                                     "session_id": "his-files", "hook_event_name": "PreToolUse"},
+                                    "claude", environment=dict(os.environ))
+    assert decision["verdict"] == "refuse" and "approval-store-write" in decision["rules"], decision
+
+
 def test_a_projects_own_settings_files_are_judged_as_before(tmp_path):
     work = tmp_path / "Project"
     for name, verdict in ((".vscode/settings.json", "allow"), ("settings.json", "allow"),

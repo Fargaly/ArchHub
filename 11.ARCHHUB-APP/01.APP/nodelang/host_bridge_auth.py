@@ -34,6 +34,8 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
+from contextvars import ContextVar
+from http.client import HTTPException
 from urllib.parse import urlsplit
 
 PROVIDER = "archhub-host-bridge"
@@ -43,6 +45,16 @@ SIGNATURE_HEADER = "X-ArchHub-Bridge-Signature"
 SKEW_SECONDS = 60
 _MINIMUM_LENGTH = 32
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
+_RUN_ROUTES = ("/exec", "/execute", "/exec_maxscript")
+# The writes a step sent to a program and got no reply for (session_files reads it after the step).
+LOST_REPLIES = ContextVar("host_lost_replies")
+
+
+def _sends_a_write(url, body) -> bool:
+    """A script sent to run, other than ArchHub's own reads: those may simply run again."""
+    return (urlsplit(url).path.endswith(_RUN_ROUTES) and isinstance(body, Mapping)
+            and body.get("transaction_name") not in ("ArchHub read", "ArchHub read lines")
+            and bool(body.get("code") or body.get("script")))
 
 
 class BridgeSecretUnavailable(RuntimeError):
@@ -116,17 +128,27 @@ def bridge_request(url: str, body: Mapping[str, object] | None = None, *,
             pass
     request = urllib.request.Request(url, data=data if body is not None else None,
                                      method=method, headers=headers)
+    lost = LOST_REPLIES.get(None)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             status, raw = response.status, response.read()
     except urllib.error.HTTPError as refused:
         status, raw = refused.code, refused.read()
+    except (OSError, HTTPException) as silence:
+        if lost is not None and _sends_a_write(url, body):
+            from .host_exec import _reply_lost  # noqa: PLC0415 - the one definition of a lost reply
+            if _reply_lost(silence):
+                lost.append(url)
+        raise
     try:
         answer = json.loads(raw.decode("utf-8", "replace")) if raw else {}
     except ValueError:
         answer = {"raw": raw.decode("utf-8", "replace")}
     if not isinstance(answer, dict):
         answer = {"result": answer}
+    # Revit stopped waiting but the script is still running ("do not retry"): as unknown as no reply.
+    if answer.get("execution_state") == "running" and lost is not None and _sends_a_write(url, body):
+        lost.append(url)
     return status, answer
 
 

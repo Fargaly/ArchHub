@@ -5938,7 +5938,8 @@ _SETTINGS_OWNER_TARGET = re.compile(r"(?i)(?<![\w.-])settings(?:\.json|-action)(
 # modes and run mode, the project list with its levels, its last good copy and the backups, the accounts' record.
 _HIS_FILES = ("settings.json", "settings/settings.json", "settings/workspaces.json", "settings/account.json",
               "settings/sync-state.json", "settings/permissions.json", "settings/ask-approvals.json",
-              "settings/ask-approvals.lock", "settings/ask-approvals.seal", "Backups/project-list.json", "Backups/*.zip")
+              "settings/ask-approvals.lock", "settings/ask-approvals.seal", "Backups/project-list.json", "Backups/*.zip",
+              "settings/step-models.json")
 _HIS_FOLDERS = ("", "settings", "Backups")
 
 

@@ -422,6 +422,11 @@ def _only_reads(engine, params):
         return True
     from .host_brokers import BROKER_ACTIONS
     from .native_host_tools import HOST_TOOLS
+    if engine == 'host.exec':
+        from .hook_decision import _read_only_host_code, _script_language
+        inner = str(params.get('engine') or params.get('host') or '')
+        if _script_language(inner.split('.')[0], inner) == 'csharp' and _read_only_host_code(params):
+            return True
     operation = params.get('operation')
     kinds = {spec.get('kind') for spec in (*BROKER_ACTIONS, *HOST_TOOLS)
              if spec.get('engine') == engine and spec.get('op', operation) == operation}
@@ -534,7 +539,10 @@ def _run_engine(document, node, engine, params, feeds, *, invoke, stopped, depth
             raise ValueError(export.upper() + ' inputs or workspace changed after approval. Run again.')
         # The values before the open model's path was filled in: the card and the release carry the filled ones.
         asked = ((continuation or {}).get(binding_key) or {}).get('params') or params
+        blank = export == 'dwg' and bool(params.get('_dwg_blank') or not str({**asked, **feeds}.get('document') or ''))
         params = {**params, **{key: value for key, value in effect.items() if key != 'pending_write'}, effect_key: effect}
+        if blank:  # the re-entry sees the filled document; the model is still recorded for this step
+            params['_dwg_blank'] = True
     bcf_write = False
     if engine == 'daily.ifc_check_bcf':
         from .daily_work_nodes import bcf_request, BCF_VERSIONS
@@ -588,7 +596,7 @@ def _run_engine(document, node, engine, params, feeds, *, invoke, stopped, depth
         bound = effect.get('model_target') or effect.get('sheet_target') or effect.get('drawing_target')
     elif quantities_write:
         bound = model
-    elif export == 'dwg' and not str({**asked, **feeds}.get('document') or ''):
+    elif export == 'dwg' and blank:
         bound = {'path': effect['document'], 'project_id': effect['project_id']}
     if bound or export:
         _refuse_if_off(node, engine, {**params, **feeds}, program='revit' if quantities_write else '')
@@ -3548,7 +3556,7 @@ def session_plan(document, task=None):
     if isinstance(held.get('plan'), list):
         return list(held['plan'])
     steps = [n for n in document['nodes'] if type(n['params'].get('plan_order')) is int
-             and n.get('workshopTask', root.get('task')) == held.get('task')]
+             and not n['params'].get('unplanned') and n.get('workshopTask', root.get('task')) == held.get('task')]
     return [n['title'] for n in sorted(steps, key=lambda n: n['params']['plan_order'])]
 
 

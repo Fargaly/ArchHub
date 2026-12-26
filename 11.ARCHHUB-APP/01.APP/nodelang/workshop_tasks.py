@@ -1563,6 +1563,7 @@ def record_step(history, task, owner, label, title, status, result="", request="
                     'position': free_spot(document, (previous['position']['x'] + 384) if previous else 80, 80)}
             node['params']['plan_order'] = 1 + max((n['params'].get('plan_order', -1) for n in document['nodes']
                                                   if n.get('workshopTask', root) == task), default=-1)
+            node['params']['unplanned'] = True  # ordered on the canvas, not part of the plan handed on
             document['nodes'].append(node)
         if title is not None:
             node['title'] = title
@@ -3513,9 +3514,10 @@ def _write_plan_nodes(document, titles, task):
         node['title'] = title
         node['workshopTask'] = task
         node['params']['plan_order'] = order
+        node['params'].pop('unplanned', None)
     recorded = [n for n in steps if n['params'].get('workshop_step')]
     for offset, node in enumerate(recorded, len(titles)):
-        node['params']['plan_order'] = offset
+        node['params'].update(plan_order=offset, unplanned=True)
     steps = [n for n in steps if not n['params'].get('workshop_step')]
     removed = {n['id'] for n in steps}
     if removed:  # the generated task wires go with their step; wire_task_nodes rewires the rest below

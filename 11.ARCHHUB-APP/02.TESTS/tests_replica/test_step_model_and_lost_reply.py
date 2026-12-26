@@ -480,3 +480,37 @@ def test_an_approved_write_inside_a_saved_node_is_marked_on_disk_while_it_is_sen
     monkeypatch.setattr(revit, "_execute", at_send)
     _approve(card)
     assert len(sent) == 1 and any(marked)
+
+
+def test_review_a_read_only_script_step_is_a_read():
+    assert session_files._only_reads("host.exec", {"host": "revit", "code": "result = Doc.Title;"})
+    assert not session_files._only_reads("host.exec", {"host": "revit", "code": "Doc.Delete(id);"})
+    assert not session_files._only_reads("host.exec", {"host": "blender", "code": "add_cube()"})
+
+
+def test_review_an_export_on_a_canvas_with_no_drawing_set_keeps_its_model(court, open_revit, monkeypatch):
+    now, _sent = open_revit
+    for name in ("A.rvt", "B.rvt"):
+        (court / name).write_bytes(b"model")
+    now[0] = {**MODEL_A, "path": str(court / "A.rvt")}
+
+    def not_read(*a, **k):
+        raise ValueError("not read in this test")
+    monkeypatch.setattr(revit, "invoke", not_read)
+    _project("Run without asking")
+    item = next(row for row in session_files.catalogue() if row["id"] == "file_export_dwg")
+    document = session_files.new_document("Files")
+    document["nodes"] = [{"id": "write", "item": item["id"], "type": item["engine"],
+                          "params": {**item["params"], "project_id": "court", "session": "48884",
+                                     "path": str(court / "CAD"), "views": [41]},
+                          "paramDefs": item.get("paramDefs", []), "position": {"x": 0, "y": 0}}]
+
+    def run():  # a canvas with no file yet: there is no continuation to remember the unfilled values
+        return session_files._dispatch_node(document, document["nodes"][0], item["engine"],
+                                            dict(document["nodes"][0]["params"]), {}, invoke=guard_effect,
+                                            stopped=lambda: False, depth=0)
+    with contextlib.suppress(ValueError):
+        run()
+    now[0] = {**MODEL_B, "path": str(court / "B.rvt")}
+    produced, display = run()
+    assert display == "Waiting for approval", produced

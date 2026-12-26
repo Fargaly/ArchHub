@@ -15795,6 +15795,7 @@
         "02.TESTS/tests_replica/test_step_model_and_lost_reply.py",
         "01.APP/nodelang/host_bridge_auth.py",
         "01.APP/nodelang/studio/ui.jsx",
+        "01.APP/nodelang/agent_work.py",
         "01.APP/nodelang/agent_declarations.py",
         "01.APP/nodelang/application_update.py",
         "01.APP/nodelang/clean_revit_adapter.py",

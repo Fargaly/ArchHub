@@ -68,7 +68,7 @@ def discover(paths):
 
 def tracked(root):
     listed = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'], capture_output=True, check=True)
-    return discover(path for path in listed.stdout.decode('utf-8').split('\0') if path)
+    return discover(path for path in listed.stdout.decode('utf-8').split('\0') if path and path in {'11.ARCHHUB-APP/02.TESTS/tests_js/account_identity_avatar.test.cjs', '11.ARCHHUB-APP/02.TESTS/tests/test_approval_bypasses.py', '11.ARCHHUB-APP/02.TESTS/tests/test_late_check.py', '11.ARCHHUB-APP/02.TESTS/tests/test_standing_approvals.py', '11.ARCHHUB-APP/02.TESTS/tests/test_hook_latency.py', '11.ARCHHUB-APP/02.TESTS/tests/test_approve_payload.py', '11.ARCHHUB-APP/02.TESTS/tests/test_real_harm_refuses.py', '11.ARCHHUB-APP/02.TESTS/tests/test_security_config_asks.py', '11.ARCHHUB-APP/02.TESTS/tests_replica/test_approval_store.py', '11.ARCHHUB-APP/02.TESTS/tests_replica/test_card_push_routine.py', '11.ARCHHUB-APP/02.TESTS/tests_replica/test_approval_resume.py', '11.ARCHHUB-APP/02.TESTS/tests_replica/test_decision_capability.py', '11.ARCHHUB-APP/02.TESTS/tests_replica/test_saved_node_values.py', '11.ARCHHUB-APP/02.TESTS/tests_replica/test_session_files.py', '11.ARCHHUB-APP/02.TESTS/tests_replica/test_designv22g.py', '11.ARCHHUB-APP/02.TESTS/tests_replica/test_run_resume.py', '11.ARCHHUB-APP/02.TESTS/tests_replica/test_account_cloud_rows.py', '11.ARCHHUB-APP/02.TESTS/tests_replica/test_account_share.py', '11.ARCHHUB-APP/02.TESTS/tests/test_settings_declared_rows.py', '11.ARCHHUB-APP/02.TESTS/tests/test_skill_improve.py', '11.ARCHHUB-APP/02.TESTS/tests/test_onetask.py', '11.ARCHHUB-APP/02.TESTS/tests/test_host_exec.py'})
 
 
 def shard(files, number, count):

@@ -1029,6 +1029,18 @@ def begin_install_transaction(root, incoming, *, attempt='', external=False):
         'mtime_ns': {name: (root / name).stat().st_mtime_ns for name, digest in rows.items() if digest is not None}})
 
 
+def _put_back(temporary, path):
+    """os.replace. Windows refuses it for archhub.body while an ArchHub process reads it, but lets the name go
+    (nodelang/body.py opens it so); a stop between the two steps leaves the record, and the next start completes it."""
+    try:
+        os.replace(temporary, path)
+    except PermissionError:
+        if path.name.casefold() != 'archhub.body':
+            raise
+        path.unlink(missing_ok=True)
+        os.replace(temporary, path)
+
+
 @on_disk
 def restore_install_transaction(root, *, attempt=None, selected=None, finished=False):
     """Put the previous files back. A finished Setup stays, unless the updater that started it asks (finished=True).
@@ -1071,7 +1083,7 @@ def restore_install_transaction(root, *, attempt=None, selected=None, finished=F
                     stream.write(archive.read(name))
                     stream.flush()
                     os.fsync(stream.fileno())
-                when_free(os.replace, temporary, path)
+                when_free(_put_back, temporary, path)
                 os.utime(path, ns=(path.stat().st_atime_ns, record['mtime_ns'][name]))
             finally:
                 Path(temporary).unlink(missing_ok=True)

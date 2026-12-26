@@ -1,8 +1,9 @@
 """Pack ArchHub's own installed files into one body file (nodelang/body.py reads it; nothing is unpacked).
 
-    python pack_body.py --manifest installed-source-manifest.tsv --source <staged source> --build <BUILD_ID> --time <unix> --out <folder>
+    python pack_body.py --manifest installed-source-manifest.tsv --source <staged source> --tracked <list> --build <BUILD_ID> --time <unix> --out <folder>
 
-Input is the installer's own manifest and the staged tree it copies. Each one goes to one place only: into archhub.body, or it
+Input is the installer's own manifest, the staged tree it copies and the list of files that came from git: any other
+file stops the build, except what the build itself generates. Each one goes to one place only: into archhub.body, or it
 stays a real file because Windows, Node, PowerShell, a CAD program or the updater opens it itself.
 Writes archhub.body, archhub.body.files.json (every file, where it lives, its SHA-256) and folder/ (the files that
 stay real), and changes the manifest to what is then installed: the real files and archhub.body.
@@ -30,18 +31,28 @@ PACK_BODY_NODE = {'id': 'body.pack', 'params': {
              'nodelang/quiet_update.py', 'nodelang/application_update.py', 'nodelang/host_addin_retarget.py',
              'nodelang/hotfix_security.py', 'nodelang/hotfix-trust.json', 'nodelang/legacy_cleanup_identities.json',
              # Listed data that Setup's cleanup never removes: one missing from the list stops the whole cleanup.
-             'nodelang/data/baboom/persona.json'],
+             'nodelang/data/baboom/persona.json',
+             # The safety hook reads it while it loads.
+             'nodelang/data/revit_read_members.txt',
+             # BABOOM's approval card hands these to its web view as file: links (baboom_approval_html).
+             'nodelang/studio/style.css', 'nodelang/studio/vendor/react.js', 'nodelang/studio/vendor/react-dom.js',
+             'nodelang/studio/compiled/tokens.js', 'nodelang/studio/compiled/ds-index.js', 'nodelang/studio/compiled/api.js',
+             'nodelang/studio/compiled/icons.js', 'nodelang/studio/compiled/ui.js'],
+    # Baked by the release build (command_registry.bake_catalogue); the Studio compiler lists its own output.
+    'generated': ['nodelang/agent-commands.json', 'nodelang/studio/compiled/manifest.json'],
     'real_folders': ['nodelang/studio/ds/', 'nodelang/studio/fonts/', 'nodelang/workshop/']}}
 
 
 def started_by_path(sources):
-    """Python files that other code names as a file ('meeting_voice.py'): run or loaded by path, so they stay real.
+    """Python files that other code names as a file ('meeting_voice.py', pdftoppm.__file__): run or loaded by path, so they stay real.
     Names with a folder ('nodelang/x.py') are the updater's and the gate's lists; the ones it opens are in 'real'."""
     named = set()
     for text in sources.values():
         for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.endswith('.py') and '/' not in node.value:
                 named.add(node.value)
+            elif isinstance(node, ast.Attribute) and node.attr == '__file__' and isinstance(node.value, ast.Name):
+                named.add(node.value.id + '.py')
     return {name for name in sources if name.rpartition('/')[2] in named and not name.endswith('/__init__.py')}
 
 
@@ -91,6 +102,18 @@ def installed_files(rows, source):
                     and not re.search(r'(?i)\.(pyc|pyo|sqlite3|db|key|pem)$|\.(sqlite3|db)-[^/]*$|/\.env(\.[^/]*)?$', name)):
                 rows[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     return rows
+
+
+def refuse_untracked(rows, source, tracked):
+    params = PACK_BODY_NODE['params']
+    known = {*Path(tracked).read_text(encoding='utf-8-sig').splitlines(), *params['generated']}
+    compiled = source / 'nodelang/studio/compiled/manifest.json'
+    if compiled.is_file():
+        listed = json.loads(compiled.read_text(encoding='utf-8'))
+        known.update('nodelang/studio/compiled/' + row['output'] for row in listed['files'] + listed.get('vendor', []))
+    stray = sorted(name for name in rows if name.startswith(tuple(params['areas'])) and name not in known)
+    if stray:
+        raise SystemExit('not in git and not made by the build: ' + ', '.join(stray))
 
 
 def split(rows, source):
@@ -173,12 +196,13 @@ def verify(path, inside, reader):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    for name in ('manifest', 'source', 'build', 'time', 'out'):
+    for name in ('manifest', 'source', 'tracked', 'build', 'time', 'out'):
         parser.add_argument('--' + name, required=True)
     args = parser.parse_args(argv)
     source, out = Path(args.source), Path(args.out)
     owned = rows_of(args.manifest)
     rows = installed_files(owned, source)
+    refuse_untracked(rows, source, args.tracked)
     inside, real = split(rows, source)
     out.mkdir(parents=True, exist_ok=True)
     path = out / 'archhub.body'

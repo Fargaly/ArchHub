@@ -6,6 +6,7 @@
     live_fix.py undo              put the files of the last swap back
 
 It only runs on the machine that holds this checkout. Users get fixes through the signed channel in quiet_update.
+A file inside archhub.body cannot be swapped: the body is what ArchHub reads, so the swap stops and says so.
 A file that is neither the build's own nor one this tool wrote stops the whole swap: nothing unknown is overwritten.
 """
 from __future__ import annotations
@@ -25,6 +26,7 @@ import psutil
 PRODUCT = Path(__file__).resolve().parents[2]
 CODE = PRODUCT / "01.APP"
 sys.path.insert(0, str(CODE))
+from nodelang import body  # noqa: E402
 from nodelang import quiet_update as updater  # noqa: E402  its lock and its connector drain, never a second one
 PREFIX = "11.ARCHHUB-APP/01.APP/"
 STUDIO = "nodelang/studio/"
@@ -250,6 +252,23 @@ def backup(folder, name, before):
     return raw
 
 
+def refuse_packed(app, files):
+    """A loose file beside the body changes nothing: ArchHub reads the one inside it. Gives the files that are not in it."""
+    path = app / body.NAME
+    if not path.is_file():
+        return files
+    try:
+        whole = body.Body(path)
+        with whole._file:
+            inside = {name for name in files if name.lower() in whole.files}
+            stale = sorted(n for n in inside if digest(whole.read(n.lower())) != digest(files[n]))
+    except (ImportError, OSError, ValueError, KeyError) as error:
+        raise SystemExit("STOPPED: archhub.body cannot be read (%s); nothing changed" % type(error).__name__) from error
+    if stale:
+        raise SystemExit("STOPPED: inside archhub.body, which only an update replaces; nothing changed: " + ", ".join(stale))
+    return {name: raw for name, raw in files.items() if name not in inside}
+
+
 def plan(app, base, screens):
     written, first = {}, {}
     for folder, record in swaps(app, installed(app)):
@@ -260,6 +279,7 @@ def plan(app, base, screens):
     for name, original in first.items():  # a fix taken out of the code again leaves the app too
         if not screens or name.startswith(STUDIO):
             files.setdefault(name, original)
+    files = refuse_packed(app, files)
     changes, unknown = {}, []
     for name, after in files.items():
         now = read(app / name)

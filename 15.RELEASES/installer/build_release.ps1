@@ -933,8 +933,10 @@ if (-not ([IO.File]::ReadAllLines($installedManifest) -ccontains "runtime/hooks/
 }
 # ArchHub's own code and screens become one file, archhub.body; the manifest then lists it and the files that stay real.
 $bodyPath = Join-Path $output 'body'
+$trackedList = Join-Path $output 'source-files.txt'
+[IO.File]::WriteAllLines($trackedList, [string[]]@($snapshot.Rows | ForEach-Object { $_.Path }), $utf8)
 $bodyTime = [DateTimeOffset]::Parse($builtAt, [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds()
-& $RuntimePythonPath -I -B (Join-Path $selectedRoot 'packaging/pack_body.py') --manifest $installedManifest --source $selectedRoot --build $BuildId --time $bodyTime --out $bodyPath
+& $RuntimePythonPath -I -B (Join-Path $selectedRoot 'packaging/pack_body.py') --manifest $installedManifest --source $selectedRoot --tracked $trackedList --build $BuildId --time $bodyTime --out $bodyPath
 if ($LASTEXITCODE -ne 0) { throw 'The ArchHub body could not be packed and read back; no installer was compiled.' }
 $installedManifestSha = (Get-FileHash -LiteralPath $installedManifest -Algorithm SHA256).Hash.ToLowerInvariant()
 if (-not $candidate) {

@@ -2902,8 +2902,8 @@ try:
     _HOST_REVIT_READ_MEMBERS = frozenset(
         name for name in (Path(__file__).parent / 'data/revit_read_members.txt').read_text(encoding='utf-8').splitlines()
         if name and not name.startswith('#'))
-except OSError:
-    _HOST_REVIT_READ_MEMBERS = frozenset()  # a missing SDK snapshot never expands authority
+except (OSError, ValueError):
+    _HOST_REVIT_READ_MEMBERS = frozenset()  # a missing or damaged SDK snapshot never expands authority
 # The frozen names describe Revit instances, not arbitrary .NET services. Keep static type
 # admission explicit so a new platform API cannot silently become a read.
 _HOST_REVIT_QUERY_TYPES = frozenset((

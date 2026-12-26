@@ -51,11 +51,11 @@ def digest(path):
 
 
 def stage(target):
-    """Exactly the tracked bytes of HEAD."""
+    """Exactly the tracked bytes of HEAD; their names go to tracked.txt beside it, for the packer."""
     listed = run('git', 'git', '-C', REPO, 'ls-tree', '-r', '-z', '--name-only', 'HEAD').split('\0')
     if run('git', 'git', '-C', REPO, 'status', '--porcelain', '--untracked-files=no').strip():
         raise Failed('the checkout has changes that are not in the commit')
-    count = 0
+    names = []
     for name in filter(None, listed):
         area = next((area for area in AREAS if name.startswith(area)), None)
         relative = ROOT_FILES.get(name) or (area is not None and AREAS[area] + name[len(area):])
@@ -63,8 +63,9 @@ def stage(target):
             place = target / relative
             place.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / name, place)
-            count += 1
-    return count
+            names.append(relative)
+    (target.parent / 'tracked.txt').write_text('\n'.join(names) + '\n', encoding='utf-8')
+    return len(names)
 
 
 def install(source, target, folder, packages, build):
@@ -309,7 +310,7 @@ def check(work, runs):
     stamp = run('git', 'git', '-C', REPO, 'show', '-s', '--format=%ct', 'HEAD').strip()
     for turn in ('body-1', 'body-2'):
         run('body build', sys.executable, '-I', '-B', source / 'packaging/pack_body.py', '--manifest', work / (turn + '.tsv'),
-            '--source', source, '--build', build, '--time', stamp, '--out', work / turn)
+            '--source', source, '--tracked', work / 'tracked.txt', '--build', build, '--time', stamp, '--out', work / turn)
     result['build_seconds'] = round(time.monotonic() - clock, 1)
     body = work / 'body-1/archhub.body'
     result['same_bytes_twice'] = digest(body) == digest(work / 'body-2/archhub.body')
@@ -323,12 +324,14 @@ def check(work, runs):
     install(source, work / 'normal', source / 'nodelang', packages, build)
     install(source, work / 'body', work / 'body-1/folder/nodelang', packages, build)
     shutil.copyfile(body, work / 'body/archhub.body')
+    shutil.copyfile(work / 'body-1.tsv', work / 'body/source-manifest.tsv')
     # A second version for the swap: the same files under another build name give another body.
     shutil.copyfile(work / 'normal.tsv', work / 'body-new.tsv')
     run('second version', sys.executable, '-I', '-B', source / 'packaging/pack_body.py', '--manifest', work / 'body-new.tsv',
-        '--source', source, '--build', build + '-2', '--time', stamp, '--out', work / 'body-3')
+        '--source', source, '--tracked', work / 'tracked.txt', '--build', build + '-2', '--time', stamp, '--out', work / 'body-3')
     install(source, work / 'body-new', work / 'body-3/folder/nodelang', packages, build + '-2')
     shutil.copyfile(work / 'body-3/archhub.body', work / 'body-new/archhub.body')
+    shutil.copyfile(work / 'body-new.tsv', work / 'body-new/source-manifest.tsv')
     before(work)
     kinds = ('before', 'normal', 'body')
     starts = {kind: [] for kind in kinds}

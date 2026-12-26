@@ -6,6 +6,7 @@ person's ArchHub is not in here: it is a separate file that an update does not t
 """
 import collections
 import errno
+import hashlib
 import io
 import json
 import marshal
@@ -39,7 +40,7 @@ def _open_shared(path):
 class Body:
     def __init__(self, path):
         from compression import zstd
-        self._unpack = zstd.decompress
+        self._zstd = zstd
         self.path = os.path.abspath(path)
         self.root = ntpath.dirname(self.path)
         self._start = self.root.lower() + '\\'
@@ -60,6 +61,12 @@ class Body:
                 self.folders['/'.join(parts[:depth]).lower()][part.lower()] = part
         self._lock = threading.Lock()
         self._warm = collections.OrderedDict()
+
+    def _unpack(self, data):
+        try:
+            return self._zstd.decompress(data)
+        except (self._zstd.ZstdError, EOFError) as error:  # callers already handle a file that cannot be read
+            raise OSError(errno.EIO, NAME + ' is damaged', self.path) from error
 
     def key(self, path):
         # Set by host_addin_retarget.on_disk: Setup and the updater list, compare and remove what lies on the disk.
@@ -190,18 +197,17 @@ def _wrap(body, real, mine):
 
 
 def damage(root):
-    """'' when every block of the body reads back whole, else what is wrong. The launcher asks before it opens."""
-    path = os.path.join(os.path.abspath(root), NAME)
+    """'' when the body has exactly the bytes this install lists, else what is wrong. The launcher asks before it opens."""
+    path, manifest, listed = os.path.join(os.path.abspath(root), NAME), os.path.join(root, 'source-manifest.tsv'), None
     try:
+        if os.path.isfile(manifest):  # a checkout has neither a list nor a body
+            with open(manifest, encoding='utf-8') as stream:
+                listed = next((line.split('\t')[1].strip() for line in stream if line.startswith(NAME + '\t')), None)
         if not os.path.isfile(path):
-            with open(os.path.join(root, 'source-manifest.tsv'), encoding='utf-8') as stream:
-                return 'the file is missing' if any(line.startswith(NAME + '\t') for line in stream) else ''
-        body = Body(path)
-        with body._file:
-            for block in range(len(body.blocks)):
-                body._slice(block, 0, 0)
-    except FileNotFoundError:
-        return ''  # a checkout: neither a body nor an installed manifest
+            return 'the file is missing' if listed else ''
+        with open(path, 'rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != listed:
+                return 'it is damaged, or it belongs to another version'
     except Exception as error:  # noqa: BLE001 - damaged bytes can fail in any way
         return '%s: %s' % (type(error).__name__, error)
     return ''

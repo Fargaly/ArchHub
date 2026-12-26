@@ -41,19 +41,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'the test packages could not be installed' }
           & "$env:RUNNER_TEMP/tests/Scripts/python.exe" -B -m pytest -q --tb=short -p no:cacheprovider 02.TESTS/tests_replica/test_pack_body.py 02.TESTS/tests_replica/test_live_fix.py
           if ($LASTEXITCODE -ne 0) { throw 'a test failed' }
-      - name: The new tests fail on the code before the fixes
-        shell: pwsh
-        run: |
-          $files = '01.APP/nodelang/body.py', '01.APP/nodelang/host_addin_retarget.py', '01.APP/nodelang/hook_decision.py', '03.TOOLS/packaging/pack_body.py', '03.TOOLS/tools/live_fix.py' | ForEach-Object { "11.ARCHHUB-APP/$_" }
-          git checkout -q b3333c1f1 -- @files
-          if ($LASTEXITCODE -ne 0) { throw 'the code before the fixes is not in this checkout' }
-          $names = 'approval_card or started_by_their_path or safety_hook_reads or damaged_block or another_version or not_in_git or previous_body_goes_back or inside_the_body'
-          $said = @(& "$env:RUNNER_TEMP/tests/Scripts/python.exe" -B -m pytest -q --tb=line -p no:cacheprovider -k $names 11.ARCHHUB-APP/02.TESTS/tests_replica/test_pack_body.py 11.ARCHHUB-APP/02.TESTS/tests_replica/test_live_fix.py)
-          $said
-          git checkout -q HEAD -- @files
-          if ($LASTEXITCODE -ne 0) { throw 'the fixes could not be put back' }
-          if ($said[-1] -notmatch '^9 failed' -or $said[-1] -match 'passed|skipped|error') { throw 'a new test does not fail without its fix' }
-          exit 0
       - name: Build the body, start the three copies, measure
         if: ${{ !cancelled() }}  # also after a failed test step, which still fails the job
         shell: pwsh

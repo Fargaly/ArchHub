@@ -3556,7 +3556,9 @@ def session_plan(document, task=None):
     if isinstance(held.get('plan'), list):
         return list(held['plan'])
     steps = [n for n in document['nodes'] if type(n['params'].get('plan_order')) is int
-             and not n['params'].get('unplanned') and n.get('workshopTask', root.get('task')) == held.get('task')]
+             and n.get('workshopTask', root.get('task')) == held.get('task')]
+    # the session's own recorded card is left out only when there are other steps
+    steps = [n for n in steps if not n['params'].get('unplanned')] or steps
     return [n['title'] for n in sorted(steps, key=lambda n: n['params']['plan_order'])]
 
 
@@ -4124,7 +4126,7 @@ def _account_items():
             for identity, (path, raw) in _account_files().items()}
 
 
-def _account_cache(logical, content):
+def _account_cache(logical, content, expected=''):
     """The account's copy of one session lands in the Sessions folder byte for byte (so both sides hash alike)."""
     if not files_follow_account():
         return False  # nothing written, so this PC has not got the account's copy
@@ -4134,8 +4136,7 @@ def _account_cache(logical, content):
     if _ACCOUNT_PREFIX + identity + '.archhub' != logical:
         raise ValueError('The account item does not match its session id')
     held = _account_files().get(identity)
-    _write_account_copy(held[0] if held else document_path(sessions_directory(), document), content)
-    return True
+    return _write_account_copy(held[0] if held else document_path(sessions_directory(), document), content, expected)
 
 
 def _first_row(document, op):
@@ -4274,9 +4275,12 @@ def _account_keep_theirs(logical, content):
                         account_sync.mark('made') or [])
 
 
-def _write_account_copy(target, content):
-    """One account item's bytes land in the Sessions folder exactly (so both sides hash alike)."""
+def _write_account_copy(target, content, expected=''):
+    """One account item's bytes land in the Sessions folder exactly (so both sides hash alike). With expected (the
+    sha256 compared) a file that changed since is left as it is: False, nothing written."""
     with canvas_documents.locked(target):
+        if expected and expected != (hashlib.sha256(target.read_bytes()).hexdigest() if target.exists() else None):
+            return False
         with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.' + target.name, suffix='.tmp', delete=False) as stream:
             temporary = stream.name
             stream.write(content)
@@ -4290,6 +4294,7 @@ def _write_account_copy(target, content):
     with _DOCUMENTS_LOCK:
         _DOCUMENTS.pop(str(target), None)
         _SESSION_FIELDS_CACHE.pop(str(target), None)
+    return True
 
 
 def _account_drop(logical, meta):
@@ -4349,7 +4354,7 @@ def _shared_items():
             for logical, entry in _shared_held().items() if entry['id'] in files}
 
 
-def _shared_cache(logical, content):
+def _shared_cache(logical, content, expected=''):
     match = _SHARED_ITEM.fullmatch(logical)
     document = json.loads(content)
     validate(document)
@@ -4358,9 +4363,11 @@ def _shared_cache(logical, content):
     held = _session_files_by_id().get(match.group(1))
     if held and logical not in _shared_held() and _kept(held[1], content, None) is not None:
         _shared_keep_copy(logical, held[1])  # this PC's own file with that id: never written over without a copy
-    _write_account_copy(held[0] if held else document_path(sessions_directory(), document), content)
+    if not _write_account_copy(held[0] if held else document_path(sessions_directory(), document), content, expected):
+        return False
     _shared_update(lambda mine: mine['in'].__setitem__(logical, {'id': match.group(1),
                                                                  'sha': hashlib.sha256(content).hexdigest()}))
+    return True
 
 
 def _shared_keep_copy(logical, content):
@@ -4420,9 +4427,9 @@ def register_sessions_sync():
     from . import account_sync
     account_sync.register(_ACCOUNT_PREFIX, items=_account_items, cache=_account_cache, drop=_account_drop,
                           keep_copy=_account_keep_mine, keep_theirs=_account_keep_theirs, enabled=files_follow_account,
-                          descends=_descends)
+                          descends=_descends, checks_disk=True)
     account_sync.register(_SHARED_PREFIX, items=_shared_items, cache=_shared_cache, drop=_shared_drop,
-                          keep_copy=_shared_keep_copy)
+                          keep_copy=_shared_keep_copy, checks_disk=True)
 
 
 def follow_to_account(identity, removed=False):

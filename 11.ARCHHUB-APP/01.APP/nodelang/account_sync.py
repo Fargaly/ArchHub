@@ -44,7 +44,7 @@ _LOG = logging.getLogger(__name__)
 
 
 def register(prefix, *, items, cache, drop, conflict_copies=True, keep_copy=None, merge=None, keep_theirs=None,
-             enabled=None, descends=None):
+             enabled=None, descends=None, checks_disk=False):
     """items() -> {logical_path: (meta, bytes)}; cache(path, bytes); drop(path, meta).
 
     cache answers False when it wrote nothing here: the agreement then stays as it was.
@@ -59,12 +59,14 @@ def register(prefix, *, items, cache, drop, conflict_copies=True, keep_copy=None
     (a shared item: only its owner's path exists on the account). With descends, it is called before this PC's document
     is written over or removed, as keep_copy(path, held, arriving, agreed): the owner decides there whether a copy is
     needed (agreed: the bytes the account and this PC last both held, None when unknown).
+    checks_disk: cache(path, content, expected) writes nothing and answers False when this PC's file is no longer the
+    one compared (expected: its sha256, passed only when this PC held one).
     merge(path, local, account) -> bytes joins this PC's copy into the account's the first time this PC meets an
     item it already holds (no agreement yet), so joining an account never drops what was only on this PC.
     """
     _NAMESPACES[prefix] = {"items": items, "cache": cache, "drop": drop, "conflicts": conflict_copies,
                            "keep_copy": keep_copy, "merge": merge, "keep_theirs": keep_theirs, "enabled": enabled,
-                           "descends": descends}
+                           "descends": descends, "checks_disk": checks_disk}
 
 
 def _hooks(path):
@@ -479,7 +481,8 @@ def _restore(prefix, hooks, heads, state):
         if held and path not in state["base"] and hooks.get("merge"):
             content = hooks["merge"](path, held[1], content)
         try:
-            written = hooks["cache"](path, content)
+            seen = (hashlib.sha256(held[1]).hexdigest(),) if held and hooks.get("checks_disk") else ()
+            written = hooks["cache"](path, content, *seen)
         except Exception as refused:  # one unreadable account item never fails the read; it shows as Reconnect
             _LOG.warning("account item %s not cached on this PC (%s)", path, type(refused).__name__)
             _NEEDS_RECONNECT.add(path)

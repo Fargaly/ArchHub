@@ -587,6 +587,7 @@ def _wire_work_record(document):
             order = planned['params']['plan_order']
             planned.update({k: v for k, v in recorded.items() if k not in ('id', 'position', 'params')})
             planned['params'].update(recorded['params'], plan_order=order)
+            planned['params'].pop('unplanned', None)  # a planned card stays planned when its record joins it
             remap[recorded['id']] = planned['id']
             nodes.remove(recorded)
     if remap:
@@ -661,7 +662,9 @@ _HOST_ALIASES = {'cad': 'acad', 'autocad': 'acad'}
 _HOST_PROGRAMS = ('revit', 'acad', 'rhino', 'blender', 'max', 'excel', 'word', 'outlook')
 # Step types that reach a program without carrying its name.
 _PROGRAM_STEPS = frozenset({'host.exec', 'connector.call', 'library.tag_rooms', 'library.place_tags',
-                            'library.place_on_sheet', 'library.publish_pdf', 'library.draft_email'})
+                            'library.place_on_sheet', 'library.publish_pdf', 'library.draft_email',
+                            'daily.model_quantities_xlsx', 'daily.sheet_preissue_qa', 'host.read',
+                            'integration.mcp_call', 'skill'})  # a saved skill may hold any of them
 
 
 def _writes_a_program(node):
@@ -717,7 +720,8 @@ def check_work_record(document):
     for task in {n.get('workshopTask', root) for n in actual}:
         local = [n for n in actual if n.get('workshopTask', root) == task]
         hosts = [n for n in local if n['type'] == 'thing.host']
-        if not any(n['params'].get('host') for n in hosts) and not any(map(_writes_a_program, local)):
+        every = [n for n in nodes.values() if n.get('workshopTask', root) == task]  # agent and fixed steps too
+        if not any(n['params'].get('host') for n in hosts) and not any(map(_writes_a_program, every)):
             continue  # no program is involved: no host or document to name (the empty placeholder is ours)
         if len(hosts) != 1 or not hosts[0]['params'].get('host') or not hosts[0]['params'].get('document'):
             raise ValueError('Work record needs one explicit host and exact document location for each task.')
@@ -1581,7 +1585,8 @@ def record_step(history, task, owner, label, title, status, result="", request="
                     'position': free_spot(document, (previous['position']['x'] + 384) if previous else 80, 80)}
             node['params']['plan_order'] = 1 + max((n['params'].get('plan_order', -1) for n in document['nodes']
                                                   if n.get('workshopTask', root) == task), default=-1)
-            node['params']['unplanned'] = True  # ordered on the canvas, not part of the plan handed on
+            if node['title'] == row['title']:  # the session itself recorded as a step: not part of its plan
+                node['params']['unplanned'] = True
             document['nodes'].append(node)
         if title is not None:
             node['title'] = title
@@ -3535,7 +3540,7 @@ def _write_plan_nodes(document, titles, task):
         node['params'].pop('unplanned', None)
     recorded = [n for n in steps if n['params'].get('workshop_step')]
     for offset, node in enumerate(recorded, len(titles)):
-        node['params'].update(plan_order=offset, unplanned=True)
+        node['params']['plan_order'] = offset
     steps = [n for n in steps if not n['params'].get('workshop_step')]
     removed = {n['id'] for n in steps}
     if removed:  # the generated task wires go with their step; wire_task_nodes rewires the rest below

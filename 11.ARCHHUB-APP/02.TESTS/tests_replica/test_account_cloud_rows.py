@@ -1389,3 +1389,27 @@ def test_two_processes_writing_at_once_lose_nothing_and_bring_nothing_back(pcs, 
     assert set(held['base']) == expected
     assert held['pending_delete'] == expected
     assert sorted(path for path, _sha in held['marks']['replaced']) == sorted(expected)
+
+
+def test_a_save_landing_during_a_restore_is_kept_and_reaches_the_account(two, monkeypatch):
+    _logical, on_a, on_b = _on_both(two)
+    assert on_b.is_file()  # a new canvas still arrives
+    two('A')
+    _save(on_a, 'Tower from A')
+    two.sent()
+    two('B')
+    real, saved = session_files._account_cache, []
+
+    def save_first(logical, content, *seen):  # the save lands after the re-read and before the write
+        if not saved:
+            _save(on_b, 'Tower from B')
+            saved.append(on_b.read_bytes())
+        return real(logical, content, *seen)
+    monkeypatch.setattr(session_files, '_account_cache', save_first)  # a save re-registers the hooks from the module
+    session_files.register_sessions_sync()
+    _restore()
+    assert saved and on_b.read_bytes() == saved[0]
+    two.sent()
+    _restore()  # the next pass compares again: B's save is kept, whichever version wins
+    two.sent()
+    assert any(title.startswith('Tower from B') for title in _titles()), _titles()

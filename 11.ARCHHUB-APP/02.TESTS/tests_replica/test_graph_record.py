@@ -233,3 +233,39 @@ def test_run_admits_a_session_canvas_with_no_program_in_it(tmp_path, monkeypatch
 def test_run_still_refuses_a_program_step_with_no_named_host(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='explicit host'):
         _run_with_steps(tmp_path, monkeypatch, ('approval.gate', {}), ('revit.create_sheets', {}))
+
+
+@pytest.mark.parametrize('step', [('daily.model_quantities_xlsx', {}), ('host.read', {'host': 'revit'}),
+                                  ('skill', {}), ('daily.sheet_preissue_qa', {}), ('integration.mcp_call', {})])
+def test_every_step_that_reaches_a_program_still_needs_a_named_host(tmp_path, monkeypatch, step):
+    with pytest.raises(ValueError, match='explicit host'):
+        _run_with_steps(tmp_path, monkeypatch, step)
+
+
+@pytest.mark.parametrize('mark', ['agentWork', 'fixed'])
+def test_a_program_step_counts_even_when_an_agent_or_fixed_card_holds_it(mark):
+    def card(identity, kind, **extra):
+        return {'id': identity, 'type': kind, 'title': identity, 'params': {}, **extra}
+    document = {'properties': {'taskContext': {'task': 't'}}, 'wires': [],
+                'nodes': [card('gate', 'approval.gate'),
+                          card('held', 'revit.create_sheets', **{mark: {'owner': 'x'} if mark == 'agentWork' else True})]}
+    with pytest.raises(ValueError, match='explicit host'):
+        tasks.check_work_record(document)
+
+
+def test_a_task_only_recorded_by_agents_keeps_its_step_as_the_plan(tmp_path, monkeypatch):
+    monkeypatch.setenv('ARCHHUB_TEST_STATE_DIR', str(tmp_path))
+    with application_history() as history:
+        row = tasks.create(history, 'Tower drawings', 'founder')
+        tasks.record_step(history, row['id'], 'a', 'A', None, 'done', settle=False)
+    assert files.session_plan(files.read_document(row['session_path'])) == ['Tower drawings']
+
+
+def test_a_planned_card_keeps_its_place_when_its_record_joins_it(tmp_path, monkeypatch):
+    row = setup_task(tmp_path, monkeypatch)
+    document = files.read_document(row['session_path'])
+    planned = next(n for n in document['nodes'] if 'plan_order' in n['params'])
+    record = {**planned, 'id': 'step-record', 'params': {'workshop_step': True, 'unplanned': True, 'status': 'done'}}
+    document['nodes'].append(record)
+    tasks._wire_work_record(document)
+    assert planned['title'] in files.session_plan(document)

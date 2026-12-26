@@ -15796,6 +15796,7 @@
         "01.APP/nodelang/host_bridge_auth.py",
         "01.APP/nodelang/studio/ui.jsx",
         "01.APP/nodelang/agent_work.py",
+        "01.APP/nodelang/studio/dock.jsx",
         "01.APP/nodelang/agent_declarations.py",
         "01.APP/nodelang/application_update.py",
         "01.APP/nodelang/clean_revit_adapter.py",

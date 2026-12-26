@@ -1,4 +1,4 @@
 # Every tracked test file runs: ci_tests.py finds them (Python test_*.py and *_test.py under
 # 11.ARCHHUB-APP and 13.COCKPIT-CLOUD/cloud_backend, window *.test.cjs/.mjs under 11.ARCHHUB-APP).
 # This file only names the commit that results are compared with.
-baseline: 6db073ea6d387ea159946644ff144ceb03e4608e
+baseline: 0b5c1c3d3ee5de97b9db678a30101730171c5e26

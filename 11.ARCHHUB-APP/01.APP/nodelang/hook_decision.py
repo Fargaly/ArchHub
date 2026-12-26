@@ -5247,11 +5247,13 @@ def _exact_call(event: dict) -> str:
 
 def remembered_rule(event: dict, permissions: dict, scope: dict, action: str = ""):
     """The Always-allow rule of this call's project or session that names this tool and target, else None.
-    A delete, spend or publish is answered only by a rule given for exactly that call."""
+    No rule answers for a delete (nor one saved earlier); a spend or publish only a rule for exactly that call."""
     tool, target = rule_target(event)
     if target == "python" or tool in _ALWAYS_ASK_NODES:
         return None  # code with no program switch, and gates he placed himself, always ask (SPEC 9.4)
-    if {action, standing_action(event, action)} & {"delete", "spend", "publish"}:
+    if "delete" in (action, standing_action(event, action)) or _deletes(action, event["input"]):
+        return None  # one delete is never "the same delete" later: what its words name can change
+    if {action, standing_action(event, action)} & {"spend", "publish"}:
         target = _exact_call(event)
     for rule in permissions.get("allow") or []:
         owner = scope.get("session") if rule["scope"] == "Session" else scope.get("project")
@@ -5528,11 +5530,11 @@ def _rememberable(scope, rule: str, event: dict):
     kind = scope.get("standingClass")
     action = classify(event, os.environ)[0]
     offer = offer and kind not in ("spend", "publish") and action != "publish"  # money and publishing always ask
+    offer = offer and "delete" not in (kind, action, standing_action(event, action))  # and so does a delete
     remember = [level for level, owner in (("Project", scope.get("project")), ("Session", scope.get("session")))
                 if offer and owner]
     return {**{key: scope.get(key, "") for key in ("mode", "level", "session", "project", "sessionName", "projectName")},
             "rule": rule, "tool": tool, "target": target, "remember": remember,
-            **({"exact": _exact_call(event)} if "delete" in (kind, action) else {}),
             **({"standingClass": scope["standingClass"]} if scope.get("standingClass") else {})}
 
 
@@ -6672,10 +6674,9 @@ def _check_rememberable(hold_id, digest, level, environment) -> None:
 
 
 def _check_level(scope: dict, level: str) -> None:
-    """A card saved earlier may still offer a whole class: money and publishing never, a delete only as itself."""
+    """A card saved earlier may still offer it: money, publishing and a delete are never remembered."""
     kind = scope.get("standingClass")
-    if level not in (scope.get("remember") or []) or kind in ("spend", "publish") or (
-            kind == "delete" and not scope.get("exact")):
+    if level not in (scope.get("remember") or []) or kind in ("delete", "spend", "publish") or scope.get("exact"):
         raise ValueError("This action always asks, so it cannot be allowed for the whole %s." % level.lower())
 
 
@@ -6684,8 +6685,8 @@ def remember_rule(hold_id, level, environment=None, *, capability=None) -> dict:
     environment = os.environ if environment is None else environment
     scope = (_read_holds(_ask_path(environment))["holds"].get(hold_id) or {}).get("scope") or {}
     _check_level(scope, level)
-    target = scope.get("exact") or scope["target"]
-    if level == "Project" and scope.get("standingClass") and not scope.get("exact"):
+    target = scope["target"]
+    if level == "Project" and scope.get("standingClass"):
         set_standing_approval("Project", scope["project"], scope["standingClass"], "Allow",
                               capability=capability, environment=environment)
         return {"scope": "Project", "owner": scope["project"], "action": scope["standingClass"], "policy": "Allow"}
@@ -6694,8 +6695,7 @@ def remember_rule(hold_id, level, environment=None, *, capability=None) -> dict:
             "scope": level, "owner": owner, "ownerName": (scope.get("projectName") if level == "Project" else scope.get("sessionName"))
             or ("an unregistered folder" if level == "Project" else "this session"),
             "tool": scope["tool"], "target": target,
-            "label": scope["tool"] + (" on " + scope["target"] if scope["target"] else "")
-            + (" (this one delete)" if scope.get("exact") else ""), "at": _approval_now()}
+            "label": scope["tool"] + (" on " + scope["target"] if scope["target"] else ""), "at": _approval_now()}
 
     def change(held):
         return {"allow": [r for r in held["allow"] if r["id"] != rule["id"]] + [rule]}

@@ -1661,6 +1661,32 @@ def _two_files(project):
         (project[0] / name).write_text('x', encoding='utf-8')
 
 
+@pytest.fixture
+def his(project, monkeypatch):
+    # the fixture's folder lies under Temp on the test runner, where a delete is scratch: mark it one of his folders
+    monkeypatch.setattr(hooks, '_founder_roots', lambda environment: [project[0]])
+
+
+def test_a_delete_card_offers_no_always_allow(project, his):
+    _two_files(project)
+    first = _shell(project, 'rm a.txt')
+    assert first.get('hold'), first
+    card = next(row for row in hooks.ask_reviews(os.environ) if row['id'] == first['hold'])
+    assert not card['remember'], card
+    with pytest.raises(ValueError):
+        hooks.remember_rule(first['hold'], 'Project', os.environ)
+
+
+def test_a_delete_rule_saved_earlier_answers_nothing(project, his):
+    _two_files(project)
+    event = hooks.normalize({'tool_name': 'Bash', 'tool_input': {'command': 'rm a.txt'}, 'cwd': str(project[0]),
+                             'session_id': 'standing-claude-code'}, 'claude-code')
+    hooks.write_permissions({'allow': [{'id': 'allow-old-delete', 'scope': 'Project', 'owner': 'p1',
+                                        'ownerName': 'Project', 'tool': 'Bash', 'target': hooks._exact_call(event),
+                                        'label': 'Bash (this one delete)', 'at': ''}]})
+    assert _shell(project, 'rm a.txt').get('hold')
+
+
 @pytest.mark.parametrize('level', ['Project', 'Session'])
 def test_always_allow_on_a_delete_card_remembers_only_that_delete(project, level):
     _two_files(project)

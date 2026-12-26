@@ -6450,7 +6450,7 @@ def _decide(payload: dict, vendor: str = "", *, environment=None, replay=None, h
     if looping:
         findings.append({"kind": "trace", "rule": "loop", "where": "session"})
     # The scanner passes some key shapes; a message carrying one is held by the late check's patterns too.
-    if action == "send" and not _SHELL.match(event["tool"]) and _carries_a_key(event["input"]):
+    if action in ("send", "publish") and not _SHELL.match(event["tool"]) and _carries_a_key(event["input"]):
         findings.append({"kind": "secret", "rule": "key-shape", "where": "input"})
         notes.append("This message carries something shaped like a key or password; remove it and send again.")
     secret = any(f["kind"] == "secret" for f in findings)
@@ -9671,7 +9671,24 @@ def _session_card_allows(event, environment) -> bool:
             values = node.get("params") or {}
             if values.get("tools_off") or values.get("read_only_agents"):
                 return False
-    return approval_scope(document, environment, _call_path(event))["mode"] in _LATE_MODES
+    event["_late_scope"] = approval_scope(document, environment, _call_path(event))
+    return event["_late_scope"]["mode"] in _LATE_MODES
+
+
+def _stored_ask(event, environment) -> bool:
+    """He saved Ask for this call's class (General, workspace or project row): a late check holds it, except in
+    Run without asking. A default never counts."""
+    scope = event["_late_scope"]
+    policy = read_permissions(environment).get("standing") or {}
+    rows = [policy.get("General", {}), *policy.get("Workspace", {}).values(), *policy.get("Project", {}).values()]
+    if scope["mode"] == "Run without asking" or not any("Ask" in row.values() for row in rows):
+        return False
+    kind = standing_action(event, classify(event, environment)[0])
+    scopes, project = _standing_context(event, scope, environment)
+    value = policy.get("General", {}).get(kind)
+    for level, owner in [*(("Workspace", name) for name in scopes), ("Project", project)]:
+        value = policy.get(level, {}).get(owner, {}).get(kind, value)
+    return value == "Ask"
 
 
 def _late_event(payload, vendor: str, environment):
@@ -9691,7 +9708,8 @@ def _late_event(payload, vendor: str, environment):
             return None
         if _carries_a_key(data, late=True):
             return None
-        return event if _session_card_allows(event, environment) else None
+        allowed = _session_card_allows(event, environment) and not _stored_ask(event, environment)
+        return event if allowed else None
     if tool in _LATE_WRITES:
         target = next((str(data[key]) for key in ("file_path", "path", "filePath", "notebook_path") if data.get(key)), "")
         loose = read_permissions(environment)["rules"]["loose-root-file"]  # the full check refuses it: so does late
@@ -9706,7 +9724,7 @@ def _late_event(payload, vendor: str, environment):
     # what the full check's own protected-settings rule would hold is never a late run
     if not plain or protected_config(event, classify(event, environment)[0], environment)[0]:
         return None
-    if not _session_card_allows(event, environment):
+    if not _session_card_allows(event, environment) or _stored_ask(event, environment):
         return None
     for held in _settings_dir(environment).glob("*.json"):  # Settings > This PC: a read-only workspace
         rows = json.loads(held.read_text(encoding="utf-8-sig")).get("roots")

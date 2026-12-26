@@ -573,3 +573,23 @@ def test_a_password_after_a_first_word_is_held(text):
 @pytest.mark.parametrize("text", SENTENCES)
 def test_a_plain_sentence_or_a_count_after_the_label_passes(text):
     assert not hooks._carries_a_key({"message": text})
+
+
+@pytest.mark.parametrize("tool", ["mcp__x__publish_post", "mcp__linkedin__create_post", "mcp__x__publish_version"])
+def test_a_post_carrying_a_key_shape_is_held_like_a_message(tmp_path, tool):
+    answer = hooks.decide(_payload(tmp_path, tool, {"text": "pass" + "word: " + "x" * 9}), "claude")
+    assert answer["verdict"] == "refuse" and "key-shape" in json.dumps(answer)
+
+
+@pytest.mark.parametrize("tool,data", [("Write", {"file_path": "src/new.py", "content": "print(1)"}),
+                                       ("Bash", {"command": "npm run build"}), ("SendMessage", NOTE)])
+def test_a_late_check_holds_a_class_he_saved_ask_for(tmp_path, monkeypatch, tool, data):
+    call = _payload(tmp_path, tool, data)
+    real, row = hooks.read_permissions, {"local write": "Ask"}
+    monkeypatch.setattr(hooks, "read_permissions", lambda *a, **k: {**real(*a, **k), "standing": {"General": row}})
+    assert hooks._late_event(call, "claude", os.environ) is None
+    hooks.write_permissions({"runMode": "Run without asking"})
+    assert hooks._late_event(call, "claude", os.environ) is not None
+    hooks.write_permissions({"runMode": "Run, ask for risky"})
+    row["local write"] = "Allow"
+    assert hooks._late_event(call, "claude", os.environ) is not None

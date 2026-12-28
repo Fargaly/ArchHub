@@ -402,6 +402,19 @@ def test_a_file_hand_over_is_decided_without_loading_spacy_or_presidio(tmp_path)
     assert json.loads(done.stdout.splitlines()[-1]) == [["ok"], []], done.stderr[-2000:]
 
 
+def test_a_call_with_no_session_file_is_decided_without_loading_the_canvas_engines(tmp_path):
+    payload = {"hook_event_name": "PreToolUse", "session_id": "no-session-file", "cwd": str(tmp_path),
+               "tool_name": "Bash", "tool_input": {"command": "npm test"}}
+    script = ("import json, sys\nfrom nodelang import hook_decision as h\n"
+              "verdict = h.decide(json.load(sys.stdin), 'claude')['verdict']\n"
+              "print(json.dumps([verdict, sorted({'nodelang.canvas_documents', 'nodelang.session_files'}"
+              " & set(sys.modules))]))")
+    env = {**os.environ, "PYTHONPATH": str(Path(hook_decision.__file__).parents[1]), "PYTHONDONTWRITEBYTECODE": "1"}
+    done = subprocess.run([sys.executable, "-c", script], env=env, input=json.dumps(payload), capture_output=True,
+                          text=True, timeout=300)
+    assert json.loads(done.stdout.splitlines()[-1]) == ["allow", []], done.stderr[-2000:]
+
+
 # A delete on the same line as a push is still judged as a delete (the push side is judged as before).
 _JOINED = [("Bash", "rm -rf '{t}'", "&&"), ("Bash", "rm -rf '{t}'", ";"), ("Bash", "rm -rf '{t}'", "|"),
            ("PowerShell", "Remove-Item -LiteralPath '{t}' -Recurse", ";"),

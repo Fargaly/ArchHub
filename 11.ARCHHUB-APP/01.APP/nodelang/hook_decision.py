@@ -503,8 +503,9 @@ def session_document(event) -> tuple[dict | None, str]:
     if isinstance(running, dict):
         found = (running, "")
     else:
-        from .session_files import read_document
         path, _task, row = session_file(event)
+        if path:  # session_files pulls the canvas engines (seconds on a busy PC): only when there is a file
+            from .session_files import read_document
         try:
             document = read_document(path) if path else None
         except (OSError, ValueError, KeyError, IndexError) as unreadable:

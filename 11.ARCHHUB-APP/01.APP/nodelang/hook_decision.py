@@ -39,6 +39,7 @@ import time
 
 _STARTED = time.monotonic()  # the late answer counts from here, the first line this process runs
 
+import atexit
 import base64
 import builtins
 import contextvars
@@ -455,6 +456,41 @@ _HOST_TOOL = re.compile(r"(revit|acad|autocad|max|rhino|blender|excel|word|outlo
 _SESSION_WRITES = ("write", "delete", "publish", "send", "shell")
 
 
+# (store file, native session) -> (declarations counter, the row found then); reused while the counter stands.
+_DECLARATION_SEEN = {}
+
+
+def _declaration_record(db, native: str):
+    """This session's declaration row, or None. The running app asks again only after the declarations changed."""
+    tables = {name for (name,) in db.execute(
+        "SELECT name FROM sqlite_master WHERE name IN ('workshop_declarations','workshop_declarations_version')")}
+    if "workshop_declarations" not in tables:
+        return None
+    key = counter = None
+    if "workshop_declarations_version" in tables:  # read before the row, so a change in between is seen next time
+        try:
+            counter = db.execute("SELECT counter FROM workshop_declarations_version").fetchone()
+            store = db.execute("PRAGMA database_list").fetchone()[2]
+            key = (store, os.stat(store).st_ino, native) if store and counter else None
+        except (sqlite3.Error, OSError):
+            logging.getLogger(__name__).debug("Declarations counter unreadable", exc_info=True)
+    if key is None:  # nothing to check a kept row against: drop them all
+        _DECLARATION_SEEN.clear()
+    seen = _DECLARATION_SEEN.get(key)
+    if seen and seen[0] == counter[0]:
+        return seen[1]
+    # instr first: rows without the id are never parsed as JSON. No index: an older build refuses a
+    # store holding a schema object it does not know.
+    found = db.execute(
+        "SELECT record FROM workshop_declarations WHERE CASE WHEN instr(record,?) THEN "
+        "json_extract(record,'$.native_session_id')=? OR json_extract(record,'$.session')=? END "
+        "ORDER BY root LIMIT 1", (json.dumps(native)[1:-1], native, native)).fetchone()
+    record = found[0] if found else None
+    if key:
+        _DECLARATION_SEEN[key] = (counter[0], record)
+    return record
+
+
 def session_file(event) -> tuple[str, dict, dict]:
     """(session file path, its task row, the agent's declaration) for this call's agent; ("", {}, {}) when none.
 
@@ -469,15 +505,8 @@ def session_file(event) -> tuple[str, dict, dict]:
             # Archived rows too: a native session id names one agent session, live or not. Only that one row is read:
             # the full declaration list rebuilds every row and asks each one's process whether it is alive (thousands
             # on his machine), which no part of this decision needs (B3p).
-            found = history._db.execute(
-                # instr first: rows without the id are never parsed as JSON. No index: an older build refuses a
-                # store holding a schema object it does not know.
-                "SELECT record FROM workshop_declarations WHERE CASE WHEN instr(record,?) THEN "
-                "json_extract(record,'$.native_session_id')=? OR json_extract(record,'$.session')=? END "
-                "ORDER BY root LIMIT 1", (json.dumps(native)[1:-1], native, native)).fetchone() \
-                if history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_declarations'").fetchone() \
-                else None
-            row = json.loads(found[0]) if found else None
+            record = _declaration_record(history._db, native)
+            row = json.loads(record) if record else None
             if row:
                 from .workshop_tasks import _declared_id, rows
             held = next(iter(rows(history, row.get("work") or _declared_id(row["session"]), settle=False)), None) if row else None
@@ -3043,6 +3072,84 @@ def scanner_version(exe: Path) -> str:
     return version if isinstance(version, str) and re.fullmatch(r"\d+\.\d+\.\d+", version) else ""
 
 
+# The running app keeps one scanner started ahead: it has loaded its rules and waits on stdin, so a call pays for
+# the scan and not for starting the program. Each process judges one text only; whatever goes wrong with it, the call
+# scans cold.
+# wait_ms: how long the waiting scanner may take before the call scans cold instead
+SCANNER_NODE = {"id": "hooks.scanner_ahead", "params": {"wait_ms": 1500}}
+_SCANNER_AHEAD = {"on": False, "held": []}  # on is None once ArchHub is quitting
+_SCANNER_LOCK = threading.Lock()
+
+
+def _scanner_args(exe: Path, report: Path) -> list:
+    return [str(exe), "--no-banner", "-f", "json", "-r", str(report), "--redact"]
+
+
+def _binary(exe: Path) -> tuple:
+    held = exe.stat()
+    return str(exe), held.st_mtime_ns, held.st_size
+
+
+def _end_scanner(process) -> None:
+    if process.poll() is None:
+        process.kill()
+    process.communicate()
+
+
+def scan_ahead(environment) -> None:
+    """Start the next scanner before it is asked for (the running app only)."""
+    with _SCANNER_LOCK:
+        if _SCANNER_AHEAD["on"] is None:
+            return
+        _SCANNER_AHEAD["on"] = True
+        exe = betterleaks_path(environment)
+        if exe is None or _SCANNER_AHEAD["held"]:
+            return
+        try:
+            folder = tempfile.TemporaryDirectory(prefix="archhub-hook-", ignore_cleanup_errors=True)
+            args = _scanner_args(exe, Path(folder.name) / "report.json")
+            process = subprocess.Popen(args[:1] + ["stdin"] + args[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+            _SCANNER_AHEAD["held"].append((_binary(exe), process, folder))
+        except OSError:
+            logging.getLogger(__name__).warning("Secret scanner not started ahead", exc_info=True)
+
+
+def end_scanner_ahead() -> None:
+    """ArchHub is quitting: no scanner stays. A killed app closes stdin, which ends the scanner too."""
+    with _SCANNER_LOCK:
+        _SCANNER_AHEAD["on"] = None
+        while _SCANNER_AHEAD["held"]:
+            _held_binary, process, folder = _SCANNER_AHEAD["held"].pop()
+            _end_scanner(process)
+            folder.cleanup()
+
+
+atexit.register(end_scanner_ahead)
+
+
+def _scan_waiting(exe: Path, payload: bytes):
+    """The waiting scanner's findings, or None: there is none, or it gave no sure answer."""
+    with _SCANNER_LOCK:  # the take only, never the scan
+        if not _SCANNER_AHEAD["held"]:
+            return None
+        binary, process, folder = _SCANNER_AHEAD["held"].pop()  # taken: no other call can use it
+    with folder as tmp:
+        try:
+            if binary != _binary(exe) or process.poll() is not None:
+                return None
+            process.communicate(payload, timeout=SCANNER_NODE["params"]["wait_ms"] / 1000)
+            found = json.loads((Path(tmp) / "report.json").read_text(encoding="utf-8"))
+            sure = isinstance(found, list) and all(isinstance(row, dict) for row in found) and (
+                process.returncode == 0 or process.returncode == 1 and found)
+            return found if sure else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            logging.getLogger(__name__).warning("Waiting secret scanner gave no answer", exc_info=True)
+            return None
+        finally:
+            _end_scanner(process)
+
+
 def scan_secrets(text: str, environment, *, git_cwd: str | None = None):
     """Betterleaks on the text (stdin) or on the commits a push would publish.
 
@@ -3051,22 +3158,28 @@ def scan_secrets(text: str, environment, *, git_cwd: str | None = None):
     exe = betterleaks_path(environment)
     if exe is None:
         return "unavailable", [], ""
-    with tempfile.TemporaryDirectory(prefix="archhub-hook-") as tmp:
-        report = Path(tmp) / "report.json"
-        base = [str(exe), "--no-banner", "-f", "json", "-r", str(report), "--redact"]
-        if git_cwd:
-            upstream = subprocess.run(["git", "-C", git_cwd, "rev-parse", "--verify", "-q", "@{u}"],
-                                      capture_output=True, creationflags=_NO_WINDOW).returncode == 0
-            # No upstream: the last 20 commits stand in for what the push would publish.
-            span = "@{u}..HEAD" if upstream else "--max-count=20"
-            run = subprocess.run([str(exe), "git", git_cwd, "--log-opts", span] + base[1:],
-                                 capture_output=True, cwd=git_cwd, creationflags=_NO_WINDOW)
-        else:
-            run = subprocess.run([str(exe), "stdin"] + base[1:], input=text.encode("utf-8", "replace"),
-                                 capture_output=True, creationflags=_NO_WINDOW)
-        if run.returncode not in (0, 1) or not report.exists():
-            return "unavailable", [], ""
-        found = json.loads(report.read_text(encoding="utf-8") or "[]") or []
+    found = None
+    if not git_cwd:
+        found = _scan_waiting(exe, text.encode("utf-8", "replace"))
+        if _SCANNER_AHEAD["on"]:
+            threading.Thread(target=scan_ahead, args=(environment,), daemon=True).start()
+    if found is None:
+        with tempfile.TemporaryDirectory(prefix="archhub-hook-") as tmp:
+            report = Path(tmp) / "report.json"
+            base = _scanner_args(exe, report)
+            if git_cwd:
+                upstream = subprocess.run(["git", "-C", git_cwd, "rev-parse", "--verify", "-q", "@{u}"],
+                                          capture_output=True, creationflags=_NO_WINDOW).returncode == 0
+                # No upstream: the last 20 commits stand in for what the push would publish.
+                span = "@{u}..HEAD" if upstream else "--max-count=20"
+                run = subprocess.run([str(exe), "git", git_cwd, "--log-opts", span] + base[1:],
+                                     capture_output=True, cwd=git_cwd, creationflags=_NO_WINDOW)
+            else:
+                run = subprocess.run([str(exe), "stdin"] + base[1:], input=text.encode("utf-8", "replace"),
+                                     capture_output=True, creationflags=_NO_WINDOW)
+            if run.returncode not in (0, 1) or not report.exists():
+                return "unavailable", [], ""
+            found = json.loads(report.read_text(encoding="utf-8") or "[]") or []
     return "ok", [{"kind": "secret", "rule": f.get("RuleID"), "where": f.get("File") or "input"} for f in found], scanner_version(exe)
 
 

@@ -4,6 +4,8 @@ Command strings here are only ever judged, never run.
 """
 import json
 import os
+import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -100,3 +102,134 @@ def test_a_waiting_card_the_hook_would_release_keeps_the_call_cold(tmp_path):
     path.write_text(json.dumps({"revision": 1, "holds": {"a": {
         "id": "a", "status": "pending", "replay": {"kind": "permit", "tool": "Bash"}}}}), encoding="utf-8")
     assert _ask(tmp_path, "Bash", {"command": "ls"}) == COLD
+
+
+# ---- the scanner started ahead, and the declaration row kept between calls ---------------------------------------
+
+# the tests run with a redirected profile, so the installed scanner is named from outside
+_REAL_SCANNER = Path(os.environ.get("ARCHHUB_TEST_BETTERLEAKS") or "betterleaks-not-named")
+
+
+class _Scanner:
+    """A stand-in for one betterleaks process; how it misbehaves is its mode."""
+
+    def __init__(self, args, mode="ok", rule="waiting"):
+        self.report, self.mode, self.rule = Path(args[args.index("-r") + 1]), mode, rule
+        self.returncode, self.texts, self.ended = (2 if mode == "dead" else None), [], False
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.ended, self.returncode = True, -9
+
+    def communicate(self, text=None, timeout=None):
+        if text is None:
+            return b"", b""
+        self.texts.append(text)
+        if self.mode == "slow":
+            raise hooks.subprocess.TimeoutExpired("betterleaks", timeout)
+        self.report.write_text({"garbage": "{not json", "empty": "", "silent-fail": "[]"}.get(
+            self.mode, json.dumps([{"RuleID": self.rule}])), encoding="utf-8")
+        self.returncode = 1
+        return b"", b""
+
+
+@pytest.fixture
+def scanners(tmp_path, monkeypatch):
+    """Fake waiting and cold scans; returns (environment, started processes, cold texts, the next mode)."""
+    exe = tmp_path / "betterleaks.exe"
+    exe.write_bytes(b"x")
+    started, cold, mode = [], [], {"next": "ok"}
+    monkeypatch.setattr(hooks, "_SCANNER_AHEAD", {"on": False, "held": []})
+
+    def popen(args, **kwargs):
+        started.append(_Scanner(args, mode["next"]))
+        return started[-1]
+
+    def run(args, input=None, **kwargs):
+        cold.append(input)
+        Path(args[args.index("-r") + 1]).write_text(json.dumps([{"RuleID": "cold"}]), encoding="utf-8")
+        return hooks.subprocess.CompletedProcess(args, 1)
+
+    monkeypatch.setattr(hooks.subprocess, "Popen", popen)
+    monkeypatch.setattr(hooks.subprocess, "run", run)
+    return {"ARCHHUB_BETTERLEAKS": str(exe)}, started, cold, mode
+
+
+def _rules(result):
+    assert result[0] == "ok"
+    return [row["rule"] for row in result[1]]
+
+
+@pytest.mark.parametrize("mode", ["dead", "slow", "garbage", "empty", "silent-fail", "busy"])
+def test_a_waiting_scanner_without_a_sure_answer_means_a_cold_scan(scanners, mode):
+    environment, _started, cold, following = scanners
+    following["next"] = "ok" if mode == "busy" else mode
+    hooks.scan_ahead(environment)
+    hooks._SCANNER_AHEAD["on"] = False  # no refill in this test
+    if mode == "busy":
+        hooks._SCANNER_AHEAD["held"].pop()  # another call has it
+    assert _rules(hooks.scan_secrets("text", environment)) == ["cold"]
+    assert cold == [b"text"]
+
+
+def test_each_scanner_process_judges_one_text_only(scanners):
+    environment, started, cold, _mode = scanners
+    hooks.scan_ahead(environment)
+    hooks._SCANNER_AHEAD["on"] = False
+    assert _rules(hooks.scan_secrets("first", environment)) == ["waiting"]
+    assert _rules(hooks.scan_secrets("second", environment)) == ["cold"]
+    assert started[0].texts == [b"first"] and cold == [b"second"] and not hooks._SCANNER_AHEAD["held"]
+
+
+def test_no_scanner_is_left_when_archhub_quits(scanners):
+    environment, started, _cold, _mode = scanners
+    hooks.scan_ahead(environment)
+    folder = started[0].report.parent
+    hooks.end_scanner_ahead()
+    hooks.scan_ahead(environment)  # a refill still on its way starts nothing
+    assert started[0].ended and len(started) == 1 and not hooks._SCANNER_AHEAD["held"] and not folder.exists()
+
+
+@pytest.mark.skipif(not _REAL_SCANNER.is_file(), reason="no installed betterleaks")
+def test_the_real_waiting_scanner_answers_alone_and_ends_with_its_stdin(tmp_path, monkeypatch):
+    environment = {"ARCHHUB_BETTERLEAKS": str(_REAL_SCANNER)}
+    monkeypatch.setattr(hooks, "_SCANNER_AHEAD", {"on": False, "held": []})
+    hooks.scan_ahead(environment)
+    hooks._SCANNER_AHEAD["on"] = False
+    with monkeypatch.context() as held:
+        held.setattr(hooks.subprocess, "run", lambda *a, **k: pytest.fail("scanned cold"))
+        assert hooks.scan_secrets("meeting notes", environment)[:2] == ("ok", [])
+    hooks.scan_ahead(environment)
+    _binary, process, folder = hooks._SCANNER_AHEAD["held"].pop()
+    process.stdin.close()  # what a stopped ArchHub leaves behind
+    assert process.wait(timeout=30) in (0, 1)
+    folder.cleanup()
+
+
+def test_the_declaration_row_is_dropped_when_the_counter_changes_or_cannot_be_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks, "_DECLARATION_SEEN", {})
+    db = sqlite3.connect(tmp_path / "store.sqlite3")
+    db.execute("CREATE TABLE workshop_declarations(root TEXT, record TEXT)")
+    db.execute("CREATE TABLE workshop_declarations_version(singleton INTEGER PRIMARY KEY, counter INTEGER)")
+    db.execute("INSERT INTO workshop_declarations_version VALUES (1, 1)")
+
+    def put(task):
+        db.execute("DELETE FROM workshop_declarations")
+        db.execute("INSERT INTO workshop_declarations VALUES ('a', ?)",
+                   (json.dumps({"session": "native-1", "work": task}),))
+
+    def work():
+        return json.loads(hooks._declaration_record(db, "native-1"))["work"]
+
+    put("one")
+    assert work() == "one"
+    put("two")
+    assert work() == "one"  # nothing said it changed
+    db.execute("UPDATE workshop_declarations_version SET counter=2")
+    assert work() == "two"
+    put("three")
+    db.execute("DELETE FROM workshop_declarations_version")
+    assert work() == "three" and not hooks._DECLARATION_SEEN
+    db.close()

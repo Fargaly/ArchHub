@@ -160,4 +160,5 @@ def serve(environment=None) -> str:
                                   _owner_only(_CLIENT_RIGHTS)[1], None)
     for handle in handles:
         threading.Thread(target=loop, args=(handle,), daemon=True, name="archhub-decisions").start()
+    threading.Thread(target=hooks.scan_ahead, args=(environment,), daemon=True).start()
     return name

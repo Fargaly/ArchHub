@@ -210,8 +210,9 @@
       if(row.status==='IN REVIEW')return 'Needs you';
       if(['failed','error'].includes(row.outcome))return 'Failed';
       if(row.workingNow&&!['DONE','ARCHIVED','STOPPED','FAILED','ERROR'].includes(row.status))return 'Working now';
-      if(interruptedWork(row)&&!row.stale)return 'Needs you';
-      if(row.status==='ARCHIVED'||row.stale||row.status==='stale'||['interrupted','unknown'].includes(row.outcome)||window.UI.taskRowReason(row)==='interrupted')return 'Older / archived';
+      // Interrupted work asks nothing of him: it is dated like other not-running work, so today's stays in sight.
+      const cut=interruptedWork(row)&&!row.stale;
+      if(!cut&&(row.status==='ARCHIVED'||row.stale||row.status==='stale'||['interrupted','unknown'].includes(row.outcome)||window.UI.taskRowReason(row)==='interrupted'))return 'Older / archived';
       const date=new Date(row.updated_at||row.modified||row.updatedAt||0),today=new Date();today.setHours(0,0,0,0);
       return date>=today?'Today':'Older / archived';
     };

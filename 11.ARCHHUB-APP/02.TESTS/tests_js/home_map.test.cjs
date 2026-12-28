@@ -1001,3 +1001,13 @@ test('PLANNED canvas task with three non-live historical members shows zero avat
   assert.equal(await renderedCard.locator('.agent-avatar').count(), 0, 'still zero .agent-avatar elements in History');
   assert.deepEqual(pageErrors, []);
 });
+
+test('Needs you counts a held run, a review and a failed step, never interrupted work', () => {
+  const lost = {status: 'WIP', stale: false, members: [{live: false}]};
+  const rows = homeRows({tasks: [task('lost', {...lost, outcome: 'interrupted'}), task('lost-old', {...lost, outcome: 'interrupted', updated_at: '2000-01-01'}),
+    task('held', lost), task('review', {status: 'IN REVIEW'}), task('broken', {outcome: 'failed'})],
+    approvals: [{id: 'gate', status: 'pending', taskId: 't-held'}]}, {});
+  const section = id => rows.sectionOf(rows.sessionRows.find(row => row.id === 't-' + id));
+  assert.deepEqual(['lost', 'lost-old', 'held', 'review', 'broken'].map(section), ['Today', 'Older / archived', 'Needs you', 'Needs you', 'Failed']);
+  assert.equal(rows.needsYou, 3);
+});

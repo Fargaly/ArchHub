@@ -1,5 +1,6 @@
 """Portable sessions: real engines, atomic save and shareable file contracts."""
 import copy
+import json
 import os
 from pathlib import Path
 import stat
@@ -671,3 +672,68 @@ def test_checkpoints_keep_the_newest_twenty_and_archive_older_ones_beside_the_fi
     restored = session_files.restore_checkpoint(path, ids[0])   # an archived one still restores
     assert restored['id'] == document['id']
     assert [row['id'] for row in session_files.archived_checkpoints(path)] == ids[:5]   # no duplicates on rewrite
+
+
+def test_session_summaries_survive_a_restart_and_notice_every_change(tmp_path, monkeypatch):
+    import os
+    from nodelang import session_files as files
+    folder = tmp_path / 'sessions'
+    folder.mkdir()
+    old = 1_700_000_000_000_000_000
+    paths = []
+    for number in range(600):  # more than the 512 the summaries were once capped at
+        document = new_document('Work %d' % number)
+        path = folder / ('work-%03d.archhub' % number)
+        path.write_text(json.dumps(document), encoding='utf-8')
+        os.utime(path, ns=(old, old))
+        paths.append(path)
+
+    def restart():
+        files._SESSION_FIELDS_CACHE.clear()
+        files._DOCUMENTS.clear()
+        files._SUMMARIES.update(loaded=None, dirty=False)
+
+    read = []
+    real = files.read_document
+    monkeypatch.setattr(files, 'read_document', lambda path, **kw: (read.append(files.Path(path).name), real(path, **kw))[1])
+
+    def listed():
+        read.clear()
+        return {row['path']: row['title'] for group in files.list_sessions(folder)['groups'] for row in group['sessions']}
+
+    restart()
+    first = listed()
+    assert len(first) == 600 and len(read) == 600
+    assert listed() == first and not read
+    restart()
+    assert listed() == first and not read  # from the disposable file, nothing reopened
+
+    changed = new_document('Renamed work')
+    paths[1].write_text(json.dumps(changed), encoding='utf-8')
+    os.utime(paths[1], ns=(old + 10**9, old + 10**9))
+    paths[2].unlink()
+    paths[3].write_text('{damaged', encoding='utf-8')
+    os.utime(paths[3], ns=(old, old))
+    restart()
+    after = listed()
+    assert after[str(paths[1])] == 'Renamed work' and str(paths[2]) not in after and str(paths[3]) not in after
+    assert sorted(read) == ['work-001.archhub', 'work-003.archhub']
+
+    files._summaries_file().write_text('not json', encoding='utf-8')
+    restart()
+    assert listed() == after and len(read) == 599
+
+
+    # An id lookup is usually the first reader after a restart: it starts from the file too and opens no session.
+    monkeypatch.setattr(files, 'sessions_directory', lambda **_: folder)
+    listed()
+    restart()
+    read.clear()
+    assert files._find_skill_path('no-such-skill', folder).name == 'missing.archhub'
+    assert read == ['work-003.archhub']  # only the damaged file is tried again
+    read.clear()
+    assert files._find_skill_path(changed['id'], folder) == paths[1] and not read
+    # A linked file renamed away is found by its id, and only that one session is opened.
+    found, document = files.linked_session({'session_file': str(folder / 'old-name.archhub'), 'skill': changed['id']})
+    assert found == str(paths[1]) and document['id'] == changed['id']
+    assert read == ['old-name.archhub', 'work-003.archhub', 'work-001.archhub']

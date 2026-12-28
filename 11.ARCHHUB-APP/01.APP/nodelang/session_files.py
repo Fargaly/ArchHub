@@ -632,8 +632,13 @@ def local_path(path):
 # each read still rebuilds a detached document, and node purity is the engine's answer now.
 _DOCUMENTS = {}
 _DOCUMENTS_LIMIT, _DOCUMENT_CACHE_BYTES, _SHARED_DOCUMENT_BYTES = 512, 64 << 20, 1 << 20
+# One small summary per session file, never capped: a cap below the number of files made every list miss every file.
 _SESSION_FIELDS_CACHE = {}
 _DOCUMENTS_LOCK = threading.Lock()
+# The summaries survive a restart in a disposable file (SPEC 3.1 rule 5): deleting it changes only the time taken.
+SUMMARIES_NODE = {'id': 'session.summaries', 'params': {'file': 'session-summaries.json'}}
+_SUMMARIES = {'loaded': None, 'dirty': False}
+_SUMMARIES_LOAD_LOCK = threading.Lock()
 
 
 def _stamp(status):
@@ -932,6 +937,10 @@ def _session_summary_entry(path, *, resolved_key=None, fast_dir_stamp=None):
     if resolved_key is not None and fast_dir_stamp is not None:
         with _DOCUMENTS_LOCK:
             cached = _SESSION_FIELDS_CACHE.get(resolved_key)
+        if cached is None:   # whichever reader comes first after a restart starts warm
+            _load_summaries()
+            with _DOCUMENTS_LOCK:
+                cached = _SESSION_FIELDS_CACHE.get(resolved_key)
         if cached is not None and cached[1] == fast_dir_stamp:
             return cached[2], cached[3], cached[4]
     target = local_path(str(path))
@@ -939,6 +948,7 @@ def _session_summary_entry(path, *, resolved_key=None, fast_dir_stamp=None):
     status = _metadata_io(os.stat, target)
     stamp = _stamp(status)
     d_stamp = _dir_stamp(status)
+    _load_summaries()
     with _DOCUMENTS_LOCK:
         cached = _SESSION_FIELDS_CACHE.get(key)
     if cached is not None and cached[0] == stamp:
@@ -957,23 +967,81 @@ def _session_summary_entry(path, *, resolved_key=None, fast_dir_stamp=None):
     updated = (props.get('history') or [{}])[-1].get('at', '')
     if time.time_ns() - status.st_mtime_ns > 2_000_000_000:
         with _DOCUMENTS_LOCK:
-            if len(_SESSION_FIELDS_CACHE) >= _DOCUMENTS_LIMIT and key not in _SESSION_FIELDS_CACHE:
-                _SESSION_FIELDS_CACHE.pop(next(iter(_SESSION_FIELDS_CACHE)))
             _SESSION_FIELDS_CACHE[key] = (stamp, d_stamp, base, raw_props, updated)
+            _SUMMARIES['dirty'] = True
     return base, raw_props, updated
 
 
+def _summaries_file():
+    return Path(profile_directory()) / SUMMARIES_NODE['params']['file']
+
+
+def _summary_code():
+    """A summary is only as good as the code that validated and made it: other code reads every file again."""
+    return [list(_dir_stamp(os.stat(source))) for source in (__file__, canvas_documents.__file__)]
+
+
+def _load_summaries():
+    target = _summaries_file()
+    if _SUMMARIES['loaded'] == str(target):
+        return
+    with _SUMMARIES_LOAD_LOCK:   # a second reader waits for the file instead of reading every session itself
+        if _SUMMARIES['loaded'] != str(target):
+            _read_summaries(target)
+            _SUMMARIES['loaded'] = str(target)
+
+
+def _read_summaries(target):
+    try:
+        held = json.loads(target.read_text(encoding='utf-8'))
+        if held['code'] != _summary_code():
+            return
+        rows = {key: (tuple(stamp), tuple(d_stamp), base, raw_props, updated)
+                for key, (stamp, d_stamp, base, raw_props, updated) in held['files'].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as unread:
+        logging.getLogger(__name__).debug('Session summaries start empty: %s', unread)
+        return
+    with _DOCUMENTS_LOCK:
+        for key, row in rows.items():
+            _SESSION_FIELDS_CACHE.setdefault(key, row)
+
+
+def _save_summaries():
+    """Replace the summaries file after a list that read something new; files that are gone drop out."""
+    if not _SUMMARIES['dirty']:
+        return
+    with _DOCUMENTS_LOCK:
+        _SUMMARIES['dirty'] = False
+        rows = dict(_SESSION_FIELDS_CACHE)
+    target = _summaries_file()
+    temporary = target.with_name('%x.tmp' % threading.get_ident())
+    try:
+        text = json.dumps({'code': _summary_code(),
+                           'files': {key: row for key, row in rows.items() if os.path.isfile(key)}})
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(text, encoding='utf-8')
+        os.replace(temporary, target)
+    except (OSError, TypeError, ValueError) as unsaved:
+        logging.getLogger(__name__).warning('Session summaries not saved: %s', unsaved)
+
+
+def _skill_paths(identity):
+    """Saved sessions holding this id, in name order, from the summaries: an unchanged file is not opened."""
+    try:
+        for path, rkey, dstamp in _scandir_archhub(sessions_directory(_wait_for_locks=False)):
+            try:
+                base, _, _ = _session_summary_entry(path, resolved_key=rkey, fast_dir_stamp=dstamp)
+            except (OSError, ValueError):
+                continue
+            if base['id'] == identity:
+                yield path
+    finally:
+        _save_summaries()
+
+
 def _find_skill_path(identity, directory):
-    if not identity:
-        return Path(directory) / 'missing.archhub'
-    for path, rkey, dstamp in _scandir_archhub(sessions_directory(_wait_for_locks=False)):
-        try:
-            base, _, _ = _session_summary_entry(path, resolved_key=rkey, fast_dir_stamp=dstamp)
-        except (OSError, ValueError):
-            continue
-        if base['id'] == identity:
-            return path
-    return Path(directory) / 'missing.archhub'
+    missing = Path(directory) / 'missing.archhub'
+    return next(_skill_paths(identity), missing) if identity else missing
 
 
 def skill_template_rows(paths=None):
@@ -987,6 +1055,7 @@ def skill_template_rows(paths=None):
         except (OSError, ValueError):
             continue
         rows_out.append({'id': 'skill:' + base['id'], 'title': base['title'], 'path': str(path)})
+    _save_summaries()
     return rows_out
 
 
@@ -1473,8 +1542,8 @@ def run_skill(params, *, invoke, stopped, depth, feeds=None, parent=None, trigge
     if path:
         path, _skill = linked_session(params)
     else:
-        saved = next((row for row in load_skills() if row['skill']['id'] == params.get('skill')), None)
-        path = str(saved['path']) if saved else None
+        saved = next(_skill_paths(params.get('skill')), None)
+        path = str(saved) if saved else None
     if not path:
         raise ValueError('Saved session is unavailable')
     with canvas_documents.locked(path):
@@ -1493,8 +1562,8 @@ def _run_skill(params, *, invoke, stopped, depth, feeds=None, parent=None, trigg
     if path:
         path, skill = linked_session(params)
     else:
-        saved = next((row for row in load_skills() if row['skill']['id'] == name), None)
-        path, skill = (str(saved['path']), saved['skill']) if saved else (None, None)
+        saved = next(_skill_paths(name), None)
+        path, skill = (str(saved), read_document(saved)) if saved else (None, None)
     if skill is None:
         raise ValueError('Saved session is unavailable')
     pure = skill.get('properties', {}).get('nodeType', {}).get('kind') == 'pure'
@@ -1640,10 +1709,10 @@ def linked_session(params, *, shared=False):
     try:
         document = read_document(path, shared=shared)
     except FileNotFoundError:
-        matches = [row for row in load_skills() if row['skill']['id'] == params.get('skill')]
+        matches = list(_skill_paths(params.get('skill')))
         if len(matches) != 1:
             raise ValueError('Linked session is missing or ambiguous')
-        path, document = matches[0]['path'], matches[0]['skill']
+        path, document = matches[0], read_document(matches[0], shared=shared)
     if document['id'] != params.get('skill'):
         raise ValueError('Linked session identity changed')
     return str(path), document
@@ -3497,6 +3566,7 @@ def list_sessions(directory=None, *, active_paths=()):
                         break
         except (OSError, ValueError, RecursionError) as error:
             logging.getLogger(__name__).debug('Recent session history unavailable: %s', error)
+    _save_summaries()
     return {'ok': True, 'groups': ordered, 'count': sum(len(g['sessions']) for g in ordered), 'recentTask': recent_task}
 
 

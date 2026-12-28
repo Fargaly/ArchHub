@@ -14181,7 +14181,14 @@
         "02.TESTS/tests/test_approval_bypasses.py",
         "02.TESTS/tests/test_late_check.py",
         "01.APP/nodelang/canvas_documents.py",
-        "01.APP/nodelang/conversation_history.py"
+        "01.APP/nodelang/conversation_history.py",
+        "01.APP/nodelang/decision_pipe.py",
+        "02.TESTS/tests/test_hook_latency.py",
+        "02.TESTS/tests_replica/test_hook_launcher_strict.py",
+        "03.TOOLS/tools/codex-hook-launcher/Cargo.lock",
+        "03.TOOLS/tools/codex-hook-launcher/Cargo.toml",
+        "03.TOOLS/tools/codex-hook-launcher/rust-toolchain.toml",
+        "03.TOOLS/tools/codex-hook-launcher/src/main.rs"
       ]
     }
   }

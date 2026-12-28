@@ -14189,7 +14189,8 @@
         "03.TOOLS/tools/codex-hook-launcher/Cargo.toml",
         "03.TOOLS/tools/codex-hook-launcher/rust-toolchain.toml",
         "03.TOOLS/tools/codex-hook-launcher/src/main.rs",
-        "02.TESTS/tests_js/home_map.test.cjs"
+        "02.TESTS/tests_js/home_map.test.cjs",
+        "02.TESTS/tests_js/home_late_read.test.cjs"
       ]
     }
   }

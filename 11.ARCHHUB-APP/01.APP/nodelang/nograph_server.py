@@ -357,6 +357,11 @@ class NoGraphServer:
                 except (OSError, ValueError) as error:
                     logging.getLogger(__name__).warning('Task wires not migrated: %s', type(error).__name__)
             threading.Thread(target=wire_canvases, name='archhub-task-wires', daemon=True).start()
+            try:  # routine safety checks are answered here, so no new Python starts for them
+                from .decision_pipe import serve
+                serve()
+            except Exception as error:  # noqa: BLE001 - every hook then runs the full check itself
+                logging.getLogger(__name__).warning('Decision pipe not started: %s', error)
         try:
             apply_network_settings()
         except (OSError, ValueError) as error:  # an unreadable settings file keeps direct connections

@@ -3174,8 +3174,8 @@ def _trace_path(session: str, environment) -> Path:
     return base / (hashlib.sha256(session.encode()).hexdigest()[:32] + ".json")
 
 
-def trace_rules(event, action, facts, environment):
-    """Return (trifecta, looping) and remember this call; values are never stored."""
+def trace_rules(event, action, facts, environment, keep=True):
+    """Return (trifecta, looping) and remember this call; values are never stored. keep=False only looks."""
     if not event["session"]:
         return False, False, "skipped"
     from app.credential_lock import exclusive
@@ -3184,12 +3184,12 @@ def trace_rules(event, action, facts, environment):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with exclusive(path):
-            return _record_trace(path, event, action, facts, environment)
+            return _record_trace(path, event, action, facts, environment, keep)
     except OSError as exc:
         return False, False, "unwritable: " + type(exc).__name__
 
 
-def _record_trace(path, event, action, facts, environment):
+def _record_trace(path, event, action, facts, environment, keep=True):
     try:
         trace = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -3208,6 +3208,8 @@ def _record_trace(path, event, action, facts, environment):
     trace = (trace + [{"at": time.time(), "tool": event["tool"], "action": action, "key": key,
                        "private": facts["private"], "untrusted": facts["untrusted"],
                        "written_paths": sorted(written)}])[-50:]
+    if not keep:
+        return trifecta, looping, "ok"
     temporary = path.with_suffix(".tmp")
     try:
         temporary.write_text(json.dumps(trace), encoding="utf-8")
@@ -3224,13 +3226,18 @@ def _record_trace(path, event, action, facts, environment):
 _SETTINGS_OWNER_WRITE = re.compile(r"(?i)(?<![\w-])(?:host_effects|tool_policies|setHostEffect|setPermissions)(?![\w-])")
 _SETTINGS_OWNER_TARGET = re.compile(r"(?i)(?<![\w.-])settings(?:\.json|-action)(?![\w.-])")
 
-def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
-    """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...})."""
+def decide(payload: dict, vendor: str = "", *, environment=None, replay=None, app=False):
+    """A tool call (pre-tool payload + vendor) or an Approve/Deny ({"approval": kind, ...}).
+
+    app=True is the running app (decision_pipe): it returns a plain allow or None, and None has taken, asked,
+    released, traced and logged nothing, so the hook decides that call itself."""
     environment = os.environ if environment is None else environment
-    _release_draft_cards(environment)
+    if not app:
+        _release_draft_cards(environment)
     if "approval" in payload:  # an Approve click answers at once: the reclassification runs on agents' calls
         return _decide_approval(payload, environment)
-    _release_routine_cards(environment)
+    if not app:
+        _release_routine_cards(environment)
     vendor = _ALIAS.get(vendor, vendor)
     event = normalize(payload, vendor)
     action, facts = classify(event, environment)
@@ -3257,7 +3264,7 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     if action in ("publish", "send") and re.search(r"@|\+\d|\d{4,}", facts["text"]):
         scanners["pii"], found = scan_pii(facts["text"])
         findings += found
-    trifecta, looping, scanners["trace"] = trace_rules(event, action, facts, environment)
+    trifecta, looping, scanners["trace"] = trace_rules(event, action, facts, environment, keep=not app)
     if trifecta:
         findings.append({"kind": "trace", "rule": "lethal-trifecta", "where": "session"})
     if looping:
@@ -3316,6 +3323,8 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
     mode = None if rules else mode_verdict(event, action, permissions, environment, scope)  # a forbid wins
     hold_id = ""
     if mode and mode[0] == "ask":
+        if app:
+            return None
         # A release in progress, or a one-shot permit from Approve, runs this call.
         # Every other ask is one pending card in the approval file.
         if _RELEASING.get(False):
@@ -3352,6 +3361,10 @@ def decide(payload: dict, vendor: str = "", *, environment=None, replay=None):
         paths.extend(re.findall(r"[A-Za-z]:[\\/][^\s\"\'<>]+", facts["text"]))
         paths = list(dict.fromkeys(paths))
         decision["paths"] = paths
+    if app:  # traced only when answered here; a call sent to the hook is traced there, once
+        if verdict != "allow":
+            return None
+        scanners["trace"] = trace_rules(event, action, facts, environment)[2]
     if action != "read" or verdict != "allow":
         if not log_decision(environment, event=event, action=action, verdict=verdict, rules=rules, scope=scope,
                             agent=event.get("_session_document", (None, ""))[1], paths=decision.get("paths")):

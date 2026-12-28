@@ -75,6 +75,16 @@
     return Promise.race([read, new Promise((_, reject) => { timer = window.setTimeout(() => reject(Error(what + ' did not answer. Retry.')), ms); })])
       .finally(() => window.clearTimeout(timer));
   };
+  // A read past its bound shows Retry, and its answer is still applied when it lands (the message then clears), unless a
+  // newer read already answered or Home closed (seq.answered is then past every read).
+  const keptRead = (action, seq, read, what, apply) => action.run(() => {
+    const mine = ++seq.asked, answer = Promise.resolve(read());
+    const take = r => { if (r?.ok !== false && mine > seq.answered) { seq.answered = mine; apply(r); } return r; };
+    return bounded(answer, what).then(take, failure => {
+      answer.then(r => { if (mine > seq.answered) { take(r); action.run(() => r); } }, () => {});
+      throw failure;
+    });
+  });
   const homeSessionToResume = (listing, selection, tasks = api.getSnapshot().tasks || []) => {
     const owners = new Map(tasks.map(row => [row.id, row]));
     const files = listing.groups.flatMap(group => group.sessions).filter(file => file.task && file.path && file.state !== 'archived' &&
@@ -1029,11 +1039,12 @@
     // Home is the blocks only, full width (founder 2026-12-05 "No panels on Home"); the docks live on the Canvas.
     // Home reads its layout, the session files and the Community catalogue from their owners; each read shows its own state.
     const layoutRead = window.UI.useAction(), listRead = window.UI.useAction(), commRead = window.UI.useAction();
+    const layoutSeq = React.useRef({asked: 0, answered: 0}), listSeq = React.useRef({asked: 0, answered: 0});
     const readHome = () => {
-      layoutRead.run(() => bounded(api.readHomeLayout(), 'The Home layout').then(r => { setLayout(r.homeLayout); return r; }));
-      listRead.run(() => bounded(api.listSessionModel(), 'The session list').then(r => { setListing({groups: r.groups, recentTask: r.recentTask}); return r; }));
+      keptRead(layoutRead, layoutSeq.current, () => api.readHomeLayout(), 'The Home layout', r => setLayout(r.homeLayout));
+      keptRead(listRead, listSeq.current, () => api.listSessionModel(), 'The session list', r => setListing({groups: r.groups, recentTask: r.recentTask}));
       commRead.run(() => api.refreshCommunity()); };
-    React.useEffect(() => { readHome(); }, []);
+    React.useEffect(() => { readHome(); return () => { layoutSeq.current.answered = listSeq.current.answered = Infinity; }; }, []);
     // A change made elsewhere (a header count sets the Sessions filter) arrives through the owner's published record.
     const published = Array.isArray(s.homeLayout?.hidden) ? JSON.stringify(s.homeLayout) : '';
     // A record published while this board's own writes are still on their way is older than what it shows: only a settled one is taken.
@@ -1042,6 +1053,7 @@
     const board = boardOf(layout);
     const save = next => { const value = {...(layout || {width: 300, collapsed: false, resume: '', order: [], hidden: []}), board: next};
       setLayout(value);
+      layoutSeq.current.answered = layoutSeq.current.asked;
       inFlight.current += 1;
       writes.current = writes.current.then(() => api.setHomeLayout(value)).catch(e => u.setToast(e.message)).finally(() => { inFlight.current -= 1; }); };
     const edit = fn => { const next = JSON.parse(JSON.stringify(board)); fn(next); save(next); };
@@ -1271,4 +1283,5 @@
   window.UI.homeSessionToResume = homeSessionToResume;
   window.UI.homeTaskMessages = taskMessages;
   window.UI.homeMiddle = middle;
+  window.UI.homeKeptRead = keptRead;
 })();

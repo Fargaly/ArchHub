@@ -14146,6 +14146,8 @@
     "LIVEFIX": {
       "source": "Founder 2026-12-23 (translated): the most important thing is to find a way to fix the app without an update; the solution is made with no new update and release. Swap changed code files into the installed 7 December build in place, old files kept, undo in one step.",
       "scope": [
+        "01.APP/nodelang/baboom_native_companion.py",
+        "01.APP/nodelang/baboom_persona.py",
         "01.APP/nodelang/baboom_nograph.py",
         "01.APP/nodelang/canvas_tools.py",
         "01.APP/nodelang/native_agentic_loop.py",

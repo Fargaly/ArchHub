@@ -6,7 +6,7 @@
 //     that an Approve card waits (or how it was decided); his channel only, this very text, used once, queued
 //     within cardWindowS (nodelang/whatsapp_approvals writes these; send() never accepts them);
 //   - "notice:<sha256 of the exact text>": FOUNDER-NOW, a short informational text to his own channel chat only, with
-//     no quote, the same text once per noticeDedupeS
+//     no quote, at most noticePerHour sent in the last hour, the same text once per noticeDedupeS
 //     (nodelang/whatsapp_link.tell_founder writes these; send() never accepts them);
 //   - an ask id: his own 🤖 reaction on that chat, within triggerWindowS;
 //   - a message id: his own message in his channel chat, within triggerWindowS;
@@ -29,7 +29,7 @@ export const nextRow = (db) => db.prepare(
   "SELECT seq, chat, text, kind, ref, ref_from_me, trigger, created FROM outbox WHERE state = 'approved' ORDER BY seq LIMIT 1").get();
 
 export function authorize({ db, channelDb, row, founderIds, channel, now, triggerWindowS, cardWindowS, followups = false,
-  noticeDedupeS = 3600 }) {
+  noticePerHour = 6, noticeDedupeS = 3600 }) {
   if (row.kind === 'history') return true;  // reads older messages from the phone; sends nothing
   const trigger = row.trigger || '';
   if (!trigger) return false;
@@ -39,8 +39,10 @@ export function authorize({ db, channelDb, row, founderIds, channel, now, trigge
     const text = createHash('sha256').update(String(row.text), 'utf8').digest('hex');
     const repeat = db.prepare("SELECT 1 FROM outbox WHERE trigger = ? AND seq != ? AND state IN ('sending', 'sent') AND created > ?")
       .get(trigger, row.seq, now - noticeDedupeS);
+    const hour = db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE trigger LIKE 'notice:%' AND seq != ? AND state IN ('sending', 'sent') AND created > ?")
+      .get(row.seq, now - 3600).n;
     return Boolean(channel) && row.chat === channel && row.kind === 'text' && !row.ref && trigger === 'notice:' + text
-      && !repeat && now - Number(row.created) <= cardWindowS;
+      && !repeat && hour < noticePerHour && now - Number(row.created) <= cardWindowS;
   }
   if (trigger.startsWith('approval:')) {
     const digest = trigger.split(':').pop();

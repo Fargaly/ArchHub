@@ -24,7 +24,7 @@ WHATSAPP_LINK_NODE = {"id": "whatsapp.link", "params": {
     "probe_timeout": 10, "download_timeout": 120, "install_timeout": 600, "resume_delay": 20,
     "store_timeout": 10, "read_timeout": 5, "send_poll": 1, "trigger_window": 1800, "card_window": 60,
     "voice_model": "small-q5_1", "qr_refresh": 5,
-    "notice_dedupe": 3600, "notice_chars": 500}}  # Egyptian Arabic needs small; base mishears it
+    "notice_per_hour": 6, "notice_dedupe": 3600, "notice_chars": 500}}  # Egyptian Arabic needs small; base mishears it
 _P = WHATSAPP_LINK_NODE["params"]
 
 
@@ -526,8 +526,8 @@ def queue(store: Path, chat_id: str, text: str, *, kind: str = "text", ref: str 
 def tell_founder(text: str, root: Optional[Path] = None) -> dict:
     """FOUNDER-NOW (founder: "anything I need to know, immediately"): one short informational note to HIS OWN
     channel chat, with no trigger message from him. There is no destination argument: it can only reach his channel.
-    Text only (no reply, no media, no tool, no link preview), redacted, and the
-    same text once per notice_dedupe. The bridge checks the channel, the text and the repeat again."""
+    Text only (no reply, no media, no tool, no link preview), redacted, at most notice_per_hour per hour, and the
+    same text once per notice_dedupe. The bridge checks the channel, the text, the rate and the repeat again."""
     import hashlib
     import time
     from .agent_work import redact
@@ -546,11 +546,15 @@ def tell_founder(text: str, root: Optional[Path] = None) -> dict:
     with sqlite3.connect(store, timeout=_P["store_timeout"]) as db:
         db.execute(_OUTBOX)
         columns = {row[1] for row in db.execute("PRAGMA table_info(outbox)")}
+        recent = db.execute("SELECT trigger FROM outbox WHERE trigger LIKE 'notice:%' AND created > ?"
+                            " AND state IN ('approved', 'sending', 'sent')", (now - 3600,)).fetchall() if "trigger" in columns else []
         repeat = "trigger" in columns and db.execute(
             "SELECT 1 FROM outbox WHERE trigger = ? AND created > ? AND state IN ('approved', 'sending', 'sent')",
             (trigger, now - _P["notice_dedupe"])).fetchone()
     if repeat:
         return {"ok": True, "state": "already_told"}
+    if len(recent) >= _P["notice_per_hour"]:
+        return {"ok": False, "state": "refused", "reason": "He was told %d things this hour; wait." % len(recent)}
     queue(store, chat, words, trigger=trigger)
     return {"ok": True, "state": "queued"}
 

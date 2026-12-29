@@ -14214,6 +14214,7 @@
     "WHOLEAPP": {
       "source": "Founder 2026-12-29 (translated): a new session goes over the whole application and finishes problems like these; if I want to choose an agent that is not available, pressing Manage agents opens Settings, and Connect sends me to another part of Settings. Principle: whatever he starts, he finishes where he started it; every control does the real thing and shows real data and the real error in place.",
       "scope": [
+        "02.TESTS/tests_replica/test_release_status.py",
         "02.TESTS/tests_replica/test_installed_update_feed.py",
         "02.TESTS/tests_replica/test_no_invented_limits.py",
         "02.TESTS/tests_replica/test_custom_mcp.py",

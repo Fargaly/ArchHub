@@ -367,6 +367,9 @@ def test_work_inside_the_revit_model_runs_with_no_card(monkeypatch, case):
     server, calls = _revit(monkeypatch)
     before = len(ask_reviews())
     value = _call(server, 'revit_execute_csharp', {'code': INSIDE[case]})
+    if case == 'delete elements':  # in the default mode a delete waits for one Approve
+        assert value.get('approvalId') and not calls, value
+        return
     assert not value.get('approvalId') and value['rows'] == ['x' * 900], value
     assert len(calls) == 1 and calls[0][:2] == ('revit', '/exec') and len(ask_reviews()) == before
 

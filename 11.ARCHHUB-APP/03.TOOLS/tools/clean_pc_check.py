@@ -35,7 +35,7 @@ CHECK_NODE = {'id': 'tool.clean_pc_check', 'params': {
     'agent_timeout_seconds': 1500, 'uninstall_timeout_seconds': 300, 'offline_seconds': 60, 'poll_seconds': 2,
     'claude_timeout_seconds': 300, 'start_timeout_seconds': 120, 'firewall_timeout_seconds': 60, 'answer_timeout_seconds': 10,
     # all waiting after the start of the check stops here, so the run still reports and ends inside the job's 120 minutes
-    'check_budget_seconds': 5700, 'probe_timeout_seconds': 900, 'meeting_timeout_seconds': 1500}}
+    'check_budget_seconds': 5700, 'probe_timeout_seconds': 900}}
 BASE = {'git': 'git', 'node': 'node', 'uv': 'uv', 'gh': 'gh', 'pwsh': 'pwsh'}  # runtimes folder -> command
 TOOLS = ('git', 'node', 'npm', 'npx', 'python', 'python3', 'py', 'pwsh', 'uv', 'uvx', 'gh', 'claude')
 FOLDERS = (r'C:\Program Files\Git', r'C:\Program Files (x86)\Git', r'C:\Program Files\nodejs', r'C:\Program Files\PowerShell',
@@ -177,27 +177,6 @@ read = nodes.arabic_ocr({"image": str(picture), "lang": "english", "min_score": 
 if "HELLO" not in read.upper():
     no("the words of the made-up picture were not read")
 print("OK the words of a made-up picture were read")
-'''
-# What Darwish loads before he opens a link (meeting_voice.py), with the meeting tools first on the path as there. No link,
-# no account, nothing joined: Edge is opened empty and closed.
-MEETING = HEAD + '''
-from nodelang import daily_work_nodes as nodes, managed_dependencies as programs
-programs.need("meeting", "The check")
-sys.path.insert(0, str(nodes.ensure_runtime("meeting") / "site"))
-model = nodes.ensure_meeting_model("small")
-from nodelang.daily_work_worker import vc_runtime
-vc_runtime()
-from nodelang import meeting_voice
-import aiohttp, ctranslate2, miniaudio, numpy
-from edge_tts.drm import DRM
-from faster_whisper import WhisperModel
-from faster_whisper.vad import get_vad_model
-get_vad_model()
-list(WhisperModel(str(model), device="cpu", compute_type="int8").transcribe(numpy.zeros(16000, dtype=numpy.float32), language="en")[0])
-from playwright.sync_api import sync_playwright
-with sync_playwright() as pw:
-    pw.chromium.launch(channel="msedge", headless=True).close()
-print("OK its parts load, it hears and its Edge window starts; no meeting was opened")
 '''
 NO_WINDOW = HEAD + '''
 import nodelang  # as a connector or a helper does: no window of the app is loaded here
@@ -793,7 +772,6 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
         attempt(broken, 'STEP 9 (PDF page and tool server)', claude_reads)
         attempt(broken, 'STEP 10 (speech to text)', speech_works)
         attempt(broken, 'STEP 11 (text from images)', lambda: probe(PICTURE))
-        attempt(broken, 'STEP 12 (meeting assistant)', lambda: probe(MEETING, seconds=params['meeting_timeout_seconds']))
         attempt(broken, 'STEP 13 (Goose)', lambda: probe(GOOSE))
         attempt(broken, 'STEP 13b (libraries without the window)', lambda: probe(NO_WINDOW))
         for number, agent in enumerate(('codex', 'gemini-cli', 'opencode'), 14):

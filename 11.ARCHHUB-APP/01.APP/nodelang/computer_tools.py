@@ -7,8 +7,9 @@ agent through the archhub-agent MCP connector.
 - Browse drives the installed Microsoft Edge or Chrome headless through Playwright (Apache-2.0). It
   downloads no browser, keeps no session and never touches the person's own browser.
 - Desktop reads Windows programs through UI Automation (pywinauto, already shipped) and acts only through
-  UIA patterns (Invoke, Value): it never moves the mouse or types. It refuses to act while the person is
-  using the PC (GOVERNANCE F13).
+  UIA patterns (Invoke, Value): it never moves the mouse or types. A Qt web view (ArchHub's own window)
+  answers those and does nothing, so there it posts the keys to that one window, never to the keyboard. It
+  refuses to act while the person is using the PC (GOVERNANCE F13).
 - A click, a fill, an invoke or a set_text can send or change something outside the document, so each
   one waits for the Approve card on the canvas (session_files) and for agents (command_registry).
 """
@@ -183,6 +184,83 @@ def _element(window, name):
     raise ValueError('No element named %r in %r.' % (name, window.window_text()))
 
 
+def _in_qt_page(element):
+    """A control of a web page shown by Qt WebEngine: its Invoke answers ok but only moves the focus, and its
+    SetValue answers ok but changes nothing (Qt 6.11)."""
+    if element.element_info.framework_id != 'Qt':
+        return False
+    held = element.element_info.parent
+    while held is not None:
+        if held.control_type == 'Document':
+            return True
+        held = held.parent
+    return False
+
+
+def _until(check, seconds):
+    import time
+    until = time.monotonic() + seconds
+    while not check():
+        if time.monotonic() >= until:
+            return False
+        time.sleep(seconds / 20)
+    return True
+
+
+def _key(window, key):
+    """One key message to that window alone: his keyboard and the window in front are not touched."""
+    import win32api
+    import win32con
+    win32api.PostMessage(window.handle, win32con.WM_KEYDOWN, key, 1)
+    win32api.PostMessage(window.handle, win32con.WM_KEYUP, key, 0xC0000001)
+
+
+def _press_in_qt_page(window, element, seconds):
+    """Press the focused control with Enter; ok only when the window then shows something else."""
+    import win32con
+
+    def shown():
+        return [_row(e) for e in window.descendants()], element.legacy_properties().get('State')
+    if not _until(lambda: element.element_info.element.CurrentHasKeyboardFocus, seconds):
+        return {'ok': False, 'error': 'Not pressed: the control did not take the focus.'}
+    before = shown()
+    _key(window, win32con.VK_RETURN)
+
+    def changed():
+        try:
+            return shown() != before
+        except Exception:  # noqa: BLE001 - the pressed control or its window is gone: that is a change
+            return True
+    if _until(changed, seconds):
+        return {'ok': True}
+    return {'ok': False, 'error': 'Not confirmed: Enter was sent to the control and nothing in the window changed. '
+                                  'Check the result before trying again.'}
+
+
+def _type_in_qt_page(window, element, text, seconds):
+    """Replace a field's text; ok only when the field then holds exactly that text."""
+    import win32api
+    import win32con
+    if '\n' in text or '\r' in text:
+        return {'ok': False, 'error': 'Not typed: a line break would press Enter in this window. Send one line.'}
+    element.element_info.element.SetFocus()
+    if not _until(lambda: element.element_info.element.CurrentHasKeyboardFocus, seconds):
+        return {'ok': False, 'error': 'Not typed: the field did not take the focus.'}
+    held = element.iface_value.CurrentValue or ''
+    if held:
+        _key(window, win32con.VK_END)
+        for _ in held:
+            _key(window, win32con.VK_BACK)
+        if not _until(lambda: not element.iface_value.CurrentValue, seconds):   # Qt drops text that arrives during these keys
+            return {'ok': False, 'error': 'Not typed: the field could not be cleared first.'}
+    units = text.encode('utf-16-le')
+    for at in range(0, len(units), 2):
+        win32api.PostMessage(window.handle, win32con.WM_CHAR, int.from_bytes(units[at:at + 2], 'little'), 1)
+    if _until(lambda: (element.iface_value.CurrentValue or '') == text, seconds):
+        return {'ok': True}
+    return {'ok': False, 'error': 'Not confirmed: the field does not hold the text that was sent.'}
+
+
 def desktop_control(params: Mapping[str, object], feeds: Mapping[str, object] | None = None):
     """List windows, read one window's controls, or invoke / set the text of one control through UI Automation."""
     params = dict(params)
@@ -210,11 +288,22 @@ def desktop_control(params: Mapping[str, object], feeds: Mapping[str, object] | 
         rows = [_row(e) for e in window.descendants()[:limit]]
         return {'out': {'ok': True, 'window': window.window_text(), 'controls': rows}, 'items': rows}, '%d controls' % len(rows)
     element = _element(window, str(params.get('element') or ''))
+    title, row, result = window.window_text(), _row(element), {'ok': True}  # read first: a press can remove the control
+    text, in_page = str(params.get('text') or ''), _in_qt_page(element)
+    settle = _int(params, 'settle_s', 2, 1, 30)
     if action == 'invoke':
-        element.iface_invoke.Invoke()  # a UIA pattern call: no cursor move, no key press
+        from pywinauto.uia_defines import NoPatternInterfaceError
+        try:
+            element.iface_invoke.Invoke()  # a UIA pattern call: no cursor move, no key press
+        except NoPatternInterfaceError:
+            raise ValueError('%r cannot be pressed: it is disabled or not a button.' % row['name']) from None
+        if in_page:
+            result = _press_in_qt_page(window, element, settle)
+    elif in_page:
+        result = _type_in_qt_page(window, element, text, settle)
     else:
-        element.iface_value.SetValue(str(params.get('text') or ''))
-    return {'out': {'ok': True, 'action': action, 'window': window.window_text(), 'element': _row(element)}}, action
+        element.iface_value.SetValue(text)
+    return {'out': {**result, 'action': action, 'window': title, 'element': row}}, action if result['ok'] else 'not done'
 
 
 # ---------------------------------------------------------- universal agent --
@@ -321,12 +410,12 @@ TOOL_ROWS = (
      'params': {'url': '', 'action': 'click', 'selector': '', 'text': '', 'timeout_s': 20, 'max_chars': 20000}},
     {'id': 'desktop_read', 'title': 'Desktop', 'engine': 'desktop.control', 'cat': 'connect',
      'sub': 'Read or act on a Windows program through UI Automation',
-     'params': {'action': 'windows', 'window': '', 'element': '', 'text': '', 'max_items': 300, 'idle_seconds': 120},
+     'params': {'action': 'windows', 'window': '', 'element': '', 'text': '', 'max_items': 300, 'idle_seconds': 120, 'settle_s': 2},
      'ports': {'target': [{'id': 'window', 'type': 'text'}],
                'source': [{'id': 'items', 'type': 'list'}, {'id': 'out', 'type': 'any'}]}},
     {'id': 'desktop_act', 'title': 'Desktop: invoke or type', 'engine': 'desktop.control', 'cat': 'connect',
      'sub': 'Invoke or set the text of one control',
-     'params': {'action': 'invoke', 'window': '', 'element': '', 'text': '', 'max_items': 300, 'idle_seconds': 120}},
+     'params': {'action': 'invoke', 'window': '', 'element': '', 'text': '', 'max_items': 300, 'idle_seconds': 120, 'settle_s': 2}},
     {'id': 'agent_universal', 'title': 'ArchHub agent', 'engine': 'agent.universal', 'cat': 'agents',
      'sub': 'Any model, every ArchHub tool, the same Approve card',
      'params': {'route': '', 'instructions': '', 'max_steps': 12},

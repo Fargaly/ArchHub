@@ -208,6 +208,95 @@ def test_desktop_reads_one_windows_controls():
     assert all({'name', 'control_type', 'automation_id'} <= set(row) for row in out['items']) and 'controls' in label
 
 
+class PageControl:
+    """One control of a Qt web page as UI Automation shows it: Invoke only moves the focus, SetValue does nothing."""
+    handle = 7
+
+    def __init__(self, framework='Qt', value=''):
+        from types import SimpleNamespace as Row
+        self.focus, self.text, self.page = False, value, 'Home'
+        native = type('Native', (), {'SetFocus': lambda _: self.focused(),
+                                     'CurrentHasKeyboardFocus': property(lambda _: self.focus)})()
+        page = Row(control_type='Document', parent=None)
+        self.element_info = Row(name='Settings', control_type='Button', automation_id='', framework_id=framework,
+                                parent=page, element=native)
+        self.iface_invoke = Row(Invoke=self.focused)
+        self.iface_value = type('Value', (), {'SetValue': lambda _, text: None,
+                                              'CurrentValue': property(lambda _: self.text)})()
+
+    def focused(self):
+        self.focus = True
+
+    def window_text(self):
+        return 'ArchHub'
+
+    def legacy_properties(self):
+        return {'State': 0}
+
+    def descendants(self):
+        from types import SimpleNamespace as Row
+        return [self, Row(element_info=Row(name=self.page, control_type='Text', automation_id=''))]
+
+
+def _desktop(monkeypatch, control, respond=lambda message, key: None):
+    import pywinauto
+    import win32api
+    from types import SimpleNamespace as Row
+    sent = []
+    monkeypatch.setattr(computer_tools, 'idle_seconds', lambda: 999.0)
+    monkeypatch.setattr(pywinauto, 'Desktop', lambda backend: Row(windows=lambda: [control]))
+    monkeypatch.setattr(win32api, 'PostMessage', lambda *a: (sent.append(a), respond(a[1], a[2])))
+    return sent
+
+
+def _act(action, **more):
+    return desktop_control({'action': action, 'window': 'ArchHub', 'element': 'Settings', **more})[0]['out']
+
+
+def test_a_button_in_archhubs_own_window_is_pressed_not_only_focused(monkeypatch, released):
+    """Installed app, 2026-12-29: desktop_act said ok for Settings and Canvas and nothing opened."""
+    control = PageControl()
+
+    def opens(message, key):
+        control.page = 'Settings page' if key == 13 else control.page
+    sent = _desktop(monkeypatch, control, opens)
+    assert _act('invoke')['ok'] is True and control.page == 'Settings page'
+    assert {window for window, *_ in sent} == {7}, 'only its own window gets the key'
+
+
+def test_a_press_that_changes_nothing_or_never_reaches_the_control_is_not_ok(monkeypatch, released):
+    _desktop(monkeypatch, PageControl())
+    answer = _act('invoke')
+    assert answer['ok'] is False and 'Not confirmed' in answer['error']
+    stuck = PageControl()
+    stuck.focused = stuck.iface_invoke.Invoke = lambda: None
+    sent = _desktop(monkeypatch, stuck)
+    answer = _act('invoke')
+    assert answer['ok'] is False and 'Not pressed' in answer['error'] and sent == []
+
+
+def test_text_in_archhubs_own_window_is_typed_and_read_back(monkeypatch, released):
+    control = PageControl(value='old')
+
+    def types(message, key):
+        if message == 0x102:
+            control.text += chr(key)
+        elif message == 0x100 and key == 8:
+            control.text = control.text[:-1]
+    sent = _desktop(monkeypatch, control, types)
+    assert _act('set_text', text='\u0628\u0627\u0628 90')['ok'] is True and control.text == '\u0628\u0627\u0628 90'
+    sent.clear()
+    assert _act('set_text', text='a\nb')['ok'] is False and sent == [], 'a line break would press Enter'
+    _desktop(monkeypatch, PageControl())
+    assert 'Not confirmed' in _act('set_text', text='lost')['error']
+
+
+def test_a_control_of_another_program_is_pressed_through_ui_automation_alone(monkeypatch, released):
+    control = PageControl(framework='WPF')
+    sent = _desktop(monkeypatch, control)
+    assert _act('invoke')['ok'] is True and control.focus and sent == []
+
+
 def test_desktop_acting_without_approval_is_refused():
     with pytest.raises(ValueError, match='Approve'):
         desktop_control({'action': 'set_text', 'window': 'x', 'element': 'y', 'text': 'z'})

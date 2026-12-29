@@ -420,3 +420,80 @@ def test_starting_baboom_again_keeps_the_one_that_runs_and_replaces_one_that_end
         assert baboom_nograph.start(tmp_path, tmp_path) is None and len(joined) == 1
     second = baboom_nograph.start(tmp_path, tmp_path)
     assert second is not None and second is not first and len(joined) == 2
+
+
+# 2026-12-29: asked in his own window which tasks are in the Workshop, BABOOM picked task_list and every call failed
+# with "'NoneType' object has no attribute 'request_context'": the loop inside the app named no calling session.
+def test_baboom_loop_reads_the_workshop_as_its_own_session_and_leaves_no_poller(tmp_path):
+    import json
+    import threading
+    from nodelang.native_agent_mcp import build_server
+    from nodelang.native_agentic_loop import archhub_tools
+    seen = []
+
+    def mailbox(method, body, context):
+        seen.append((method, dict(context)))
+        return {'tasks': [{'title': 'Check door widths'}]}
+    before = {t.ident for t in threading.enumerate()}
+    tools = archhub_tools(build_server(mailbox_call=mailbox))
+    assert 'Check door widths' in json.dumps(tools['task_list'].run('task_list', {}), default=str)
+    assert seen == [('task_list', {'goose/sessionID': 'baboom'})]
+    for thread in threading.enumerate():
+        if thread.ident not in before and thread.name == 'Workshop MCP delivery':
+            thread.join(5)
+            assert not thread.is_alive()
+
+
+def test_spent_steps_end_in_an_answer_from_the_results_not_in_a_step_count():
+    from nodelang.native_agentic_loop import ToolSpec, run_agentic_tool_loop
+    offered = []
+
+    def model(transcript, schemas):
+        offered.append(len(schemas))
+        if schemas:
+            return {'tool_calls': [{'name': 'look', 'arguments': {}}]}
+        assert any('two doors' in str(row.get('content')) for row in transcript)
+        return {'answer': 'Two doors are too narrow.'}
+    tools = {'look': ToolSpec('look', lambda name, args: 'two doors')}
+    out = run_agentic_tool_loop(model, tools, [{'role': 'user', 'content': 'check'}], max_steps=2)
+    assert out['answer'] == 'Two doors are too narrow.' and out['stopped'] is True and offered == [1, 1, 0]
+
+    def refuses(transcript, schemas):
+        if schemas:
+            return {'tool_calls': [{'name': 'look', 'arguments': {}}]}
+        raise RuntimeError('empty')
+    out = run_agentic_tool_loop(refuses, tools, [{'role': 'user', 'content': 'check'}], max_steps=2)
+    assert out['answer'] == 'stopped after 2 steps' and len(out['steps']) == 2
+
+
+def test_a_late_turn_says_it_ran_out_of_time_never_that_he_stopped_it(monkeypatch):
+    from nodelang import baboom_nograph, native_agentic_loop
+
+    def late(task, *, is_halted, **_options):
+        return {'answer': 'Stopped by you', 'steps': [], 'stopped': is_halted(), 'tokens': None}
+    monkeypatch.setattr(native_agentic_loop, 'run_universal_agent', late)
+    ask = lambda **options: baboom_nograph.OwnLoop().ask('q', '', 'ollama/m', turn_seconds=-1, **options)['text']
+    assert 'ran out of time' in ask()
+    assert ask(is_halted=lambda: True) == 'Stopped by you'
+
+
+def test_his_window_waits_longer_than_a_turn_may_take(monkeypatch):
+    import io
+    from nodelang import baboom_companion_process as companion
+    from nodelang.baboom_nograph import BABOOM_NODE
+    waits = {}
+
+    class Door:
+        def open(self, request, timeout):
+            waits[json_op(request)] = timeout
+            return io.BytesIO(b'{"ok": true, "result": {}}')
+
+    def json_op(request):
+        import json
+        return json.loads(request.data)['op']
+    monkeypatch.setenv('ARCHHUB_COMPANION_URL', 'http://127.0.0.1:1')
+    monkeypatch.setenv('ARCHHUB_COMPANION_TOKEN', 'court')
+    monkeypatch.setattr(companion, '_door_opener', Door)
+    for op in ('respond', 'execute', 'presence'):
+        companion._call(op)
+    assert min(waits['respond'], waits['execute']) > BABOOM_NODE['params']['turn_seconds'] > waits['presence']

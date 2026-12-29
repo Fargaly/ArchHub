@@ -519,7 +519,7 @@ window.ArchHubAPI = {{
 // Home's own rows: t1 is held by ap-1 (its card), t2 is a task in review (Needs you, no review card).
 window.UI = {{ api: window.ArchHubAPI, homeRows: () => {{
   const rows = [{{ id: 't1', title: 'Permit set' }}, {{ id: 't2', title: 'Facade sheet set' }}, {{ id: 't3', title: 'Done work' }}];
-  return {{ sessionRows: rows, sectionOf: r => r.id === 't3' ? 'Today' : 'Needs you', heldOf: r => r.id === 't1' ? {{ id: 'ap-1' }} : undefined }};
+  return {{ sessionRows: rows, heldRuns: window.__state.approvals, shown: () => true, needs: r => r.id !== 't3', heldOf: r => r.id === 't1' ? {{ id: 'ap-1' }} : undefined }};
 }} }};
 window.__opened = 0;
 window.__bridgeSteps = [];

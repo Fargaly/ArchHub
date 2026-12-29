@@ -134,3 +134,44 @@ def test_many_unanswered_notes_to_one_session_are_one_notice_and_none_once_it_cl
             "SELECT content FROM messages WHERE idempotency_key LIKE 'workshop-escalation:%'")]
     assert len(found) == notices
     assert not notices or '14 more message(s)' in found[0]
+
+
+# 2026-12-29: after every start the installed app read the whole room again, 128 notes a second (28,409 notes, 52 s of
+# processor time over four minutes, nothing written).
+def test_a_restarted_watcher_goes_on_where_it_stopped_and_hands_over_what_arrived_meanwhile(database):
+    from datetime import datetime, timedelta, timezone
+    old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    with mb.application_history(database=database) as history:
+        for number in range(400):
+            history.append(mb.ROOM, author='Writer [writer]', content='a room note %d' % number, category=mb.CATEGORY,
+                           idempotency_key='past-%d' % number)
+        first = mb.WorkshopInjection(None, Doors())
+        for second in range(5):
+            first._tick(history, time.time() + second)
+        stopped = first._cursor
+        assert stopped == history._db.execute('SELECT max(sequence) FROM messages').fetchone()[0]
+        for trigger, in history._db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='messages'").fetchall():
+            history._db.execute('DROP TRIGGER "%s"' % trigger)   # the room refuses edits; the fixture ages its notes
+        history._db.execute('UPDATE messages SET created_at=?', (old,))
+    declare(database, 'returner', 'coordinator')
+    doors = Doors()
+    with mb.application_history(database=database) as history:
+        note = history.append(mb.ROOM, author='Writer [writer]', content='To coordinator:\nwhile it was closed',
+                              category=mb.CATEGORY, idempotency_key='meanwhile')
+        again = mb.WorkshopInjection(None, doors)
+        again._tick(history, time.time())
+        assert again._cursor == note['sequence'] > stopped   # one pass, not four
+    assert [message for _agent, message in doors.pushed] == [note['id'] + ':initial']
+
+
+def test_a_restarted_watcher_reads_again_every_note_recent_enough_to_be_handed_over(database):
+    with mb.application_history(database=database) as history:
+        ids = post(history, 200, 'coordinator', 'recent')
+        history._db.execute('DELETE FROM workshop_waiting')
+        first = mb.WorkshopInjection(None, Doors())
+        for second in range(4):
+            first._tick(history, time.time() + second)
+        again = mb.WorkshopInjection(None, Doors())
+        for second in range(4):
+            again._tick(history, time.time() + second)
+        assert set(ids) <= set(again._pending)

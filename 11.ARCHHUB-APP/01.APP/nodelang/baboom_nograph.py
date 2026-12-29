@@ -80,6 +80,10 @@ class OwnLoop:
         result = run_universal_agent(prompt, route=model, instructions=instructions, max_steps=max_turns or 12,
                                      fallback_routes=list(fallbacks),
                                      is_halted=lambda: bool(is_halted and is_halted()) or time.monotonic() > deadline)
+        if result.get('stopped') and time.monotonic() > deadline and not (is_halted and is_halted()):
+            # The loop ends a late turn the way it ends a stopped one; nobody pressed Stop.
+            result = {**result, 'answer': 'I ran out of time after %d seconds and have no full answer yet. '
+                                          'Ask again, or choose a faster model in Settings.' % turn_seconds}
         from .model_router import resolve_model_route
         return {'text': str(result['answer']), 'steps': result['steps'], 'tokens': result.get('tokens'),
                 'via': {'family': resolve_model_route(model).family, 'provider': 'BABOOM',

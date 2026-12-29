@@ -142,3 +142,49 @@ def test_closing_the_server_closes_the_store_watcher_on_its_thread(tmp_path, mon
     assert nograph_server._store_version() is None
     assert nograph_server._STORE_VERSION_WORKER is None
     assert nograph_server._STORE_WATCH == []
+
+
+def test_an_untouched_work_column_is_built_once_and_again_when_a_file_or_a_commit_changes_it(tmp_path, monkeypatch):
+    """The page asks every 5 s for the full list and the short one: with nothing changed neither is built again
+    (392 tasks were built twice on every poll), and both are what a fresh build gives."""
+    _isolate(monkeypatch, tmp_path / 'desk')
+    import os
+    import time
+    from nodelang import nograph_server as server, workshop_tasks
+    from nodelang.workshop_mailbox import application_history
+    canvas = tmp_path / 'one.archhub'
+    canvas.write_text('{}', encoding='utf-8')
+    os.utime(canvas, (time.time() - 60,) * 2)
+    built, state = [], {'rows': [{'id': 'a', 'status': 'PLANNED', 'sessionPath': str(canvas)},
+                                 {'id': 'b', 'status': 'ARCHIVED', 'sessionPath': None}]}
+
+    def column(history, *, include_archived=False, settle=True):
+        built.append(include_archived)
+        return [dict(row) for row in state['rows'] if include_archived or row['status'] != 'ARCHIVED']
+    with application_history() as history:
+        workshop_tasks.create(history, 'First', 'agent-test')
+    monkeypatch.setattr(workshop_tasks, 'column', column)
+    monkeypatch.setattr(server, '_COLUMN', {})
+    monkeypatch.setattr(server, '_STORE_VERSION_CLOSED', [False])
+    clock = {'now': 1000.0}
+    monkeypatch.setattr(server.time, 'monotonic', lambda: clock['now'])
+    try:
+        assert [row['id'] for row in server._list_tasks(True)] == ['a', 'b']
+        clock['now'] += 5   # the page's next poll
+        server._list_tasks(True)[0]['status'] = 'changed by a reader'
+        assert [(row['id'], row['status']) for row in server._list_tasks()] == [('a', 'PLANNED')]
+        assert built == [True]
+        os.utime(canvas, (time.time() - 30,) * 2)   # another program saved the session file
+        server._list_tasks()
+        assert built == [True, True]
+        with application_history() as history:   # another connection's commit
+            workshop_tasks.create(history, 'Second', 'agent-test')
+        server._list_tasks()
+        assert built == [True] * 3
+        clock['now'] += server.COLUMN_SHARE_S   # what only the clock changes: a lapsed lease
+        server._list_tasks()
+        assert built == [True] * 4
+    finally:
+        monkeypatch.undo()
+        server._close_store_version()
+        server._STORE_VERSION_CLOSED[0] = False

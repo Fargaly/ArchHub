@@ -1884,9 +1884,11 @@ def _declarations():
         return read_declarations(history._db)   # current rows: all its caller keeps
 
 
-# One Studio poll asks listTasks and then listNotifications, which needs the same column: built once, shared for
-# COLUMN_SHARE_S. Any Workshop write through this server drops it; another process's write shows on the next poll.
-COLUMN_SHARE_S = 2.0
+# One Studio poll asks listTasks and then listNotifications, which needs the same column: built once and shared until
+# something it is built from changes: a commit by any connection, a write through this server, a session file or the
+# workspace list. COLUMN_SHARE_S bounds what only the clock or a stopped process changes (a lapsed lease). At 2 s, under
+# the page's 5 s poll, an untouched list of 392 tasks was built twice on every poll.
+COLUMN_SHARE_S = 15.0
 _COLUMN = {}
 _COLUMN_LOCK = threading.Lock()
 _COLUMN_GENERATION = [0]  # moves on every drop: a column built across a write is not kept
@@ -1956,27 +1958,51 @@ _WORKSHOP_READ_FUNCTIONS = frozenset(('listTasks', 'listWorkshopMessages', 'list
                                       'listLiveAgents', 'listAgentsWorking', 'readWatcher', 'readDesktop', 'readHostSkills'))
 
 
+def _file_stamps(rows):
+    """The files the column was read from, as they are on disk now."""
+    from .user_paths import state_directory
+    stamps = {}
+    for path in {row['sessionPath'] for row in rows if row.get('sessionPath')} | {str(state_directory() / 'settings/workspaces.json')}:
+        try:
+            stat = os.stat(path)
+            stamps[path] = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        except (OSError, ValueError):
+            stamps[path] = None
+    return stamps
+
+
 def _list_tasks(include_archived=False):
     """The Work column: the Workshop tasks table (claimed atomically by agents with task.claim)."""
     import copy
     from .workshop_mailbox import application_history
-    from .workshop_tasks import column
+    from .workshop_tasks import TASKS_NODE, column
     from .workshop_mailbox import profile_database
     if not profile_database().is_file():
         return []
-    key, version = include_archived is True, _store_version()
+    wanted, version = include_archived is True, _store_version()
+
+    def shown(rows):
+        return [row for row in rows if wanted or row['status'] != 'ARCHIVED']
     with _COLUMN_LOCK:
-        held = _COLUMN.get(key)
-        # Shared only while no connection committed since it was built, and never longer than the 2 s backstop.
-        if held and version is not None and held[2] == version and time.monotonic() - held[0] < COLUMN_SHARE_S:
-            return copy.deepcopy(held[1])
+        held = _COLUMN.get('column')
         generation = _COLUMN_GENERATION[0]
+    if held and version is not None and (wanted or held[4]) and held[2] == version and time.monotonic() - held[0] < COLUMN_SHARE_S \
+            and _file_stamps(held[1]) == held[3]:
+        return copy.deepcopy(shown(held[1]))   # the held rows are never changed: every reader gets its own copy
+    started = time.time()
     with application_history(read_only=True, existing_only=True) as history:
-        rows = column(history, include_archived=key, settle=False)
+        rows = column(history, include_archived=True, settle=False)
+        # Past the list's own limit, archived rows may have pushed a live one off: the short list is then read by itself.
+        whole = not rows or history._db.execute('SELECT count(*) FROM workshop_tasks').fetchone()[0] \
+            <= TASKS_NODE['params']['list_limit']
+        short = None if wanted or whole else column(history, settle=False)
+    stamps = _file_stamps(rows)
+    # A file written in the last 2 s may change again within one timestamp tick: that column is not kept.
+    still = all(stamp is None or stamp[0] < (started - 2) * 1e9 for stamp in stamps.values())
     with _COLUMN_LOCK:
-        if generation == _COLUMN_GENERATION[0] and version is not None:
-            _COLUMN[key] = (time.monotonic(), copy.deepcopy(rows), version)
-    return rows
+        if generation == _COLUMN_GENERATION[0] and version is not None and still:
+            _COLUMN['column'] = (time.monotonic(), copy.deepcopy(rows), version, stamps, whole)
+    return shown(rows) if short is None else short
 
 
 def _drop_column():

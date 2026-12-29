@@ -25,7 +25,7 @@ from pathlib import Path
 # Declared parameters of the companion's own process (the repo gate: no timing literals in code).
 PROCESS_NODE = {'id': 'baboom.companion.process',
                 'params': {'restart_seconds': 1, 'restart_cap_seconds': 30, 'home_wait_seconds': 20,
-                           'door_seconds': 30, 'stop_seconds': 3}}
+                           'door_seconds': 30, 'turn_door_seconds': 150, 'stop_seconds': 3}}
 HEADER = 'X-ArchHub-Companion'
 # The places his right-click menu opens in ArchHub (the design's pet menu); the page's archhub:baboom-go acts on them.
 COMPANION_PLACES = ('home', 'workshop', 'canvas', 'automate', 'docs', 'run', 'settings', 'dnd-on', 'dnd-off')
@@ -253,7 +253,9 @@ def _call(op, **fields):
     request = url_request.Request(url, data=json.dumps({'op': op, **fields}).encode('utf-8'), method='POST',
                                      headers={'Content-Type': 'application/json',
                                               HEADER: os.environ['ARCHHUB_COMPANION_TOKEN']})
-    with _door_opener().open(request, timeout=_params()['door_seconds']) as response:
+    # A turn has its own, longer budget (BABOOM_NODE turn_seconds): the window must not give up on it first.
+    wait = _params()['turn_door_seconds' if op in ('respond', 'execute') else 'door_seconds']
+    with _door_opener().open(request, timeout=wait) as response:
         result = json.loads(response.read().decode('utf-8'))
     if not result.get('ok'):
         raise RuntimeError(result.get('error') or 'BABOOM companion request refused')

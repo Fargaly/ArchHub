@@ -1290,7 +1290,7 @@ class WorkshopInjection:
         self._coordinator_native_id = None
         self._stop, self._wake = threading.Event(), threading.Event()
         self._thread = None
-        self._cursor, self._pending = 0, {}
+        self._cursor, self._pending = None, {}   # None: _start_cursor reads the saved position on the first pass
         # Older notes stay readable; only recent ones are injected on first delivery.
         self.backfill_seconds = float(backfill_minutes) * 60
         self._settled = set()
@@ -1593,10 +1593,29 @@ class WorkshopInjection:
                 maintain_tasks(history, paused=self._paused)
                 self._next_task_maintenance = now + 60 * float(LIBRARY_ITEM_ENGINES['tool_workshop']['params']['tick_cadence_minutes'])
 
+    def _start_cursor(self, history, cutoff):
+        """Where the last run stopped, never past a note recent enough to be handed over. Starting at 0 re-read the
+        whole room (28,409 notes, 128 a second, a full roster pass each: four minutes of work after every start)."""
+        if not history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_delivery_cursors'").fetchone():
+            return 0
+        held = history._db.execute("SELECT json_extract(record,'$.since') FROM workshop_delivery_cursors WHERE session=?",
+                                   (WATCH_NODE["id"],)).fetchone()
+        old = history._db.execute("SELECT sequence FROM messages WHERE conversation_id=? AND created_at<? "
+                                  "ORDER BY sequence DESC LIMIT 1", (ROOM, cutoff)).fetchone()
+        return min(held[0], old[0]) if held and old else 0
+
+    def _keep_cursor(self, history):
+        with history._transaction(write=True):
+            history._db.execute(WORKSHOP_CURSOR_SCHEMA.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1))
+            _delivery_cursor(history, {"session":WATCH_NODE["id"], "agent":"Workshop", "since":self._cursor,
+                                       "observed_at":datetime.now(timezone.utc).isoformat()})
+
     def _tick(self, history, now, *, message_id=None):
         history._db.execute("CREATE TABLE IF NOT EXISTS workshop_waiting(message_id TEXT PRIMARY KEY, target TEXT NOT NULL)")
         direct = message_id is not None
         cutoff = datetime.fromtimestamp(now - self.backfill_seconds, timezone.utc).isoformat()
+        if self._cursor is None:
+            self._cursor = self._start_cursor(history, cutoff)
         with history._transaction():
             last = (history._db.execute("SELECT last_sequence FROM conversations WHERE id=?", (ROOM,)).fetchone() or (0,))[0]
             rows = history._db.execute("SELECT * FROM messages WHERE conversation_id=? AND public=1 "
@@ -1669,6 +1688,8 @@ class WorkshopInjection:
             self._replies_done.add(raw["id"])
         if rows:
             self._cursor = rows[-1]["sequence"]
+            if not direct:
+                self._keep_cursor(history)
         self._waiting_roster, self._progress = roster, False
         if not direct:
             self._seen = last

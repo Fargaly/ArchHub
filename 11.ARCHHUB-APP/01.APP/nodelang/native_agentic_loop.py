@@ -382,8 +382,19 @@ def run_agentic_tool_loop(
             if step["ok"] is True and (halted() or generation() != turn_generation):
                 return _stopped_by_user(steps, turn)
             transcript.append(_tool_message(str(call["id"]), payload))
-    return {"answer": "stopped after %d steps" % max_steps, "steps": steps,
-            "model_turns": max_steps, "stopped": True}
+    # The steps are spent: one last turn without tools, so the user gets what was found and not only a step count.
+    if halted():
+        return _stopped_by_user(steps, max_steps)
+    transcript.append({"role": "system", "content": "You have used every tool step. Answer the user now in plain words, "
+                       "only from the results above, and say what is still missing. Do not print a tool call."})
+    try:
+        answer = _strip_text_call_blocks(_text(model_turn(tuple(transcript), ())))
+    except Exception:  # noqa: BLE001 - a refused closing turn must not throw away the finished steps
+        answer = ""
+    if halted():
+        return _stopped_by_user(steps, max_steps + 1)
+    return {"answer": answer or "stopped after %d steps" % max_steps, "steps": steps,
+            "model_turns": max_steps + 1, "stopped": True}
 
 
 def archhub_tools(server=None) -> dict[str, ToolSpec]:
@@ -391,9 +402,17 @@ def archhub_tools(server=None) -> dict[str, ToolSpec]:
     on the one Approve card by command_registry, never run by the loop itself. Names use only [A-Za-z0-9_-], which
     every provider accepts (canvas.add_node is offered as canvas_add_node)."""
     import anyio
+    from mcp.server.fastmcp import Context
+    from mcp.shared.context import RequestContext
+    from mcp.types import RequestParams
     if server is None:
         from .native_agent_mcp import build_server
         server = build_server()
+    server._mailbox_stop()  # BABOOM's messages come through the app's turn door: no poller is left behind per turn
+    # An outside agent's host names its session with each call; this loop runs inside the app, as BABOOM's session.
+    # Without it every Workshop tool (tasks, read, send) failed before it started.
+    caller = Context(request_context=RequestContext(request_id="baboom", session=None, lifespan_context=None,
+                                                    meta=RequestParams.Meta(**{"goose/sessionID": "baboom"})))
     manager = server._tool_manager
     specs = {}
     for tool in manager.list_tools():
@@ -403,7 +422,7 @@ def archhub_tools(server=None) -> dict[str, ToolSpec]:
             import contextvars
             call = contextvars.copy_context().run
             with ThreadPoolExecutor(1, thread_name_prefix="archhub-agent-tool") as pool:
-                return pool.submit(call, anyio.run, lambda: manager.call_tool(_name, dict(args),
+                return pool.submit(call, anyio.run, lambda: manager.call_tool(_name, dict(args), context=caller,
                                                                                 convert_result=False)).result()
         offered = re.sub(r"[^A-Za-z0-9_-]", "_", tool.name)[:64]
         schema = {key: value for key, value in dict(tool.parameters or {}).items() if key != "title"}

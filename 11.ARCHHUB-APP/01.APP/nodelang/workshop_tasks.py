@@ -26,7 +26,7 @@ SCHEMA = ("CREATE TABLE IF NOT EXISTS workshop_tasks(id TEXT PRIMARY KEY, title 
           "archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0, "
           "outcome TEXT, write_open INTEGER NOT NULL DEFAULT 0, capacity TEXT, members TEXT, parent_id TEXT, "
           "archive_previous TEXT, archive_revision INTEGER) STRICT")
-TASKS_NODE = {'id': 'workshop.tasks', 'params': {'lease_seconds': 900, 'stale_hours': 24, 'max_runs': 2}}
+TASKS_NODE = {'id': 'workshop.tasks', 'params': {'lease_seconds': 900, 'stale_hours': 24, 'max_runs': 2, 'list_limit': 500}}
 UI_STATUS = {"open": "PLANNED", "claimed": "WIP", "done": "DONE"}
 
 
@@ -1755,8 +1755,16 @@ def _summary(title, status, result):
     return "\n".join((short_title(title) or "Untitled task", state, latest[:200], nxt))
 
 
+_INDEXED = ((), None)   # the declarations last indexed, and their index
+
+
 def _declaration_index(declarations):
-    """Candidates by the ids a declaration can match, built once per read: every row searched every declaration."""
+    """Candidates by the ids a declaration can match: every row searched every declaration. A shared read hands out the
+    same row objects while the roster is unchanged, and rebuilds every one when it changed: the first tells which."""
+    global _INDEXED
+    held, index = _INDEXED
+    if held and len(held) == len(declarations) and held[0] is declarations[0]:
+        return index
     by_id, by_session = {}, {}
     for position, item in enumerate(declarations):
         keys = {item.get("work")}
@@ -1768,7 +1776,9 @@ def _declaration_index(declarations):
                 by_session.setdefault(item["session"], []).append(position)
         for key in keys - {None, ""}:
             by_id.setdefault(key, []).append(position)
-    return declarations, by_id, by_session
+    index = (declarations, by_id, by_session)
+    _INDEXED = (declarations, index)
+    return index
 
 
 def _declaration_for(row, declarations, index=None):
@@ -2102,7 +2112,8 @@ def rows(history, task=None, *, include_archived=True, settle=True):
     show = 1 if include_archived or task is not None else 0
     found = [dict(zip(COLUMNS, row)) for row in history._db.execute(
         f"SELECT {fields} FROM workshop_tasks WHERE (? IS NULL OR id=?) "
-        f"AND (? OR {archived}=0) ORDER BY created_at DESC LIMIT 500", (task, task, show))]
+        f"AND (? OR {archived}=0) ORDER BY created_at DESC LIMIT ?",
+        (task, task, show, TASKS_NODE["params"]["list_limit"]))]
     for row in found:
         row["acceptance"] = json.loads(row["acceptance"] or "{}")
         row["handover_route"] = json.loads(row["handover_route"] or "{}")

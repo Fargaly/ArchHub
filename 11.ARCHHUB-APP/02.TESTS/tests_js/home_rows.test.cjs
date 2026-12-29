@@ -63,6 +63,7 @@ test('a live agent on a known session is a member of its row; standalone presenc
   const seen = homeRows(state, {hidden: [], order: []});
   assert.deepEqual(Array.from(seen.sessionRows, row => row.id + ' · ' + seen.sectionOf(row)), ['a · Working now']);
   assert.equal(seen.running, 1);
+  assert.equal(seen.agentsElsewhere, 1, 'an agent at work on no session is said beside the count, never read as nobody working');
   assert.deepEqual(Array.from(seen.sessionRows[0].members, member => member.name), ['Claude Code / 00.ARCHUB / session-62fdf0706b09']);
   assert.equal(state.tasks[0].workingNow, undefined, 'the owner\'s task records are not changed');
 });

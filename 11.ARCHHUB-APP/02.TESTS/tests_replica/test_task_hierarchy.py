@@ -302,3 +302,19 @@ def test_a_wrong_typed_cached_field_is_never_trusted(tmp_path, monkeypatch):
         tuple(stamp), {**good, 'plan': [{'title': 1}], 'agents': [{}]}, {'taskContext': {}})})
     assert workshop_tasks._session_context(str(canvas), roots={}, fresh=True)['sessionTitle'] == 'Intact title'
     assert (str(canvas), None) in workshop_tasks._SESSION_CONTEXTS
+
+
+def test_a_task_on_a_shared_canvas_is_listed_by_a_short_title_and_keeps_the_whole_request(profile):
+    from nodelang import workshop_tasks as tasks
+    from nodelang.workshop_mailbox import application_history
+    request = ('The list shows the whole request as its title.\n\nPrinciple: a row shows one short title.\n\n'
+               'Test cases:\n1. a long request\n2. a short one')
+    with application_history() as history:
+        top = tasks.create_session(history, 'Tower drawings', select=False, workspace='tower')['taskId']
+        sub = tasks.create_session(history, request, select=False, parent=top)['taskId']
+        row = next(row for row in tasks.column(history) if row['id'] == sub)
+    assert row['sessionTitle'] == row['title'] == 'The list shows the whole request as its title'
+    assert row['description'] == request
+    # A short name is his own words: numbers and codes in it stay.
+    assert tasks.row_title({'sessionTitle': 'Door 101 schedule (A-102)'}, {'title': request}) == 'Door 101 schedule (A-102)'
+    assert tasks.row_title({}, {'title': request}) == 'The list shows the whole request as its title'

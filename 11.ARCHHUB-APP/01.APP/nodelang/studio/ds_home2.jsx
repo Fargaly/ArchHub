@@ -241,7 +241,9 @@
     const isWaiting = card => heldRuns.includes(card);
     return {waiting, tasks, list, resumed, sessionRows, sectionOf, needs, working, heldOf, heldRuns, isWaiting, shown, interruptedWork,
       projectLabel, needsYou: sessionRows.filter(row => shown(row) && needs(row)).length,
-      running: sessionRows.filter(row => shown(row) && working(row)).length};
+      running: sessionRows.filter(row => shown(row) && working(row)).length,
+      // Agents at work that are not on a running session: said beside the count, so it never reads as nobody working.
+      agentsElsewhere: (s.agentGraph?.sessions || []).filter(agent => agent.status === 'working' && !sessionRows.some(row => row.id === agent.task && shown(row) && working(row))).length};
   };
   const isWorkflowStep = (node, row) => {
     if (!node || node.fixed || node.kind === 'Session') return false;
@@ -1222,7 +1224,7 @@
         {cfg === b.id ? Cfg({b}) : null}<div className="hbpb">{B ? B({b}) : null}</div><span className="hbrz" title="Drag to resize" onPointerDown={ev => resize(ev, b)} /></section>; };
     // The status line counts what the header counts (homeRows): one number in both places.
     const hr = new Date().getHours(), pl = (k, w) => k + ' ' + w + (k === 1 ? '' : 's'), need = all.filter(rows.needs), nHeld = need.filter(r => rows.heldOf(r)).length, nFail = need.filter(r => !rows.heldOf(r) && failedOf(r)).length, nRev = rows.needsYou - nHeld - nFail, run = rows.running;
-    const sum = !all.length ? 'Nothing is open yet. Start your first session below.' : (rows.needsYou ? rows.needsYou + ' need you' + (why => why ? ' (' + why + ')' : '')([nHeld && pl(nHeld, 'approval'), nFail && pl(nFail, 'failed step'), nRev > 0 && nRev + ' to review'].filter(Boolean).join(', ')) : 'Nothing needs you') + ', ' + run + ' running, ' + pl(registeredProjects.length, 'project') + '.';
+    const sum = !all.length ? 'Nothing is open yet. Start your first session below.' : (rows.needsYou ? rows.needsYou + ' need you' + (why => why ? ' (' + why + ')' : '')([nHeld && pl(nHeld, 'approval'), nFail && pl(nFail, 'failed step'), nRev > 0 && nRev + ' to review'].filter(Boolean).join(', ')) : 'Nothing needs you') + ', ' + run + ' running' + (rows.agentsElsewhere ? ' (' + pl(rows.agentsElsewhere, run ? 'more agent' : 'agent') + ' working)' : '') + ', ' + pl(registeredProjects.length, 'project') + '.';
     const selTask = sel && !String(sel).startsWith('approval:') ? (s.tasks || []).find(t => t.id === sel) : null;
     React.useEffect(() => { const esc = ev => { if (ev.key !== 'Escape' || menu || document.querySelector('[role="dialog"]')) return; if (cfg) setCfg(''); else if (sel) setSel(''); else if (cust) setCust(false); };
       window.addEventListener('keydown', esc); return () => window.removeEventListener('keydown', esc); }, [cfg, sel, cust, menu]);

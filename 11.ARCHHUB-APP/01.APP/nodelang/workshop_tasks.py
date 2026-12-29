@@ -1108,7 +1108,7 @@ def handover(history, task):
     from .settings_owner import agent_reply_language, declared_settings, reply_instruction
     values['reply_in'] = agent_reply_language(document, values['reply_in'])
     values['project_folder'] = resolve_project_folder(document, values['project_folder'])
-    return {"task": task, "title": context.get('sessionTitle') or (short_title(row["title"]) if row else ""), "path": (row or {}).get("session_path") or "",
+    return {"task": task, "title": row_title(context, row) if row else context.get('sessionTitle') or "", "path": (row or {}).get("session_path") or "",
             "plan": list(context.get("plan") or []), "handover": dict(context.get("handover") or {}),
             "context": {"brief": values["brief"], "project_folder": values["project_folder"], "standard": values["standard"],
                         "reply_in": values["reply_in"]},
@@ -1432,6 +1432,14 @@ def short_title(text, limit=60):
         words.pop()
     title = " ".join(words).strip(" ,;:.-") or text[:limit]
     return title if len(title) <= limit else title[:limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:.-") + "…"
+
+
+def row_title(session, row, limit=60):
+    """The name a list shows: the session's own title, cut to its first clause when it is the whole request.
+
+    A task that shares a canvas is named by its card, and that card holds the full text."""
+    own = str(session.get('sessionTitle') or '').strip()
+    return own if own and len(own) <= limit and '\n' not in own else short_title(own or row['title'], limit)
 
 
 def recorded_result(row, last):
@@ -1988,7 +1996,7 @@ def _column_entry(row, session, declaration, project, state, last, threads, live
          'references': list(session.get("references") or []),
          'session': row.get("session_path") or ((declaration or {}).get("session") if declaration else "") or "",
          'verification': verification_summary(row.get('acceptance') or {}, _running_build()),
-         'plan': plan, 'planInferred': not bool(session.get('plan')), 'handover': session.get('handover') or {}, 'sessionTitle': session.get('sessionTitle') or short_title(row['title']), 'progress': session.get("progress") or {},
+         'plan': plan, 'planInferred': not bool(session.get('plan')), 'handover': session.get('handover') or {}, 'sessionTitle': row_title(session, row), 'progress': session.get("progress") or {},
          'checkpoints': list(session.get("checkpoints") or []),
          'workflow': list(session.get("workflow") or []), 'activity': activity,
          'updated_at': row['updated_at'], 'sessionPath': row.get('session_path'),

@@ -303,9 +303,12 @@ class ApplicationUpdate:
                 "updated_to": self._updated[1] if self._updated else None}
 
     def settle_past_failure(self, release):
-        """A failure remembered from before this start is history once this PC runs the latest published release."""
+        """A failure remembered from before this start is history once this PC runs the latest published release.
+
+        release_status compares with the stable release: on the preview channel the failed build may be a newer one."""
+        stable = self._policy().get("channel") == "stable"
         with self._lock:
-            if self._past_failure and self._state == "failed" and release.get("up_to_date") is True:
+            if stable and self._past_failure and self._state == "failed" and release.get("up_to_date") is True:
                 self._state = "idle"
                 self._detail = ("Up to date. The installed build is the latest release. An update to build %s failed "
                                 "earlier and was undone." % self._past_failure)

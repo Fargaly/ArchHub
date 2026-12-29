@@ -324,6 +324,12 @@ def test_a_change_to_one_task_builds_only_its_row_and_the_list_equals_a_fresh_on
                                             refs=(ids[3],), idempotency_key='n2'), ids[3])
         assert rows[ids[3]]['agentLog'][-1]['text'] == 'about it'
         assert after(lambda: wt.claim(history, ids[4], 'agent-a', 'Agent A'), ids[4])[ids[4]]['status'] == 'WIP'
+        # a file written just now may change again with the same date: its row is not kept until the file is 2 s old
+        fresh = next(row for row in wt.rows(history, settle=False) if row.get('session_path') and row['id'] not in (ids[3], ids[4]))
+        after(lambda: os.utime(fresh['session_path'], (now(),) * 2), fresh['id'])
+        after(lambda: None, fresh['id'])
+        after(lambda: os.utime(fresh['session_path'], (now() - 60,) * 2), fresh['id'])
+        after(lambda: None)
         # only the clock moves: the lease has lapsed
         assert after(lambda: clock.__setitem__(0, 86400.0), ids[4])[ids[4]]['status'] != 'WIP'
         after(lambda: history._db.execute('UPDATE workshop_tasks SET archived=1 WHERE id=?', (ids[5],)), ids[5])

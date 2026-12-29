@@ -2063,7 +2063,9 @@ def _column(history, project=None, stale_hours=None, *, include_archived=False, 
             item = _column_entry(row, session, declaration, project, state, last, threads, live, current,
                                  declarations, by_owner)
         if kept is not None:
-            kept[row["id"]] = [inputs, item, None]
+            # A file written in the last 2 s may change again within one timestamp tick: its row is built again.
+            stamp = stamps.get(path)
+            kept[row["id"]] = [inputs if not stamp or time.time() - stamp[0] / 1e9 >= 2 else None, item, None]
         if item is not None:
             built.append(item)
     return built

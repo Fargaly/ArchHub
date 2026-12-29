@@ -14361,7 +14361,8 @@
         "../15.RELEASES/installer/build_release.ps1",
         "../15.RELEASES/installer/ArchHub.iss",
         "02.TESTS/tests_replica/test_speech_payload.py",
-        "../15.RELEASES/windows/build_speech.ps1"
+        "../15.RELEASES/windows/build_speech.ps1",
+        "01.APP/nodelang/__init__.py"
       ]
     },
     "HOSTPINS": {

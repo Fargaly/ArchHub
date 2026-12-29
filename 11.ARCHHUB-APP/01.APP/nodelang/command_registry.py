@@ -421,7 +421,7 @@ def _guard_agent_effects(server, commands):
                 from .clean_revit_adapter import CentralSyncRefused, syncs_central
                 if syncs_central(params.get('code')):
                     raise CentralSyncRefused('A script may not sync to central. Remove the sync; to sync, use '
-                                             'revit_sync_central when he ordered it in his own message.')
+                                             'revit_sync_central.')
             if folded is not None and not params.get('grant'):  # refused before a card: its approved run gets no grant
                 raise ToolError('%s cannot run here yet. Make this change as a script with %s.' % (
                     name, 'revit_execute_csharp' if host == 'revit' else 'acad_execute_csharp'))

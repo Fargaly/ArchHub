@@ -194,12 +194,16 @@ def ask(prompt, context=''):
             index += 1
     if shaped is not None:
         result = {**result, 'text': shaped['answer'], 'actions': shaped.get('actions') or []}
+    text = redact_user_visible(result['text'])
     outcome = host_outcome(result.get('steps') or [])
-    if not result.get('steps') and re.match(r'(?i)\s*(done|completed|succeeded|all done)\b', result['text']):
+    claims_done = re.match(r'(?i)\s*(done|completed|succeeded|all done)\b', result['text'])
+    if outcome and text and not claims_done:
+        outcome += '\n\n' + text  # what failed is said first; the answer stays with it, unless it says all went well
+    if not result.get('steps') and claims_done:
         outcome = 'No tool outcome is confirmed. Open the task for its status.'
     # A chat answer is shown whole in the thread and his panel (speech() is the 140-character face line and turned
     # nearly every real answer into 'Open the task for details.'); credential shapes are still redacted.
-    result = {**result, 'text': outcome or redact_user_visible(result['text']) or speech('')}
+    result = {**result, 'text': outcome or text or speech('')}
     if outcome:
         result['actions'] = []
     return result

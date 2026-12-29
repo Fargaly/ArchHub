@@ -2928,7 +2928,9 @@ def create_baboom_native_companion_window(
                 steps = (response.get("data") or {}).get("steps") or []
                 if steps:
                     from .baboom_persona import host_outcome
-                    self._transient_report = host_outcome(steps) or self._transient_report
+                    outcome = host_outcome(steps)
+                    if outcome and not self._transient_report.startswith(outcome):
+                        self._transient_report = outcome
                 self._transient_revision = (
                     self._frame.revision if self._frame is not None else None
                 )

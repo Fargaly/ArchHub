@@ -82,6 +82,29 @@ def test_a_whole_chat_answer_reaches_the_thread_with_credentials_redacted(brain,
     assert fake_key not in result['text'] and '[redacted]' in result['text']
 
 
+@pytest.mark.parametrize('second,failed', [
+    ({'args': {'path': 'a.txt', 'content': 'right'}, 'status': 'succeeded'}, False),  # tried again, and it worked
+    ({'args': {'path': 'a.txt', 'content': 'right'}, 'status': 'failed'}, True),
+    ({'args': {'path': 'b.txt', 'content': 'wrong'}, 'status': 'succeeded'}, True),  # another file
+    ({'tool': 'file_read', 'args': {'path': 'a.txt'}, 'status': 'succeeded'}, True),  # another tool
+    ({'args': {'path': 'a.txt', 'content': 'right'}, 'status': 'succeeded', 'result': {'ok': False}}, True),
+])
+def test_a_failed_step_is_said_until_it_is_done_and_never_hides_the_answer(brain, monkeypatch, second, failed):
+    from nodelang import baboom_nograph
+    first = {'tool': 'file_write', 'args': {'path': 'a.txt', 'content': 'wrong'}, 'status': 'failed'}
+    reply = {'text': 'The list is in a.txt.', 'steps': [first, {'tool': 'file_write', **second}]}
+    monkeypatch.setattr(brain, 'ask', lambda self, *a, **k: reply, raising=False)
+    said = 'A tool failed. Open the task for its status.\n\n' if failed else ''
+    assert baboom_nograph.ask('write the list')['text'] == said + 'The list is in a.txt.'
+
+
+def test_a_success_before_the_failure_does_not_clear_it():
+    from nodelang.baboom_persona import host_outcome
+    step = {'tool': 'file_write', 'args': {'path': 'a.txt'}}
+    assert host_outcome([{**step, 'status': 'succeeded'}, {**step, 'status': 'refused'}]) is not None
+    assert host_outcome([{**step, 'status': 'refused'}, {**step, 'status': 'succeeded'}]) is None
+
+
 def test_without_the_brain_the_orb_is_down_and_asks_fail_with_the_reason(monkeypatch):
     from nodelang import baboom_nograph
     monkeypatch.setitem(baboom_nograph._STATE, 'brain', None)

@@ -97,6 +97,20 @@ def test_a_code_two_models_share_and_an_unopened_name_are_refused(revit):
     assert revit.synced == []
 
 
+def test_a_revit_with_no_model_open_does_not_stop_a_sync_in_another(revit, tmp_path):
+    path = tmp_path / "session.jsonl"
+    path.write_text(json.dumps(typed("sync P1-BH-ARCH_sam")) + "\n", encoding="utf-8")
+
+    def run(port, code):
+        if port == 48885:
+            raise RuntimeError("No active document. Open a model first with the open route.")
+        return revit.run(port, code)
+
+    result = sync_to_central(["P1-BH-ARCH_sam"], "sync P1-BH-ARCH_sam", "", session="s1", transcript=path, run=run,
+                             ports=[48885, 48884], now=NOW)
+    assert result["ok"] and revit.synced == ["P1-BH-ARCH_sam"]
+
+
 def test_after_a_timeout_the_state_is_read_and_nothing_is_sent_again(revit):
     rows = [typed("sync P1-BH-ARCH_sam")]
     revit.answer = TimeoutError("no answer")

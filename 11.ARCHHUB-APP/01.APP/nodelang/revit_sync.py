@@ -175,7 +175,7 @@ def sync_to_central(models, order, comment, *, session, transcript, run, ports, 
     messages = typed_messages(transcript)
     message, words = the_order(messages, order, time.time() if now is None else now)
     typed = "\n".join(text for _at, _id, text in messages)
-    open_rows = [(port, row) for port in ports for row in run(port, _LIST)]
+    open_rows = [(port, row) for port in ports for row in _open(run, port)]
     chosen = []
     for model in dict.fromkeys(models):
         matches = [(port, row) for port, row in open_rows if model in _names(row)]
@@ -212,6 +212,16 @@ def sync_to_central(models, order, comment, *, session, transcript, run, ports, 
             marker.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
         results.append(record)
     return {"ok": all(one["ok"] for one in results), "results": results}
+
+
+def _open(run, port) -> list:
+    """The models one Revit holds. One sitting at Home has none and must not stop a sync in another."""
+    try:
+        return run(port, _LIST)
+    except RuntimeError as error:
+        if "No active document" not in str(error):
+            raise
+        return []
 
 
 def _state(run, port, title):

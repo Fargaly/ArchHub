@@ -93,13 +93,14 @@ def syncs_central(code: str) -> bool:
 
 
 def _call(port: int, route: str, body: Mapping[str, object] | None = None,
-          timeout: float = _READ_TIMEOUT) -> dict:
+          timeout: float = _READ_TIMEOUT, *, ordered_sync: bool = False) -> dict:
     # The one authenticated client (host_bridge_auth.bridge_request): every
     # route but /ping is signed per request; /ping is identity only.
     from .host_bridge_auth import bridge_request
-    if route == "/exec" and syncs_central((body or {}).get("code")):
-        raise CentralSyncRefused("Syncing to the central model is his alone, by his own click in Revit. This script was not "
-                                 "run. Remove the sync, or the save as central, and run it again.")
+    # ordered_sync: only revit_sync, which has checked his typed order; a free script never gets it
+    if route == "/exec" and not ordered_sync and syncs_central((body or {}).get("code")):
+        raise CentralSyncRefused("A script may not sync to central or save as central, so this one was not run. To sync, "
+                                 "use revit_sync_central when he ordered it in his own message.")
     url = "http://%s:%d%s" % (BROKER_HOST, port, route)
     status, answer = bridge_request(url, body, timeout=timeout, sign=route != "/ping")
     if status != 200:

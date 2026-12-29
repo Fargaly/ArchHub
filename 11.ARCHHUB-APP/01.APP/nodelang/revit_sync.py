@@ -1,0 +1,266 @@
+"""Sync to central, only on his order.
+
+He orders it in his own words, in the session that asks. The command takes the exact model names and those words,
+finds them in a message the host marked as typed by him, and only then saves and syncs the named open models.
+Nothing else syncs: free scripts that sync stay refused.
+"""
+import datetime
+import hashlib
+import json
+import re
+import time
+
+from .user_paths import state_directory
+
+ORDER_SECONDS = 24 * 3600
+
+_SYNC = r"(?:\bsync\w*|\bsynchroni[sz]\w*|سينك|مزامنة)"
+# A negator close before the sync word. In his dialect "ما تعمل سينك" (no final ش) is an order, so only ش forms forbid.
+_FORBIDDEN = re.compile(
+    r"(?:\bdon['’]?t\b|\bdo\s+not\b|\bnever\b|\bno\b|\bnot\b|\bwithout\b|\bstop\b|متعمل\w*ش|ما\s*تعمل\w*ش|مت\w*سينك\w*ش|"
+    r"ما\s*ت\w*سينك\w*ش|بلاش|من\s*غير|ممنوع)[^.!?؟\n]{0,30}?" + _SYNC, re.I)
+_ALL_MODELS = re.compile(r"\ball\s+(?:(?:the|of\s+the|open|my)\s+)*models\b|كل\s+(?:ال)?(?:مو?ديل|مودل)\w*|"
+                         r"جميع\s+(?:ال)?(?:مو?ديل|مودل)\w*", re.I)
+# Text he pasted, or a program put beside his words, is not his order.
+_WRAPPED = re.compile(r"<([A-Za-z][\w-]*)\b[^>]*>.*?</\1\s*>", re.S)
+_UNCLOSED = re.compile(r"<(?:pasted_content|system-reminder|cross-session-message)\b.*", re.S)
+
+# Returns the open models, or syncs one. No transaction; a dialog is cancelled so Revit never waits.
+_LIST = """var rows = new System.Collections.Generic.List<string[]>();
+foreach (Autodesk.Revit.DB.Document d in UIApp.Application.Documents) {
+    if (d.IsLinked || d.IsFamilyDocument) continue;
+    var central = "";
+    if (d.IsWorkshared) { var p = d.GetWorksharingCentralModelPath();
+        if (p != null) central = Autodesk.Revit.DB.ModelPathUtils.ConvertModelPathToUserVisiblePath(p); }
+    rows.Add(new[] { d.Title, central, d.IsWorkshared && !d.IsDetached ? "1" : "0", UIApp.Application.Username,
+        d.IsModified ? "1" : "0", d.IsWorkshared && d.HasAllChangesFromCentral() ? "1" : "0" });
+}
+result = rows;
+"""
+
+# The bridge puts the script inside a method; the last lines close it so a class can sit beside it (the only way
+# to tell Revit not to wait for a locked central), then reopen a method for the bridge's own closing lines.
+_SYNC_ONE = """var title = %(title)s;
+Document doc = null;
+foreach (Document d in UIApp.Application.Documents) if (!d.IsLinked && d.Title == title) doc = d;
+if (doc == null || !doc.IsWorkshared || doc.IsDetached || doc.IsReadOnly || doc.IsModifiable)
+    result = new[] { "REFUSED", "the model is not open, not workshared, detached, read-only or busy" };
+else {
+    System.EventHandler<Autodesk.Revit.UI.Events.DialogBoxShowingEventArgs> quiet = (s, e) => e.OverrideResult((int)TaskDialogResult.Cancel);
+    UIApp.DialogBoxShowing += quiet;
+    var stage = "local save";
+    try {
+        doc.Save();
+        stage = "sync";
+        var central = new TransactWithCentralOptions();
+        central.SetLockCallback(new NoWait());
+        var sync = new SynchronizeWithCentralOptions();
+        sync.Comment = %(comment)s;
+        sync.Compact = false;
+        var back = new RelinquishOptions(false);
+        back.CheckedOutElements = true;
+        sync.SetRelinquishOptions(back);
+        doc.SynchronizeWithCentral(central, sync);
+        result = new[] { "SYNCED", System.DateTime.Now.ToString("s") };
+    }
+    catch (Autodesk.Revit.Exceptions.CentralModelContentionException e) { result = new[] { "LOCKED", e.Message }; }
+    catch (System.Exception e) { result = new[] { "FAILED", stage + ": " + e.Message }; }
+    finally { UIApp.DialogBoxShowing -= quiet; }
+}
+ctx.result = result;
+return result;
+}
+sealed class NoWait : ICentralLockedCallback { public bool ShouldWaitForLockAvailability() { return false; } }
+static object Rest(global::RevitMCPCore.ScriptContext ctx) {
+object result = null;
+"""
+
+
+class Refused(ValueError):
+    """Nothing was sent to any model."""
+
+
+def _typed(row) -> str | None:
+    """The words he typed, when this transcript row is a message the host marked as his; else None."""
+    attached = row.get("attachment") if row.get("type") == "attachment" else None
+    if attached is not None:
+        if attached.get("type") != "queued_command" or attached.get("commandMode") != "prompt":
+            return None
+        origin, meta, content = attached.get("origin"), attached.get("isMeta"), attached.get("prompt")
+    elif row.get("type") == "user":
+        origin, meta = row.get("origin"), row.get("isMeta")
+        content = (row.get("message") or {}).get("content")
+    else:
+        return None
+    if (type(origin) is not dict or origin.get("kind") != "human" or meta or row.get("isSidechain")
+            or row.get("entrypoint") != "claude-desktop"):  # a script-started CLI session has no typing to prove
+        return None
+    if type(content) is list:
+        content = "\n".join(str(b.get("text") or "") for b in content if type(b) is dict and b.get("type") == "text")
+    if type(content) is not str:
+        return None
+    return _UNCLOSED.sub(" ", _WRAPPED.sub(" ", content))
+
+
+def typed_messages(path) -> list:
+    """(seconds, row id, words) of every message he typed in this session, oldest first."""
+    found = []
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if '"human"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+                words = _typed(row)
+                if words:
+                    at = datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+                    found.append((at, str(row.get("uuid") or row["timestamp"]), words))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+    return found
+
+
+def the_order(messages, order: str, now: float) -> tuple:
+    """(message id, the message) that carries his order; refused with the reason otherwise."""
+    order = str(order or "").strip()
+    if not re.search(_SYNC, order, re.I):
+        raise Refused("The quoted words do not name a sync. Quote the words in which he ordered it.")
+    for index in range(len(messages) - 1, -1, -1):
+        at, identity, words = messages[index]
+        if order not in words:
+            continue
+        if now - at > ORDER_SECONDS:
+            raise Refused("He typed those words more than 24 hours ago. A new order is needed.")
+        start = words.index(order)
+        head = max(words.rfind(mark, 0, start) for mark in ".!?؟\n") + 1
+        if _FORBIDDEN.search(words[head:start + len(order)]) or any(
+                _FORBIDDEN.search(later) for _at, _id, later in messages[index + 1:]):
+            raise Refused("His words forbid the sync.")
+        return identity, words
+    raise Refused("Those words are not, word for word, in a message he typed in this session.")
+
+
+def _names(row) -> set:
+    """What he may call an open model: its title, the central file's name, or the title without his user suffix."""
+    title, central, user = row[0], row[1], row[3]
+    stem = re.split(r"[\\/]", central)[-1].removesuffix(".rvt")
+    return {name for name in (title, stem, title.removesuffix("_" + user)) if name}
+
+
+def _whole(word: str, text: str, flags=0) -> bool:
+    return bool(re.search(r"(?<![\w-])" + re.escape(word) + r"(?![\w-])", text, flags))
+
+
+def named(row, others, typed: str, order_message: str) -> bool:
+    """He named this model: in full, by a code that only it carries, or he said all the models."""
+    if _ALL_MODELS.search(order_message) or any(_whole(name, typed, re.I) for name in _names(row)):
+        return True
+    codes = lambda one: {part for name in _names(one) for part in re.split(r"[-_ .]+", name)
+                         if len(part) > 1 and part.isupper()}
+    rest = set().union(*(codes(one) for one in others if one is not row), set())
+    return any(_whole(code, typed) for code in codes(row) - rest)
+
+
+def _marker(session, message, title):
+    key = hashlib.sha256(json.dumps([session, message, title]).encode("utf-8")).hexdigest()
+    return state_directory() / "revit-sync" / (key + ".json")
+
+
+def sync_to_central(models, order, comment, *, session, transcript, run, ports, now=None) -> dict:
+    """run(port, code) -> the script's result. Each order syncs each model at most once."""
+    if not models or type(models) is not list or not all(type(m) is str and m.strip() for m in models):
+        raise Refused("Name the exact models to sync.")
+    if transcript is None:
+        raise Refused("This session has no transcript to read his order from.")
+    messages = typed_messages(transcript)
+    message, words = the_order(messages, order, time.time() if now is None else now)
+    typed = "\n".join(text for _at, _id, text in messages)
+    open_rows = [(port, row) for port in ports for row in run(port, _LIST)]
+    chosen = []
+    for model in dict.fromkeys(models):
+        matches = [(port, row) for port, row in open_rows if model in _names(row)]
+        if len(matches) != 1:
+            raise Refused("%s is %s." % (model, "open more than once" if matches else "not open in any Revit"))
+        port, row = matches[0]
+        if row[2] != "1":
+            raise Refused("%s is not a workshared model with a central." % model)
+        if not named(row, [one for _port, one in open_rows], typed, words):
+            raise Refused("He did not name %s in a message he typed here." % model)
+        chosen.append((model, port, row))
+    results = []
+    for model, port, row in chosen:
+        marker = _marker(session, message, row[0])
+        record = {"model": model, "central": row[1], "order": order, "session": session}
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(marker, "x", encoding="utf-8") as stream:
+                json.dump({**record, "outcome": "sent"}, stream, ensure_ascii=False)
+        except FileExistsError:
+            results.append({**record, "ok": False, "outcome": "not repeated",
+                            "detail": "This order was already used for this model.", "state": _state(run, port, row[0])})
+            continue
+        code = _SYNC_ONE % {"title": json.dumps(row[0]), "comment": json.dumps(str(comment or "Sync ordered by the user"))}
+        try:
+            outcome, detail = run(port, code)
+        except Exception as error:  # noqa: BLE001 - no answer: it may have run; read the state, never send again
+            outcome, detail = "UNCONFIRMED", str(error)
+        record = {**record, "ok": outcome == "SYNCED", "outcome": outcome, "detail": detail,
+                  "state": _state(run, port, row[0])}
+        if outcome in ("REFUSED", "LOCKED"):
+            marker.unlink()  # nothing reached central: the same order may run once it can
+        else:
+            marker.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        results.append(record)
+    return {"ok": all(one["ok"] for one in results), "results": results}
+
+
+def _state(run, port, title):
+    """What Revit says about the model now."""
+    try:
+        for row in run(port, _LIST):
+            if row[0] == title:
+                return {"unsaved_changes": row[4] == "1", "has_all_central_changes": row[5] == "1", "central": row[1]}
+    except Exception as error:  # noqa: BLE001 - reported, never a reason to send again
+        return {"unread": str(error)}
+    return {"unread": "the model is no longer open"}
+
+
+def register(server) -> None:
+    from mcp.server.fastmcp import Context
+
+    @server.tool(name="revit_sync_central")
+    def revit_sync_central(models: list[str], order: str, ctx: Context, comment: str = "") -> dict:
+        """Save and sync the named open Revit models to central, only when the user ordered it in this session.
+        models = exact model names; order = the user's own words that ordered it, copied word for word."""
+        from .agent_status import transcript_path
+        from .clean_revit_adapter import _call
+        from .command_registry import _run_mode_scope
+        from .hook_decision import _strictest, read_permissions
+        from .host_brokers import EXEC_WAIT_LIMIT, broker_sessions
+        from .native_agent_mcp import _caller_context
+        from .native_host_tools import _allow_effect
+
+        caller = _caller_context(ctx)
+        session = caller.get("claude/sessionID")
+        if not session:
+            raise Refused(
+                "Only a Claude desktop session can prove he typed the order. Other agents need their app to mark, in "
+                "the session log, which messages the person typed (as Claude's origin.kind = human does); Codex, "
+                "Gemini, OpenCode and the rest give no such mark that ArchHub reads today.")
+        permissions = read_permissions()
+        scope = _run_mode_scope("revit_sync_central", {"models": models}, ctx)
+        if ("Plan only" in (permissions["runMode"], scope and scope[1]["mode"])
+                or _strictest(permissions, {"revit_sync_central", "revit"}) == "Off"):
+            raise Refused("Sync is switched off: Plan only, or the tool is Off in Settings.")
+        _allow_effect("revit")
+
+        def run(port, code):
+            answer = _call(port, "/exec", {"code": code, "transaction_name": "ArchHub sync", "transaction": False},
+                           timeout=EXEC_WAIT_LIMIT, ordered_sync=True)
+            if answer.get("status") != "ok":
+                raise RuntimeError(str(answer.get("error") or answer.get("message") or "Revit did not run it"))
+            return answer["result"]
+
+        ports = [row["port"] for row in broker_sessions("revit", include_document=False)]
+        return sync_to_central(models, order, comment, session=session,
+                               transcript=transcript_path("claude", session), run=run, ports=ports)

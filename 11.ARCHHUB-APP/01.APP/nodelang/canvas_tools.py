@@ -67,7 +67,8 @@ def _summary(document, solved=None):
     history = document.get('properties', {}).get('history', [])
     return {'title': document['title'], 'revision': document.get('properties', {}).get('revision', 0), 'nodes': nodes,
             'wires': [{'id': w['id'], 'from': w['from']['node'] + '.' + w['from']['socket'],
-                       'to': w['to']['node'] + '.' + w['to']['socket']} for w in document['wires']],
+                       'to': w['to']['node'] + '.' + w['to']['socket'],
+                       **{k: v for k, v in w.items() if k not in ('id', 'from', 'to')}} for w in document['wires']],
             'last_edits': [{k: h[k] for k in ('revision', 'by', 'op')} for h in history[-5:]],
             **({'solve_ms': solved['ms']} if solved else {})}
 
@@ -158,8 +159,15 @@ def register_canvas_tools(server):
         return {'node': node['id'], **_summary(document, solved)}
 
     @server.tool(name='canvas.wire')
-    def canvas_wire(path: str, source: str, target: str, ctx: Context) -> dict:
-        """Wire <node>.<output socket> to <node>.<input socket>. One wire per input; cycles are refused."""
+    def canvas_wire(path: str, source: str, target: str, ctx: Context, settings: dict = {}) -> dict:
+        """Wire <node>.<output socket> to <node>.<input socket>. One wire per input; cycles are refused.
+        settings, all optional: rule (condition), enabled, throttle (0-2000 ms), onBlock (Stop, Skip item, Use last value),
+        tree (Keep, Flatten, Graft), operation (Pass, Sum, Join as text, First item), matching (By index, Longest, Shortest,
+        Cross), order (Source order, Reverse), missing (Preserve, Drop, Blank), conversion (None, Number, Text)."""
+        from .session_files import _WIRE_MENUS
+        unknown = set(settings) - {'rule', 'enabled', 'throttle', *(name for name, _choices in _WIRE_MENUS)}
+        if unknown:
+            raise ValueError('Unknown wire setting: ' + ', '.join(sorted(unknown)))
         def change(document):
             (a, out), (b, inp) = _end(document, source), _end(document, target)
             from .node_params import compatible, ports as node_ports
@@ -174,7 +182,7 @@ def register_canvas_tools(server):
             if not compatible(outs[out], ins[inp], inp):
                 raise ValueError('Wrong type: a %s output cannot feed a %s input. Insert Convert.' % (outs[out], ins[inp]))
             document['wires'] = [w for w in document['wires'] if (w['to']['node'], w['to']['socket']) != (b['id'], inp)]
-            document['wires'].append({'id': str(uuid4()), 'from': {'node': a['id'], 'socket': out}, 'to': {'node': b['id'], 'socket': inp}})
+            document['wires'].append({'id': str(uuid4()), 'from': {'node': a['id'], 'socket': out}, 'to': {'node': b['id'], 'socket': inp}, **settings})
             return [b['id']]
         document, solved = docs.edit(_path(path), _who(ctx), 'wire %s -> %s' % (source, target), change)
         return _summary(document, solved)

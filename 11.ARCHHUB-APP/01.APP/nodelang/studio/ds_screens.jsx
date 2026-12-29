@@ -41,6 +41,8 @@
     change:[A.warn,'edit'],shape:[A.warn,'group'],filter:[A.warn,'group'],transform:[A.warn,'edit'],document:[A.accent,'docs'],compose:[A.accent,'docs'],annotate:[A.accent,'edit'],
     decide:[A.purple,'brain'],logic:[A.purple,'code'],ai:[A.purple,'brain'],agent:[A.purple,'user'],
     see:[A.ok,'eye'],watch:[A.ok,'eye'],watcher:[A.ok,'eye'],check:[A.ok,'check'],send:[A.ok,'send'],output:[A.ok,'export']};
+  // A task's canvas and the open Canvas each carry their own message box.
+  const COMPOSER_FORM = '.v22g-composer-dock>form, .global-composer>form';
   function fitCanvasViewport(boxes, width, height, zoomMin, zoomMax, zoomFitMax) {
     if (!boxes.length || !(width > 0) || !(height > 0)) return null;
     const minX = Math.min(...boxes.map(box => box.x)), minY = Math.min(...boxes.map(box => box.y));
@@ -777,6 +779,8 @@
       params = pending || pinned && compact ? [] : compact ? shown.slice(0, rowLimit) : shown,
       refusedHere = port => refusal && refusal.to.port === port && <RefusedChip refusal={refusal} onConvert={onConvert} onDismiss={onDismissRefusal} />;
     for (const p of params) for (const port of n.inputs.filter(x => x.id === p.key || x.id === 'param:' + p.key)) slotPorts.add(port.id);
+    // A setting under "+1 more" keeps one socket on the card, not its input and its parameter side by side.
+    for (const port of n.inputs) if (port.id.startsWith('param:') && n.inputs.some(x => x.id === port.id.slice(6)) && !wiresIn.some(w => w.toPort === port.id)) slotPorts.add(port.id);
     const headerSetting=s.settings.find(row=>row.id==='Appearance.Node header colour');
     const requestedHeader=n.color || (headerSetting?.value!==headerSetting?.default ? headerSetting?.value : '');
     const headerColor=typeof requestedHeader==='string'&&/^#[0-9a-f]{6}$/i.test(requestedHeader)?requestedHeader:undefined;
@@ -856,7 +860,7 @@
       command = id => (window.ArchHubCommandRegistry?.commands || []).find(row => row.id === id)?.label,
       runCommand = id => u.act(() => window.UI.nodeCommand(id, n)).then(done => { if (done?.approvalId) u.show('Approve', {id: done.approvalId}); }),
       inputs = n.inputs.filter(p => !params.some(q => q.key === p.id || 'param:' + q.key === p.id) && (u.advanced || !ADVANCED_ONLY(n, p.id))),
-      ports = [...n.inputs.filter(p => u.advanced || !ADVANCED_ONLY(n, p.id)).map(p => [p, 'in']), ...n.outputs.map(p => [p, 'out'])];
+      ports = [...n.inputs.filter(p => !(p.id.startsWith('param:') && n.inputs.some(q => q.id === p.id.slice(6)))).filter(p => u.advanced || !ADVANCED_ONLY(n, p.id)).map(p => [p, 'in']), ...n.outputs.map(p => [p, 'out'])];
     // The design's node Inspector (archhub-directions renderInsp): state line, Run, Parameters, Output, Sockets, Fork from here.
     return <Tag className={embedded ? "inspector-content" : "pane inspector"} data-node-inspector={n.id} aria-label="Properties" style={{borderLeft: embedded ? 0 : '1px solid ' + A.line, padding: embedded ? 0 : 16, overflow: 'auto'}}>
       {!embedded && <span className="insp-eyebrow">{(n.category && n.category !== 'Node' ? n.category : n.kind || 'Step') + ' node'}</span>}
@@ -897,6 +901,8 @@
       [runLabel] = nodeState(b || {}, !!wire.rejected),
       observed = wire.enabled===false?'Disabled':wire.rejected || runLabel === 'Types do not match' ? 'Rejected' : runLabel === 'Not run' ? 'Not observed' : /^(Updating|Out of date)/.test(runLabel) ? 'Affected' : runLabel === 'Done' ? 'Compatible' : runLabel;
     const shown = (name, choices) => choices.includes(wire[name]) ? wire[name] : choices[0];
+    const wireLabel = name => name === 'onBlock' ? 'On block' : name.slice(0, 1).toUpperCase() + name.slice(1);
+    const saveThrottle = value => { if (value !== wire.throttle) u.act(() => api.setWireParam(wire.id, 'throttle', value)); };
     const read = (name, text, note) => <div data-wire-param={name} style={{display: 'grid', gap: 2}}><span style={labelStyle}>{name}</span><div style={field}><span style={{color: A.ink}}>{text}</span>{note && <span style={{color: A.inkMuted}}>{' · ' + note}</span>}</div></div>;
     return <Tag className={embedded ? "inspector-content" : "pane inspector"} style={{borderLeft: embedded ? 0 : '1px solid ' + A.line, padding: embedded ? 0 : 16, overflow: 'auto', minHeight: 0}} aria-label="Wire">
       <div className="spread" style={{position:'sticky',top:0,zIndex:1,background:A.bgRaised}}><div><span className="eyebrow">Connection</span><h2 style={{margin: 0, fontSize: 'calc(16px * var(--text-scale,1))', fontWeight: 500}}>{(a?.title || wire.from) + ' → ' + (b?.title || wire.to)}</h2></div><Btn variant="controls" sm ghost aria-label="Close wire" onClick={event=>executeAction('projects.controls.activate',{handler:onClose},event)}>×</Btn></div>
@@ -907,16 +913,14 @@
         {read('Data', (out ? typeName(out) : (wire.type || 'Any')) + (listSocket ? ' list' : ''), 'derived')}
         {/* Design app.js:2236: the wire switches off in place; off carries nothing and draws dashed. */}
         <div data-wire-param="Enabled" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8}}><span style={labelStyle}>Enabled</span><D.Toggle className="nodrag" label="Enabled" checked={wire.enabled !== false} onCheckedChange={next => u.act(() => api.setWireEnabled(wire.id, Boolean(next)))} /></div>
-        {(api.wireMenus || []).map(([name, choices]) => <label key={name} data-wire-param={name.slice(0,1).toUpperCase()+name.slice(1)} style={{display: 'grid', gap: 2}}>
-          <span style={labelStyle}>{name.slice(0,1).toUpperCase()+name.slice(1)}</span>
-          <select aria-label={name.slice(0,1).toUpperCase()+name.slice(1)} value={shown(name, choices)} title={name === 'units' ? 'Saved on the wire. Run does not convert units.' : name === 'route' ? 'Draws the cable. Run does not read it.' : 'Applied when the wire runs.'} onChange={e=>u.act(()=>api.setWireParam(wire.id, name, e.target.value))} style={{...field, cursor: 'pointer'}}>{choices.map(choice => <option key={choice} value={choice}>{choice}</option>)}</select>
+        {(api.wireMenus || []).map(([name, choices]) => <label key={name} data-wire-param={wireLabel(name)} style={{display: 'grid', gap: 2}}>
+          <span style={labelStyle}>{wireLabel(name)}</span>
+          <select aria-label={wireLabel(name)} value={shown(name, choices)} title={name === 'units' ? 'Saved on the wire. Run does not convert units.' : name === 'route' ? 'Draws the cable. Run does not read it.' : name === 'onBlock' ? 'What happens when the Rule does not pass. Last values are kept while ArchHub is open.' : 'Applied when the wire runs.'} onChange={e=>u.act(()=>api.setWireParam(wire.id, name, e.target.value))} style={{...field, cursor: 'pointer'}}>{choices.map(choice => <option key={choice} value={choice}>{choice}</option>)}</select>
         </label>)}
-        {/* Design app.js:2237-2240: Tree, On block, Throttle and Operation. The run engine applies none of them yet, so each is drawn inert (UI.Soon). */}
-        {[['Tree', ['Keep', 'Flatten', 'Graft']], ['On block', ['Stop', 'Skip item', 'Use last value']], ['Throttle'], ['Operation', ['Pass', 'Sum', 'Join as text', 'First item']]].map(([name, choices]) => <div key={name} data-wire-param={name} style={{display: 'grid', gap: 2}}>
-          <span style={labelStyle}>{name}</span>
-          <window.UI.Soon label={'Wire ' + name.toLowerCase()}>{choices ? <select disabled aria-label={name} style={field}>{choices.map(choice => <option key={choice}>{choice}</option>)}</select>
-            : <span style={{display: 'flex', alignItems: 'center', gap: 8}}><input disabled type="range" min={0} max={2000} step={50} defaultValue={0} aria-label={name} /><code>0 ms</code></span>}</window.UI.Soon>
-        </div>)}
+        {/* Design app.js:2239: the smallest gap between two deliveries; saved when the slider is let go. */}
+        <label data-wire-param="Throttle" style={{display: 'grid', gap: 2}}><span style={labelStyle}>Throttle</span>
+          <span style={{display: 'flex', alignItems: 'center', gap: 8}} title="Run waits at least this long between two deliveries over this wire."><input key={wire.id + ':' + wire.throttle} type="range" min={0} max={2000} step={50} defaultValue={wire.throttle} aria-label="Throttle" style={{flex: 1, minWidth: 0}}
+            onInput={e=>{e.currentTarget.nextSibling.textContent=e.currentTarget.value+' ms';}} onPointerUp={e=>saveThrottle(Number(e.currentTarget.value))} onKeyUp={e=>saveThrottle(Number(e.currentTarget.value))} onBlur={e=>saveThrottle(Number(e.currentTarget.value))} /><code>{wire.throttle + ' ms'}</code></span></label>
         {read('State', observed === 'Not observed' ? 'Not run' : observed === 'Compatible' ? 'Done' : observed === 'Affected' ? 'Out of date' : observed, '')}
         {read('Value', carried === undefined ? 'Not run yet' : summary(carried) || 'empty', '')}
         <p className="hint" style={{margin: 0, color: A.inkMuted, fontSize: 'calc(12px * var(--text-scale,1))'}}>Run applies the Rule as the wire condition. A disabled wire carries nothing and draws dashed.</p>
@@ -1082,7 +1086,7 @@
     const freeArea = () => {
       const box = area.current?.getBoundingClientRect(); if (!box?.width) return null;
       let x0 = box.left, x1 = box.right, y1 = box.bottom; const y0 = box.top + 56;
-      for (const foot of [zoomBar.current, window.document.querySelector('.v22g-composer-dock>form')]) { const b = foot?.getBoundingClientRect(); if (b?.width && b.top < box.bottom && b.bottom > y0 && b.right > box.left && b.left < box.right) y1 = Math.min(y1, b.top); }
+      for (const foot of [zoomBar.current, window.document.querySelector(COMPOSER_FORM)]) { const b = foot?.getBoundingClientRect(); if (b?.width && b.top < box.bottom && b.bottom > y0 && b.right > box.left && b.left < box.right) y1 = Math.min(y1, b.top); }
       for (const dock of window.document.querySelectorAll('.dockws > .dock')) { const b = dock.getBoundingClientRect(); if (!b.width || b.bottom < y0 || b.top > y1) continue; if (b.left <= x0 + 4 && b.right > x0) x0 = Math.max(x0, b.right); else if (b.right >= x1 - 4 && b.left < x1) x1 = Math.min(x1, b.left); }
       return {x: x0 - box.left, y: y0 - box.top, w: x1 - x0, h: y1 - y0};
     };
@@ -1121,7 +1125,7 @@
     const zoomBar = React.useRef(null), restBottom = React.useRef(null), [zoomRise, setZoomRise] = React.useState(null);
     React.useLayoutEffect(() => {
       const place = () => {
-        const bar = zoomBar.current, form = document.querySelector('.v22g-composer-dock>form');
+        const bar = zoomBar.current, form = document.querySelector(COMPOSER_FORM);
         if (!bar || !form || !bar.offsetParent) { setZoomRise(null); return; }
         // Where it rests, computed from its stylesheet offset: no style write and re-read (a forced second layout).
         const host = bar.offsetParent.getBoundingClientRect(), now = bar.getBoundingClientRect(), c = form.getBoundingClientRect();
@@ -1138,7 +1142,7 @@
       const observer = new window.ResizeObserver(() => { restBottom.current = null; place(); });
       // The observer reports each element once after its first layout, so the first placement reads a settled layout
       // instead of forcing the whole new canvas to lay out inside this effect (about 70 ms of an Open its Canvas).
-      for (const element of [paneBox.current, document.querySelector('.v22g-composer-dock>form')]) if (element) observer.observe(element);
+      for (const element of [paneBox.current, document.querySelector(COMPOSER_FORM)]) if (element) observer.observe(element);
       return () => observer.disconnect();
     }, [requestState]);
     const zoomSetting = zoomRow?.value;

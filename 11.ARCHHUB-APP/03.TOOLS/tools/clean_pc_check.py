@@ -32,7 +32,7 @@ from tools.real_app_check.real_app_check import RunJob
 
 CHECK_NODE = {'id': 'tool.clean_pc_check', 'params': {
     'install_timeout_seconds': 900, 'boot_timeout_seconds': 900, 'programs_timeout_seconds': 2400,
-    'agent_timeout_seconds': 1500, 'uninstall_timeout_seconds': 300, 'offline_seconds': 60, 'poll_seconds': 2,
+    'agent_timeout_seconds': 1500, 'uninstall_timeout_seconds': 300, 'offline_seconds': 60, 'path_timeout_seconds': 30, 'poll_seconds': 2,
     'claude_timeout_seconds': 300, 'start_timeout_seconds': 120, 'firewall_timeout_seconds': 60, 'answer_timeout_seconds': 10,
     # all waiting after the start of the check stops here, so the run still reports and ends inside the job's 120 minutes
     'check_budget_seconds': 5700, 'probe_timeout_seconds': 900}}
@@ -58,6 +58,7 @@ TWO_PAGES = (b'%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</T
 PICK = '''
 import os, sys
 from nodelang import acp_client, managed_dependencies as programs
+programs._may_write_user_path = lambda: False  # the PATH that step 5 reads is the app's own writing, never this one's
 print("EARLY" if not programs._here("git") else "LATE", flush=True)
 opened = []
 acp_client.AgentSession._open = lambda self, argv, stopped: opened.append(
@@ -407,6 +408,22 @@ def path_after_uninstall(before, npm):
     return before if os.path.normcase(npm) in there else (';'.join(filter(None, (text, npm))), kind)
 
 
+def found_outside(commands):
+    """Waits until a program opened now finds every one of these. It only reads: nothing here writes PATH, so a PATH
+    that is never written, or written wrong, still fails. Returns that environment and the seconds it needed."""
+    seconds, began = CHECK_NODE['params']['path_timeout_seconds'], time.monotonic()
+    missing, outside, waited = list(commands), None, 0.0
+    while missing:
+        outside = new_process_environment()
+        missing = [name for name in commands if not shutil.which(name, path=outside['PATH'])]
+        waited = time.monotonic() - began
+        if missing and waited >= seconds:
+            raise Failed('%s is not found by a program opened outside ArchHub (waited %d seconds)'
+                         % (', '.join(missing), seconds))
+        if missing:
+            time.sleep(CHECK_NODE['params']['poll_seconds'])
+    return outside, waited
+
 def _until(true, seconds, said):
     end = time.monotonic() + seconds
     while not true():
@@ -711,8 +728,9 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
             # alive() ends the wait at once when ArchHub has closed: nothing arrives after that
             _until(lambda: ready() == set(BASE) and alive(), remaining(params['programs_timeout_seconds']),
                    lambda: 'these programs did not arrive: ' + ', '.join(sorted(set(BASE) - ready())))
-            outside = new_process_environment()
-            return 'started outside ArchHub: ' + ', '.join('%s %s' % (name, starts(name, outside)) for name in BASE.values())
+            # ready.json lands before ArchHub has written the PATH: give that write a little time, reading only
+            outside, waited = found_outside(BASE.values())
+            return 'found after %.0f seconds, started outside ArchHub: ' % waited + ', '.join('%s %s' % (name, starts(name, outside)) for name in BASE.values())
 
         def settings_reads():
             # the probe waits for the downloads itself and still needs time to say which one did not arrive

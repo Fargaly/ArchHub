@@ -944,3 +944,32 @@ def test_a_test_run_without_this_switch_downloads_nothing(monkeypatch):
     assert not programs.can_bring() and not programs._may_write_user_path()
     with pytest.raises(programs.NotReady, match='downloads nothing'):
         programs.start('uv')
+
+
+@pytest.mark.parametrize('written_at, present, passes', [(4, 5, True), (None, 5, False), (1, 4, False)],
+                         ids=['written late', 'never written', 'one of five missing'])
+def test_the_clean_pc_check_waits_for_the_path_and_only_reads(tmp_path, monkeypatch, written_at, present, passes):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'clean_pc_check', Path(__file__).resolve().parents[2] / '03.TOOLS/tools/clean_pc_check.py')
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    commands = ['git', 'node', 'uv', 'gh', 'pwsh']
+    for name in commands[:present]:
+        (tmp_path / (name + '.exe')).write_bytes(b'')
+    reads, clock, step = [], [0.0], check.CHECK_NODE['params']['poll_seconds']
+
+    def environment():
+        reads.append(1)
+        return {'PATH': str(tmp_path) if written_at and len(reads) >= written_at else str(tmp_path / 'not-yet')}
+
+    monkeypatch.setattr(check, 'new_process_environment', environment)
+    monkeypatch.setattr(check.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(check.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    if passes:
+        outside, waited = check.found_outside(commands)
+        assert outside['PATH'] == str(tmp_path) and waited == (written_at - 1) * step
+    else:
+        with pytest.raises(check.Failed, match=r'is not found by a program opened outside ArchHub \(waited 30 seconds\)') as failed:
+            check.found_outside(commands)
+        assert 30 <= clock[0] < 30 + step and 'pwsh' in str(failed.value)

@@ -4,6 +4,7 @@
     "HOSTPINS": {
       "source": "ONE-LIST P18 (2026-12-23): build the installer on the cloud runners. Task of 2026-12-25: the full installer builds where no Autodesk program is installed, pinning the host APIs from a committed file of sizes and hashes.",
       "scope": [
+        "01.APP/bridges/sources/acad_mcp/AcadMCP.csproj",
         ".github/workflows/release.yml",
         "02.TESTS/tests_replica/test_release_workflow.py",
         "02.TESTS/tests_replica/test_revit_addin_packaging.py",

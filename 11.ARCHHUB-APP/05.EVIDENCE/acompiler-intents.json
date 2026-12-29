@@ -14352,7 +14352,15 @@
         "01.APP/nodelang/studio/ds_settings3.jsx",
         "01.APP/nodelang/studio/api.js",
         "02.TESTS/tests_replica/test_programs_shown.py",
-        "../14.DOCS/DECISIONS.md"
+        "../14.DOCS/DECISIONS.md",
+        "01.APP/nodelang/baboom_native_voice.py",
+        "../.github/workflows/release.yml",
+        "../15.RELEASES/windows/stage_speech.py",
+        "../15.RELEASES/windows/speech-pin.json",
+        "../15.RELEASES/windows/licenses/whisper.cpp-MIT.txt",
+        "../15.RELEASES/installer/build_release.ps1",
+        "../15.RELEASES/installer/ArchHub.iss",
+        "02.TESTS/tests_replica/test_speech_payload.py"
       ]
     }
   }

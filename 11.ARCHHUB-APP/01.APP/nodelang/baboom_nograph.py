@@ -1,13 +1,10 @@
-"""BABOOM without the graph: the packaged Goose brain (ACP) joined to the Workshop like any agent.
+"""BABOOM without the graph: ArchHub's own agent loop joined to the Workshop like any agent (D-093).
 
-The old boot attached BABOOM through a signed session against the graph runtime
-(baboom_attach) and then started goose_runtime. NOGRAPH keeps the brain and drops the graph:
-  - goose_runtime.GooseRuntime runs the pinned goose.exe over ACP with the archhub-agent
-    connector and the read-only host tools, exactly as before;
-  - goose_adapter.GooseAdapter.ask runs one turn (tools and skills, not a bare router reply);
+  - OwnLoop.ask runs one turn on native_agentic_loop: every archhub-agent tool, the one Approve card, any model
+    route chosen in Settings, with the Settings fallback list;
   - BABOOM declares itself in the Workshop, so @BABOOM and @everyone reach it, and its
     answer is posted back to the sender in the same thread;
-  - the composer's "BABOOM chooses" route asks the same brain (nograph_server._router_chat);
+  - the composer's "BABOOM chooses" route, the canvas node agent.universal and skills ask the same loop;
   - the companion window (baboom_native_companion) runs on BaboomNativeHost over NoGraphTransport.
 Startup follows settings/baboom.json {"startup": "on"|"off"}; it starts off the request path.
 """
@@ -17,6 +14,7 @@ from .user_paths import state_directory
 
 import json
 import re
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -58,34 +56,66 @@ def companion_shows_as(state_dir):
     return 'Tray' if choice == 'Screen' and studio_surface().startswith('settings/') else choice
 
 
+# _SYSTEM describes the composer's action list, which a BABOOM turn does not carry out: its tools do the work.
+_USE_TOOLS = ('In this turn you have tools, and only they change anything. Do the work by calling them, read the result, '
+              'then answer. Always leave "actions" empty: nothing carries that list out.')
+
+
+class OwnLoop:
+    """BABOOM's brain: ArchHub's own agent loop (native_agentic_loop) with BABOOM's instructions.
+    Turns run side by side (chat, companion, canvas node); each has its own transcript."""
+
+    def ask(self, prompt, context, model, *, turn_seconds, is_halted=None, before_dispatch=None, max_turns=None,
+            fallbacks=()):
+        from .agent_composer import _SYSTEM
+        from .baboom_persona import persona_instructions
+        from .native_agentic_loop import run_universal_agent
+        from .settings_owner import agent_reply_language, reply_instruction
+        deadline = time.monotonic() + float(turn_seconds)
+        instructions = '\n'.join(filter(None, (_SYSTEM, _USE_TOOLS, persona_instructions(),
+                                               reply_instruction(agent_reply_language()), context)))
+        if before_dispatch:
+            before_dispatch()
+        result = run_universal_agent(prompt, route=model, instructions=instructions, max_steps=max_turns or 12,
+                                     fallback_routes=list(fallbacks),
+                                     is_halted=lambda: bool(is_halted and is_halted()) or time.monotonic() > deadline)
+        from .model_router import resolve_model_route
+        return {'text': str(result['answer']), 'steps': result['steps'], 'tokens': result.get('tokens'),
+                'via': {'family': resolve_model_route(model).family, 'provider': 'BABOOM',
+                        'model': result.get('model') or model}}
+
+
 def start(state_dir, app_root, url='', *, require_access=None):
-    """Start the Goose brain and join the Workshop. Never raises into the app; the reason is kept."""
+    """Start BABOOM's loop and join the Workshop. Never raises into the app; the reason is kept.
+    Runs on its own thread: a busy Workshop store only delays the join, so it tries again until it is in
+    (each try waits out the store for the Workshop call's own deadline)."""
     _STATE['state_dir'] = state_dir
     _STATE['require_access'] = require_access
-    if startup_choice(state_dir) == 'off':
-        _STATE['error'] = 'BABOOM is turned off in Settings.'
-        return None
+    # Before the off switch: the leftovers are on disk whether or not BABOOM runs. Nothing reads these files any
+    # more, so a failed cleanup is reported and tried again on the next start; it does not keep BABOOM down.
     try:
-        from .goose_adapter import GooseAdapter
-        from .goose_runtime import GooseRuntime
-        runtime = GooseRuntime(app_root=app_root, state_dir=state_dir, control=None).start()
-        _STATE.update(runtime=runtime, brain=GooseAdapter(runtime), error='')
-    except Exception as refused:  # noqa: BLE001 - the face stays honest about why it cannot answer
-        _STATE['error'] = 'BABOOM brain unavailable (Goose): %s' % refused
-        print('  BABOOM     : %s' % _STATE['error'], flush=True)
-        return None
-    try:
-        _join_workshop(state_dir, url)
-    except Exception:
-        _STATE['error'] = 'BABOOM could not join the Workshop. Check its secure credential and try again.'
+        from .goose_runtime import _scrub_goose_sessions
+        _scrub_goose_sessions(Path(state_dir) / 'goose')
+    except Exception as failed:  # noqa: BLE001
+        print('  BABOOM     : old Goose sessions may still hold expired host credentials; cleanup failed (%s) and '
+              'will be tried again at the next start' % failed, flush=True)
+    while True:
+        if startup_choice(state_dir) == 'off':
+            _STATE['error'] = 'BABOOM is turned off in Settings.'
+            return None
         try:
-            runtime.close()
-        except Exception:
-            print('  BABOOM     : owned runtime cleanup failed; inspect the runtime before restarting it', flush=True)
-        _STATE.update(runtime=None, brain=None)
-        print('  BABOOM     : ' + _STATE['error'], flush=True)
-        return None
-    print('  BABOOM     : Goose brain running (ACP) and joined the Workshop', flush=True)
+            _join_workshop(state_dir, url)
+            break
+        except Exception as refused:  # noqa: BLE001 - the reason is shown; the app stays up
+            from .model_router import redact_user_visible
+            busy = (getattr(refused, 'sqlite_errorcode', 0) & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+            _STATE['error'] = ('BABOOM is waiting to join: the Workshop is busy. It tries again by itself.' if busy
+                               else 'BABOOM could not join the Workshop: %s' % redact_user_visible(str(refused)))
+            print('  BABOOM     : ' + _STATE['error'], flush=True)
+            if not busy:
+                return None
+    _STATE.update(brain=OwnLoop(), error='')
+    print('  BABOOM     : running (ArchHub agent loop) and joined the Workshop', flush=True)
     return _STATE['brain']
 
 
@@ -94,7 +124,7 @@ def brain():
 
 
 def reason():
-    return _STATE['error'] or 'BABOOM brain (Goose) is not running yet: it is starting or was never started.'
+    return _STATE['error'] or 'BABOOM is not running yet: it is starting or was never started.'
 
 
 def ask(prompt, context=''):
@@ -121,7 +151,7 @@ def ask(prompt, context=''):
     from .model_router import (DEFAULT_FREE_ROUTE, ModelRouteRefused, _is_openrouter_free_route, redact_user_visible,
                                resolve_model_route)
     from .nograph_server import _SERVER
-    from .settings_owner import read_router_settings
+    from .settings_owner import agent_setting, read_router_settings
     stopped = _SERVER.is_halted if _SERVER is not None else None
     if stopped is not None and stopped():
         raise RuntimeError('Stopped by you. Press Resume to continue.')
@@ -133,16 +163,8 @@ def ask(prompt, context=''):
         resolve_model_route(settings['default_model'])) else settings['default_model'])
     if resolve_model_route(model).family == 'openrouter' and not settings['providers']['openrouter']['enabled']:
         raise ModelRouteRefused('OpenRouter is disabled in Settings.')
-    from .goose_adapter import free_route
-    try:
-        free_route(model)
-    except ModelRouteRefused:
-        # Goose is one runtime (free OpenRouter and local Ollama routes). Any other model chosen in Settings answers
-        # through the one model router, text only: BABOOM stays model-agnostic.
-        from .model_router import composer_chat
-        answer = composer_chat({'prompt': prompt, 'agent': 'BABOOM', 'model': model})
-        return {'text': redact_user_visible(answer['answer']), 'steps': [], 'actions': [],
-                'via': {'family': resolve_model_route(model).family, 'provider': answer['provider'], 'model': answer['model']}}
+    # Settings > Agents: "Switch when a model hits its limit" off keeps the chosen model.
+    fallbacks = settings.get('fallback_models') or [] if agent_setting('switchOnLimit') else []
     active = False
 
     def dispatched():
@@ -152,7 +174,8 @@ def ask(prompt, context=''):
 
     try:
         result = current.ask(prompt, context, model, turn_seconds=BABOOM_NODE['params']['turn_seconds'],
-                             is_halted=stopped, before_dispatch=dispatched)
+                             is_halted=lambda: bool(stopped and stopped()) or paused('BABOOM'),
+                             before_dispatch=dispatched, **({'fallbacks': fallbacks} if fallbacks else {}))
     finally:
         if active:
             _STATE['turns'] -= 1

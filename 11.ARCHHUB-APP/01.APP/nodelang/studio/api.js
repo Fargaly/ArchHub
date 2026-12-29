@@ -196,12 +196,15 @@ async function routerChat(prompt,agent,replyTo,task,extra) {
 // extra: {continue:true} for the thread's running chat, {fresh:true} for a session made for this start, or nothing
 async function streamChat(prompt,agent,replyTo,task,extra) {
  requireDesktop();const streamAccount=accountEpoch;
+ // Asked on the Canvas, BABOOM works on the file that is open: it is saved first, so its tools read what he sees.
+ let canvasFile='';
+ if(activeSurface==='canvas'&&sessionDocument&&(agent||'BABOOM')==='BABOOM'&&!pcOffline){await flushAutosave();canvasFile=sessionPath;}
  const generation=++composerGeneration;let answer='',who='Routing',steps=[];
  publish({composerAnswer:{answer:'',provider:'Routing',model:'Free model'}});
  if(pcOffline)return cloudChat(prompt,generation,streamAccount);
  let response;try{response=await fetch('/api/router/chat',{method:'POST',headers:{'Content-Type':'application/json',
   'X-ArchHub-Session':session?.token||'','X-ArchHub-CSRF':session?.csrf||'','X-ArchHub-Desktop-Subject':desktopSubject||'',
-  'X-ArchHub-Canvas-Key':window.ARCHHUB_AUTHORITY?.canvas_key||''},body:JSON.stringify({prompt,agent,...(extra||{}),...(replyTo?{reply_to:replyTo}:{}),...(task?{task}:{})})});}catch(cause){throw Error('ArchHub did not respond. Check the result before retrying.',{cause});}
+  'X-ArchHub-Canvas-Key':window.ARCHHUB_AUTHORITY?.canvas_key||''},body:JSON.stringify({prompt,agent,...(canvasFile?{canvas:canvasFile}:{}),...(extra||{}),...(replyTo?{reply_to:replyTo}:{}),...(task?{task}:{})})});}catch(cause){throw Error('ArchHub did not respond. Check the result before retrying.',{cause});}
  if(streamAccount!==accountEpoch)throw Error('The account changed while this request was in flight.');
  if(response.headers.get('X-ArchHub-PC')==='offline')return cloudChat(prompt,generation,streamAccount);  // the account's PC went away mid-session (studio_tunnel)
  if(!response.ok){const result=await response.json();if(result.code==='desktop_access_required')lockDesktop(result.state||'unavailable');throw Error(result.error||'The model request was refused.');}

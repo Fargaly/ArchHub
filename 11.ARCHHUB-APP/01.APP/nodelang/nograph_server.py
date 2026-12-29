@@ -997,21 +997,21 @@ class NoGraphServer:
 
 
 def _ask_baboom(prompt, context=''):
-    """The composer's BABOOM turn: Goose with its tools; a profiling row like any model route."""
+    """The composer's BABOOM turn with its tools; a profiling row like any model route."""
     import uuid
     from .baboom_nograph import ask
     from .model_router import request_profiles
     started = time.monotonic()
-    record = {'id': str(uuid.uuid4()), 'ts': time.time(), 'agent': 'BABOOM', 'model': 'goose', 'provider': 'Goose',
+    record = {'id': str(uuid.uuid4()), 'ts': time.time(), 'agent': 'BABOOM', 'model': 'baboom', 'provider': 'BABOOM',
               'tokens': None, 'ms': 0, 'outcome': 'refused'}
     try:
         result = ask(prompt, context)
-        record.update(model=result['via'].get('model', 'goose'), outcome='answered')
+        record.update(model=result['via'].get('model', 'baboom'), tokens=result.get('tokens'), outcome='answered')
     finally:
         record['ms'] = int((time.monotonic() - started) * 1000)
         request_profiles(record)
     steps = ''.join('\n\u2022 %s: %s' % (s.get('tool'), s.get('status')) for s in result.get('steps', []))
-    return {'ok': True, 'answer': result['text'] + steps, 'provider': 'BABOOM (Goose)', 'model': record['model'],
+    return {'ok': True, 'answer': result['text'] + steps, 'provider': 'BABOOM', 'model': record['model'],
             'request_id': record['id'], 'applied': [], 'steps': result.get('steps', [])}
 
 
@@ -1055,7 +1055,10 @@ def _chat(body, on_delta, on_step=lambda step: None, cancelled=lambda: False):
     if body.get('agent', 'BABOOM') == 'BABOOM':
         # BABOOM answers or says why it cannot (which brain, what failed); it never falls through to another model
         try:
-            result = _ask_baboom(prompt, task_context)
+            canvas = body.get('canvas')
+            opened = ('The canvas open in the window now is the file %s. "This canvas" means that file: pass it as path '
+                      'to the canvas tools.' % canvas) if type(canvas) is str and canvas else ''
+            result = _ask_baboom(prompt, '\n\n'.join(filter(None, (opened, task_context))))
         except Exception:
             if task is not None and body.get('fresh') is True:
                 _archive_if_empty(task)   # like a refused agent start: no empty session made for this start is left behind

@@ -238,6 +238,14 @@ def run(state_dir, instance_lock=None, serve_launch_requests=None):
         confirm_boot()
         threading.Event().wait()
         return 0
+
+    def bring_pdf_command():
+        try:
+            from .managed_dependencies import set_up_pdf_command
+            set_up_pdf_command()
+        except Exception as failure:  # noqa: BLE001 - the app opens whatever happens here
+            print('  pdftoppm   : not set up (%s: %s)' % (type(failure).__name__, str(failure)[:200]), flush=True)
+    threading.Thread(target=bring_pdf_command, name='archhub-pdf-command', daemon=True).start()
     from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
     from PyQt6.QtWidgets import QFileDialog, QMenu
     from .window_commands import show_again

@@ -4,13 +4,18 @@ No package state is stored here: npm and the executable on disk are the owners.
 """
 from __future__ import annotations
 
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
+from . import pdftoppm  # runs as its own command; imported so the app ships it
 from .model_router import SUBSCRIPTION_CLIS, find_assistant
 
 # Publisher-owned package IDs; never interpolate a UI package name into a command.
@@ -117,3 +122,63 @@ class ManagedDependencies:
         if action in ('Install', 'Update', 'Repair') and row['state'] != 'Ready':
             raise ValueError('Installation has not passed readback. Check dependency logs and retry Check.')
         return {'dependencies': rows, 'message': row['name'] + ': ' + row['state']}
+
+
+# ------------------------------------------------------------- pages of a PDF for Claude Code --
+# Its Read tool calls `pdftoppm`; a Windows PC has none. Same file and same place as the bigger update uses.
+def _pdf_command():
+    return Path(os.environ['LOCALAPPDATA'], 'ArchHub', 'runtimes', 'commands', 'pdftoppm.exe')
+
+
+def _make_pdf_command():
+    """pdftoppm.exe, made the way pip makes a command: pip's small launcher, the Python to start, and what to run."""
+    from .workshop_config import console_python
+    launcher = Path(importlib.util.find_spec('pip').origin).with_name('_vendor') / 'distlib' / 't64.exe'
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, 'w') as bundle:
+        bundle.writestr(zipfile.ZipInfo('__main__.py'),
+                        'import runpy\nrunpy.run_path(%r, run_name="__main__")\n' % str(Path(pdftoppm.__file__).resolve()))
+    body = b'%s#!"%s" -I -B\n%s' % (launcher.read_bytes(), str(console_python(sys.executable)).encode('utf-8'), held.getvalue())
+    target = _pdf_command()
+    if target.is_file() and target.read_bytes() == body:
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fresh = target.with_name('pdftoppm.new')
+    fresh.write_bytes(body)
+    os.replace(fresh, target)
+
+
+def _add_to_user_path(folder):
+    """The folder at the END of the user's PATH, so a pdftoppm of his own wins; his entries and their kind stay."""
+    import ctypes
+    import winreg
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, 'Environment', 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+        try:
+            held, kind = winreg.QueryValueEx(key, 'Path')
+        except FileNotFoundError:
+            held, kind = '', winreg.REG_EXPAND_SZ
+        if folder.casefold() in (part.rstrip('\\').casefold() for part in held.split(';')):
+            return
+        winreg.SetValueEx(key, 'Path', 0, kind, ';'.join(part for part in (held.rstrip(';'), folder) if part))
+    ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, 'Environment', 2, 1000, None)  # new programs see it
+
+
+def set_up_pdf_command(timeout_seconds=120):
+    """Make the command and put it on PATH, unless he has a pdftoppm of his own. False when it does not start here."""
+    folder = str(_pdf_command().parent)
+    found = shutil.which('pdftoppm')
+    if found and Path(found).parent != _pdf_command().parent:
+        return True
+    _make_pdf_command()
+    if subprocess.run([str(_pdf_command()), '-v'], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout_seconds,
+                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).returncode:
+        _pdf_command().unlink(missing_ok=True)
+        return False
+    if folder not in os.environ['PATH'].split(os.pathsep):
+        os.environ['PATH'] += os.pathsep + folder  # for all that ArchHub starts
+    _add_to_user_path(folder)
+    return True
+
+
+if __name__ == '__main__':
+    print('pdftoppm ready: %s' % _pdf_command() if set_up_pdf_command() else 'pdftoppm does not start on this PC')

@@ -105,6 +105,18 @@ def test_a_success_before_the_failure_does_not_clear_it():
     assert host_outcome([{**step, 'status': 'refused'}, {**step, 'status': 'succeeded'}]) is None
 
 
+@pytest.mark.parametrize('failed,worked', [
+    ({'code': 'delete the walls'}, {'code': 'count the walls'}),
+    ({'code': 'delete the walls', 'port': 48884}, {'code': 'count the walls', 'port': 48884}),  # on the same Revit
+    ({'type': 'A-101'}, {'type': 'A-102'}),  # nothing says where it was typed
+    ({}, {}),
+])
+def test_another_script_or_a_call_with_no_target_never_clears_a_failure(failed, worked):
+    from nodelang.baboom_persona import host_outcome
+    step = {'tool': 'revit_execute_csharp'}
+    assert host_outcome([{**step, 'args': failed, 'status': 'failed'}, {**step, 'args': worked, 'status': 'succeeded'}]) is not None
+
+
 def test_without_the_brain_the_orb_is_down_and_asks_fail_with_the_reason(monkeypatch):
     from nodelang import baboom_nograph
     monkeypatch.setitem(baboom_nograph._STATE, 'brain', None)

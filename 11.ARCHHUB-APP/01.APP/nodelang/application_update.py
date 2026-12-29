@@ -263,12 +263,15 @@ class ApplicationUpdate:
         self._restart_reason = ""
         self._prerelease = False
         self._check_failed = False  # a check that could not finish is not a failed update
+        self._past_failure = ""     # the build whose update failed before this start; "" once anything else is known
         self._closed = False
         self._stop = threading.Event()
         # The launcher already verified staging before opening the graph. Reuse
         # that observation; never hash an installer on a UI status poll.
         if initial_stage and initial_stage.get("status") in ("rolled_back", "failed"):
             self._state, self._detail = "failed", str(initial_stage.get("reason") or "Update failed.")
+            if initial_stage["status"] == "rolled_back":
+                self._past_failure = str(initial_stage.get("build_id") or "an earlier build")
         elif initial_stage and initial_stage.get("staged") and initial_stage.get("status") == "staged":
             self._available = str(initial_stage.get("build_id") or "")
             self._state = "ready"
@@ -299,6 +302,15 @@ class ApplicationUpdate:
                 "updated_from": (self._updated[0] or None) if self._updated else None,
                 "updated_to": self._updated[1] if self._updated else None}
 
+    def settle_past_failure(self, release):
+        """A failure remembered from before this start is history once this PC runs the latest published release."""
+        with self._lock:
+            if self._past_failure and self._state == "failed" and release.get("up_to_date") is True:
+                self._state = "idle"
+                self._detail = ("Up to date. The installed build is the latest release. An update to build %s failed "
+                                "earlier and was undone." % self._past_failure)
+                self._past_failure = ""
+
     def acknowledge(self):
         """Record the running build as seen; its update confirmation is not shown again."""
         with self._lock:
@@ -317,6 +329,7 @@ class ApplicationUpdate:
                 raise ValueError("The application is closing for an update")
             if self._worker is not None and self._worker.is_alive():
                 return self.status()
+            self._past_failure = ""
             self._state, self._detail, self._check_failed = "checking", "Checking and downloading the latest release.", True
             self._worker = threading.Thread(target=self._download,
                 name="archhub-update-download", daemon=True)
@@ -396,7 +409,7 @@ class ApplicationUpdate:
         with self._lock:
             if self._state in ("ready", "restarting"):
                 return self.status()
-            self._state, self._check_failed = "failed", False
+            self._state, self._check_failed, self._past_failure = "failed", False, ""
             self._detail = " ".join(str(error or "Update failed.").split())[:512]
             return self.status()
 
@@ -517,7 +530,12 @@ def application_update_status(owner):
             "detail": "Release updates are available in the installed desktop application.",
             "restart_supported": False, "updated_from": None, "updated_to": None, "release": release_status()}
     # The Studio's one update read also carries the release status owner's answer (quiet_update.release_status).
-    return {**update.status(), "release": release_status(update.state_dir, update.app_dir)}
+    release = release_status(update.state_dir, update.app_dir)
+    status = update.status()
+    if status["state"] == "failed":
+        update.settle_past_failure(release)
+        status = update.status()
+    return {**status, "release": release}
 
 
 def application_update_action(owner, body):

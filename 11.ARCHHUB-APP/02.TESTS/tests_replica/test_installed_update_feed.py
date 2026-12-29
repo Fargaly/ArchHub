@@ -128,6 +128,23 @@ def test_installed_status_suppresses_only_an_older_rollback(
     assert marker.read_bytes() == original
 
 
+@pytest.mark.parametrize("up_to_date, expected", [(True, "idle"), (False, "failed"), (None, "failed")])
+def test_a_past_failed_update_is_history_once_the_latest_release_is_installed(tmp_path, monkeypatch, up_to_date, expected):
+    """Home said "Update failed" and, in the same sentence, that the installed build is the latest release."""
+    from types import SimpleNamespace
+    from nodelang import application_update
+    stage = {"status": "rolled_back", "build_id": INSTALLED, "reason": "installer failed (exit 5)"}
+    ui = ApplicationUpdate(tmp_path, tmp_path, request_restart=None, policy=lambda: {"channel": "stable"},
+                           initial_stage=stage)
+    monkeypatch.setattr(qu, "release_status", lambda *args: {"up_to_date": up_to_date})
+    shown = application_update.application_update_status(SimpleNamespace(application_update=ui))
+    assert shown["state"] == expected
+    assert INSTALLED in shown["detail"] if up_to_date else shown["detail"] == "installer failed (exit 5)"
+    # A failure of this run is never hidden, whatever the published release is.
+    ui.note_failure("The download stopped.")
+    assert application_update.application_update_status(SimpleNamespace(application_update=ui))["state"] == "failed"
+
+
 def test_fresh_profile_has_no_failed_update_before_or_after_check(tmp_path, monkeypatch):
     app = tmp_path / "app"
     app.mkdir()

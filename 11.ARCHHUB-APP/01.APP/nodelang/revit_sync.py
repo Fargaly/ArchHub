@@ -13,6 +13,8 @@ import time
 from .user_paths import state_directory
 
 ORDER_SECONDS = 24 * 3600
+# list_seconds: listing open models only; a Revit busy longer is skipped, never sent the sync.
+SYNC_NODE = {"id": "revit.sync_central", "params": {"list_seconds": 15.0}}
 
 _SYNC = r"(?:\bsync\w*|\bsynchroni[sz]\w*|سينك|مزامنة)"
 # A negator close before the sync word. In his dialect "ما تعمل سينك" (no final ش) is an order, so only ش forms forbid.
@@ -192,7 +194,7 @@ def _marker(session, message, title):
 
 
 def sync_to_central(models, order, comment, *, session, transcript, run, ports, now=None) -> dict:
-    """run(port, code) -> the script's result. Each order syncs each model at most once."""
+    """run(port, code, wait=None) -> the script's result. Each order syncs each model at most once."""
     if not models or type(models) is not list or not all(type(m) is str and m.strip() for m in models):
         raise Refused("Name the exact models to sync.")
     if transcript is None:
@@ -200,12 +202,20 @@ def sync_to_central(models, order, comment, *, session, transcript, run, ports, 
     messages = typed_messages(transcript)
     message, words = the_order(messages, order, time.time() if now is None else now)
     typed = "\n".join(text for _at, _id, text in messages)
-    open_rows = [(port, row) for port in ports for row in _open(run, port)]
+    open_rows, silent = [], []
+    for port in ports:
+        try:
+            open_rows += [(port, row) for row in _open(run, port)]
+        except Exception as error:  # noqa: BLE001 - busy or no answer: nothing but this read goes to that Revit
+            silent.append("port %s (%s)" % (port, error))
     chosen = []
     for model in dict.fromkeys(models):
         matches = [(port, row) for port, row in open_rows if model in _names(row)]
         if len(matches) != 1:
-            raise Refused("%s is %s." % (model, "open more than once" if matches else "not open in any Revit"))
+            if matches:
+                raise Refused("%s is open more than once." % model)
+            raise Refused("%s is not open in any Revit%s." % (model, " that answered. No answer from the Revit on "
+                          + ", ".join(silent) + ", so it may be open there" if silent else ""))
         port, row = matches[0]
         if row[2] != "1":
             raise Refused("%s is not a workshared model with a central." % model)
@@ -240,9 +250,9 @@ def sync_to_central(models, order, comment, *, session, transcript, run, ports, 
 
 
 def _open(run, port) -> list:
-    """The models one Revit holds. One sitting at Home has none and must not stop a sync in another."""
+    """The models one Revit holds; one sitting at Home has none."""
     try:
-        return run(port, _LIST)
+        return run(port, _LIST, SYNC_NODE["params"]["list_seconds"])
     except RuntimeError as error:
         if "No active document" not in str(error):
             raise
@@ -289,9 +299,9 @@ def register(server) -> None:
             raise Refused("Sync is switched off: Plan only, or the tool is Off in Settings.")
         _allow_effect("revit")
 
-        def run(port, code):
+        def run(port, code, wait=None):
             answer = _call(port, "/exec", {"code": code, "transaction_name": "ArchHub sync", "transaction": False},
-                           timeout=EXEC_WAIT_LIMIT, ordered_sync=True)
+                           timeout=wait or EXEC_WAIT_LIMIT, ordered_sync=True)
             if answer.get("status") != "ok":
                 raise RuntimeError(str(answer.get("error") or answer.get("message") or "Revit did not run it"))
             return answer["result"]

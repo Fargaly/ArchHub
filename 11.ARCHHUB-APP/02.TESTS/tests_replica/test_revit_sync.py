@@ -28,7 +28,7 @@ def revit(tmp_path, monkeypatch):
     class Revit:
         synced, answer = [], ["SYNCED", "2026-12-29T12:00:00"]
 
-        def run(self, port, code):
+        def run(self, port, code, wait=None):
             if "SynchronizeWithCentral" not in code:
                 return [[t, r"\\server\job\%s.rvt" % t.removesuffix("_sam"), "1", "sam", "0", "1"] for t in TITLES]
             self.synced.append(next(t for t in TITLES if json.dumps(t) in code))
@@ -147,7 +147,7 @@ def test_a_revit_with_no_model_open_does_not_stop_a_sync_in_another(revit, tmp_p
     path = tmp_path / "session.jsonl"
     path.write_text(json.dumps(typed("sync P1-BH-ARCH_sam")) + "\n", encoding="utf-8")
 
-    def run(port, code):
+    def run(port, code, wait=None):
         if port == 48885:
             raise RuntimeError("No active document. Open a model first with the open route.")
         return revit.run(port, code)
@@ -155,6 +155,28 @@ def test_a_revit_with_no_model_open_does_not_stop_a_sync_in_another(revit, tmp_p
     result = sync_to_central(["P1-BH-ARCH_sam"], "sync P1-BH-ARCH_sam", "", session="s1", transcript=path, run=run,
                              ports=[48885, 48884], now=NOW)
     assert result["ok"] and revit.synced == ["P1-BH-ARCH_sam"]
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("Revit is busy"), TimeoutError("timed out")])
+def test_a_busy_revit_is_skipped_and_named_and_only_the_listing_reaches_it(revit, tmp_path, failure):
+    path = tmp_path / "session.jsonl"
+    path.write_text(json.dumps(typed("sync all models")) + "\n", encoding="utf-8")
+    sent = []
+
+    def run(port, code, wait=None):
+        if port == 48884:
+            sent.append((code, wait))
+            raise failure
+        return revit.run(port, code)
+
+    def sync(model):
+        return sync_to_central([model], "sync all models", "", session="s1", transcript=path, run=run,
+                               ports=[48884, 48885], now=NOW)
+
+    assert sync("P1-BH-ARCH_sam")["ok"] and revit.synced == ["P1-BH-ARCH_sam"]
+    with pytest.raises(Refused, match="that answered. No answer from the Revit on port 48884.*may be open there"):
+        sync("Held-In-The-Busy-One")
+    assert sent == [(revit_sync._LIST, revit_sync.SYNC_NODE["params"]["list_seconds"])] * 2 and len(revit.synced) == 1
 
 
 def test_after_a_timeout_the_state_is_read_and_nothing_is_sent_again(revit):

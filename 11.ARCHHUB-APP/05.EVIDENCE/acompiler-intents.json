@@ -14296,6 +14296,13 @@
         "02.TESTS/tests_js/home_rows.test.cjs",
         "02.TESTS/tests_js/newapp_account.test.cjs",
         "02.TESTS/tests_replica/test_task_hierarchy.py",
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/conversation_history.py",
+        "01.APP/nodelang/workshop_api.py",
+        "02.TESTS/tests_replica/test_whatsapp_link.py",
+        "02.TESTS/tests_replica/test_declarations_scan_cost.py",
+        "02.TESTS/tests_replica/test_launcher_idle_cost.py",
+        "02.TESTS/tests_replica/test_launcher_tick_cost.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     }

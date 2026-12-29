@@ -2,14 +2,13 @@ name: Clean PC check
 
 # REQ-d93822ef04: a build-only Setup (release.yml, mode build) on a Windows PC without Git, Node, uv, GitHub,
 # PowerShell 7 or Microsoft's Visual C++ files. It publishes nothing.
-# TEST BRANCH ci/programs-2 ONLY, never merged: a push starts it for the one build and Setup named below.
+# REHEARSAL BRANCH ci/programs-2r ONLY, never merged: it tries the check itself against an earlier release.
 on:
   push:
-    branches: ['ci/programs-2']
+    branches: ['ci/programs-2r']
 
 env:
-  BUILD_RUN: '52570669348'
-  SETUP_SHA256: ''
+  SETUP_SHA256: '37b77c22ca72a84fea9b726d248c40bfc72b78c3cdd8e971f4744693ac259153'
 
 permissions:
   contents: read
@@ -36,13 +35,13 @@ jobs:
         id: python
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: archhub-build-*
-          merge-multiple: true
-          run-id: ${{ env.BUILD_RUN }}
-          github-token: ${{ github.token }}
-          path: setup
+      - name: Take the Setup of the public release, not tonight's build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download build-20261222-0928-b7d895b --repo $env:GITHUB_REPOSITORY --pattern ArchHub-Setup-0.exe --dir setup
+          if ($LASTEXITCODE -ne 0) { throw 'The release did not give its Setup.' }
       - name: Give the check its own Python, called by full path only
         shell: pwsh
         run: |

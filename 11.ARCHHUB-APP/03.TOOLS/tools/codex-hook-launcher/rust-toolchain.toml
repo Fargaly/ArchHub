@@ -1,0 +1,5 @@
+# The launcher's exact compiler: the release records it (runtime/hooks/provenance.json "rustc"). Offline builds use the
+# supplied toolchain (50.TOOLING/53.AGENT-TOOLS/53.08-RUST-TOOLCHAIN); a missing version fails the build, never drifts.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"

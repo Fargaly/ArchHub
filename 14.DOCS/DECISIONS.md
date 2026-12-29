@@ -1019,3 +1019,22 @@ ETA: on fix/live-7dec 2026-12-25; installed by the coordinator after review.
 The personal-data scan runs the same regex and checksum rules itself instead of loading Presidio and spaCy (about 30 s on a file hand-over): same findings on 4,036 samples.
 
 The late answer's session card lookup gets 3 s (0.5 s held ordinary work when four checks ran together), and its holds are tightened for split switches, loose root files and key values while whole-name matching frees ordinary folders.
+
+
+## D-086 — A native fail-closed hook launcher: Codex's pre-tool entry, Claude's and Gemini's after-tool entry
+
+Request: F20 (D-016 HOOKGUARD: one hook decision for every agent) and spec §1.6 (provider agnostic) with §9.4 (unknown fails closed). The Codex security review of B9 (train 1, 2026-12-11) found Codex runs a call whose hook crashed, timed out or printed something unusable, and asked for a launcher that does not depend on the venv; the coordinator (e81cf) set the after-tool budget at p95 100 ms or less with no pending card.
+
+Prior art: Codex hooks (developers.openai.com/codex/hooks) -> a hook failure or unparsed output lets the call run, only a deny or exit 2 blocks; Claude Code and Gemini CLI command hooks -> any executable reading the event JSON on stdin; archhub-compiler -> a std-only Rust binary on the in-tree toolchain with a static CRT, no runtime DLL.
+
+Replaces: Codex's pre-tool entry that ran the Python decision with no outer boundary, and the branch-only Python launcher entry (repair rewrites both to the native launcher and keeps every non-ArchHub hook); and a Python start on every Claude/Gemini after-tool call. The Python decision itself stays: the launcher runs it. New crate 03.TOOLS/tools/codex-hook-launcher with no dependencies, packaged by tools/pipeline/package_hook_launcher.py into runtime/hooks; hook_health.py owns the health record Home shows. No new store: the record and the per-session pending-ask markers are plain files under the state folder's hooks/.
+
+Decision: codex_hook_launcher.exe --within <Codex timeout> runs hook_decision with the installed interpreter and passes only {}, an additionalContext note or a deny; anything else (interpreter missing or not startable, crash, hang past two thirds of the timeout, failed exit, unrecognised answer) is a deny naming the cause and the fix (Settings > Agents > Codex > Review channel repair) and a Home notice. With --after <vendor> it answers {} at once unless the session has a pending card.
+
+Builder: B9 (wt-t1g-b9-vendorhold).
+
+ETA: on t1g-b9-vendorhold with this record (2026-12-11); installed with the train 1 release.
+
+Budgets: measured on this PC, 50 after-tool calls with no pending card: p50 27 ms, p95 40 ms, max 44 ms (the Python entry it replaces: p50 374 ms, p95 494 ms, max 671 ms). OpenCode's decision path: p95 3.13 s against its 30 s timeout. The exe is 451,072 bytes.
+
+Implemented: partial; the release build packaging (build_release.ps1, ArchHub.iss) is not yet run, and the installed-app proof (a Codex call denied with the notice on the installed build) is pending.

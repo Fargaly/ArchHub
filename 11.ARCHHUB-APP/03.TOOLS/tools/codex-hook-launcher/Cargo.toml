@@ -1,0 +1,11 @@
+[package]
+name = "codex_hook_launcher"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Codex's fail-closed pre-tool hook entry for ArchHub: std only, no Python needed to deny"
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"

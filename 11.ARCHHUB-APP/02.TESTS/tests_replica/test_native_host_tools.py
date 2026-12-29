@@ -17,8 +17,8 @@ from nodelang import native_agent_mcp as native
 from nodelang.clean_revit_adapter import _call as signed_broker_call
 
 ARCHHUB_HOSTS_TOOLS = {
-    "revit_open_document",
-    "revit_ping", "revit_info", "revit_execute_csharp", "revit_screenshot",
+    "revit_open_document", "revit_sync_central",
+    "revit_ping","revit_info", "revit_execute_csharp", "revit_screenshot",
     "acad_ping", "acad_info", "acad_execute_csharp",
     "max_ping", "max_info", "max_execute_python", "max_execute_maxscript",
     "blender_ping", "blender_execute_python", "rhino_ping", "rhino_execute_python",

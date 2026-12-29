@@ -371,6 +371,43 @@ def test_work_inside_the_revit_model_runs_with_no_card(monkeypatch, case):
     assert len(calls) == 1 and calls[0][:2] == ('revit', '/exec') and len(ask_reviews()) == before
 
 
+# What each run mode lets run with no card: (a change in the open model, a delete in it).
+@pytest.mark.parametrize('mode,create_runs,delete_runs', [
+    (None, True, False),  # a brand-new profile: nothing chosen
+    ('Run, ask for risky', True, False),
+    ('Ask me', False, False),
+    ('Run without asking', True, True),
+])
+@pytest.mark.parametrize('scope_read', [True, False])
+def test_the_run_mode_decides_which_model_work_asks_nothing(monkeypatch, mode, create_runs, delete_runs, scope_read):
+    from nodelang import command_registry
+    from nodelang.hook_decision import SETTINGS_WRITER, write_permissions
+    server, calls = _revit(monkeypatch)
+    if mode:
+        write_permissions({'runMode': mode}, writer=SETTINGS_WRITER)
+    if not scope_read:  # the session's scope cannot be named: the Everywhere mode decides
+        monkeypatch.setattr(command_registry, '_run_mode_scope', lambda *args: None)
+    for code, runs in (('var level = Level.Create(Doc, 3.0);', create_runs),
+                       ('Doc.Delete(new ElementId(5));', delete_runs)):
+        sent = len(calls)
+        value = _call(server, 'revit_execute_csharp', {'code': code})
+        assert (len(calls) == sent + 1, bool(value.get('approvalId'))) == (runs, not runs), (code, value)
+
+
+@pytest.mark.parametrize('code,erases', [
+    ('Doc.Delete(id);', True), ('doc . Delete (ids);', True), ('DeleteElements(Doc, ids);', True),
+    ('Doc.GetUnusedElements(cats); PurgeUnused(Doc);', True), ('group.UngroupMembers();', True),
+    ('wall.DemolishedPhaseId = phase;', True), ('p = w.get_Parameter(BuiltInParameter.PHASE_DEMOLISHED);', True),
+    ('Action<ElementId> drop = Doc.Delete;', True), ('@Doc.@Delete(id);', True), (r'Doc.Del\u0065te(id);', True),
+    ('result = $"{Doc.Delete(id).Count} gone";', True),
+    ('names.Remove("a"); var t = title.Remove(3); // then Delete it', False),
+    ('wall.LookupParameter("Mark").Set("Delete me"); /* Purge */', False),
+])
+def test_a_delete_is_seen_the_way_the_script_is_read(code, erases):
+    from nodelang.command_registry import may_erase_in_revit
+    assert may_erase_in_revit(code) is erases
+
+
 @pytest.mark.parametrize('case', OUTSIDE)
 def test_a_script_that_leaves_the_model_does_not_run_by_itself(monkeypatch, case):
     server, calls = _revit(monkeypatch)

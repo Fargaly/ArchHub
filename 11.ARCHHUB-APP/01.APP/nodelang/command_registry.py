@@ -209,17 +209,31 @@ def _ends_inside(token):
     return '$' in token[0][:2] and (bare.count('{') != bare.count('}') or re.search(r"\{[^{}]*(?:'|/[*/])", bare))
 
 
+# A Revit script that takes elements away names one of these; a list's or a text's Remove is none of them.
+_REVIT_ERASES = re.compile(r'\b(?:Delete|Purge|Ungroup|Demolish)\w*|\w+Purge\w*|\bDemolishedPhaseId\b|\bPHASE_DEMOLISHED\b')
+
+
+def _script_read(code) -> str:
+    """The words of a Revit script that can run: comments and plain texts left out, @Name read as Name."""
+    from .clean_revit_adapter import _CS_NESTED_TEXT, _CS_TOKEN
+    code = re.sub('\r\n?|[\x85\u2028\u2029]', '\n', str(code or ''))
+    if not _CS_NESTED_TEXT.search(code) and not any(map(_ends_inside, _CS_TOKEN.finditer(code))):
+        code = _CS_TOKEN.sub(_only_what_runs, code)  # else where a text ends is unclear, so every word counts
+    return re.sub(r'@(?=\w)', '', code)
+
+
+def may_erase_in_revit(code) -> bool:
+    """This Revit script can delete from the model, or how it reads is not clear."""
+    return bool(_REVIT_ERASES.search(_script_read(code))) or '\\u' in str(code).casefold()
+
+
 def stays_in_revit_model(code) -> bool:
     """This Revit script reads or changes only the open model: nothing outside it is named."""
     import unicodedata
-    from .clean_revit_adapter import _CS_NESTED_TEXT, _CS_TOKEN
-    code = re.sub('\r\n?|[\x85\u2028\u2029]', '\n', str(code or ''))
+    code = str(code or '')
     if not code.strip() or any(unicodedata.category(c) == 'Cf' for c in code):
         return False
-    if not _CS_NESTED_TEXT.search(code) and not any(map(_ends_inside, _CS_TOKEN.finditer(code))):
-        code = _CS_TOKEN.sub(_only_what_runs, code)  # else where a text ends is unclear, so every word counts
-    code = re.sub(r'@(?=\w)', '', code)  # @Name is Name
-    code = _REVIT_HARMLESS.sub('Harmless', code)
+    code = _REVIT_HARMLESS.sub('Harmless', _script_read(code))
     if _REVIT_OUTSIDE.search(code):
         return False
     if (re.search(r'\b(?:GetType|typeof)\s*\(', code)
@@ -451,8 +465,12 @@ def _guard_agent_effects(server, commands):
             answer, again = _answered(digest, may_run, host in _MAY_REPEAT and not _LEAVES_PC.search(json.dumps(params, default=str)))
             if again:
                 return run_now(again)
+            # Work inside the open model asks nothing only where the run mode lets a write run: always in "Run without
+            # asking", and in "Run, ask for risky" unless it can delete. "Ask me" and Approved up front wait.
             if answer is None and may_run and name == 'revit_execute_csharp' and stays_in_revit_model(params.get('code')):
-                return run_now()
+                mode = resolved[1]['mode'] if resolved else permissions['runMode']
+                if mode == 'Run without asking' or mode == 'Run, ask for risky' and not may_erase_in_revit(params.get('code')):
+                    return run_now()
             if answer is not None:
                 return tool.fn_metadata.convert_result(answer) if convert_result else answer
             asked = time.time()

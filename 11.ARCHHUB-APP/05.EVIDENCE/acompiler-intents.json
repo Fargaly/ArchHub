@@ -14192,7 +14192,10 @@
         "02.TESTS/tests_js/home_map.test.cjs",
         "02.TESTS/tests_js/home_late_read.test.cjs",
         "02.TESTS/tests_replica/test_workshop_idle_reads.py",
-        "02.TESTS/tests/test_warm_check.py"
+        "02.TESTS/tests/test_warm_check.py",
+        "01.APP/nodelang/revit_sync.py",
+        "02.TESTS/tests_replica/test_revit_sync.py",
+        "02.TESTS/tests_replica/test_native_host_tools.py"
       ]
     }
   }

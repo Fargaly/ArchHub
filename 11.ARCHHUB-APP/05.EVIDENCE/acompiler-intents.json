@@ -4,6 +4,7 @@
     "BRINGPROGRAMS": {
       "source": "Founder 2026-12-29 (translated): people who have ArchHub installed need its dependencies to come with it, and Settings and this whole area are still broken. ArchHub brings every program it needs, nothing is installed or hunted for by hand, and Settings shows it truthfully.",
       "scope": [
+        "../15.RELEASES/windows/build_speech.ps1",
         "../.github/workflows/claude-code-places.yml",
         "../.github/workflows/clean-pc.yml",
         "../.github/workflows/speech-parts.yml",

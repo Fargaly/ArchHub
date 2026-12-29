@@ -26,6 +26,7 @@ BABOOM_NODE = {'id': 'baboom', 'params': {'turn_seconds': 120}}
 # The companion window's frames are leases; the host renews them every few seconds.
 COMPANION_NODE = {'id': 'baboom.companion', 'params': {'frame_seconds': 12}}
 _STATE = {'runtime': None, 'brain': None, 'error': '', 'turns': 0}
+_START = threading.Lock()  # opening the app and Connect may ask at once; there is one brain
 
 
 def startup_choice(state_dir):
@@ -59,7 +60,18 @@ def companion_shows_as(state_dir):
 
 
 def start(state_dir, app_root, url='', *, require_access=None):
-    """Start the Goose brain and join the Workshop. Never raises into the app; the reason is kept."""
+    """Start the Goose brain and join the Workshop, or keep the one that runs. Never raises into the app; the reason is kept."""
+    with _START:
+        held = _STATE['runtime']
+        if held is not None and _STATE['brain'] is not None:
+            if held.transport.process.poll() is None:
+                return _STATE['brain']
+            _STATE.update(runtime=None, brain=None)
+            held.close()
+        return _start(state_dir, app_root, url, require_access)
+
+
+def _start(state_dir, app_root, url, require_access):
     _STATE['state_dir'] = state_dir
     _STATE['require_access'] = require_access
     if startup_choice(state_dir) == 'off':

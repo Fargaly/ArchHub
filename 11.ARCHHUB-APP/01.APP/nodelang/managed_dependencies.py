@@ -19,10 +19,18 @@ PACKAGES = {'claude-code': '@anthropic-ai/claude-code', 'codex': '@openai/codex'
 
 
 def _processes():
-    """Command line and memory of every running process."""
+    """Command line and memory of the programs an npm agent tool runs as: Node, or the tool's own executable.
+    Reading the command line of every program on the PC held the whole app for 8 to 20 seconds."""
     import psutil
-    return [(p.info.get('cmdline') or [], p.info.get('memory_info'))
-            for p in psutil.process_iter(['cmdline', 'memory_info'])]
+    names = {'node', *(executable.casefold() for _id, _name, executable in SUBSCRIPTION_CLIS)}
+    found = []
+    for process in psutil.process_iter(['name']):
+        if (process.info['name'] or '').casefold().removesuffix('.exe') in names:
+            try:
+                found.append((process.cmdline(), process.memory_info()))
+            except psutil.Error:  # it closed, or Windows keeps it private
+                continue
+    return found
 
 
 class ManagedDependencies:

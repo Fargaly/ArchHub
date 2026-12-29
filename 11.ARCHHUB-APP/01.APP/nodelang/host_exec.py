@@ -117,6 +117,10 @@ class ConnectorUnreachable(ValueError):
     """The connector did not return its own tool list."""
 
 
+class ConnectorNotConnected(ConnectorUnreachable):
+    """The person has not signed in to this connector yet; the card that needs it offers Connect."""
+
+
 def programs():
     return [{"id": key, "label": label} for key, label in PROGRAMS]
 
@@ -768,7 +772,10 @@ _LABELS = {
     "outlook-imap": "Company mail",
     "dropbox": "Dropbox",
     "office": "Office",
+    "host": "Programs",
+    "revit": "Revit",
 }
+_ACTION_WORDS = {"revit.verb": "Run a Revit command", "host.launch": "Open a program"}
 _NOT_A_CONNECTOR = frozenset({"connector.rows"})
 _COM_WRITE = frozenset({"outlook.reply_draft", "outlook.forward_draft"})
 _PROGRAM_PREFIX = ("max.", "rhino.", "blender.")
@@ -799,7 +806,11 @@ def _actions_of(connector_id):
         for name in sorted(ENGINES):
             if _connector_id(name) != connector_id:
                 continue
-            rows.append({"name": name, "title": name, "inputs": list(ACTION_FIELDS.get(name, ()))})
+            head, _dot, _rest = name.partition(".")
+            words = name.rpartition(".")[2].replace("_", " ")
+            if not connector_id.startswith(head):  # Office holds Excel and PDF actions: say whose it is
+                words = {"pdf": "PDF"}.get(head, head.capitalize()) + ": " + words
+            rows.append({"name": name, "title": _ACTION_WORDS.get(name, words[:1].upper() + words[1:]), "inputs": list(ACTION_FIELDS.get(name, ()))})
         if not rows:
             raise ConnectorUnreachable("Could not read actions.")
         return rows
@@ -874,11 +885,13 @@ def connector_actions(connector):
     try:
         rows = lister()
     except (OSError, ValueError) as exc:
-        raise ConnectorUnreachable("Could not read actions.") from exc
+        raise ConnectorUnreachable("Could not read actions: %s" % getattr(exc, "reason", exc)) from exc
     except Exception as exc:
         from . import notion_mcp
-        if isinstance(exc, (notion_mcp.NotionNotConnected, notion_mcp.NotionToolError)):
-            raise ConnectorUnreachable("Could not read actions.") from exc
+        if isinstance(exc, notion_mcp.NotionNotConnected):
+            raise ConnectorNotConnected("Notion is not connected.") from exc
+        if isinstance(exc, notion_mcp.NotionToolError):
+            raise ConnectorUnreachable("Could not read actions: %s" % exc) from exc
         raise
     if not isinstance(rows, list):
         raise ConnectorUnreachable("Could not read actions.")

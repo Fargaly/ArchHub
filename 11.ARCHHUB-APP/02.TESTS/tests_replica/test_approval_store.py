@@ -497,6 +497,38 @@ def test_a_project_approved_up_front_shows_no_card_except_a_host_model_write(tmp
     assert send(folder)["hold"]
 
 
+def test_a_session_sets_its_own_run_mode_while_settings_shows_everywhere(tmp_path, monkeypatch):
+    """The Session card and a card on the Canvas set the open session's mode in place; None follows Everywhere again,
+    a lock still wins, and Everywhere itself is never changed from a card."""
+    from nodelang import account_sync, hook_decision
+    from nodelang.nograph_server import JsonFile
+    from nodelang.session_files import new_document
+    from nodelang.settings_owner import RUN_MODE_LOCK_KEY, PreferenceScope, approvals_action
+    monkeypatch.setattr(account_sync, '_account', lambda: 'qa')  # saving a session looks up whose it is
+    config = hook_decision._settings_dir(os.environ)
+    workspaces = JsonFile(config / "workspaces.json", {"roots": []})
+    settings = JsonFile(config / "settings.json", {})
+    path = tmp_path / "check.archhub"
+    path.write_text(json.dumps(new_document("Check")), encoding="utf-8")
+
+    def owner():
+        return PreferenceScope(settings, workspaces, path, current_path=lambda: path)
+
+    before = approvals_action(owner(), "readApprovals", [])
+    assert owner().selected() == "User" and before["levels"]["Session"] == "" and before["mode"] == before["levels"]["Everywhere"]
+    held = approvals_action(owner(), "setApprovals", ["Session", "Plan only"])
+    assert (held["mode"], held["level"], held["levels"]["Session"]) == ("Plan only", "Session", "Plan only")
+    assert held["levels"]["Everywhere"] == before["levels"]["Everywhere"]
+    assert approvals_action(owner(), "setApprovals", ["Session", None])["level"] == "Everywhere"
+    with pytest.raises(ValueError):
+        approvals_action(owner(), "setApprovals", ["Session", "Anything goes"])
+    settings.update({RUN_MODE_LOCK_KEY: True})
+    with pytest.raises(ValueError, match="locked"):
+        approvals_action(owner(), "setApprovals", ["Session", "Run without asking"])
+    with pytest.raises(ValueError, match="Open a session"):
+        approvals_action(PreferenceScope(settings, workspaces), "setApprovals", ["Session", "Plan only"])
+
+
 def APPROVED_ROW(workspaces):
     from nodelang import hook_decision
     return (workspaces.read()["roots"][0].get("settings") or {}).get(hook_decision.RUN_MODE_ROW)

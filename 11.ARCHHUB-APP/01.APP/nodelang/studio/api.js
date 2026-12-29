@@ -411,7 +411,7 @@ async function refreshAgents() {
   workingAgents=inventory.map(a=>{
    if(a.presence==='unknown')a=unknownAgent(a,workingAgents.find(row=>row.id===a.id));
    return {...a,runtime:a.runtime||a.id,ini:(a.name||a.id||'A').slice(0,1),
-    col:a.col||window.AH?.inkSoft,model:a.model||'Model not reported',task:a.task||a.sessions?.[0]?.task||'Idle'};
+    col:a.col||window.AH?.inkSoft,model:a.model||'',task:a.task||a.sessions?.[0]?.task||'Idle'};
   });
   projectProviders(graph);return state.agents;
  } catch(error) {
@@ -441,9 +441,9 @@ function projectUpdate(data) {
  const update={state:data.state||'unavailable',installed:data.current_build||'',next:data.available_build||'',
   available:data.state==='ready'&&!!data.available_build&&data.restart_supported===true,
   restartSupported:data.restart_supported===true,restartRefusal:data.restart_refusal||'',
-  detail:data.detail||'Update status unavailable',updatedFrom:data.updated_from||'',updatedTo:data.updated_to||'',
+  checkFailed:data.check_failed===true,detail:data.detail||'Update status unavailable',updatedFrom:data.updated_from||'',updatedTo:data.updated_to||'',
   // Release status (quiet_update.release_status), the same answer the release.status tool and node give.
-  release:data.release&&typeof data.release==='object'?{line:String(data.release.line||''),
+  release:data.release&&typeof data.release==='object'?{line:String(data.release.line||''),installed:String(data.release.installed||''),
    latest:String(data.release.published?.build_id||''),upToDate:data.release.up_to_date===true,
    train:data.release.train?{title:String(data.release.train.title||''),eta:String(data.release.train.eta||'')}:null}:(state.update?.release||null)};
  publish({update});return copy(update);
@@ -462,7 +462,7 @@ async function refreshApplicationUpdate(background=false) {
   if(generation!==updateGeneration)return copy(state.update);
   const delay=[5000,15000,60000,300000][Math.min(updateReadFailures++,3)];
   updateReadAfter=Date.now()+delay;
-  projectUpdate({state:'failed',current_build:state.update.installed,detail:error.message});
+  projectUpdate({state:'failed',check_failed:true,current_build:state.update.installed,detail:error.message});
   if(!state.connectionNotice||state.connectionNotice==='Checking for updates…')publish({connectionNotice:'Checking for updates…'});
   if(!background)throw error;
   return copy(state.update);
@@ -478,7 +478,7 @@ async function updateAction(action) {
  catch(error){
   // A refused restart (agents busy, unsaved work) is temporary: re-read the guard so the offer and its Update
   // control come back. Any other action's failure, or a status read that fails too, stays a failure.
-  if(generation===updateGeneration){if(action==='reload')refused=error;else projectUpdate({state:'failed',current_build:state.update.installed,detail:error.message});}
+  if(generation===updateGeneration){if(action==='reload')refused=error;else projectUpdate({state:'failed',check_failed:action==='check',current_build:state.update.installed,detail:error.message});}
   throw error;
  }finally{
   updateActionPending=false;
@@ -528,7 +528,7 @@ document.addEventListener('visibilitychange',()=>{watchRefresh();reportedSurface
 window.addEventListener('pagehide',stopRefresh);
 window.addEventListener('pageshow',watchRefresh);
 const canvasOperation=(op,args)=>[
- 'project_schedules','list_skills','library_ports',
+ 'project_schedules','list_skills','library_ports','connect_agent','office_rules',
  'mcp_servers','add_mcp_server','remove_mcp_server','set_mcp_server_enabled',
  'discover_mcp_tools','reconnect_mcp','sign_in_mcp_server','prepare_mcp_tool'
 ].includes(op)
@@ -1344,6 +1344,8 @@ api.setHostEffect=(key,on)=>settingsAction('setHostEffect',[key,on]);
 api.acceptHookDrift=()=>settingsAction('acceptHookDrift');
 api.hostPrograms=()=>settingsAction('hostPrograms');
 api.hostProgramState=host=>settingsAction('hostProgramState',[host]);
+// Notion's own sign-in opens in the browser; this answers when he has allowed it or it was refused.
+api.connectNotion=async()=>{const result=await request('/api/universal/notion-connect',{});if(result.ok===false||result.connected===false)throw Error(result.error||result.message||'Notion sign-in did not complete.');return result;};
 api.connectorActions=connector=>settingsAction('connectorActions',[connector]);
 api.connectorPreview=(connector,action,args)=>settingsAction('connectorPreview',[{connector,action,args}]);
 api.setPermissions=values=>settingsAction('setPermissions',[values]);
@@ -1904,7 +1906,42 @@ api.signInMcpServer=async id=>{const result=await canvasOperation('sign_in_mcp_s
 api.setMcpServerEnabled=async(id,on)=>{const result=await canvasOperation('set_mcp_server_enabled',[id,on]);publish({mcpServers:result});return result;};
 // The provider's own sign-in opens in his browser; Subscriptions shows the new state on the app's next provider read.
 api.signInProvider=async id=>{const result=await canvasOperation('provider_sign_in',[id]);return result;};
+// One assistant's end-of-turn check: read it, or install the plan he was shown (its digest).
+api.agentChecks=(client,digest)=>canvasOperation('agent_checks',digest?[client,digest]:[client]);
+// Connect an agent where he is: install, sign in or start it, then wait until this PC shows it open. Settings › Agents
+// and a session's agent list share this; state.agentConnect[id] is {text} while it works and {error} when it could not.
+const agentConnects=new Map();
+api.connectAgent=id=>{
+ if(agentConnects.has(id))return agentConnects.get(id);
+ const epoch=accountEpoch,show=row=>{if(epoch===accountEpoch)publish({agentConnect:{...state.agentConnect,[id]:row}});};
+ const waits={sign_in:['Finish signing in in the window that opened…','Sign-in was not finished. Connect again to retry.'],
+  start:['Starting…','It was opened, but ArchHub does not see it running yet. Connect again to retry.']};
+ const run=(async()=>{
+  const read=async()=>{
+   const next=await canvasOperation('connect_agent',[id]);
+   if(epoch!==accountEpoch)throw Error('Your account changed. Connect again.');
+   return next;
+  };
+  show({text:'Checking…'});
+  // How long to wait, and how often to look, come from the server with each step.
+  let acted='',until=0,now=await read();
+  while(now.step!=='ready'){
+   const {step,dependency,refresh_s,wait_s}=now;
+   if(step!==acted){
+    acted=step;
+    if(step==='install'){show({text:'Installing…'});const result=await api.manageDependency(dependency,'Install');if(result?.ok===false)throw Error(result.reason||result.error||'It could not be installed.');now=await read();continue;}
+    show({text:waits[step][0]});until=Date.now()+wait_s*1000;
+    await canvasOperation('connect_agent',[id,true]);
+   }else if(step==='install'||Date.now()>until)throw Error(waits[step]?.[1]||'It was installed, but ArchHub cannot find it on this PC.');
+   await new Promise(done=>window.setTimeout(done,refresh_s*1000));
+   now=await read();
+  }
+  await refreshAgents();show(null);return {ok:true};
+ })().catch(error=>{show({error:error.message});return {ok:false,reason:error.message,shown:true};}).finally(()=>agentConnects.delete(id));
+ agentConnects.set(id,run);return run;
+};
 async function communityOperation(op,args=[]){const result=await canvasOperation(op,args);publish({community:{...state.community,...result}});return result;}
+api.refreshOfficeRules=async()=>{const result=await canvasOperation('office_rules',[]);publish({baboomStandard:result});return result;};
 api.refreshCommunity=()=>communityOperation('community_state');
 api.subscribeCommunity=id=>communityOperation('subscribe_community',[id]);
 api.reviewCommunityPattern=(id,decision)=>{
@@ -2419,6 +2456,7 @@ function queueAutosave(){
  },Number(state.canvasPolicy?.viewport_commit_debounce_ms??140));
 }
 // The open file is shared with agents: pick up their edits (file revision), no background solve.
+let headPending=false;
 async function pollFile(force=false){
  if(!desktopAdmitted()){beat();return;}
  reportEditState();  // on the file poll's own cadence (canvasPolicy.file_poll_ms)
@@ -2428,7 +2466,9 @@ async function pollFile(force=false){
  if(!sessionDocument||localDirty||!force&&document.hidden||navigation!==fileNavigation)return;
  const id=sessionDocument.id,path=sessionPath;
  const current=()=>navigation===fileNavigation&&path===sessionPath&&sessionDocument?.id===id&&!localDirty;
- const head=await sessionRequest('head',{path,id});
+ if(headPending&&!force)return;  // one check at a time: a slow answer never piles up and fills the window's connections
+ headPending=true;
+ const head=await sessionRequest('head',{path,id}).finally(()=>{headPending=false;});
  if(!current()||head.revision<=sessionRevision)return;
  const read=await sessionRequest('read',{path,id});
  if(!current()||read.document?.id!==id||read.revision<=sessionRevision)return;
@@ -2611,7 +2651,7 @@ api.addNode=async(name,position={})=>{
   if(reservation&&!document.hidden&&window.requestAnimationFrame){
    await new Promise(resolve=>{const timer=setTimeout(resolve,Number(state.canvasPolicy?.viewport_commit_debounce_ms??140));window.requestAnimationFrame(()=>window.requestAnimationFrame(()=>{clearTimeout(timer);resolve();}));});
    if(scope!==scopeEpoch+':'+state.graph.id||document.hidden||!sessionDocument?.nodes.some(n=>n.id===node.id))return shown();
-   const detail={reserved:[...insertionReservations].filter(point=>point!==reservation&&point.scope===scope),nodeId:node.id,point:null,error:null};
+   const detail={reserved:[...insertionReservations].filter(point=>point!==reservation&&point.scope===scope),nodeId:node.id,at:{x:position.x,y:position.y},point:null,error:null};
    window.dispatchEvent(new CustomEvent('archhub:canvas-insertion',{detail}));
    if(detail.point&&(detail.point.x!==position.x||detail.point.y!==position.y))await api.moveNodes({[node.id]:{x:detail.point.x,y:detail.point.y}});
    if(detail.point)Object.assign(reservation,detail.point);

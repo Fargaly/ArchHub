@@ -367,11 +367,13 @@ def live_agents(with_status=False):
                        'pids': [entry['pid'] for entry in ([row['native_process']] if row.get('native_process') else [])
                                 + list(row.get('process_lineage') or [])]})
     if with_status:
-        from .agent_status import _claude, _codex
+        from .agent_status import _claude, _codex, session_model
         from .workshop import console_seat
         seats = console_seat.peek_many(sorted({pid for a in agents if a['app'] not in ('claude',) for pid in a['pids'][:4]}))
         for agent in agents:
             state = None
+            if agent['native_session_id'] and not agent['model']:
+                agent['model'] = session_model(agent['app'], agent['native_session_id'])
             if agent['native_session_id'] and agent['app'] == 'codex':
                 state, source = _codex(agent['native_session_id']), 'codex rollout'
             elif agent['native_session_id'] and agent['app'] == 'claude':

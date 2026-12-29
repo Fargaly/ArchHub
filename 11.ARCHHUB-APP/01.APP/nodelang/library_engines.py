@@ -2201,7 +2201,7 @@ LIBRARY_PRESENTATION = (
         ("n_file", "File", "A local file value"),
         ("n_colour", "Colour", "A hex colour value"),
         ("n_parameter", "Parameter", "Set by whoever runs this graph"),
-        ("n_slider", "Slider", "A bounded numeric input"),
+        ("n_slider", "Slider", "A number set by dragging between two limits"),
         ("n_run", "Run button", "Starts the graph when you press Run"),
     )),
     ("host", (
@@ -2564,6 +2564,8 @@ def _param_kind(item_id, name, value, ports, explicit):
         return "number"
     if item_id == "n_yesno" and name == "value":
         return "bool"
+    if item_id in ("math_expression", "math_series") and name in ("a", "b", "c", "x", "y", "start"):
+        return "number"
     source = {port.get("id"): port.get("type") for port in (ports or {}).get("source") or ()}
     if name == "value" and source.get("value") == "number":
         return "number"
@@ -2660,7 +2662,7 @@ def _type_entry(entry):
         if spec and spec[0] == "number":
             low, high = spec[1]["min"], spec[1]["max"]
             _within(name, coerced, low, high)
-        if entry.get("id") == "n_number" and name == "value":
+        if entry.get("id") in ("n_number", "n_slider") and name == "value":
             low, high = params.get("min"), params.get("max")
             low = None if low in ("", None) else low
             high = None if high in ("", None) else high
@@ -2675,7 +2677,7 @@ def _type_entry(entry):
         if kind in ("number", "integer") and name not in ("min", "max") and high is not None:
             definition["max"] = high
         definitions.append(definition)
-    if entry.get("id") == "n_number":
+    if entry.get("id") in ("n_number", "n_slider"):
         _within("value", params.get("value"), params.get("min"), params.get("max"))
         for definition in definitions:
             if definition["id"] == "value":
@@ -3511,6 +3513,35 @@ def _read_published_ba_index(sources: list[Path]) -> list[dict]:
         return []
     items = payload.get("items") if isinstance(payload, Mapping) else payload
     return [dict(item) for item in items if isinstance(item, Mapping)] if isinstance(items, list) else []
+
+
+def office_rules() -> dict:
+    """The office standard's own published list (search.json, kind Standard) as {code, title}, or why there is none."""
+    sources, checked = _ba_library_sources()
+    published = _find_first_file(sources, tuple(prefix + "search.json" for prefix in (
+        "52.03-BA-STANDARD/12.BABOOM-PUBLISH/02.REPO/", "12.BABOOM-PUBLISH/02.REPO/", "")))
+    if published is None:
+        # An office share holds the documents themselves: 04-DOCUMENTS/BA-STD-01-NAMING-V2.0.docx.
+        named = {}
+        for root in sources:
+            for path in sorted((root / "04-DOCUMENTS").glob("*-STD-*.docx")):
+                match = re.fullmatch(r"(.+?-STD-\d+)-(.+?)(?:-V[\d.]+)?", path.stem)
+                if match:
+                    named[match[1]] = match[2].replace("-", " ").capitalize()
+        if named:
+            return {"rules": [{"code": code, "title": named[code]} for code in sorted(named)], "reason": ""}
+        return {"rules": [], "reason": "No published standard in %s." % ", ".join(str(root) for root in sources)
+                if sources else _unreachable_office(checked)[1]}
+    try:
+        rows = json.loads(published.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        return {"rules": [], "reason": "The published standard could not be read: %s" % exc}
+    rules = []
+    for row in rows if isinstance(rows, list) else ():
+        if isinstance(row, list) and len(row) > 1 and row[1] == "Standard":
+            code, _, title = str(row[0]).partition(" ")
+            rules.append({"code": code, "title": title or code})
+    return {"rules": rules, "reason": "" if rules else "%s lists no standards." % published}
 
 
 def _filter_office_items(rows: list[dict], query: str) -> list[dict]:

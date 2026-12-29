@@ -112,6 +112,17 @@ def read_transcript(runtime, native_id):
                    'limited': path.stat().st_size > 2 * 1024 * 1024 or len(messages) > 200 or len(calls) > 500})
 
 
+def session_model(runtime, native_id):
+    """The model this session last answered with, from its own transcript; '' when it names none."""
+    path = indexed_transcript(runtime, native_id)
+    for row in reversed(_tail_rows(path)) if path else ():
+        held = row.get('payload' if runtime == 'codex' else 'message') if isinstance(row, dict) else None
+        model = held.get('model') if isinstance(held, dict) else None
+        if isinstance(model, str) and model and not model.startswith('<'):   # Claude Code writes <synthetic> on its own notices
+            return model
+    return ''
+
+
 def _codex(native_id):
     path = indexed_transcript('codex', native_id)
     if path is None:

@@ -23,7 +23,7 @@ _runtime_process_cache = {}
 # Desktop hosts and services supply presence through declarations, not helpers.
 _PROCESS_ROLES = {
     'claude': (('/windowsapps/', '/anthropicclaude/', '/claude/app/', '/claude.app/'), ()),
-    'codex': (('/codex.app/', '/chatgpt.app/'), ('app-server', 'exec-server', 'mcp-server')),
+    'codex': (('/codex.app/', '/chatgpt.app/', '/windowsapps/openai.codex'), ('app-server', 'exec-server', 'mcp-server')),
     'gemini': ((), ('--acp', '--experimental-acp')),
     'opencode': (('/@opencode-aidesktop/', '/opencode.app/', '/opencode-desktop/',
                   '/opencode desktop/', '/programs/opencode/'), ('serve', 'web', 'acp')),
@@ -33,6 +33,14 @@ _PROCESS_ROLES = {
 _COMMAND_VALUE_OPTIONS = {'-c', '--config', '-p', '--profile', '-C', '--cd',
                           '-m', '--model', '--enable', '--disable', '--local-provider',
                           '-s', '--sandbox', '-a', '--ask-for-approval', '--add-dir', '-i', '--image'}
+
+
+def _open_app(process):
+    """The agent whose own desktop app this process belongs to, else None."""
+    stem, argv = Path(process.name()).stem.casefold(), process.cmdline()
+    runtime = {'chatgpt': 'codex', 'opencode-desktop': 'opencode'}.get(stem, stem)
+    executable = (argv[0] if argv else '').replace('\\', '/').casefold()
+    return runtime if any(part in executable for part in _PROCESS_ROLES.get(runtime, ((), ()))[0]) else None
 
 
 def _process_runtime(process, *, include_services=False):
@@ -67,6 +75,8 @@ def _process_runtime(process, *, include_services=False):
         if (argument in services and not include_services) or argument == '--type' or argument.startswith('--type='):
             return None
         if not argument.startswith('-'):
+            if argument in ('login', 'auth') and not include_services:
+                return None  # the CLI's own sign-in window, not an agent that can work
             break  # Later positional words belong to the session/task.
         skip_value = argument in _COMMAND_VALUE_OPTIONS
     return runtime
@@ -194,9 +204,10 @@ def discover_runtime_processes():
     processes = {}
     cache = {}
     candidates = {}
+    apps = set()  # agents whose desktop app is open: running, with no terminal session of its own
     complete = True
     username = psutil.Process().username()
-    executable_names = {name for definition in RUNTIMES.values() for name in definition['executables']} | {'node','goose','antigravity'}
+    executable_names = {name for definition in RUNTIMES.values() for name in definition['executables']} | {'node','goose','antigravity','chatgpt','opencode-desktop'}
     for index, (pid, info) in enumerate(table.items()):
         if index >= 8192 or time.monotonic() >= deadline:
             complete = False
@@ -208,13 +219,17 @@ def discover_runtime_processes():
             created = process.create_time()
             key = (pid, created, info['name'], info['ppid'])
             if key in _runtime_process_cache:
-                runtime = _runtime_process_cache[key]
+                runtime, app = _runtime_process_cache[key]
             else:
-                runtime = _process_runtime(process) if process.username() == username else None
+                own = process.username() == username
+                runtime = _process_runtime(process) if own else None
+                app = _open_app(process) if own else None
                 if psutil.Process(pid).create_time() != created:
                     complete = False
                     continue
-            cache[key] = runtime
+            cache[key] = runtime, app
+            if app:
+                apps.add(app)
             if runtime:
                 candidates[pid] = {'runtime':runtime, 'pid':pid, 'created_at':created}
         except psutil.NoSuchProcess:
@@ -230,7 +245,7 @@ def discover_runtime_processes():
             observed = parent
         processes[(observed['runtime'], observed['pid'], observed['created_at'])] = observed
     _runtime_process_cache = cache
-    return {'processes':list(processes.values()), 'complete':complete, 'observed_at':time.time()}
+    return {'processes':list(processes.values()), **({'apps':sorted(apps)} if apps else {}), 'complete':complete, 'observed_at':time.time()}
 
 
 def _observed_runtime(peer):

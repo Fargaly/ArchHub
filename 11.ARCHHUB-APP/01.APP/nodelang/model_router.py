@@ -452,6 +452,7 @@ SUBSCRIPTION_CLIS = (
 ASSISTANT_INSTALL_PATHS = {
     "antigravity": (("LOCALAPPDATA", "Programs", "Antigravity", "Antigravity.exe"),),
     "opencode": (("LOCALAPPDATA", "Programs", "@opencode-aidesktop", "OpenCode.exe"),
+                 ("LOCALAPPDATA", "Programs", "@opencode-aidesktop", "opencode-desktop.exe"),
                  ("USERPROFILE", ".opencode", "bin", "opencode.exe")),
 }
 _DISCOVER = object()
@@ -1097,18 +1098,33 @@ def cli_signed_in(row_id, environ=None):
 
 def sign_in_launch(row_id, *, environ=None, popen=None, startfile=None):
     """Open the provider's own sign-in on his click: its CLI login in a console, or its app."""
-    import subprocess
     known = {row: executable for row, _name, executable in SUBSCRIPTION_CLIS}
     if row_id not in known:
         raise ModelRouteRefused("ArchHub has no sign-in for %s." % row_id)
     found = find_assistant(known[row_id], environ)
     if not found:
         raise ModelRouteRefused("Install %s first, then sign in." % row_id)
-    command = CLI_SIGN_IN.get(row_id)
-    if command is None:
+    return _open_assistant(found, CLI_SIGN_IN.get(row_id), "ArchHub sign-in", popen, startfile)
+
+
+def start_assistant(row_id, *, environ=None, popen=None, startfile=None):
+    """Open an installed, signed-in agent on his click: its CLI in a console of its own, or its app."""
+    known = {row: (name, executable) for row, name, executable in SUBSCRIPTION_CLIS}
+    if row_id not in known:
+        raise ModelRouteRefused("ArchHub cannot start %s." % row_id)
+    name, executable = known[row_id]
+    found = find_assistant(executable, environ)
+    if not found:
+        raise ModelRouteRefused("%s is not installed on this PC." % name)
+    return _open_assistant(found, None if CLI_SIGN_IN.get(row_id) is None else (), name, popen, startfile)
+
+
+def _open_assistant(found, command, title, popen, startfile):
+    import subprocess
+    if command is None or "@opencode-aidesktop" in found.casefold():   # a desktop app takes no CLI words
         (startfile or os.startfile)(found)
         return {"ok": True, "opened": "app"}
-    (popen or subprocess.Popen)(["cmd.exe", "/c", "start", "ArchHub sign-in", "cmd.exe", "/k", found, *command])
+    (popen or subprocess.Popen)(["cmd.exe", "/c", "start", title, "cmd.exe", "/k", found, *command])
     return {"ok": True, "opened": "console"}
 
 

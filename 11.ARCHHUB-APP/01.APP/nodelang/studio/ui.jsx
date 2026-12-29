@@ -803,6 +803,7 @@
     return Object.hasOwn(arabicLabels, label) ? arabicLabels[label] : label;
   }
   window.UI = {
+    SettingCompanion,
     productLabel,
     shortcutFor, shortcutFromEvent, matchesShortcut,
     Soon,

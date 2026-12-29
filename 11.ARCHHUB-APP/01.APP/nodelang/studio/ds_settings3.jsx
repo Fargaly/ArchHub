@@ -822,7 +822,19 @@
       options:owner?.options??(Array.isArray(spec[4])?spec[4]:[])};
   }
   // Agents on this PC: the runtime each gate row reports on (workshop_live.live_agents 'app').
-  const GATE_APPS={'Claude Code':'claude',Codex:'codex',OpenCode:'opencode','Gemini CLI':'gemini',BABOOM:'baboom',Antigravity:'antigravity'};
+  const GATE_APPS={'Claude Code':'claude-code',Codex:'codex',OpenCode:'opencode','Gemini CLI':'gemini-cli',BABOOM:'baboom',Antigravity:'antigravity'};
+  // Design 'gate' row: one pill for the state, and Install gates only where a gate is missing. It installs from this row.
+  function GateRow({label,client}) {
+    const u=useApp(),shape=report=>({status:report?.state?'loaded':'empty',report});
+    const [load,setLoad,retry]=useOwnerRead(label+' gates',()=>api.agentChecks(client),shape,{},null);
+    if(load.status==='waiting')return <span role="status">Reading…</span>;
+    if(load.status==='error')return <ReadRefused load={load} retry={retry}/>;
+    if(load.status==='empty')return <span role="status">The app reported no gate state.</span>;
+    const {state,reason,plan}=load.report;
+    if(load.status==='loaded'&&state==='configured')return <Chip c={A.ok}>Gates on</Chip>;
+    if(!plan)return <span className="muted">{reason}</span>;
+    return <><Chip c={A.warn}>{state==='migration_available'?'Gate points elsewhere':'Gate missing'}</Chip><Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.confirm('Install the gate in '+label+'?',()=>api.agentChecks(client,plan.digest).then(report=>{setLoad(shape(report));return report;}),{detail:plan.description,confirmLabel:'Install'})},event)}>Install gates</Btn></>;
+  }
   // Settings > Updates: one choice over the two update owner values (application_update.default_update_policy).
   const UPDATE_MODES={'Install when idle':[true,true],'Ask me first':[false,true],'Install when I quit':[true,false]};
   function UpdateModeControl({label,options}) {
@@ -906,7 +918,7 @@
     // No Projects or Look row from the Settings owner means its read has not answered (or failed), not that the row
     // is unbuilt: say so with Retry instead of marking every row "Coming soon".
     if(!(s.settings||[]).some(row=>/^(Projects|Appearance)\./.test(row.id)))
-      return <span className="sheet-owner-unread" role="status" data-design="settings.unread">{s.controlErrors?.settings||'Settings not read yet'} <Btn sm aria-label={'Retry reading '+label} onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.refreshSettingsControls())},event)}>Retry</Btn></span>;
+      return <span className="sheet-owner-unread" role="status" data-design="settings.unread">{s.controlErrors?.settings||'Reading…'} {s.controlErrors?.settings&&<Btn sm aria-label={'Retry reading '+label} onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>api.refreshSettingsControls())},event)}>Retry</Btn>}</span>;
     let control;
     switch(type){
       case 'seg': control=<div className="sheet-segments" role="group" aria-label={label}>{options.map(option=><button type="button" disabled key={option} onClick={event=>executeAction('projects.controls.activate',{handler:()=>{}},event)}>{option}</button>)}</div>; break;
@@ -962,7 +974,7 @@
         case 'canvasWs': return <details><summary>Manage workspaces</summary><WorkspaceRows/></details>;
         case 'settingsScope': return <select aria-label={label} disabled={scopeDisabled} value={s.settingsScope||'User'} onChange={e=>chooseScope(e.target.value)}>{['User','Workspace','Session'].map(item=><option key={item} disabled={item!=='User'&&!s.settingsScopes?.[item]}>{item}</option>)}</select>;
         case 'activeWs': return <select aria-label={label} disabled={scopeDisabled} value={s.settingsScope==='Workspace'?destination?.workspace||'':''} onChange={selectWorkspace}><option value="" disabled>Choose a workspace</option>{(s.workspaces||[]).filter(w=>!w.builtIn&&w.available!==false).map(w=><option value={w.id} key={w.id}>{w.name}</option>)}</select>;
-        case 'secrets': return actButton('Manage protected connections',()=>u.go('settings/Connections'));
+        case 'secrets': return actButton('Manage protected connections',()=>u.show('My secrets'));
         case 'auditLog': return actButton('Open',()=>u.show('Receipts'));
         case 'profileIO': return actButton('Export or import',()=>u.show('Settings profile'));
         case 'sysgraph': return <SystemMap/>;
@@ -982,12 +994,7 @@
         case 'askTranscribe': return <><span className="muted">Always on · transcription starts only after everyone agrees</span>{actButton('Open Meetings',()=>u.go('meetings'))}</>;
       }
       if(id.startsWith('gate.')){
-        const agent=(s.agents||[]).find(a=>a.name===label);
-        // Design 'gate' row: one pill for the state, and Install gates only where a gate is missing.
-        if(agent?.gate==='live')return <Chip c={A.ok}>Gates on</Chip>;
-        const live=(s.liveAgents||[]).find(a=>a.app===GATE_APPS[label]||a.name===label);
-        if(!agent&&!live)return <Chip c={A.inkSoft}>Not running on this PC</Chip>;
-        return <><Chip c={A.warn}>{agent?.gate==='missing'?'Stop gate missing':'Gates '+(live?.governance||'not checked')}</Chip>{actButton('Install gates',()=>u.go('settings/Hooks'))}</>;
+        return <GateRow key={label} label={label} client={GATE_APPS[label]}/>;
       }
       if(APP_SETTING_ROWS[id])return <AppSettingControl id={id} label={label}/>;
       return <UpcomingControl spec={spec}/>;
@@ -1247,16 +1254,20 @@ ConnectionsAction1: (c, event) => (() => c.host ? u.go(c.connected?'watcher':'se
       projConf:<select aria-label="Confidentiality" disabled={!register||workspace?.builtIn} value={workspace?.policy?.privacy||''} onChange={event=>{const privacy=event.target.value;return u.act(()=>api.setWorkspaceRules(workspace.id,{privacy}));}}>
         <option value="" disabled>Choose privacy</option>{['Internal','Confidential','Secret'].map(item=><option key={item}>{item}</option>)}</select>
     };
+    controls.projEnd=<input type="date" aria-label="Project end date" disabled={!register} min={new Date().toISOString().slice(0,10)} value={register?.endDate||''}
+      onChange={event=>{const endDate=event.target.value;return u.act(()=>api.updateProjectRegister(workspace,register.number||'',Boolean(register.override),{endDate}));}}/>;
+    const projects=s.workspaces.filter(row=>!row.builtIn && row.available !== false);
     const stage=s.settings.find(row=>row.id==='Projects.Stage');
     if(stage)controls.projStage=<SettingControl row={stage}/>;
     return <form aria-label="Edit project register" onSubmit={event=>{event.preventDefault();if(changed)runAction('settings.ds_settings3.SaveProjectRegister',event);}}>
       <window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/>
+      <div className="sheet-property-row"><span className="sheet-property-copy">Project<small>{projects.length?'The rows below belong to the project chosen here':'Add a project folder to fill in the rows below'}</small></span>
+        <div className="sheet-property-control">{projects.length?<select aria-label="Registered project" value={workspace?.id || ''} onChange={event=>u.act(()=>api.selectWorkspace(event.target.value))}>
+          <option value="" disabled>Choose a project</option>{projects.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select>
+          :<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.pickWorkspace()},event)}>Add a project folder</Btn>}</div></div>
       {fields.map(spec=><div key={spec[0]} className="sheet-property-row">{(({label,help})=><span className="sheet-property-copy">{label}<small>{help}</small></span>)(specText(s.settings,'Projects',spec))}
         <div className="sheet-property-control">{controls[spec[0]]||<UpcomingControl spec={spec}/>}</div></div>)}
-      <details><summary>Registered project</summary>
-      <label>Registered project<select aria-label="Registered project" value={workspace?.id || ''} onChange={event=>u.act(()=>api.selectWorkspace(event.target.value))}>
-        <option value="" disabled>Choose a project</option>{s.workspaces.filter(row=>!row.builtIn && row.available !== false).map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
-      {register&&<>        {registerField('namingRegister', 'Naming register', naming, setNaming)}
+      {register&&<details className="sheet-registers"><summary>Registers of this project</summary>        {registerField('namingRegister', 'Naming register', naming, setNaming)}
         {registerField('issuedRegister', 'Issued register', issued, setIssued)}
         {registerField('issuedDestination', 'Issued destination folder', destination, setDestination)}
         <small>The naming and issued-containers registers this project has adopted. ArchHub keeps only where they are, never their contents.</small>
@@ -1264,7 +1275,7 @@ ConnectionsAction1: (c, event) => (() => c.host ? u.go(c.connected?'watcher':'se
           {pick.state === 'error' && <div role="alert"><p>{pick.error}</p><window.UI.RegisteredActionStatus state={{status:'error',message:pick.error}} retry={()=>pick.retry()}/></div>}
           {pick.state === 'empty' && <span className="visually-hidden">No file chosen.</span>}
           {pick.state === 'loaded' && <span className="visually-hidden">{pick.result?.path ? 'Register chosen; save to keep it.' : 'Nothing chosen; the register is unchanged.'}</span>}</div>
-</>}</details>
+</details>}
       {register&&<button type="submit" className="sheet-action" disabled={saving||!changed}>Save register</button>}
     </form>;
   }
@@ -1644,7 +1655,7 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
     },[focusSection,page,sources,advancedOpen]);
 
     return <SearchCard.Provider value={searchTarget?.card||revealedCard}><div data-screen={'settings/'+currentCategory} data-settings-full={full?'1':'0'} className="settings-sheet-stage settings-reference"><section className="settings-sheet" aria-label="Settings"><header><h1>Settings</h1>
-      <label className="sheet-settings-scope" title="Which project these settings are for"><window.AHIcon name="folder" size={14}/><select aria-label="Which project" disabled={!s.settingsDestination || s.settingsScopePending || !(s.workspaces||[]).some(row=>!row.builtIn && row.available!==false)}
+      <label className="sheet-settings-scope" title={(s.workspaces||[]).some(row=>!row.builtIn && row.available!==false)?'Which project these settings are for':'No projects on this PC yet. These settings are for everything.'}><window.AHIcon name="folder" size={14}/><select aria-label="Which project" disabled={!s.settingsDestination || s.settingsScopePending || !(s.workspaces||[]).some(row=>!row.builtIn && row.available!==false)}
         value={s.settingsScope==='Workspace' ? s.settingsDestination?.workspace || '' : ''} onChange={event=>{
           const project=event.target.value, destination=s.settingsDestination;
           return act(async()=>{
@@ -1675,11 +1686,12 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
       <div className="sheet-design-body"><div className="sheet-design-cards"><div className="sheet-columns" hidden={!!needle || changedOnly}>
       {currentCategory==='Account'&&<AccountDesignCards focused={focused} checking={s.profile.checking&&!checkExpired}/>}
       {currentCategory==='Connections'&&<ConnectionDesignCards focused={focused} programNotice={sourceNotice('programs','Reading programs…')}/>}
-      {currentCategory==='Agents'&&<AreaDesignCards area="Agents" focused={focused} bodies={{approvals:<ApprovalsCard/>,agents:<><div className="sheet-agents" role="list"><p>One row per agent app. State and model are live; Connect opens Dependencies when an app is not running.</p>{agentNames.map(name=>{
+      {currentCategory==='Agents'&&<AreaDesignCards area="Agents" focused={focused} bodies={{approvals:<ApprovalsCard/>,agents:<><div className="sheet-agents" role="list"><p>One row per agent app. State and model are live. Connect installs, signs in or starts an app here.</p>{agentNames.map(name=>{
           const agent=reportedAgents.find(row=>row.name===name);
           const state=agent?.status_text||agent?.presence||'Status not reported';
-          return <div key={name} className="sheet-agent-tile" role="listitem"><span className="sheet-agent-mark" aria-hidden="true">{name.slice(0,1)}</span><div><b>{name}</b><small>{agent?.model||'Model not reported'}</small><small>{state}</small></div>{!agent||['stopped','missing'].includes(agent.presence)?<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>go('settings/Dependencies')},event)}>Connect</Btn>:<span>{state}</span>}</div>;
-        })}{sourceNotice('agents','Reading agents…')}{sources.agents?.ready&&!(s.agents||[]).some(agent=>agent.kind!=='observation')&&<p>No agents reported.</p>}</div><p className="sheet-session-summary" role="status">{s.agentSummary||status||'No agent sessions reported.'}</p><Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>act(api.listAgentsWorking)},event)}>{s.agentSummary==='Agent status is incomplete.'?'Check again':'Refresh'}</Btn></>,tools:<LibraryTools/>}} live={{
+          const held=(s.agentConnect||{})[agent?.id];
+          return <div key={name} className="sheet-agent-tile" role="listitem"><span className="sheet-agent-mark" aria-hidden="true">{name.slice(0,1)}</span><div><b>{name}</b>{agent?.model&&agent.model!=='Model not reported'&&<small>{agent.model}</small>}<small role={held?.error?'alert':'status'}>{held?.error||held?.text||state}</small></div>{agent&&['stopped','missing'].includes(agent.presence)?<Btn sm disabled={!!held?.text} aria-busy={!!held?.text} onClick={event=>executeAction('projects.controls.activate',{handler:()=>{void api.connectAgent(agent.id);}},event)}>{held?.text?'Connecting…':'Connect'}</Btn>:null}</div>;
+        })}{sourceNotice('agents','Reading agents…')}{sources.agents?.ready&&!(s.agents||[]).some(agent=>agent.kind!=='observation')&&<p>No agents reported.</p>}</div><div className="sheet-agents-foot"><p role="status">{s.agentSummary||status||'No agent sessions reported.'}</p><Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:()=>act(api.listAgentsWorking)},event)}>{s.agentSummary==='Agent status is incomplete.'?'Check again':'Refresh'}</Btn></div></>,tools:<LibraryTools/>}} live={{
         model:router?<select aria-label="Default model" value={router.default_model} onChange={event=>act(()=>api.setRouterSettings({default_model:event.target.value})).then(result=>{if(result)setRouter(result);})}>{[...new Set([router.default_model,...router.models,...router.fallback_models])].map(model=><option key={model}>{model}</option>)}</select>:sourceNotice('models','Reading models…'),
         // Longest reply, Creativity and Sampling breadth: the model router's generation values (router.json).
         ...Object.fromEntries([['maxTokens','max_tokens',1,32000,50],['temperature','temperature',0,2,0.1],['topP','top_p',0,1,0.05]].map(([id,key,min,max,step])=>[id,router?.generation?<input type="number" aria-label={{maxTokens:'Longest reply',temperature:'Creativity',topP:'Sampling breadth'}[id]} min={min} max={max} step={step} key={router.generation[key]} defaultValue={router.generation[key]} onBlur={event=>{const value=key==='max_tokens'?Math.round(event.target.valueAsNumber):event.target.valueAsNumber;if(event.target.value===''||!event.target.validity.valid||value===router.generation[key])return;act(()=>api.setRouterSettings({generation:{...router.generation,[key]:value}})).then(result=>{if(result)setRouter(result);});}} onKeyDown={event=>{if(event.key==='Enter')event.currentTarget.blur();}}/>:sourceNotice('models','Reading models…')])),
@@ -1708,7 +1720,7 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
       {isPcDesign&&<PcSettingsCards additional={additional} requested={requestedPage} page={currentCategory} advanced={advancedOpen} setAdvanced={setAdvancedOpen}/>}
       {currentCategory==='Projects'&&<AreaDesignCards area="Projects"
         bodies={{register:<ProjectRegister key={registerWorkspace?.id||'office'} workspace={registerWorkspace}/>}}
-        live={{stdVersion:<SessionStandardControl/>,projTpl:s.settings.some(row=>row.page==='Projects'&&row.label==='New project folders')?undefined:<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:openNewProject},event)}>Open New project</Btn>}}
+        live={{officeFolder:(row=>row&&<window.UI.SettingCompanion row={row}/>)(s.settings.find(row=>row.storageKey==='syncFiles'&&row.companion)),stdVersion:<SessionStandardControl/>,projTpl:s.settings.some(row=>row.page==='Projects'&&row.label==='New project folders')?undefined:<Btn sm onClick={event=>executeAction('projects.controls.activate',{handler:openNewProject},event)}>Open New project</Btn>}}
 />}
       </div>{!needle&&<div className="sheet-owner-cards">{sources.controls?.error&&sourceNotice('controls','Reading controls…')}{sources.controls?.ready&&<span className="visually-hidden">Settings loaded.</span>}{rowGroups.map(title=><section className="sheet-owner-card" key={title}><h3>{title}</h3>{currentCategory==='Appearance'&&title!=='Keyboard'&&!visibleRows.some(row=>groupTitle(row)===title)&&<p>{sources.controls?.ready?'No settings reported for this group.':!sources.controls?.error&&'Reading settings…'}</p>}{visibleRows.filter(row=>groupTitle(row)===title).map(row=><SettingControl key={row.id} row={row} raw={advancedOpen} />)}</section>)}{changedOnly&&changedKeys.length>0&&<section className="sheet-owner-card"><h3>Look - Keyboard</h3><KeyboardSettings changedOnly /></section>}{changedOnly&&!visibleRows.length&&!changedKeys.length&&<p>No settings differ from their defaults.</p>}</div>}</div>{!needle&&!changedOnly&&(outline.length>0||currentCategory==='Appearance')&&<aside className="sheet-design-side">{currentCategory==='Appearance'&&<section className="sheet-live-preview" aria-label="Live preview"><h3>Live preview</h3>{s.graph?.nodes?.length && window.UI.Canvas ? <>
         <div className="sheet-preview-stage" inert>

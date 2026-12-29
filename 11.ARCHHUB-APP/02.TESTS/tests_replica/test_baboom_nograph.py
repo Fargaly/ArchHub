@@ -301,3 +301,33 @@ def test_join_failure_closes_only_the_owned_runtime(tmp_path, monkeypatch):
     assert baboom_nograph.start(tmp_path, tmp_path) is None
     assert runtime.closed and baboom_nograph.brain() is None
     assert 'Workshop' in baboom_nograph.reason()
+
+
+def test_starting_baboom_again_keeps_the_one_that_runs_and_replaces_one_that_ended(tmp_path, monkeypatch):
+    import types
+    from nodelang import baboom_nograph, goose_adapter, goose_runtime
+
+    made = []
+
+    class Runtime:
+        def __init__(self, **_kwargs):
+            self.exit, self.closed = None, False
+            self.transport = types.SimpleNamespace(process=types.SimpleNamespace(poll=lambda: self.exit))
+            made.append(self)
+
+        def start(self):
+            return self
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(goose_runtime, 'GooseRuntime', Runtime)
+    monkeypatch.setattr(goose_adapter, 'GooseAdapter', lambda current: object())
+    monkeypatch.setattr(baboom_nograph, '_join_workshop', lambda *args: None)
+    for name, value in (('runtime', None), ('brain', None), ('error', ''), ('state_dir', tmp_path), ('require_access', None)):
+        monkeypatch.setitem(baboom_nograph._STATE, name, value)
+    first = baboom_nograph.start(tmp_path, tmp_path)
+    assert first is not None and baboom_nograph.start(tmp_path, tmp_path) is first and len(made) == 1
+    made[0].exit = 1
+    second = baboom_nograph.start(tmp_path, tmp_path)
+    assert second is not None and second is not first and made[0].closed and len(made) == 2

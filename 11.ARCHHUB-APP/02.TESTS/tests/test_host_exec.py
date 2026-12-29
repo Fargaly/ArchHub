@@ -801,6 +801,27 @@ def test_python_host_binds_a_parameter_and_stamps_a_pdf(tmp_path):
     _mode(None)
 
 
+def test_a_connector_that_is_not_connected_says_so_and_offers_connect(monkeypatch):
+    """The card shows the real reason; Connect is offered only when signing in is what is missing."""
+    from nodelang import notion_mcp
+
+    def signed_out():
+        raise notion_mcp.NotionNotConnected("never signed in")
+
+    def unreachable():
+        raise OSError("no network")
+
+    host_exec._ensure_registry()
+    monkeypatch.setitem(host_exec.LISTERS, "notion", signed_out)
+    with pytest.raises(host_exec.ConnectorNotConnected, match="Notion is not connected"):
+        host_exec.connector_actions("notion")
+    monkeypatch.setitem(host_exec.LISTERS, "notion", unreachable)
+    with pytest.raises(host_exec.ConnectorUnreachable, match="no network") as refused:
+        host_exec.connector_actions("notion")
+    assert not isinstance(refused.value, host_exec.ConnectorNotConnected)
+    assert "Excel: build workbook" in {row["title"] for row in host_exec.connector_actions("office")}
+
+
 def test_connector_call_lists_registered_outlook_and_gates_categorize():
     """Actions come from the connector registry. A categorize send waits; it is not sent."""
     _mode(None)

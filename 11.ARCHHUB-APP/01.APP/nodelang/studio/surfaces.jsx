@@ -11,6 +11,7 @@
   } = window.UI;
   // ArchHub menu › App health (design: archhub-directions diagDialog; "Logs & receipts" lives here, never a page).
   // Checks from their owners, and Activity from the run receipts beside every session file, notifications and the update.
+  const GATED = [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['gemini-cli', 'Gemini CLI'], ['antigravity', 'Antigravity']];
   function AppHealth({close}) {
     const s = useData(),
       u = useApp(),
@@ -26,15 +27,25 @@
         error => { if (current) setRuns({status: 'error', rows: [], message: error.message || String(error)}); });
       return () => { current = false; };
     }, [attempt, lastRun]);
-    const agents = (s.agents || []).filter(a => a.kind !== 'observation');
-    const ungated = agents.filter(a => a.gate === 'missing').map(a => a.name);
+    // The real end-of-turn checks, one read per assistant that has one (assistant_registration.hook_readiness).
+    const [gates, setGates] = React.useState({status: 'waiting', rows: []});
+    React.useEffect(() => {
+      let current = true;
+      Promise.all(GATED.map(([id, name]) => api.agentChecks(id).then(report => ({id, name, ...report}), error => ({id, name, state: 'error', reason: error.message || String(error)}))))
+        .then(rows => { if (current) setGates({status: 'loaded', rows: rows.filter(row => row.state !== 'not_installed')}); });
+      return () => { current = false; };
+    }, []);
+    const broken = gates.rows.filter(row => row.state !== 'configured'), fixable = broken.find(row => row.plan);
+    const gateWords = gates.status === 'waiting' ? 'Reading…' : !gates.rows.length ? 'No assistant with a gate is installed' : !broken.length ? gates.rows.length + ' agents gated'
+      : fixable ? broken.map(row => row.name).join(', ') + ': gate missing' : broken.map(row => row.name + ': ' + row.reason).join(' ');
+    const installGate = () => u.confirm('Install the gate in ' + fixable.name + '?', () => api.agentChecks(fixable.id, fixable.plan.digest).then(report => { u.show('App health'); return report; }), {detail: fixable.plan.description, confirmLabel: 'Install'});
     const live = (s.hosts || []).filter(h => h.state === 'connected' || h.state === 'listening').map(h => h.name || h.id);
     const go = route => () => { close(); return u.go(route); };
     const checks = [
-      [!ungated.length, 'Agent gates', ungated.length ? ungated.join(', ') + ' has no Stop gate' : agents.length + ' agents gated', ungated.length ? ['Install gates', go('settings/Agents')] : null],
+      [gates.status === 'loaded' && !broken.length, 'Agent gates', gateWords, fixable ? ['Install in ' + fixable.name, installGate] : null],
       [live.length > 0, 'Programs', live.length ? live.join(', ') + ' connected' : s.hostError || 'No program connected', live.length ? null : ['Programs', go('settings/Connections')]],
       [!!s.agentSummary && !/checking|incomplete/i.test(s.agentHealth || s.agentSummary), 'Agents', s.agentSummary || 'Checking running agents…', null],
-      [!!s.profile?.signedIn, 'Account', s.profile?.signedIn ? 'Signed in' : 'Not signed in', s.profile?.signedIn ? null : ['Sign in', go('settings/Account')]]
+      [!!s.profile?.signedIn, 'Account', s.profile?.signedIn ? 'Signed in' : 'Not signed in', s.profile?.signedIn ? null : ['Sign in', () => u.show('Sign in')]]
     ];
     const when = at => at ? new Date((at > 1e12 ? at : at * 1000)).toLocaleString([], window.UI.zoned()) : '';
     const activity = [

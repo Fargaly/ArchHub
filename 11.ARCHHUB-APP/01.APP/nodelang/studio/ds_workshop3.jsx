@@ -176,13 +176,29 @@
     const chat = threadChat(s, task), ended = (s.chatEnded || {})[task?.id || ''];
     return chat ? 'chat:' + chat : ended ? 'start:' + ended : null;
   }  // DESIGNSYS-050 4.9 AgentPicker: one styled To-list; an agent that has not joined is shown but cannot receive yet.
-  function AgentPicker({choices, to, setTo, startOpen = false, label = 'Recipient'}) {
+  function AgentPicker({choices, to, setTo, startOpen = false, label = 'Recipient', session = false}) {
     const [listOpen, setListOpen] = React.useState(startOpen);
     const chosen = choices.find(c => c.handle === to);
     return <div className="ws-to" onKeyDown={e => e.key === 'Escape' && setListOpen(false)}>
-      <button type="button" className="ws-link" aria-haspopup="listbox" aria-expanded={listOpen} aria-label={label} onClick={() => executeAction("ui.select", () => { if (!listOpen) api.listChatAgents?.(); setListOpen(!listOpen); })}>{chosen?.key === 'session' ? <span className="ws-to-icon" aria-hidden="true"><window.AHIcon name="workshop" size={13}/></span> : <window.UI.Av id={chosen?.name || to || 'BABOOM'} size={22}/>}<span className="recipient-name">{chosen?.resume || chosen?.key === 'session' ? chosen.name : chosen?.start ? 'Start ' + chosen.name : '@' + (chosen?.name || to || 'BABOOM')}</span><window.AHIcon name="arrow" size={12} style={{transform:'rotate(90deg)'}}/></button>
-      {listOpen && <div role="listbox" aria-label="Recipients" className="ws-to-list">{choices.map(c => <button type="button" role="option" key={c.key} data-chat-start={c.key.startsWith('start') ? c.start || 'unavailable' : undefined} data-chat-continue={c.resume ? c.start : undefined} aria-selected={c.handle === to} disabled={c.handle === undefined && !c.act} className="listbutton spread" title={c.reason || (c.handle === undefined ? c.name + ' is running but has not joined this Workshop, so it cannot receive messages yet' : (c.start && !c.resume ? 'Start a new ' : 'Send to ') + c.name)} onClick={() => executeAction("ui.select", () => { if (c.act) { c.act(); return; } setTo(c.handle); setListOpen(false); })}><span>{c.start && !c.resume ? 'Start ' + c.name : c.name}</span><span className="ws-small" data-agent-gate={c.gate || undefined} data-agent-breaches={c.breaches == null ? undefined : String(c.breaches)}>{[c.detail, gateLine(c.gate, c.breaches)].filter(Boolean).join(' · ')}</span></button>)}</div>}
+      <button type="button" className="ws-link" aria-haspopup="listbox" aria-expanded={listOpen} aria-label={label} onClick={() => executeAction("ui.select", () => { if (!listOpen) (session ? api.listAgentsWorking : api.listChatAgents)?.(); setListOpen(!listOpen); })}>{session && !to ? null : chosen?.key === 'session' ? <span className="ws-to-icon" aria-hidden="true"><window.AHIcon name="workshop" size={13}/></span> : <window.UI.Av id={chosen?.name || to || 'BABOOM'} size={22}/>}<span className="recipient-name">{session ? to || 'Choose an agent' : chosen?.resume || chosen?.key === 'session' ? chosen.name : chosen?.start ? 'Start ' + chosen.name : '@' + (chosen?.name || to || 'BABOOM')}</span><window.AHIcon name="arrow" size={12} style={{transform:'rotate(90deg)'}}/></button>
+      {listOpen && <div role="listbox" aria-label={session ? 'Agents on this PC' : 'Recipients'} className="ws-to-list">{choices.map(c => <button type="button" role="option" key={c.key} data-chat-start={c.key.startsWith('start') ? c.start || 'unavailable' : undefined} data-chat-continue={c.resume ? c.start : undefined} aria-selected={c.handle === to} disabled={c.handle === undefined && !c.act} className="listbutton spread" title={c.reason || (c.handle === undefined ? c.name + ' is running but has not joined this Workshop, so it cannot receive messages yet' : (c.start && !c.resume ? 'Start a new ' : 'Send to ') + c.name)} onClick={() => executeAction("ui.select", () => { if (c.act) { c.act(); return; } setTo(c.handle); setListOpen(false); })}><span>{c.start && !c.resume ? 'Start ' + c.name : c.name}</span><span className="ws-small" role={c.problem ? 'alert' : undefined} data-agent-gate={c.gate || undefined} data-agent-breaches={c.breaches == null ? undefined : String(c.breaches)}>{[c.detail, gateLine(c.gate, c.breaches)].filter(Boolean).join(' · ')}</span></button>)}</div>}
     </div>;
+  }
+  // The agent a session works with: the agents on this PC with their live state, in the same To-list. One that is not
+  // running connects in its own row (api.connectAgent, shared with Settings › Agents) and is then put on the session.
+  function SessionAgentPicker({value, label, choose, startOpen}) {
+    const s = useData(), u = useApp(), connecting = s.agentConnect || {};
+    const pick = row => u.act(() => choose(row));
+    const choices = (s.agents || []).filter(row => row.kind !== 'observation').map(row => {
+      const held = connecting[row.id], open = !['stopped', 'missing'].includes(row.presence);
+      const state = held?.error || held?.text || [row.status_text || row.presence, shownModel(row.model)].filter(Boolean).join(' · ');
+      return {key: row.id, name: row.name, handle: open ? row.name : undefined, problem: Boolean(held?.error),
+        detail: open || held?.text ? state : held?.error ? state + ' Connect again' : state + ' · Connect',
+        reason: open ? 'Put ' + row.name + ' on this session' : 'Connect ' + row.name + ' and put it on this session',
+        act: open ? undefined : () => { if (!held?.text) void api.connectAgent(row.id).then(result => result.ok ? pick(row) : null); }};
+    });
+    return <div className="session-agent nodrag nowheel"><AgentPicker session label={label} choices={choices} to={value} startOpen={startOpen}
+      setTo={name => pick((s.agents || []).find(row => row.name === name))}/>{!choices.length && <p className="muted" role="status">{s.agentSummary || 'Checking running agents…'}</p>}</div>;
   }
   function TaskComposer({choices, to, setTo, sendRef, replyTo, setReplyTo, draft, setDraft, onSend, docked = false, thread = false, busy = false}) {
     const s = useData(), u = useApp();
@@ -234,6 +250,7 @@
   window.UI.TaskComposer = TaskComposer;
   window.UI.TaskSession = TaskSession;
   window.UI.AgentPicker = AgentPicker;
+  window.UI.SessionAgentPicker = SessionAgentPicker;
   window.UI.workshopPeople = workshopPeople;
   window.UI.chatTurn = chatTurn;
   window.UI.sessionAll = sessionAll;

@@ -1598,6 +1598,31 @@ def r_canvas_op(s, req):
     from .community_owner import CommunityOwner
     if op in CommunityOwner.PUBLIC:
         return {'ok': True, 'result': CommunityOwner(s.files['community']).dispatch(op, list(args))}
+    if op == 'office_rules':
+        from .library_engines import office_rules
+        return {'ok': True, 'result': office_rules()}
+    if op == 'agent_checks':
+        # Settings > Agents: one assistant's end-of-turn check. Install applies only the plan he was shown.
+        from .assistant_registration import RegistrationRefused, hook_readiness, preview_hooks, repair_hooks
+        from .workshop_config import WorkshopConfigRefused
+        client, digest = str(args[0] if args else ''), args[1] if len(args) > 1 else None
+        try:
+            if digest:
+                repair_hooks(client, consent=True, plan_digest=str(digest))
+            report = hook_readiness(client)
+            if report['state'] in ('migration_available', 'repair_available', 'install_incomplete'):  # incomplete: raises the real reason
+                shown = preview_hooks(client)
+                report['plan'] = {'digest': shown['plan_digest'], 'description': shown['description']}
+            return {'ok': True, 'result': report}
+        except (WorkshopConfigRefused, RegistrationRefused, OSError, ValueError) as refused:
+            raise Refused(str(refused))
+    if op == 'connect_agent':
+        from . import model_router
+        try:
+            result = _connect_agent(str(args[0] if args else ''), act=bool(args[1:] and args[1]))
+            return {'ok': True, 'result': {**result, 'refresh_s': _CONNECT_REFRESH_S, 'wait_s': _CONNECT_WAIT_S.get(result['step'], 0)}}
+        except (model_router.ModelRouteRefused, OSError) as refused:
+            raise Refused(str(refused))
     if op == 'provider_sign_in':
         from .model_router import ModelRouteRefused, sign_in_launch
         try:
@@ -2089,11 +2114,47 @@ def _restore_archived_task(task, revision):
     return {'ok':True, 'task':task}
 
 
+_CONNECT_REFRESH_S = 2                          # how often the app looks again while an agent signs in or starts
+_CONNECT_WAIT_S = {'sign_in': 300, 'start': 60}  # and how long before it says so
+
+
+def _connect_agent(app_id, *, act):
+    """What this agent app still needs to be usable here: install, sign_in, start or ready. act=True does that step;
+    install is npm's (settings_owner.manageDependency), so it is only named."""
+    from .agent_runtime_registry import AGENT_APPS
+    from .managed_dependencies import PACKAGES
+    from .model_router import SUBSCRIPTION_CLIS, cli_signed_in, find_assistant, sign_in_launch, start_assistant
+    label = dict(AGENT_APPS).get(app_id)
+    if label is None:
+        raise Refused('Choose an agent from the list.')
+    if next(row for row in _list_agents() if row['id'] == app_id)['presence'] != 'stopped':
+        return {'step': 'ready'}
+    if app_id == 'goose':   # BABOOM lives in this app: its own owner starts it, or says why it cannot
+        from .baboom_nograph import reason, start
+        if act and start(_SERVER.state_dir, Path(__file__).resolve().parents[1], _SERVER.public_url,
+                         require_access=_SERVER.require_desktop_access) is None:
+            raise Refused(reason())
+        return {'step': 'start'}
+    cli = {'claude': 'claude-code', 'gemini': 'gemini-cli'}.get(app_id, app_id)
+    if not find_assistant(next(executable for row, _name, executable in SUBSCRIPTION_CLIS if row == cli)):
+        if cli not in PACKAGES:
+            raise Refused('%s is not installed on this PC, and ArchHub has no installer for it.' % label)
+        return {'step': 'install', 'dependency': cli}
+    if cli_signed_in(cli) is False:
+        return {'step': 'sign_in', **(sign_in_launch(cli) if act else {})}
+    return {'step': 'start', **(start_assistant(cli) if act else {})}
+
+
 def _list_agents():
     """One named row per agent app (Book Ch.9 / F32), filled with live process and declaration state."""
     from .agent_runtime_registry import AGENT_APPS, RUNTIMES
     observed = _SERVER._live_agents.get() or {'processes': [], 'complete': False}
     declared = [row for row in _declarations() if row.get('current')]
+    joined = getattr(_SERVER, '_workshop_agents', None)
+    models = {}  # runtime -> the models its joined sessions report, each once
+    for agent in (joined.get() if joined is not None else None) or []:
+        if agent.get('model') and agent['model'] not in models.setdefault(agent['app'], []):
+            models[agent['app']].append(agent['model'])
     live = {}
     for process in observed['processes']:
         runtime = process['runtime']
@@ -2112,7 +2173,7 @@ def _list_agents():
                 'presence': 'working' if busy else 'idle',
                 'status_text': 'Working' if busy else 'Idle',
                 'task': task,
-                'model': 'Model not reported',
+                'model': ', '.join(models.get(runtime, [])),
                 'sessions': [{'root': r['root'], 'task': r.get('task'), 'status': r.get('status'),
                               'request_id': r.get('request_id', r['root'])} for r in mine],
                 'observation_complete': observed['complete'], 'evidence': 'process',
@@ -2128,12 +2189,14 @@ def _list_agents():
                 presence, status_text, task = 'working', 'Working', busy[0].get('task') or 'Working — task not reported'
             elif mine:
                 presence, status_text, task = 'idle', 'Idle', 'Idle'
+            elif app_id in observed.get('apps', ()):
+                presence, status_text, task = 'idle', 'Open', 'Idle'
             else:
                 presence, status_text, task = 'stopped', 'Not running', 'Connect'
             row = {
                 'id': app_id, 'runtime': app_id, 'name': label,
                 'session_count': len(mine), 'presence': presence, 'status_text': status_text,
-                'task': task, 'model': 'Model not reported',
+                'task': task, 'model': ', '.join(models.get(app_id, [])),
                 'sessions': [{'root': r['root'], 'task': r.get('task'), 'status': r.get('status'),
                               'request_id': r.get('request_id', r['root'])} for r in mine],
                 'observation_complete': observed['complete'], 'evidence': 'roster',
@@ -2631,6 +2694,9 @@ def r_settings_action(s, req):
                 scope_owner.assert_destination(expected, require_available=function != 'setSettingsScope')
             if function in approval_functions:
                 from .settings_owner import approvals_action
+                shown = (body.get('context') or {}).get('session')
+                if function == 'setApprovals' and args[0] == 'Session' and shown and shown != (scope_owner.document or {}).get('id'):
+                    raise Refused('The open session changed. Choose its run mode again.')
                 return {'ok': True, 'result': approvals_action(scope_owner, function, args)}
             if function == 'setSettingsScope':
                 return {'ok': True, 'result': scope_owner.select(*args)}
@@ -2844,21 +2910,22 @@ def r_settings_action(s, req):
         key = args[0] if args else ''
         if key in ('python', 'acad-core'):
             return {'ok': True, 'result': program_state(key)}  # Local executable paths only.
-        row = next((row for row in s._hosts.get() or [] if row['id'] == {'acad': 'autocad', 'office': 'excel'}.get(key, key)), {})
+        found = s._hosts.get()  # None until the first look at this PC has finished
+        row = next((row for row in found or [] if row['id'] == {'acad': 'autocad', 'office': 'excel'}.get(key, key)), {})
         label = next((row['label'] for row in program_choices() if row['id'] == key), '')
-        state = _plain_status(row.get('state')) if row else 'Checking'
+        state = _plain_status(row.get('state')) if row else 'Checking' if found is None else 'Not found on this PC'
         return {'ok': True, 'result': {'id': key, 'label': label, 'state': state,
                                      'reachable': row.get('state') == 'connected'}}
     if function == 'connectorActions':
-        from .host_exec import ConnectorUnreachable, connector_actions, connectors
+        from .host_exec import ConnectorNotConnected, ConnectorUnreachable, connector_actions, connectors
         name = args[0] if args else ''
         try:
             actions = connector_actions(name)
-            error = ''
+            error, connect = '', False
         except ConnectorUnreachable as refused:
             actions = []
-            error = str(refused)
-        return {'ok': True, 'result': {'connectors': connectors(), 'actions': actions, 'error': error}}
+            error, connect = str(refused), isinstance(refused, ConnectorNotConnected)
+        return {'ok': True, 'result': {'connectors': connectors(), 'actions': actions, 'error': error, 'connect': connect}}
     if function == 'connectorPreview':
         from .host_exec import connector_preview
         payload = args[0] if args and isinstance(args[0], dict) else {}

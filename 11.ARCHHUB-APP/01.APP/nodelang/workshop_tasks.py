@@ -1952,8 +1952,8 @@ def _column_entry(row, session, declaration, project, state, last, threads, live
     read_only = [item for item in session.get("readOnlyAgents") or [] if isinstance(item, str) and item]
     agents = [item for item in session.get("agents") or [] if isinstance(item, str) and item]
     label = owner or ((declaration or {}).get("agent") if declaration else None)
-    if isinstance(label, str) and label and label not in agents:
-        agents.insert(0, label)
+    if isinstance(label, str) and label and _agent_label(label) not in agents and label not in agents:   # 'opencode' is OpenCode
+        agents.insert(0, _agent_label(label))
     for ro_agent in read_only:
         if ro_agent not in agents:
             agents.append(ro_agent)
@@ -2661,7 +2661,7 @@ def set_task_delegate(history, task, agent):
                "updated_at=?, revision=revision+1 WHERE id=?",
                (_now(), task))
     _send(history, {"to": str(label),
-                    "text": "Assigned to continue task %s (%s) in its existing session." % (task, row["title"])},
+                    "text": 'Assigned to continue task "%s" in its existing session (%s).' % (row["title"], task)},
           {"sender": FOUNDER, "sender_key": "app:founder", "sender_label": FOUNDER},
           queued=(task,))
     with _THREADS_LOCK:
@@ -2953,7 +2953,7 @@ def duplicate_home_task(history, task, path, files):
         if not canvas_documents.is_pure(node['type'], node['params']):
             node.update(frozen=True, approvalRequired=True)
         nodes.append(node)
-    wires = [redact({k:v for k,v in w.items() if k in ('id','from','to','rule','enabled','label','color','style','matching','order','missing','units','conversion','route')})
+    wires = [redact({k:v for k,v in w.items() if k in ('id','from','to','rule','enabled','label','color','style','matching','order','missing','units','conversion','tree','operation','route')})
              for w in source['wires'] if w['to']['node'] in selected and (w['from']['node'] in selected
              or (w['from']['node'] == 'start' and w['to']['node'] == first and task))]
     # Join a detached entry step to the fresh Start only through a declared compatible input.

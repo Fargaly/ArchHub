@@ -76,3 +76,91 @@ def test_agents_canvas_does_not_invent_sessions_for_idle_roster(tmp_path, monkey
     vendors = [row['vendor'] for row in graph['sessions']]
     assert 'claude' not in vendors
     assert vendors.count('codex') == 1
+
+
+def _connect(monkeypatch, tmp_path, *, found=True, signed_in=True, presence='stopped'):
+    from nodelang import model_router, nograph_server as server
+
+    opened = []
+    monkeypatch.setattr(server, '_list_agents', lambda: [
+        {'id': name, 'presence': presence} for name in ('claude', 'codex', 'opencode', 'gemini', 'goose', 'antigravity')])
+    monkeypatch.setattr(server, '_SERVER', types.SimpleNamespace(
+        state_dir=tmp_path, public_url='http://127.0.0.1:1', require_desktop_access=None))
+    monkeypatch.setattr(model_router, 'find_assistant', lambda executable, environ=None: 'agent.exe' if found else None)
+    monkeypatch.setattr(model_router, 'cli_signed_in', lambda row: signed_in)
+    monkeypatch.setattr(model_router, 'sign_in_launch', lambda row: opened.append(('sign in', row)) or {'opened': True})
+    monkeypatch.setattr(model_router, 'start_assistant', lambda row: opened.append(('start', row)) or {'opened': True})
+    return server._connect_agent, opened
+
+
+def test_connect_names_the_next_step_and_opens_nothing_until_it_is_asked_to(monkeypatch, tmp_path):
+    connect, opened = _connect(monkeypatch, tmp_path)
+    assert connect('claude', act=False) == {'step': 'start'} and opened == []
+    assert connect('claude', act=True)['step'] == 'start' and opened == [('start', 'claude-code')]
+
+
+def test_connect_signs_in_first_when_the_agent_is_signed_out(monkeypatch, tmp_path):
+    connect, opened = _connect(monkeypatch, tmp_path, signed_in=False)
+    assert connect('codex', act=True)['step'] == 'sign_in' and opened == [('sign in', 'codex')]
+
+
+def test_connect_installs_a_missing_agent_and_leaves_a_running_one_alone(monkeypatch, tmp_path):
+    connect, opened = _connect(monkeypatch, tmp_path, found=False)
+    assert connect('gemini', act=True) == {'step': 'install', 'dependency': 'gemini-cli'}
+    connect, opened = _connect(monkeypatch, tmp_path, presence='idle')
+    assert connect('gemini', act=True) == {'step': 'ready'} and opened == []
+
+
+def test_connect_starts_baboom_and_shows_his_own_reason_when_he_cannot(monkeypatch, tmp_path):
+    import pytest
+    from nodelang import baboom_nograph, nograph_server as server
+
+    connect, _opened = _connect(monkeypatch, tmp_path)
+    started = []
+    monkeypatch.setattr(baboom_nograph, 'start', lambda *args, **kwargs: started.append(args) or object())
+    assert connect('goose', act=False) == {'step': 'start'} and started == []
+    assert connect('goose', act=True) == {'step': 'start'} and started[0][0] == tmp_path
+    monkeypatch.setattr(baboom_nograph, 'start', lambda *args, **kwargs: None)
+    monkeypatch.setitem(baboom_nograph._STATE, 'error', 'The packaged Goose brain is missing.')
+    with pytest.raises(server.Refused, match='packaged Goose brain is missing'):
+        connect('goose', act=True)
+
+
+def test_an_open_desktop_app_is_open_but_a_helper_of_it_is_not():
+    from nodelang.agent_runtime_registry import _open_app
+
+    def process(name, path):
+        return types.SimpleNamespace(name=lambda: name, cmdline=lambda: [path])
+    folder = r'C:\Program Files\WindowsApps\OpenAI.Codex_1.0_x64__abc\app' + '\\'
+    assert _open_app(process('ChatGPT.exe', folder + 'ChatGPT.exe')) == 'codex'
+    assert _open_app(process('ChatGPT.exe', r'C:\Other\ChatGPT.exe')) is None
+    assert _open_app(process('notepad.exe', r'C:\Windows\notepad.exe')) is None
+
+
+def test_a_session_reports_the_model_it_last_answered_with(monkeypatch):
+    from nodelang import agent_status
+
+    rows = [{'message': {'model': 'claude-opus-5-6'}}, {'message': {'model': '<synthetic>'}}, {'message': 'text'}]
+    monkeypatch.setattr(agent_status, 'indexed_transcript', lambda runtime, native: 'transcript')
+    monkeypatch.setattr(agent_status, '_tail_rows', lambda path: rows)
+    assert agent_status.session_model('claude', 'x') == 'claude-opus-5-6'
+    rows[:] = [{'payload': {'model': 'gpt-6.1'}}, {'payload': {}}]
+    assert agent_status.session_model('codex', 'x') == 'gpt-6.1'
+    rows[:] = []
+    assert agent_status.session_model('codex', 'x') == ''
+
+
+def test_office_rules_come_from_the_published_list_or_the_documents(monkeypatch, tmp_path):
+    import json
+    from nodelang.library_engines import office_rules
+
+    monkeypatch.setenv('ARCHHUB_OFFICE_LIBRARY_ROOT', str(tmp_path))
+    assert office_rules()['rules'] == [] and str(tmp_path) in office_rules()['reason']
+    documents = tmp_path / '04-DOCUMENTS'
+    documents.mkdir()
+    for name in ('AB-STD-01-FILE-NAMING-V1.docx', 'AB-STD-01-FILE-NAMING-V2.0.docx', 'AB-STD-02-SHEETS.docx', 'notes.docx'):
+        (documents / name).write_bytes(b'')
+    assert office_rules() == {'reason': '', 'rules': [
+        {'code': 'AB-STD-01', 'title': 'File naming'}, {'code': 'AB-STD-02', 'title': 'Sheets'}]}
+    (tmp_path / 'search.json').write_text(json.dumps([['AB-STD-03 Layers', 'Standard', 'u'], ['Door', 'Family', 'u']]), encoding='utf-8')
+    assert office_rules()['rules'] == [{'code': 'AB-STD-03', 'title': 'Layers'}]

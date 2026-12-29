@@ -50,3 +50,25 @@ def test_a_tool_from_its_own_installer_is_ready_and_a_lost_npm_executable_needs_
             find=lambda exe: 'C:/tools/' + exe if any(exe.startswith(f) for f in found) else None).check()}
     assert rows['codex']['state'] == 'Ready' and rows['codex']['version'] == 'External installation'
     assert rows['opencode']['state'] == 'Needs repair'
+
+
+def test_only_the_programs_a_tool_can_run_as_are_opened(monkeypatch):
+    import psutil
+    from nodelang.managed_dependencies import _processes
+    opened = []
+
+    class Program:
+        def __init__(self, name):
+            self.info = {'name': name}
+
+        def cmdline(self):
+            opened.append(self.info['name'])
+            if self.info['name'] == 'codex.exe':
+                raise psutil.AccessDenied(1)
+            return [self.info['name']]
+
+        def memory_info(self):
+            return 7
+    monkeypatch.setattr(psutil, 'process_iter', lambda attrs: [Program(n) for n in ('Revit.exe', 'node.exe', None, 'codex.exe', 'Claude.exe')])
+    assert _processes() == [(['node.exe'], 7), (['Claude.exe'], 7)]
+    assert opened == ['node.exe', 'codex.exe', 'Claude.exe']

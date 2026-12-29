@@ -2038,9 +2038,21 @@ def approvals_action(owner, function, args):
     if function == 'setApprovals':
         level, value = args
         scopes = {'Everywhere': 'User', 'Project': 'Workspace', 'Session': 'Session'}
-        if scopes.get(level) != owner.selected() or value not in RUN_MODES:
+        if level == 'Session' and (value in RUN_MODES or value is None):
+            # The Session card and a card on the Canvas set the open session's own mode, whatever scope Settings shows;
+            # None follows the project or Everywhere again.
+            if not owner.document:
+                raise ValueError('Open a session before setting its run mode.')
+            if owner.settings.read().get(RUN_MODE_LOCK_KEY) is True:
+                raise ValueError('The Everywhere approval mode is locked.')
+            from .canvas_documents import revision
+            from .session_files import read_document, set_session_fields
+            set_session_fields(owner.path, {'settings': {RUN_MODE_ROW: value}}, expected_revision=revision(owner.document))
+            owner.document = read_document(owner.path)
+        elif scopes.get(level) != owner.selected() or value not in RUN_MODES:
             raise ValueError('Select the approval scope and an available mode.')
-        owner.change({RUN_MODE_ROW: value})
+        else:
+            owner.change({RUN_MODE_ROW: value})
     elif function == 'setApprovalsLock':
         if owner.selected() != 'User' or type(args[0]) is not bool:
             raise ValueError('Set the approval lock at Everywhere.')
@@ -2081,7 +2093,10 @@ def approvals_action(owner, function, args):
                  'name': r.get('label') or r.get('name') or Path(str(r.get('path') or '')).name or 'Unnamed folder',
                  'approved': (r.get('settings') or {}).get(RUN_MODE_ROW) == APPROVED_UP_FRONT}
                 for r in owner.workspaces.read().get('roots') or [] if r.get('root_id', r.get('id'))]
+    maps = owner.maps()
     return {**approval_scope(owner.document, None), 'locked': values['runModeLocked'],
+            'levels': {'Everywhere': values['runMode'], 'Project': maps['Workspace'].get(RUN_MODE_ROW) or '',
+                       'Session': maps['Session'].get(RUN_MODE_ROW) or ''},
             'canLock': owner.settings.read().get('officePolicy', {}).get('admin') is True,
             'selectedMode': owner.effective(selected).get(RUN_MODE_ROW, values['runMode']),
             'modes': list(RUN_MODES), 'alwaysAllow': values['allow'], 'projects': projects}

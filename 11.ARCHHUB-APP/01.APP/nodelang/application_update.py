@@ -262,6 +262,7 @@ class ApplicationUpdate:
         self._available = ""
         self._restart_reason = ""
         self._prerelease = False
+        self._check_failed = False  # a check that could not finish is not a failed update
         self._closed = False
         self._stop = threading.Event()
         # The launcher already verified staging before opening the graph. Reuse
@@ -292,6 +293,7 @@ class ApplicationUpdate:
             return {"ok": True, "current_build": installed_build_id(self.app_dir) or "Unversioned build",
                 "state": self._state, "available_build": self._available or None,
                 "detail": self._detail,
+                "check_failed": self._state == "failed" and self._check_failed,
                 "restart_refusal": self._restart_reason or None,
                 "restart_supported": callable(self._request_restart) and not self._closed,
                 "updated_from": (self._updated[0] or None) if self._updated else None,
@@ -315,7 +317,7 @@ class ApplicationUpdate:
                 raise ValueError("The application is closing for an update")
             if self._worker is not None and self._worker.is_alive():
                 return self.status()
-            self._state, self._detail = "checking", "Checking and downloading the latest release."
+            self._state, self._detail, self._check_failed = "checking", "Checking and downloading the latest release.", True
             self._worker = threading.Thread(target=self._download,
                 name="archhub-update-download", daemon=True)
             try:
@@ -394,7 +396,7 @@ class ApplicationUpdate:
         with self._lock:
             if self._state in ("ready", "restarting"):
                 return self.status()
-            self._state = "failed"
+            self._state, self._check_failed = "failed", False
             self._detail = " ".join(str(error or "Update failed.").split())[:512]
             return self.status()
 
@@ -467,6 +469,7 @@ class ApplicationUpdate:
                 self._state, self._detail, self._available, self._restart_reason = "idle", "ArchHub is up to date.", "", ""
                 return self.status()
             if not staged.get("staged") or staged.get("status") != "staged":
+                self._check_failed = False
                 self._state, self._detail = "failed", str(staged.get("reason") or "No verified update is ready.")
                 raise UpdateRestartRefused(self._detail)
             if expected_build is not None and str(staged["build_id"]) != str(expected_build):
@@ -483,6 +486,7 @@ class ApplicationUpdate:
             try:
                 self._request_restart()
             except Exception as error:
+                self._check_failed = False
                 self._state, self._detail = "failed", "Restart could not be requested (" + type(error).__name__ + "). The downloaded update is retained."
                 raise ValueError(self._detail) from None
             self._state, self._detail = "restarting", "Saving your data and restarting into the update."

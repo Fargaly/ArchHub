@@ -1,18 +1,15 @@
 name: Clean PC check
 
 # REQ-d93822ef04: a build-only Setup (release.yml, mode build) on a Windows PC without Git, Node, uv, GitHub,
-# PowerShell 7 or Microsoft's Visual C++ files. Started by hand with the run that built the Setup; it publishes nothing.
+# PowerShell 7 or Microsoft's Visual C++ files. It publishes nothing.
+# TEST BRANCH ci/programs-2 ONLY, never merged: a push starts it for the one build and Setup named below.
 on:
-  workflow_dispatch:
-    inputs:
-      build_run:
-        description: 'Run number (id) of the build that made ArchHub-Setup-0.exe'
-        required: true
-        type: string
-      setup_sha256:
-        description: 'SHA-256 of that ArchHub-Setup-0.exe'
-        required: true
-        type: string
+  push:
+    branches: ['ci/programs-2']
+
+env:
+  BUILD_RUN: '52570669348'
+  SETUP_SHA256: ''
 
 permissions:
   contents: read
@@ -27,6 +24,10 @@ jobs:
       matrix:
         start: [online, offline-first]
     steps:
+      - name: Refuse to start without the Setup's SHA-256
+        shell: pwsh
+        run: |
+          if ($env:SETUP_SHA256 -notmatch '^[0-9a-f]{64}$') { throw 'Write the SHA-256 of ArchHub-Setup-0.exe into SETUP_SHA256 at the top of clean-pc.yml before pushing.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: selected
@@ -39,7 +40,7 @@ jobs:
         with:
           pattern: archhub-build-*
           merge-multiple: true
-          run-id: ${{ inputs.build_run }}
+          run-id: ${{ env.BUILD_RUN }}
           github-token: ${{ github.token }}
           path: setup
       - name: Give the check its own Python, called by full path only
@@ -58,7 +59,6 @@ jobs:
       - name: Install ArchHub, press nothing, start an agent, uninstall
         shell: powershell
         env:
-          SETUP_SHA256: ${{ inputs.setup_sha256 }}
           START: ${{ matrix.start }}
         run: |
           $more = @(); if ($env:START -eq 'offline-first') { $more = @('--offline-first') }

@@ -176,6 +176,27 @@ def test_a_checked_server_file_goes_in_while_it_is_open_and_no_other(place, prog
     assert state() == NEW and archhub.poll() is None
 
 
+def test_open_connectors_are_paused_for_a_file_that_goes_in_under_an_open_archhub(place, program, monkeypatch):
+    tool, call, state, app, _ = place
+    archhub = program("launcher.py")
+    real, seen = tool.swap, []
+    monkeypatch.setattr(tool, "swap", lambda app_, changes: (seen.append((app_ / ".archhub-installing").exists()),
+                                                             real(app_, changes)))
+    accepted = [part for name in "abc" for part in ("--while-open", "nodelang/%s.py" % name)]
+    call("apply", *accepted)
+    call("undo", *accepted)
+    assert seen == [True, True] and state() == OLD and archhub.poll() is None
+    assert not (app / ".archhub-installing").exists() and not (app / ".archhub-ready").exists()
+
+
+def test_a_start_up_file_alone_pauses_nothing(place, monkeypatch):
+    tool, _, _, app, _ = place
+    seen = []
+    monkeypatch.setattr(tool, "swap", lambda app_, changes: seen.append((app_ / ".archhub-installing").exists()))
+    tool.guarded(app, tool.installed(app), {"nodelang/hook_decision.py": (None, b"H = 1\n")})
+    assert seen == [False]
+
+
 def test_naming_the_path_is_not_running_it(place):
     tool, _, _, app, _ = place
     path = str((app / "nodelang/launcher.py").resolve())

@@ -33,6 +33,7 @@ POLL = 0.5  # seconds
 MARKER = ".archhub-installing"  # Setup's own: no agent connector starts while it exists
 LIVE = {"nodelang/" + n for n in ("launcher.py", "quiet_update.py", "application_update.py", "hook_decision.py",
                                   "agent_declarations.py")}
+START = frozenset(LIVE)  # --while-open adds to LIVE; only these never need the connectors restarted
 
 
 def git(*args):
@@ -206,13 +207,15 @@ def installed(app):
 
 
 def guarded(app, build, changes, record=None):
-    """Screens and start-up files go in at once; server files only with ArchHub closed and the connectors paused."""
+    """Screens and start-up files go in at once; server files only with ArchHub closed, or checked with --while-open.
+    Open connectors keep the code they loaded, so any other Python file pauses them."""
     refuse_while_open(app, changes)
     first = {"nodelang/quiet_update.py": -1, "nodelang/launcher.py": 1, STUDIO + "compiled/manifest.json": 2}
     if record is None:  # taking a fix out again: what reads a name goes before what defines it
         first = {name: rank if rank == 2 else -rank for name, rank in first.items()}
     changes = {name: changes[name] for name in sorted(changes, key=lambda name: first.get(name, 0))}
-    with connectors_paused(app) if server_files(changes) else contextlib.nullcontext() as marker:
+    reload = any(name.endswith(".py") and name not in START for name in changes)
+    with connectors_paused(app) if reload else contextlib.nullcontext() as marker:
         try:
             lock = updater._locked(app)
             lock.__enter__()

@@ -383,7 +383,7 @@ def test_a_sync_to_central_is_refused_with_no_card(monkeypatch):
     from nodelang.hook_decision import ask_reviews
     server, calls = _revit(monkeypatch)
     before = len(ask_reviews())
-    with pytest.raises(ToolError, match='his alone'):
+    with pytest.raises(ToolError, match='may not sync to central.*revit_sync_central'):
         _call(server, 'revit_execute_csharp', {'code': 'Doc.SynchronizeWithCentral(a, b);'})
     assert not calls and len(ask_reviews()) == before
 

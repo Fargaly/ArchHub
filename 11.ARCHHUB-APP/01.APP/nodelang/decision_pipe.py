@@ -1,28 +1,36 @@
-"""The running app answers routine safety checks, so no new Python starts for each agent action (HOOKLATENCY).
+"""The safety checks' warm side: a small process of ArchHub's own answers over one pipe (HOOKLATENCY).
 
-The native launcher sends {"op": "decide_tool"} over this pipe after checking that ArchHub's own process holds it.
-The answer is the same decide() as the hook's and only ever a plain allow; anything else, and any failure, is
-{"_cold_required": true}, which the launcher does not accept, so it runs its full check. Nothing here approves,
-takes a permit, makes a card or releases one.
+It runs apart from the app, above normal priority, so neither a busy PC nor the app's Python lock holds an answer.
+{"op": "decide_tool"} is the app's quick answer: the same decide() as the hook's and only ever a plain allow.
+{"op": "check"} (the current launcher) adds the agent's environment and folder: a call the quick answer does not
+take is judged by hook_decision itself, in a process started ahead, one call each - the hook the agent would have
+started, only already loaded. Anything else, and any failure, is {"_cold_required": true}: the launcher then runs
+the full check itself.
 """
 import hashlib
 import json
 import logging
 import os
 import re
+import subprocess
+import sys
 import threading
+from pathlib import Path
 
 from . import hook_decision as hooks
 from .user_paths import state_directory
 
 _PREFIX = "\\\\.\\pipe\\ArchHub-decisions-"
-_INSTANCES = 4
+_INSTANCES = 16  # a full check holds its instance while it runs
+_REQUEST_BYTES = 1 << 20
+_SPARES = 2  # checks loaded ahead
 # step_timeout_ms: one read or write of a connection; a slower client is dropped
 PIPE_NODE = {"id": "hooks.decision_pipe", "params": {"step_timeout_ms": 2000}}
 _CLIENT_RIGHTS = (0x120089 | 0x120116) & ~0x4  # read and write without FILE_CREATE_PIPE_INSTANCE
 _VENDORS = ("codex", "claude", "claude-code", "gemini", "gemini-cli")
 _COLD = {"_cold_required": True}
 _VARIABLE = re.compile(r"\$|%\w+%")
+_ABOVE_NORMAL, _NO_WINDOW = 0x00008000, 0x08000000
 
 
 def pipe_name(environment) -> str:
@@ -34,6 +42,12 @@ def pipe_name(environment) -> str:
 def _code() -> tuple:
     held = os.stat(hooks.__file__)
     return held.st_mtime_ns, held.st_size
+
+
+def _stamp() -> int:
+    """The newest change to any module a waiting check may already hold."""
+    return max(entry.stat().st_mtime_ns for entry in os.scandir(Path(hooks.__file__).parent)
+               if entry.name.endswith(".py"))
 
 
 def _card_due(environment) -> bool:
@@ -87,6 +101,73 @@ def answer_for(request, environment) -> dict:
     return _COLD if decision is None else {"decision": hooks.render(decision, vendor)}
 
 
+class Checks:
+    """Full checks loaded ahead. Each process judges one call with that agent's environment and ends."""
+
+    def __init__(self):
+        self.held, self.lock = [], threading.Lock()
+
+    def _start(self):
+        python = Path(sys.executable).with_name("python.exe")  # as the launcher's own full check
+        return _stamp(), subprocess.Popen(
+            [str(python if python.is_file() else sys.executable), str(hooks.__file__), "--warm"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=_NO_WINDOW | _ABOVE_NORMAL if os.name == "nt" else 0)
+
+    def fill(self):
+        with self.lock:
+            while len(self.held) < _SPARES:
+                self.held.append(self._start())
+
+    def take(self):
+        stamp = _stamp()
+        with self.lock:
+            while self.held:
+                held, process = self.held.pop(0)
+                if held == stamp and process.poll() is None:
+                    return process
+                process.stdin.close()  # loaded before an update: it ends without judging
+        return self._start()[1]
+
+    def run(self, vendor, raw, cwd, env, within) -> dict:
+        process = self.take()
+        call = json.dumps({"vendor": vendor, "raw": raw, "cwd": cwd, "env": env, "within": within})
+        try:
+            out, _ = process.communicate((call + "\n").encode("utf-8"), timeout=max(0.1, within - 0.2))
+            return {"decision": json.loads(out), "code": process.returncode}
+        except (subprocess.TimeoutExpired, ValueError, OSError):
+            process.kill()
+            logging.getLogger(__name__).warning("A warm check gave no answer", exc_info=True)
+            return _COLD
+        finally:
+            threading.Thread(target=self.fill, daemon=True).start()
+
+    def close(self):
+        with self.lock:
+            while self.held:
+                self.held.pop()[1].stdin.close()
+
+
+def check_for(request, environment, checks) -> dict:
+    """The answer to {"op": "check"}: the quick plain allow, else the full check with the agent's environment."""
+    vendor, raw, cwd = request.get("vendor"), request.get("raw"), request.get("cwd")
+    env, within = request.get("env"), request.get("within")
+    if (vendor not in _VENDORS or type(raw) is not str or type(cwd) is not str or not os.path.isdir(cwd)
+            or type(env) is not dict or not all(type(v) is str for v in env.values())
+            or type(within) not in (int, float) or within <= 0):
+        return _COLD
+    if pipe_name(env) != pipe_name(environment):
+        return _COLD  # another state folder
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return _COLD
+    if type(payload) is not dict or "approval" in payload:
+        return _COLD  # the hook says what these get
+    quick = answer_for({"op": "decide_tool", "vendor": vendor, "payload": payload}, environment)
+    return {**quick, "code": 0} if quick != _COLD else checks.run(vendor, raw, cwd, env, float(within))
+
+
 def _owner_only(mask):
     import win32api, win32con, win32security
     token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
@@ -101,7 +182,7 @@ def _owner_only(mask):
     return attributes, dacl
 
 
-def serve(environment=None) -> str:
+def serve(environment=None, checks=None) -> str:
     """Hold the pipe in this process. The first instance refuses an already held name; all instances are made now
     and the DACL then drops the create right, so no other process can add one."""
     import pywintypes, win32event, win32file, win32pipe, win32security
@@ -121,14 +202,18 @@ def serve(environment=None) -> str:
             win32file.CancelIo(handle)
         return win32file.GetOverlappedResult(handle, overlapped, True)  # raises for a cancelled step
 
-    def one(handle, overlapped):
-        buffer = win32file.AllocateReadBuffer(65536)
+    def one(handle, overlapped, buffer):
         win32file.ReadFile(handle, buffer, overlapped)
         size = step(handle, overlapped)
         try:
             request = json.loads(bytes(buffer[:size]).decode("utf-8"))
             # an updated hook file is judged by the hook until ArchHub starts again
-            reply = answer_for(request, environment) if _code() == code else _COLD
+            if _code() != code:
+                reply = _COLD
+            elif checks is not None and type(request) is dict and request.get("op") == "check":
+                reply = check_for(request, environment, checks)
+            else:
+                reply = answer_for(request, environment)
         except Exception:  # noqa: BLE001 - whatever failed, the launcher runs the full check
             logging.getLogger(__name__).warning("Decision left to the hook", exc_info=True)
             reply = _COLD
@@ -140,11 +225,12 @@ def serve(environment=None) -> str:
     def loop(handle):
         overlapped = pywintypes.OVERLAPPED()
         overlapped.hEvent = win32event.CreateEvent(None, True, False, None)
+        buffer = win32file.AllocateReadBuffer(_REQUEST_BYTES)
         while True:
             try:
                 if win32pipe.ConnectNamedPipe(handle, overlapped) == 997:  # ERROR_IO_PENDING: wait for a client
                     win32event.WaitForSingleObject(overlapped.hEvent, win32event.INFINITE)
-                one(handle, overlapped)
+                one(handle, overlapped, buffer)
             except pywintypes.error as ended:
                 if ended.winerror != 109:  # the client closing is the normal end
                     logging.getLogger(__name__).debug("Decision pipe connection ended: %s", ended)
@@ -161,4 +247,33 @@ def serve(environment=None) -> str:
     for handle in handles:
         threading.Thread(target=loop, args=(handle,), daemon=True, name="archhub-decisions").start()
     threading.Thread(target=hooks.scan_ahead, args=(environment,), daemon=True).start()
+    if checks is not None:
+        threading.Thread(target=checks.fill, daemon=True).start()
     return name
+
+
+def start():
+    """ArchHub starts the answering process. Its stdin is the lifeline: when ArchHub ends, it ends."""
+    pythonw = Path(sys.executable).with_name("pythonw.exe")  # the launcher trusts only this shape of server
+    return subprocess.Popen(
+        [str(pythonw if pythonw.is_file() else sys.executable), "-m", "nodelang.decision_pipe"],
+        cwd=str(Path(__file__).resolve().parents[1]), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW if os.name == "nt" else 0)
+
+
+def main() -> None:
+    if os.name == "nt":
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetPriorityClass(ctypes.c_void_p(kernel.GetCurrentProcess()), _ABOVE_NORMAL)
+    checks = Checks()
+    serve(checks=checks)
+    sys.stdin.buffer.read()  # returns when ArchHub is gone
+    checks.close()
+    hooks.end_scanner_ahead()
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

@@ -49,6 +49,7 @@ import functools
 import hashlib
 import hmac
 import importlib.util
+import io
 import json
 import logging
 import os
@@ -3581,8 +3582,9 @@ def revoke_rule(rule_id, environment=None, path: Path | None = None) -> dict:
 
 
 _REASONS = {"risky-action": "this action sends, publishes, or deletes",
-            "check-late": "the safety check did not finish in time and this action may delete, send, publish, pay, "
-                          "install or touch protected files; try again",
+            "check-late": "the safety check did not finish in time, and by your saved hook rules an action that may "
+                          "delete, send, publish, pay, install or touch protected files runs only after that check; "
+                          "try the same call again",
             "approval-store-write": "approval state can only be changed through ArchHub approvals",
             "secret-going-public": "a secret would go public",
             "client-data-going-public": "client or personal data would go public",
@@ -4866,8 +4868,10 @@ def _late_event(payload, vendor: str, environment):
         landing = os.path.normpath(os.path.join(str(event.get("cwd") or ""), target))
         plain = plain and not _HOOK_FOLDER.search(landing)
     else:
-        plain = bool(_SHELL.match(tool) and isinstance(command, str) and _plain_work(command)
-                     and not _money_or_deploy(tool, tool, data, event.get("cwd") or ""))
+        shell = bool(_SHELL.match(tool) and isinstance(command, str))
+        # a line the classifier calls a pure read (variables included) changes nothing, whatever its words
+        plain = shell and (_pure_read(command, bool(re.search(r"(?i)powershell|pwsh", tool)))
+                           or _plain_work(command) and not _money_or_deploy(tool, tool, data, event.get("cwd") or ""))
     # a write to one of those files, or a command that names one, is never a late run
     named = target if tool in _LATE_WRITES else str(command or "")
     if not plain or _SECURITY_ANYWHERE.search(named):
@@ -4909,6 +4913,23 @@ def _check(vendor_name: str, raw: bytes) -> tuple[str, int]:
         out = render(fallback, vendor_name, event_name)
         exit_code = 0 if read_only else 2
     return json.dumps(out, ensure_ascii=True) + "\n", exit_code
+
+
+def _warm_call() -> int:
+    """Started ahead by the decision pipe: wait for one call, then judge it as the hook the agent would have started,
+    with the agent's own environment and folder. One call per process, so nothing carries over."""
+    global _STARTED, _LATE_AFTER
+    line = sys.stdin.buffer.readline()
+    if not line:
+        return 0  # ArchHub ended
+    call = json.loads(line)
+    _STARTED = time.monotonic()
+    _LATE_AFTER = min(_LATE_AFTER, max(0.0, float(call["within"]) - 2.0))  # the late test answers inside the caller's limit
+    os.environ.clear()
+    os.environ.update(call["env"])
+    os.chdir(call["cwd"])
+    sys.stdin = io.TextIOWrapper(io.BytesIO(call["raw"].encode("utf-8")), encoding="utf-8")
+    return main(["--vendor", call["vendor"]])
 
 
 def main(argv=None) -> int:
@@ -4957,4 +4978,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_warm_call() if sys.argv[1:] == ["--warm"] else main())

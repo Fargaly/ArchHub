@@ -17,7 +17,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const REPAIR: &str = "The PC was too busy for the safety check. Try the same call again.";
+const REPAIR: &str = "This rests on your hook rule: a call the safety check has not judged does not run. \
+Try the same call again.";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CAP: usize = 4 * 1024 * 1024;
 const MAX_WITHIN: f64 = 3600.0;
@@ -452,33 +453,66 @@ fn contain() -> Result<(), String> {
 /// Use the app's existing authenticated decision pipe before paying for another Python interpreter.
 /// This is transport only: the same Python owner classifies and renders the call, and canonical() below
 /// still validates its vendor wire format. An old app that only serves permits keeps the existing fallback.
-fn broker_answer(vendor: Vendor, payload: &[u8], within: f64) -> Option<String> {
-    broker_answer_at(vendor, payload, within, install_root().ok()?, state_directory())
+/// What the running ArchHub said: its answer, nothing (run the full check here), or nothing in time.
+enum Warm {
+    Answer(String),
+    Cold,
+    Late(f64),
 }
 
-fn broker_answer_at(vendor: Vendor, payload: &[u8], within: f64, root: PathBuf, state: PathBuf) -> Option<String> {
-    if payload.len() > 60_000 || !matches!(parse(payload), Ok(Json::Object(_))) {
-        return None;
+fn broker_answer(vendor: Vendor, payload: &[u8], within: f64) -> Warm {
+    match install_root() {
+        Ok(root) => broker_answer_at(vendor, payload, within, root, state_directory()),
+        Err(_) => Warm::Cold,
     }
-    let body = std::str::from_utf8(payload).ok()?;
-    let request = format!("{{\"op\":\"decide_tool\",\"retry\":true,\"vendor\":{},\"payload\":{body}}}", quote(vendor.name()));
+}
+
+/// The agent's environment and folder, so ArchHub judges the call as the hook started here would; None when
+/// either cannot be said exactly.
+fn surroundings() -> Option<(String, String)> {
+    let mut pairs = Vec::new();
+    for (name, value) in std::env::vars_os() {
+        let (name, value) = (name.into_string().ok()?, value.into_string().ok()?);
+        if !name.starts_with('=') {
+            pairs.push(format!("{}:{}", quote(&name), quote(&value)));
+        }
+    }
+    let cwd = std::env::current_dir().ok()?.into_os_string().into_string().ok()?;
+    Some((format!("{{{}}}", pairs.join(",")), quote(&cwd)))
+}
+
+/// `within` is what is left of the whole limit: an ArchHub that holds the call is waited for that long, and no
+/// second check starts beside it.
+fn broker_answer_at(vendor: Vendor, payload: &[u8], within: f64, root: PathBuf, state: PathBuf) -> Warm {
+    if !matches!(parse(payload), Ok(Json::Object(_))) {
+        return Warm::Cold;
+    }
+    let (Ok(body), Some((env, cwd))) = (std::str::from_utf8(payload), surroundings()) else { return Warm::Cold };
+    let limit = within * 2.0 / 3.0;
+    let request = format!("{{\"op\":\"check\",\"vendor\":{},\"within\":{limit:.3},\"cwd\":{cwd},\"env\":{env},\"raw\":{}}}",
+                          quote(vendor.name()), quote(body));
+    if request.len() > 900_000 || limit <= 0.0 {
+        return Warm::Cold;
+    }
     let (sender, receiver) = std::sync::mpsc::channel();
-    // A synchronous Windows pipe operation is isolated in this bounded worker. The process cannot wait on
-    // a stalled server: the receive deadline ends this attempt and the existing fail-closed path remains.
-    // 2 s: a write with its secret scan takes about 1 s in the app, and the local check behind it still fits
-    let wait = Duration::from_secs_f64((within * 2.0 / 3.0).min(2.0));
+    // A synchronous Windows pipe operation is isolated in this bounded worker. The process cannot wait past the
+    // limit on a stalled server: the receive deadline ends this attempt and the call is denied.
+    let wait = Duration::from_secs_f64(limit);
     let until = Instant::now() + wait;
     std::thread::spawn(move || {
-        let mut answer = broker_transport(&root, &state, request.as_bytes());
+        let mut answer = broker_transport(&root, &state, request.as_bytes(), until);
         // every deciding turn was taken (several hooks at once): ask again while this attempt still waits
         while answer.as_deref().is_some_and(busy) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(25));
-            answer = broker_transport(&root, &state, request.as_bytes());
+            answer = broker_transport(&root, &state, request.as_bytes(), until);
         }
         let _ = sender.send(answer);
     });
-    let answer = receiver.recv_timeout(wait).ok()??;
-    broker_reply(vendor, &answer)
+    match receiver.recv_timeout(wait) {
+        Ok(Some(answer)) => broker_reply(vendor, &answer).map_or(Warm::Cold, Warm::Answer),
+        Ok(None) => Warm::Cold,
+        Err(_) => Warm::Late(limit),
+    }
 }
 
 fn busy(bytes: &[u8]) -> bool {
@@ -487,25 +521,31 @@ fn busy(bytes: &[u8]) -> bool {
 
 fn broker_reply(vendor: Vendor, bytes: &[u8]) -> Option<String> {
     let Json::Object(pairs) = parse(bytes).ok()? else { return None };
-    if pairs.len() != 1 || pairs[0].0 != "decision" {
+    if pairs.len() > 2 || pairs.first()?.0 != "decision" {
         return None;
     }
-    canonical(vendor, &pairs[0].1).map(|(_, answer)| answer)
+    // a full check also says how it ended: an allow counts only from a clean end, a deny at any
+    let clean = match pairs.get(1) {
+        None => true,
+        Some((name, _)) if name == "code" => bytes.ends_with(b"\"code\": 0}"),
+        _ => return None,
+    };
+    let (stops, answer) = canonical(vendor, &pairs[0].1)?;
+    (stops || clean).then_some(answer)
 }
 
 #[cfg(not(windows))]
-fn broker_transport(_root: &Path, _state: &Path, _request: &[u8]) -> Option<Vec<u8>> {
+fn broker_transport(_root: &Path, _state: &Path, _request: &[u8], _until: Instant) -> Option<Vec<u8>> {
     None
 }
 
 #[cfg(windows)]
-fn broker_transport(root: &Path, state: &Path, request: &[u8]) -> Option<Vec<u8>> {
+fn broker_transport(root: &Path, state: &Path, request: &[u8], until: Instant) -> Option<Vec<u8>> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     let canonical = native_broker::canonical(state)?;
     let digest = native_broker::sha256(canonical.as_bytes())?;
     let name = format!(r"\\.\pipe\ArchHub-decisions-{}", &digest[..24]);
-    let until = Instant::now() + Duration::from_millis(900);
     let mut pipe = loop {
         // FILE_READ/WRITE_DATA, FILE_READ/WRITE_ATTRIBUTES, SYNCHRONIZE. Generic write also asks for
         // FILE_CREATE_PIPE_INSTANCE, which the existing broker deliberately excludes from its DACL.
@@ -522,7 +562,7 @@ fn broker_transport(root: &Path, state: &Path, request: &[u8]) -> Option<Vec<u8>
     }
     native_broker::message_mode(pipe.as_raw_handle())?;
     pipe.write_all(request).ok()?;
-    let mut answer = vec![0; 65536];
+    let mut answer = vec![0; 1 << 20];
     let count = pipe.read(&mut answer).ok()?;
     if count == 0 || count == answer.len() {
         return None;
@@ -863,8 +903,11 @@ fn run(arguments: &Arguments, payload: &[u8], launched: Instant) -> Result<Strin
     if std::env::var_os("ARCHHUB_TEST_LAUNCHER_PANIC").is_some() {
         panic!("a test asked for a panic"); // proves the panic hook; it can only turn this call into a deny
     }
-    if let Some(answer) = broker_answer(arguments.vendor, payload, arguments.within) {
-        return Ok(answer);
+    let left = arguments.within - launched.elapsed().as_secs_f64() * 1.5;
+    match broker_answer(arguments.vendor, payload, left.max(0.0)) {
+        Warm::Answer(answer) => return Ok(answer),
+        Warm::Late(limit) => return Err(format!("the hook decision gave no answer within {limit:.0} s")),
+        Warm::Cold => {}
     }
     // The warm attempt and cold fallback share the original deadline; trying the existing broker never
     // extends the registered hook budget. ask() takes two thirds of the remaining registration allowance.
@@ -1027,8 +1070,8 @@ mod tests {
         let agent = std::env::var("ARCHHUB_HOOK_PROOF_AGENT").unwrap_or_else(|_| "single".into());
         let payload = format!("{{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"hook-latency-native-{}\",\"cwd\":{},\"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":{}}}}}",
                               agent, quote(&root.to_string_lossy()), quote(&root.join("BUILD_ID").to_string_lossy()));
-        let rendered = broker_answer_at(Vendor::Codex, payload.as_bytes(), 30.0, root, state)
-            .expect("trusted production broker answered within the real one-second warm deadline");
+        let Warm::Answer(rendered) = broker_answer_at(Vendor::Codex, payload.as_bytes(), 30.0, root, state)
+            else { panic!("the trusted production broker did not answer") };
         assert!(pass(Vendor::Codex, rendered.as_bytes()).is_some_and(|(deny, _)| !deny), "{rendered}");
     }
 

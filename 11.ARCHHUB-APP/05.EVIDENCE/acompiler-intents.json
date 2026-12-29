@@ -14389,6 +14389,15 @@
         "02.TESTS/tests_replica/test_installer_locked_launcher.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "PRUNEGUARD": {
+      "source": "Founder request 2026-12-15: finish the staged prune guard in _WIP/prune-guard after an install deleted RevitMCPCore.dll beside a loaded RevitMCP.dll, giving CS0400. Keep versioned Revit build folders whole while in use and out of per-file installer staging. Register this exact scope in a separate first commit, commit the staged fix with Intent: PRUNEGUARD, then run test_install_prune.py through run-heavy.ps1; no release or push to main.",
+      "scope": [
+        "01.APP/nodelang/host_addin_retarget.py",
+        "02.TESTS/tests_replica/test_install_prune.py",
+        "../15.RELEASES/installer/host_file_staging.iss",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

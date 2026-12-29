@@ -4,6 +4,14 @@
     "BRINGPROGRAMS": {
       "source": "Founder 2026-12-29 (translated): people who have ArchHub installed need its dependencies to come with it, and Settings and this whole area are still broken. ArchHub brings every program it needs, nothing is installed or hunted for by hand, and Settings shows it truthfully.",
       "scope": [
+        "01.APP/nodelang/baboom_native_voice.py",
+        "../.github/workflows/release.yml",
+        "../15.RELEASES/windows/stage_speech.py",
+        "../15.RELEASES/windows/speech-pin.json",
+        "../15.RELEASES/windows/licenses/whisper.cpp-MIT.txt",
+        "../15.RELEASES/installer/build_release.ps1",
+        "../15.RELEASES/installer/ArchHub.iss",
+        "02.TESTS/tests_replica/test_speech_payload.py",
         "../.github/workflows/claude-code-places.yml",
         "../.github/workflows/clean-pc.yml",
         "../.github/workflows/speech-parts.yml",

@@ -189,3 +189,35 @@ def test_settings_and_router_writes_wait_for_another_process_and_fsync(tmp_path,
     assert waited >= 0.5, waited          # it waited for the other process instead of writing over it
     assert synced                         # flushed to disk before the replace
     assert not list(target.parent.glob('*.tmp'))
+
+
+@pytest.mark.parametrize('key, saved, shown', [
+    ('runSecs', 300, '5 minutes'), ('runSecs', 600, '10 minutes'), ('runSecs', 120, '5 minutes'), ('runSecs', 500, '10 minutes'),
+    ('questionsDay', 0, '0'), ('questionsDay', 50, '50'), ('questionsDay', 7, '5'), ('questionsDay', 30, '20')])
+def test_a_number_he_saved_before_the_lists_keeps_its_meaning(tmp_path, monkeypatch, key, saved, shown):
+    from nodelang import settings_owner
+    held = {'agents.' + key: saved}
+
+    class Settings:
+        def read(self):
+            return dict(held)
+    assert settings_owner.agent_setting(key, Settings()) == shown
+    _function, _args, rows = settings_owner._agent_rows('readControls', (), Settings())
+    assert next(row for row in rows if row['storageKey'] == 'agents.' + key)['value'] == shown
+
+
+def test_stop_reaches_an_agent_step_between_its_turns(owner, monkeypatch):
+    from nodelang import model_router, session_files
+    halted, turns = [False], []
+
+    def route(route, messages, *, tools=None, **options):
+        turns.append(1)
+        halted[0] = len(turns) == 2   # he presses Stop while the second answer is on its way
+        return {'tool_calls': [{'name': 'not_a_tool', 'arguments': {}}]}
+    monkeypatch.setattr(model_router, 'route_chat', route)
+    document = session_files.new_document('Long agent step')
+    document['nodes'] = [{'id': 'agent', 'type': 'agent.universal', 'item': 'agent_universal', 'title': 'Agent',
+                          'params': {'route': 'x', 'instructions': '', 'task': 'Check', 'max_steps': 0}, 'position': {'x': 0, 'y': 0}}]
+    result = session_files.run_document(document, invoke=lambda engine, effect, params, feeds: effect(params, feeds),
+                                        stopped=lambda: halted[0])['results']['agent']
+    assert result['status'] == 'Stopped' and result['error'] == 'Stopped by you.' and len(turns) == 2

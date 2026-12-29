@@ -394,16 +394,24 @@ def desktop_control(params: Mapping[str, object], feeds: Mapping[str, object] | 
 
 
 # ---------------------------------------------------------- universal agent --
-def universal_agent(params: Mapping[str, object], feeds: Mapping[str, object] | None = None):
-    """ArchHub's own agent: any model route, every ArchHub tool, the same Approve card."""
+def universal_agent(params: Mapping[str, object], feeds: Mapping[str, object] | None = None, *, is_halted=None):
+    """ArchHub's own agent: any model route, every ArchHub tool, the same Approve card. is_halted is the run's Stop;
+    without a run (a step released from its Approve card) it is the app's own Stop."""
+    from .host_exec import StoppedByUser
     from .native_agentic_loop import run_universal_agent
     feeds = feeds or {}
     task = str(feeds.get('task') or params.get('task') or '').strip()
     instructions = str(params.get('instructions') or '').strip()
     if not task and not instructions:
         raise ValueError('Wire a task or write instructions.')
+    if is_halted is None:
+        from .nograph_server import _SERVER
+        is_halted = _SERVER.is_halted if _SERVER is not None else None
     result = run_universal_agent(task or 'Follow the instructions.', route=str(params.get('route') or AGENT_PARAMS['route']),
-                                 instructions=instructions, max_steps=max(0, int(params.get('max_steps') or 0)))
+                                 instructions=instructions, max_steps=max(0, int(params.get('max_steps') or 0)),
+                                 is_halted=is_halted)
+    if result.get('stopped'):
+        raise StoppedByUser('Stopped by you.')
     return {'result': result['answer'], 'steps': result['steps'], 'out': result}, str(result['answer'])[:120]
 
 

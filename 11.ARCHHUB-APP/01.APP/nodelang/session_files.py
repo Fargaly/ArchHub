@@ -468,12 +468,14 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
     effect = PIPELINE_ENGINES[engine]
     if invoke is None:
         raise ValueError('This engine needs the application effect boundary')
+    from functools import partial
     if engine == 'host.exec':
-        from functools import partial
         output, display = invoke(engine, partial(effect, node=node, continuation=continuation), params, feeds)
         if display == 'Failed' and output.get('result') is None:
             raise ValueError(output['log'])
         return output, display
+    if engine == 'agent.universal':   # it works for many turns: the run's Stop reaches it between them
+        effect = partial(effect, is_halted=stopped)
     return invoke(engine, effect, params, feeds)
 
 
@@ -2173,7 +2175,7 @@ def run_document(document, **options):
 def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, plan_only=False, cached=(), only=None, path=None, again=False, budget_s=None, _resume=None, _each=None, _source=None, _parent=None, trigger_admission=None, pure_only=False):
     """Validate the whole plan before invoking existing engines in wire order."""
     from collections import deque
-    from .host_exec import UnconfirmedHostRun
+    from .host_exec import StoppedByUser, UnconfirmedHostRun
     from .library_engines import STEM_RUN_ENGINES
     from .pipeline_engines import PIPELINE_ENGINES
     from .stem_graph_evaluation import longest_each_plans, collect_each_runs, each_fault
@@ -2459,6 +2461,8 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
             results[key] = {'status': 'Skipped', 'output': {}, 'display': str(reason)}
         except UnconfirmedHostRun as error:
             results[key] = {'status': 'Unconfirmed', 'output': {}, 'error': str(error)}
+        except StoppedByUser as error:
+            results[key] = {'status': 'Stopped', 'output': {}, 'error': str(error)}
         except Exception as error:
             results[key] = {'status':'Error', 'output':{}, 'error':str(error), 'elapsed_ms': round((time.perf_counter() - started) * 1000, 2)}
         if run is not None:

@@ -1151,7 +1151,17 @@ def agent_setting(key, settings=None, environment=None):
         from .hook_decision import everywhere_run_mode
         return everywhere_run_mode(state_directory(environment) / 'settings')[0]
     value = held.get('agents.' + key, spec[3]) if type(held) is dict else spec[3]
+    value = _number_as_choice(key, spec[4], value)
     return value if type(value) is type(spec[3]) else spec[3]
+
+
+def _number_as_choice(key, choices, value):
+    """A number saved before Time per run and Questions a day became lists: its own choice, else the nearest one."""
+    if type(value) is not int or key not in ('runSecs', 'questionsDay'):
+        return value
+    amounts = RUN_TIME_SECONDS if key == 'runSecs' else {name: int(name) for name in choices if name.isdigit()}
+    return min((name for name in choices if amounts.get(name) is not None),
+               key=lambda name: (abs(amounts[name] - value), -amounts[name]))
 
 
 def _agent_rows(function, args, settings):

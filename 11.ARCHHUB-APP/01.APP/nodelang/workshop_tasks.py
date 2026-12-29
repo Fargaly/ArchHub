@@ -262,13 +262,26 @@ def _running_build():
 def verification_summary(acceptance, build):
     criteria = acceptance.get("criteria", [])
     results = acceptance.get("results", {}).get(build, {}) if build else {}
-    verified = sum(results.get(item, {}).get("passed") is True for item in criteria)
-    return {"verified": verified, "total": len(criteria), "build": build,
-            "results": {item: results[item] for item in criteria if item in results}}
+    rows = {item: {**results[item], "people": _people_results(results[item])} for item in criteria if item in results}
+    return {"verified": sum(row["passed"] is True for row in rows.values()),
+            "failed": sum(row["passed"] is False for row in rows.values()),
+            "total": len(criteria), "build": build, "results": rows}
+
+
+def _people_results(row):
+    """Every person's own result on one criterion, by who gave it. A row saved before that holds its one result."""
+    return row.get("people") or ({row["reviewer"]: row} if row.get("reviewer") else {})
+
+
+def _criterion_result(people):
+    """What a criterion shows: the newest failure while anyone's result fails, else the newest pass, with all of them."""
+    shown = [row for row in people.values() if not row["passed"]] or list(people.values())
+    return {**max(shown, key=lambda row: row["at"]), "people": people}
 
 
 def acceptance_update(history, task, actor, change):
-    """The owner names the checks and a reviewer, who may be the owner. A result is kept with the name of whoever gave it."""
+    """The owner names the checks and a reviewer, who may be the owner. Each person's result is kept under their name,
+    so nobody's pass replaces another person's fail."""
     if type(change) is not dict:
         raise ValueError("Expected acceptance criteria or a verifier result.")
     with history._transaction(write=True):
@@ -287,19 +300,23 @@ def acceptance_update(history, task, actor, change):
                 if held.get("criteria"):
                     prior = [*prior, {key: held[key] for key in ("criteria", "reviewer", "results")}]
                 retained = {build: {k: v for k, v in results.items() if k in criteria}
-                            for build, results in held.get("results", {}).items()} if held.get("reviewer") == reviewer else {}
+                            for build, results in held.get("results", {}).items()}   # a new reviewer never clears a fail
                 held = {"criteria": criteria, "reviewer": reviewer, "results": retained, "history": prior,
                         **{key: held[key] for key in ("request", "principle") if key in held}}
         elif set(change) == {"criterion", "passed", "evidence", "build"}:
-            if actor not in (held.get("reviewer"), row["owner"], *(m["owner"] for m in row["members"])):
-                raise ValueError("Only this task's reviewer, owner or members may record evidence.")
             item = _text(change["criterion"], "criterion", 500)
             build = _running_build()
+            people = _people_results(held.get("results", {}).get(build, {}).get(item, {}))
+            # someone who already gave a result here may still change it, also after the task got another reviewer
+            if actor not in (held.get("reviewer"), row["owner"], *(m["owner"] for m in row["members"]), *people):
+                raise ValueError("Only this task's reviewer, owner or members may record evidence.")
             if not build or change["build"] != build or item not in held["criteria"] or type(change["passed"]) is not bool:
                 raise ValueError("Check the installed build, criterion and verdict.")
             evidence = _clean_note(history, row, _text(change["evidence"], "observed evidence", 1000))
-            held["results"].setdefault(build, {})[item] = {"passed": change["passed"], "evidence": evidence,
-                                                          "reviewer": actor, "at": _now()}
+            role = ("owner" if actor == row["owner"] else "reviewer" if actor == held.get("reviewer")
+                    else people.get(actor, {}).get("role", "member"))
+            own = {"passed": change["passed"], "evidence": evidence, "reviewer": actor, "role": role, "at": _now()}
+            held["results"].setdefault(build, {})[item] = _criterion_result({**people, actor: own})
         else:
             raise ValueError("Supply criteria and reviewer, or criterion, passed, evidence and build.")
         history._db.execute("UPDATE workshop_tasks SET acceptance=?,revision=revision+1,updated_at=? WHERE id=?",

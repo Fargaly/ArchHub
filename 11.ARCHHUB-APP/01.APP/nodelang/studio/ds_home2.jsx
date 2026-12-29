@@ -258,11 +258,15 @@
   // sessions, run budget. Done when and input links are the session model's (POST /api/session-model); read-only agents and
   // the run budget are the Session node's own values, the same ones its card shows. One value, one owner each.
   function VerifiedWork({task}) {
-    const {verified = 0, total = 0, results = {}} = task?.verification || {};
+    const {verified = 0, failed = 0, total = 0, results = {}} = task?.verification || {};
     const latest = Object.values(results).sort((a, b) => b.at.localeCompare(a.at))[0];
     return <div aria-label="Installed verification"><p>{total
-      ? verified + ' of ' + total + ' checks verified (' + Math.round(100 * verified / total) + '%)'
-      : 'Acceptance list missing'}</p>{latest && <small>Latest evidence · {latest.evidence}</small>}</div>;
+      ? verified + ' of ' + total + ' checks verified (' + Math.round(100 * verified / total) + '%)' + (failed ? ', ' + failed + ' failed' : '')
+      : 'Acceptance list missing'}</p>{latest && <small>Latest evidence · {latest.evidence}</small>}
+      {Object.entries(results).filter(([, row]) => Object.keys(row.people || {}).length > 1).map(([item, row]) => <details key={item}>
+        <summary>{item}: {row.passed ? 'verified' : 'failed'}</summary>
+        {Object.entries(row.people).map(([person, own]) => <p key={person}>{'The ' + (own.role || 'reviewer') + ' says it ' + (own.passed ? 'passed' : 'failed') + ': ' + own.evidence}</p>)}
+      </details>)}</div>;
   }
 
   function SessionInspector({s, u, task, onOpenAutomate, onOpenPeople}) {

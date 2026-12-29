@@ -106,6 +106,10 @@ _TIMED_OUT = object()
 _UNCONFIRMED = object()
 
 
+class StoppedByUser(ValueError):
+    """The person pressed Stop while a step was working: the step is Stopped, not failed."""
+
+
 class UnconfirmedHostRun(ValueError):
     """The host could have executed code whose outcome remains unresolved."""
 

@@ -33,7 +33,9 @@ from tools.real_app_check.real_app_check import HiddenDesktop, RunJob
 CHECK_NODE = {'id': 'tool.clean_pc_check', 'params': {
     'install_timeout_seconds': 900, 'boot_timeout_seconds': 900, 'programs_timeout_seconds': 2400,
     'agent_timeout_seconds': 1500, 'uninstall_timeout_seconds': 300, 'offline_seconds': 60, 'poll_seconds': 2,
-    'claude_timeout_seconds': 300, 'start_timeout_seconds': 120, 'firewall_timeout_seconds': 60, 'answer_timeout_seconds': 10}}
+    'claude_timeout_seconds': 300, 'start_timeout_seconds': 120, 'firewall_timeout_seconds': 60, 'answer_timeout_seconds': 10,
+    # all waiting after the start of the check stops here, so the run still reports and ends inside the job's 120 minutes
+    'check_budget_seconds': 5700, 'probe_timeout_seconds': 900, 'meeting_timeout_seconds': 1500}}
 BASE = {'git': 'git', 'node': 'node', 'uv': 'uv', 'gh': 'gh', 'pwsh': 'pwsh'}  # runtimes folder -> command
 TOOLS = ('git', 'node', 'npm', 'npx', 'python', 'python3', 'py', 'pwsh', 'uv', 'uvx', 'gh', 'claude')
 FOLDERS = (r'C:\Program Files\Git', r'C:\Program Files (x86)\Git', r'C:\Program Files\nodejs', r'C:\Program Files\PowerShell',
@@ -63,24 +65,220 @@ acp_client.AgentSession._open = lambda self, argv, stopped: opened.append(
 acp_client.AgentSession("claude", sys.argv[1]).start()
 sys.exit(0 if opened == [True] else 4)
 '''
-SPEECH = '''
-import sys, wave
+# The probes below are run by the installed app's own Python. Each prints SAY lines (public: names and states only) and one
+# last line, OK or NO; anything that goes wrong becomes a NO line without paths.
+HEAD = r'''
+import json, os, re, subprocess, sys, time
 from pathlib import Path
+scratch = Path(sys.argv[1])
+
+def say(line):
+    print("SAY " + line, flush=True)
+
+def no(why):
+    print("NO " + why, flush=True)
+    sys.exit(1)
+
+def _failed(kind, error, trace):
+    told = " ".join(("%s: %s" % (kind.__name__, error)).split())
+    print("NO " + re.sub(r"[A-Za-z]:[\\/][^'\"]*|\\\\[^'\"]*", "(a path)", told)[:300], flush=True)
+
+sys.excepthook = _failed
+
+def settings():
+    from nodelang.settings_owner import AccountFiles, SettingsOwner
+    from nodelang.user_paths import state_directory
+    return SettingsOwner(AccountFiles(state_directory() / "settings" / "account.json"))
+
+def run(argv, seconds=300):
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=seconds, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if done.returncode:
+        no("%s ended with %s" % (os.path.basename(argv[0]), done.returncode))
+    return done.stdout + done.stderr
+
+def version_of(text):
+    found = re.search(r"\d+(\.\d+)+", text)
+    if not found:
+        no("it names no version")
+    return found[0]
+'''
+# The call the Dependencies page makes, and its "Check all". The page's own HTTP route needs a signed-in account.
+SETTINGS = HEAD + '''
+from nodelang import managed_dependencies as programs
+programs.use_brought_programs()
+owner = settings()
+needed = [id for id, row in programs.PROGRAMS.items()
+          if not row.get("first_use") and (id not in programs.AGENTS or id == "claude-code")]
+ready = ("Ready", "Update ready")
+
+def rows(answer=None):
+    listed = (answer or owner.dispatch("checkDependencies", []))["dependencies"]
+    return {row["id"]: row for row in listed}
+
+def waiting(listed):
+    return any(listed[id]["state"] not in ready or listed[id].get("checking") for id in needed)
+
+def read(title, listed):
+    say(title)
+    wrong = []
+    for id, row in listed.items():
+        shown = row["version"] or "no version shown"
+        say("  %s: %s, %s%s" % (row["name"], row["state"], shown, "" if id in needed else " (comes when first used or picked)"))
+    for id in needed:
+        row = listed.get(id)
+        if not row:
+            wrong.append(id + " is not listed")
+        elif row["state"] not in ready:
+            wrong.append("%s reads %s" % (row["name"], row["state"]))
+        elif id not in programs.LARGE and row["version"] in ("", "External installation"):
+            wrong.append(row["name"] + " shows no version of its own")
+    return wrong
+
+until = time.monotonic() + float(sys.argv[2])
+listed = rows()
+while waiting(listed) and time.monotonic() < until:
+    time.sleep(15)
+    listed = rows()
+wrong = read("Settings, as the Dependencies page asks (its call, not the page on screen):", listed)
+again = rows(owner.dispatch("manageDependency", ["git", "Check"]))
+until = time.monotonic() + 180
+again = rows()
+while any(again[id].get("checking") for id in needed) and time.monotonic() < until:
+    time.sleep(5)
+    again = rows()
+wrong += ["after Check all, " + said for said in read("After Check all:", again)]
+if wrong:
+    no("; ".join(wrong))
+print("OK every program the app needs reads as working, before and after Check all")
+'''
+SPEECH = HEAD + '''
 from nodelang import daily_work_nodes as nodes, managed_dependencies as programs
-lacks = nodes.speech_lacks()
-if lacks:
-    try:
-        programs.need("whisper", "The check")
-    except programs.NotReady as said:
-        print("SAID" if str(said) == lacks and not programs._here("whisper") else "WRONG")
-    sys.exit(0)
+if nodes.speech_lacks():
+    no(nodes.speech_lacks())
 programs.need("whisper", "The check")
-sound = Path(sys.argv[1], "quiet.wav")
+segments = nodes._hear(Path(sys.argv[2]), {"language": "en"}, 600)
+heard = " ".join(row["text"] for row in segments).lower()
+if not any(word in heard for word in ("hello", "check", "speech")):
+    no("the words of the made-up sound were not heard (%d parts)" % len(segments))
+print("OK a made-up spoken sound was turned into text")
+'''
+PICTURE = HEAD + '''
+from PIL import Image, ImageDraw, ImageFont
+from nodelang import daily_work_nodes as nodes, managed_dependencies as programs
+programs.need("ocr", "The check")
+picture = Path(scratch, "words.png")
+image = Image.new("RGB", (900, 200), "white")
+ImageDraw.Draw(image).text((40, 50), "HELLO ARCHHUB", fill="black",
+                           font=ImageFont.truetype(os.path.join(os.environ["SystemRoot"], "Fonts", "arial.ttf"), 80))
+image.save(picture)
+read = nodes.arabic_ocr({"image": str(picture), "lang": "english", "min_score": 0.5}, {})[0]["text"]
+if "HELLO" not in read.upper():
+    no("the words of the made-up picture were not read")
+print("OK the words of a made-up picture were read")
+'''
+# What Darwish loads before he opens a link (meeting_voice.py), with the meeting tools first on the path as there. No link,
+# no account, nothing joined: Edge is opened empty and closed.
+MEETING = HEAD + '''
+from nodelang import daily_work_nodes as nodes, managed_dependencies as programs
+programs.need("meeting", "The check")
+sys.path.insert(0, str(nodes.ensure_runtime("meeting") / "site"))
+model = nodes.ensure_meeting_model("small")
+from nodelang.daily_work_worker import vc_runtime
+vc_runtime()
+from nodelang import meeting_voice
+import aiohttp, ctranslate2, miniaudio, numpy
+from edge_tts.drm import DRM
+from faster_whisper import WhisperModel
+from faster_whisper.vad import get_vad_model
+get_vad_model()
+list(WhisperModel(str(model), device="cpu", compute_type="int8").transcribe(numpy.zeros(16000, dtype=numpy.float32), language="en")[0])
+from playwright.sync_api import sync_playwright
+with sync_playwright() as pw:
+    pw.chromium.launch(channel="msedge", headless=True).close()
+print("OK its parts load, it hears and its Edge window starts; no meeting was opened")
+'''
+GOOSE = HEAD + '''
+from nodelang.goose_runtime import GooseRuntime
+app = Path.cwd()
+shown = version_of(run([str(app / "runtime" / "goose" / "goose.exe"), "--version"], 120))
+goose = GooseRuntime(app_root=app, state_dir=scratch / "goose-check", control=None)
+goose.start()
+goose.close()
+print("OK Goose %s from the installed copy answers ready" % shown)
+'''
+# Settings: Get, then Connect up to the sign-in window, which is not opened. No account, no key.
+CONNECT = HEAD + '''
+from nodelang import managed_dependencies as programs, model_router
+programs.use_brought_programs()
+id = sys.argv[2]
+settings().dispatch("manageDependency", [id, "Install"])
+programs.need(id, "The check")
+programs.use_brought_programs()
+opened = []
+model_router.sign_in_launch(id, popen=lambda argv, *more, **named: opened.append(argv), startfile=opened.append)
+if not opened:
+    no("Connect did not reach the sign-in")
+found = model_router.find_assistant(programs.PROGRAMS[id]["exe"])
+print("OK it arrived, Connect reaches the sign-in, and it starts: version " + version_of(run([found, "--version"])))
+'''
+FFMPEG = HEAD + '''
+import wave
+from nodelang import agent_parity_tools as tools
+ffmpeg = tools._tool("ffmpeg", "ffmpeg.exe")
+sound, made = scratch / "tone.wav", scratch / "tone-8k.wav"
 with wave.open(str(sound), "wb") as out:
     out.setnchannels(1); out.setsampwidth(2); out.setframerate(16000); out.writeframes(bytes(64000))
-nodes._hear(sound, {"language": "en"}, 600)
-print("WORKS")
+run([ffmpeg, "-v", "error", "-i", str(sound), "-ar", "8000", "-y", str(made)])
+if not made.is_file() or made.stat().st_size < 1000:
+    no("it made no sound file")
+print("OK it arrived and converted a made-up sound file")
 '''
+YTDLP = HEAD + '''
+from nodelang import agent_parity_tools as tools
+print("OK it arrived and starts: version " + version_of(run([tools._tool("ytdlp", "yt-dlp.exe"), "--version"])))
+'''
+IFC = HEAD + '''
+from nodelang import daily_work_nodes as nodes, managed_dependencies as programs
+programs.first_use("ifc", "The check")
+site = nodes.ensure_runtime("ifc") / "site"
+model = scratch / "room.ifc"
+model.write_text("\\n".join([
+    "ISO-10303-21;", "HEADER;", "FILE_DESCRIPTION((''),'2;1');",
+    "FILE_NAME('room.ifc','2026-01-01T00:00:00',(''),(''),'','','');", "FILE_SCHEMA(('IFC4'));", "ENDSEC;", "DATA;",
+    "#1=IFCSPACE('0000000000000000000001',$,'101',$,$,$,$,'Room',$,$,$);",
+    "#2=IFCELEMENTQUANTITY('0000000000000000000002',$,'Qto_SpaceBaseQuantities',$,$,(#3));",
+    "#3=IFCQUANTITYAREA('NetFloorArea',$,$,12.5,$);",
+    "#4=IFCRELDEFINESBYPROPERTIES('0000000000000000000003',$,$,$,(#1),#2);",
+    "ENDSEC;", "END-ISO-10303-21;", ""]), encoding="ascii")
+spaces = nodes.run_worker("areas", {"ifc": str(model)}, site=site, budget_s=600)["spaces"]
+if [row["area"] for row in spaces] != [12.5]:
+    no("the made-up model was not read")
+print("OK it arrived and read the room of a made-up IFC model")
+'''
+BCF = HEAD + '''
+import zipfile
+from nodelang import daily_work_nodes as nodes, managed_dependencies as programs
+programs.first_use("bcf", "The check")
+site = nodes.ensure_runtime("bcf") / "site"
+issues = scratch / "issues.bcf"
+with zipfile.ZipFile(issues, "w") as archive:
+    archive.writestr("bcf.version", '<?xml version="1.0" encoding="UTF-8"?><Version VersionId="2.1">'
+                                    '<DetailedVersion>2.1</DetailedVersion></Version>')
+    archive.writestr("11111111-1111-1111-1111-111111111111/markup.bcf",
+                     '<?xml version="1.0" encoding="UTF-8"?><Markup><Topic Guid="11111111-1111-1111-1111-111111111111">'
+                     '<Title>Made-up issue</Title><CreationDate>2026-01-01T00:00:00+00:00</CreationDate>'
+                     '<CreationAuthor>check</CreationAuthor></Topic></Markup>')
+answer = nodes.run_worker("bcf_exchange", {"source": str(issues), "target": "", "version": "2.1"}, site=site, budget_s=600)
+if [row["title"] for row in answer["issues"]] != ["Made-up issue"]:
+    no("the made-up issue file was not read")
+print("OK it arrived and read a made-up BCF issue")
+'''
+# Windows' own speech synthesizer makes the made-up sound; Windows PowerShell 5.1 is the only one on a clean PC.
+MAKE_SOUND = ("Add-Type -AssemblyName System.Speech; $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+              "$form = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono'); "
+              "$voice.SetOutputToWaveFile($env:CHECK_SOUND, $form); "
+              "$voice.Speak('Hello. This is a check of speech to text. Hello again.'); $voice.Dispose()")
 # What ArchHub brings, in the folder of the user this runs as, and the PATH agents get. The machine's own user keeps his PATH.
 BRING = '''
 import json, os, sys
@@ -397,12 +595,44 @@ def places(scratch: Path):
     print('PLACES: PASS', flush=True)
 
 
+# ------------------------------------------------------------------ each step reports, one failure hides no other --
+def attempt(broken, name, run):
+    """One step: what it says is printed; a failure is noted and the next step still runs."""
+    try:
+        print('%s PASS: %s' % (name, run()), flush=True)
+    except Exception as error:  # noqa: BLE001 - whatever one step hits, the next one still runs
+        broken.append(name)
+        # the text of anything but Failed may hold a path or a log
+        print('%s FAIL: %s' % (name, error if isinstance(error, Failed) else type(error).__name__), flush=True)
+
+
+def answer_of(output, code):
+    """A probe's SAY lines are printed; its OK line is returned, anything else fails."""
+    last = ''
+    for line in output.splitlines():
+        if line.startswith('SAY '):
+            print(line[4:], flush=True)
+        elif line.startswith(('OK ', 'NO ')):
+            last = line
+    if code or not last.startswith('OK '):
+        raise Failed(last[3:] if last.startswith('NO ') else 'it ended without an answer (exit %s)' % code)
+    return last[3:]
+
+
 # ------------------------------------------------------------------ the check --
 def check(installer: Path, sha256: str, scratch: Path, offline: bool):
     params = CHECK_NODE['params']
 
     def passed(number, text):
         print('STEP %d PASS: %s' % (number, text), flush=True)
+
+    broken = []
+    deadline = time.monotonic() + params['check_budget_seconds']
+
+    def remaining(seconds):
+        if deadline - time.monotonic() < 60:
+            raise Failed('no time left in this run for this step')
+        return min(seconds, deadline - time.monotonic())
 
     require_disposable_account()
     with installer.open('rb') as stream:
@@ -433,7 +663,7 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
         cleanup.callback(job.close)
         desktop = HiddenDesktop(job)
         cleanup.callback(desktop.close)
-        shown = desktop.spawn(subprocess.list2cmdline([os.path.join(env['SystemRoot'], 'System32', 'cscript.exe'), '//B',
+        shown = desktop.spawn(subprocess.list2cmdline([os.path.join(os.environ['SystemRoot'], 'System32', 'cscript.exe'), '//B',
                                                        '//Nologo', str(app / 'ArchHub.vbs')]), cwd=str(app), env=env)
         cleanup.callback(desktop.k32.CloseHandle, shown.hProcess)
         cleanup.callback(desktop.k32.CloseHandle, shown.hThread)
@@ -450,71 +680,114 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
         _until(alive, params['boot_timeout_seconds'], 'ArchHub did not open in time')
         passed(3, 'ArchHub is open with %d of %d programs ready' % (len(ready()), len(BASE)))
 
-        def app_python(script):
-            return subprocess.Popen([str(app / '.venv' / 'Scripts' / 'python.exe'), '-E', '-s', '-c', script, str(scratch)], cwd=app,
-                                    env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                    text=True, encoding='utf-8', errors='replace', creationflags=_NO_WINDOW)
-        pick = app_python(PICK)  # he picks Claude Code and sends a message at once
+        python = str(app / '.venv' / 'Scripts' / 'python.exe')
+        pick = subprocess.Popen([python, '-E', '-s', '-c', PICK, str(scratch)], cwd=app, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
+                                errors='replace', creationflags=_NO_WINDOW)  # he picks Claude Code and sends a message at once
         cleanup.callback(pick.kill)
 
+        def probe(script, *more, seconds=params['probe_timeout_seconds']):
+            done = subprocess.run([python, '-E', '-s', '-c', script, str(scratch), *more], cwd=app, env=env,
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                  timeout=remaining(seconds), creationflags=_NO_WINDOW)
+            return answer_of(done.stdout, done.returncode)
+
+        def offline_first():
+            try:
+                time.sleep(params['offline_seconds'])
+                if ready() or not alive():
+                    raise Failed('offline: the app closed, or a program arrived although the network was blocked')
+            finally:
+                _allow_network()
+            return 'offline it stays open; the network is back, nothing is pressed'
+
+        def programs_arrive():
+            _until(lambda: ready() == set(BASE), remaining(params['programs_timeout_seconds']),
+                   lambda: 'these programs did not arrive: ' + ', '.join(sorted(set(BASE) - ready())))
+            outside = new_process_environment()
+            return 'started outside ArchHub: ' + ', '.join('%s %s' % (name, starts(name, outside)) for name in BASE.values())
+
+        def settings_reads():
+            # the probe waits for the downloads itself and still needs time to say which one did not arrive
+            seconds = remaining(params['programs_timeout_seconds'])
+            return probe(SETTINGS, str(max(60, seconds - 420)), seconds=seconds)
+
+        def npm_works():
+            outside = new_process_environment()
+            if run_outside(['npx', '--yes', 'semver', '1.2.3'], outside) != '1.2.3':
+                raise Failed('npx did not run a package')
+            run_outside(['npm', 'install', '--global', 'semver'], outside)
+            if not os.path.isfile(os.path.join(npm, 'semver.cmd')):
+                raise Failed('npm install -g did not put the program in his own npm folder')
+            return 'npx runs a package, and npm install -g goes to his own npm folder'
+
+        def claude_works():
+            picked = pick.communicate(timeout=remaining(params['agent_timeout_seconds']))[0].split()
+            if pick.returncode or not picked:
+                raise Failed('Claude Code, picked at once, did not start after Git (exit %s)' % pick.returncode)
+            if offline and picked != ['EARLY']:
+                raise Failed('Git was there before Claude Code was picked, although the network was blocked')
+            for folder in scratch / 'project', Path(os.environ['USERPROFILE']):  # everything ArchHub brings lies below the second
+                agent_runs_a_shell_command(new_process_environment(), folder)
+            return ('Claude Code, picked %s Git was there, started after Git and ran "git --version" in its shell'
+                    % ('before' if picked == ['EARLY'] else 'when'))
+
+        def claude_reads():
+            for folder in scratch / 'project', Path(os.environ['USERPROFILE']):
+                agent_reads_one_page(new_process_environment(), folder)
+                agent_uses_a_tool_server(new_process_environment(), folder)
+            return 'Claude Code read one page of a PDF as a picture and used a tool server on Node, also in the user folder'
+
+        def speech_works():
+            sound = scratch / 'said.wav'
+            subprocess.run([os.path.join(os.environ['SystemRoot'], r'System32\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile',
+                            '-Command', MAKE_SOUND], env={**env, 'CHECK_SOUND': str(sound)}, stdin=subprocess.DEVNULL,
+                           capture_output=True, check=True, timeout=remaining(params['start_timeout_seconds']),
+                           creationflags=_NO_WINDOW)
+            return probe(SPEECH, str(sound))
+
+        def nothing_to_install():
+            told = [file.name for file in [state / 'launcher.log', *(state / 'logs').glob('*.log')] if file.is_file() and re.search(
+                r'(?i)install (git|node(\.js)?|npm)\b|npm install', file.read_text(encoding='utf-8', errors='replace'))]
+            if told:
+                raise Failed('a text tells him to install something: ' + ', '.join(told))
+            return 'no text asks to install Git, Node or npm'
+
         if offline:
-            time.sleep(params['offline_seconds'])
-            if ready() or not alive():
-                raise Failed('offline: the app closed, or a program arrived although the network was blocked')
-            _allow_network()
-            passed(4, 'offline it stays open; the network is back, nothing is pressed')
-        _until(lambda: ready() == set(BASE), params['programs_timeout_seconds'],
-               lambda: 'these programs did not arrive: ' + ', '.join(sorted(set(BASE) - ready())))
-        outside = new_process_environment()
-        passed(5, 'started outside ArchHub: ' + ', '.join('%s %s' % (name, starts(name, outside)) for name in BASE.values()))
+            attempt(broken, 'STEP 4 (offline first)', offline_first)
+        attempt(broken, 'STEP 5 (programs arrive)', programs_arrive)
+        # before any probe brings something itself: what Settings reads here is what the app brought on its own
+        attempt(broken, 'STEP 6 (Settings)', settings_reads)
+        attempt(broken, 'STEP 7 (npx and npm)', npm_works)
+        attempt(broken, 'STEP 8 (Claude Code)', claude_works)
+        attempt(broken, 'STEP 9 (PDF page and tool server)', claude_reads)
+        attempt(broken, 'STEP 10 (speech to text)', speech_works)
+        attempt(broken, 'STEP 11 (text from images)', lambda: probe(PICTURE))
+        attempt(broken, 'STEP 12 (meeting assistant)', lambda: probe(MEETING, seconds=params['meeting_timeout_seconds']))
+        attempt(broken, 'STEP 13 (Goose)', lambda: probe(GOOSE))
+        for number, agent in enumerate(('codex', 'gemini-cli', 'opencode'), 14):
+            attempt(broken, 'STEP %d (%s)' % (number, agent), lambda: probe(CONNECT, agent))
+        attempt(broken, 'STEP 17 (no install text)', nothing_to_install)
+        # last, after all others have reported: what comes on first use
+        for number, (name, script) in enumerate((('FFmpeg', FFMPEG), ('yt-dlp', YTDLP), ('IFC', IFC), ('BCF', BCF)), 18):
+            attempt(broken, 'STEP %d (%s)' % (number, name), lambda: probe(script))
 
-        if run_outside(['npx', '--yes', 'semver', '1.2.3'], outside) != '1.2.3':
-            raise Failed('npx did not run a package')
-        run_outside(['npm', 'install', '--global', 'semver'], outside)
+    def uninstall():
+        uninstaller = next(app.glob('unins*.exe'), None)
+        if uninstaller is None:
+            raise Failed('there is no uninstaller')
+        subprocess.run([str(uninstaller), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'], env=env, cwd=scratch,
+                       timeout=params['uninstall_timeout_seconds'])
+        _until(lambda: user_path() == path_after_uninstall(before, npm) and not runtimes.exists(), params['uninstall_timeout_seconds'],
+               'after the uninstall the user PATH is not his own, or the brought programs are still there')
         if not os.path.isfile(os.path.join(npm, 'semver.cmd')):
-            raise Failed('npm install -g did not put the program in his own npm folder')
-        passed(6, 'npx runs a package, and npm install -g goes to his own npm folder')
+            raise Failed('the uninstall removed a program he installed with npm')
+        return ('uninstalled: the brought programs are gone, his PATH keeps his entries and his npm folder, and what he '
+                'installed with npm is still there')
 
-        picked = pick.communicate(timeout=params['agent_timeout_seconds'])[0].split()
-        if pick.returncode or not picked:
-            raise Failed('Claude Code, picked at once, did not start after Git (exit %s)' % pick.returncode)
-        if offline and picked != ['EARLY']:
-            raise Failed('Git was there before Claude Code was picked, although the network was blocked')
-        for folder in scratch / 'project', Path(os.environ['USERPROFILE']):  # everything ArchHub brings lies below the second
-            agent_runs_a_shell_command(new_process_environment(), folder)
-        passed(7, 'Claude Code, picked %s Git was there, started after Git and ran "git --version" in its shell'
-               % ('before' if picked == ['EARLY'] else 'when'))
-        for folder in scratch / 'project', Path(os.environ['USERPROFILE']):
-            agent_reads_one_page(new_process_environment(), folder)
-            agent_uses_a_tool_server(new_process_environment(), folder)
-        print('ALSO PASS: Claude Code read one page of a PDF as a picture and used a tool server on Node, also in the user folder',
-              flush=True)
-
-        speech = app_python(SPEECH)
-        cleanup.callback(speech.kill)
-        answer = speech.communicate(timeout=params['agent_timeout_seconds'])[0].split()
-        if speech.returncode or answer not in (['SAID'], ['WORKS']):
-            raise Failed("speech to text without Microsoft's files neither works nor says what is missing")
-        passed(8, "speech to text without Microsoft's Visual C++ files " + (
-            'works' if answer == ['WORKS'] else 'does not work yet, is not shown as ready and names the missing files'))
-
-        told = [file.name for file in [state / 'launcher.log', *(state / 'logs').glob('*.log')] if file.is_file() and re.search(
-            r'(?i)install (git|node(\.js)?|npm)\b|npm install', file.read_text(encoding='utf-8', errors='replace'))]
-        if told:
-            raise Failed('a text tells him to install something: ' + ', '.join(told))
-        passed(9, 'no text asks to install Git, Node or npm')
-
-    uninstaller = next(app.glob('unins*.exe'), None)
-    if uninstaller is None:
-        raise Failed('there is no uninstaller')
-    subprocess.run([str(uninstaller), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'], env=env, cwd=scratch,
-                   timeout=params['uninstall_timeout_seconds'])
-    _until(lambda: user_path() == path_after_uninstall(before, npm) and not runtimes.exists(), params['uninstall_timeout_seconds'],
-           'after the uninstall the user PATH is not his own, or the brought programs are still there')
-    if not os.path.isfile(os.path.join(npm, 'semver.cmd')):
-        raise Failed('the uninstall removed a program he installed with npm')
-    passed(10, 'uninstalled: the brought programs are gone, his PATH keeps his entries and his npm folder, and what he '
-               'installed with npm is still there')
+    attempt(broken, 'STEP 22 (uninstall)', uninstall)
+    if broken:
+        raise Failed('these did not hold: ' + ', '.join(broken))
     print('CLEAN PC: PASS', flush=True)
 
 

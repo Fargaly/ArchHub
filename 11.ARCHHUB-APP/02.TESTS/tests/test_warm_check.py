@@ -135,14 +135,14 @@ def test_a_check_for_another_state_folder_or_an_approval_is_left_to_the_launcher
         assert decision_pipe.check_for({**good, **wrong}, here, None) == {"_cold_required": True}, wrong
 
 
-def test_a_late_check_passes_a_pure_read_and_holds_a_delete(tmp_path, monkeypatch):
+def test_a_late_check_holds_a_variable_read_and_a_delete(tmp_path, monkeypatch):
     work, _state = _seed(tmp_path / "seed", "Run, ask for risky", monkeypatch)
 
     def late(command):
         return hooks._late_event({"hook_event_name": "PreToolUse", "session_id": "late-1", "cwd": str(work),
                                   "tool_name": "Bash", "tool_input": {"command": command}}, "claude", os.environ)
 
-    assert late("x=$(cat a.txt); echo $x") is not None
+    assert late("x=$(cat a.txt); echo $x") is None  # a variable can point at a private file
     for harm in ("rm a.txt", "cat a.txt > b.txt", "git push origin main", "cat ~/.ssh/id_rsa"):
         assert late(harm) is None, harm
     assert "saved hook rules" in hooks._REASONS["check-late"]

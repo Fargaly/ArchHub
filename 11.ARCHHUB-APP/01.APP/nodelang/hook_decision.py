@@ -4868,10 +4868,8 @@ def _late_event(payload, vendor: str, environment):
         landing = os.path.normpath(os.path.join(str(event.get("cwd") or ""), target))
         plain = plain and not _HOOK_FOLDER.search(landing)
     else:
-        shell = bool(_SHELL.match(tool) and isinstance(command, str))
-        # a line the classifier calls a pure read (variables included) changes nothing, whatever its words
-        plain = shell and (_pure_read(command, bool(re.search(r"(?i)powershell|pwsh", tool)))
-                           or _plain_work(command) and not _money_or_deploy(tool, tool, data, event.get("cwd") or ""))
+        plain = bool(_SHELL.match(tool) and isinstance(command, str) and _plain_work(command)
+                     and not _money_or_deploy(tool, tool, data, event.get("cwd") or ""))
     # a write to one of those files, or a command that names one, is never a late run
     named = target if tool in _LATE_WRITES else str(command or "")
     if not plain or _SECURITY_ANYWHERE.search(named):
@@ -4918,13 +4916,12 @@ def _check(vendor_name: str, raw: bytes) -> tuple[str, int]:
 def _warm_call() -> int:
     """Started ahead by the decision pipe: wait for one call, then judge it as the hook the agent would have started,
     with the agent's own environment and folder. One call per process, so nothing carries over."""
-    global _STARTED, _LATE_AFTER
+    global _STARTED
     line = sys.stdin.buffer.readline()
     if not line:
         return 0  # ArchHub ended
     call = json.loads(line)
     _STARTED = time.monotonic()
-    _LATE_AFTER = min(_LATE_AFTER, max(0.0, float(call["within"]) - 2.0))  # the late test answers inside the caller's limit
     os.environ.clear()
     os.environ.update(call["env"])
     os.chdir(call["cwd"])

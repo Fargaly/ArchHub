@@ -14194,6 +14194,19 @@
         "02.TESTS/tests_replica/test_workshop_idle_reads.py",
         "02.TESTS/tests/test_warm_check.py"
       ]
+    },
+    "WHOLEAPP": {
+      "source": "Founder 2026-12-29 (translated): a new session goes over the whole application and finishes problems like these; if I want to choose an agent that is not available, pressing Manage agents opens Settings, and Connect sends me to another part of Settings. Principle: whatever he starts, he finishes where he started it; every control does the real thing and shows real data and the real error in place.",
+      "scope": [
+        "01.APP/nodelang/pipeline_engines.py",
+        "01.APP/nodelang/studio/decision-results.jsx",
+        "01.APP/nodelang/studio/dock.jsx",
+        "01.APP/nodelang/studio/docs.jsx",
+        "01.APP/nodelang/studio/project-tools.jsx",
+        "02.TESTS/tests_js/agent_connect_in_place.test.cjs",
+        "02.TESTS/tests_replica/test_update_release_path.py",
+        "05.EVIDENCE/acompiler-intents.json"
+      ]
     }
   }
 }

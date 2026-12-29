@@ -281,6 +281,7 @@ def main():
     if order.get('site'):
         sys.path.insert(0, order['site'])
     try:
+        vc_runtime()  # this process has no window that loaded Microsoft's files
         answer = JOBS[order['job']](order['args'])
     except Exception as error:  # noqa: BLE001 - every failure goes back to the node card as one line
         traceback.print_exc()

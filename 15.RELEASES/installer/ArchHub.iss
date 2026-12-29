@@ -69,6 +69,9 @@
 #error Build with installer/build_release.ps1: PreflightCodePath is required.
 #endif
 #define BundledNodeSha256 GetSHA256OfFile(NodeRuntimePath)
+#define GooseSha256 GetSHA256OfFile(GoosePayloadPath + "\goose.exe")
+#define BetterleaksSha256 GetSHA256OfFile(BetterleaksPayloadPath + "\betterleaks.exe")
+#define CompilerSha256 GetSHA256OfFile(CompilerPayloadPath + "\archhub-compiler.exe")
 #define PayloadExcludes "__pycache__\*,*.pyc,*.pyo,.env,.env.*,*.sqlite3,*.sqlite3-*,*.db,*.db-*,*.key,*.pem"
 #define AppPublisher "Fargaly"
 ; Every shortcut opens ArchHub.vbs: it resolves the installed pythonw itself
@@ -122,8 +125,9 @@ Source: "..\nodelang\host_addin_retarget.py"; Flags: dontcopy
 #include PreflightFilesPath
 Source: "{#NodeRuntimePath}"; DestDir: "{app}\runtime"; DestName: "node.exe"; Flags: ignoreversion; Check: NodeRuntimeNeedsInstall; BeforeInstall: StageLockedRuntimeBinary
 Source: "{#NodeLicensePath}"; DestDir: "{app}\runtime"; DestName: "Node-LICENSE.txt"; Flags: ignoreversion
-Source: "{#GoosePayloadPath}\*"; DestDir: "{app}\runtime\goose"; Flags: recursesubdirs ignoreversion; BeforeInstall: StageLockedRuntimeBinary
-Source: "{#BetterleaksPayloadPath}\betterleaks.exe"; DestDir: "{app}\runtime\betterleaks"; DestName: "betterleaks.exe"; Flags: ignoreversion; BeforeInstall: StageLockedRuntimeBinary
+Source: "{#GoosePayloadPath}\*"; DestDir: "{app}\runtime\goose"; Excludes: "\goose.exe"; Flags: recursesubdirs ignoreversion; BeforeInstall: StageLockedRuntimeBinary
+Source: "{#GoosePayloadPath}\goose.exe"; DestDir: "{app}\runtime\goose"; Flags: ignoreversion; Check: NotAlreadyThere('{#GooseSha256}'); BeforeInstall: StageLockedRuntimeBinary
+Source: "{#BetterleaksPayloadPath}\betterleaks.exe"; DestDir: "{app}\runtime\betterleaks"; DestName: "betterleaks.exe"; Flags: ignoreversion; Check: NotAlreadyThere('{#BetterleaksSha256}'); BeforeInstall: StageLockedRuntimeBinary
 Source: "{#BetterleaksPayloadPath}\manifest.json"; DestDir: "{app}\runtime\betterleaks"; Flags: ignoreversion
 Source: "..\packaging\windows\licenses\Betterleaks-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#SpeechPayloadPath}\*"; DestDir: "{app}\runtime\whisper\bin"; Flags: ignoreversion; BeforeInstall: StageLockedRuntimeBinary
@@ -135,7 +139,7 @@ Source: "..\packaging\windows\licenses\Hermes-MIT.txt"; DestDir: "{app}\licenses
 Source: "..\nodelang\*"; DestDir: "{app}\nodelang"; Excludes: "{#PayloadExcludes}"; Flags: recursesubdirs ignoreversion
 ; The connector runtime packed by packaging\pack_runtime.py: one file read per start, not hundreds.
 Source: "..\packed\*"; DestDir: "{app}\packed"; Flags: ignoreversion
-Source: "{#CompilerPayloadPath}\archhub-compiler.exe"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion; BeforeInstall: StageLockedRuntimeBinary
+Source: "{#CompilerPayloadPath}\archhub-compiler.exe"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion; Check: NotAlreadyThere('{#CompilerSha256}'); BeforeInstall: StageLockedRuntimeBinary
 Source: "{#CompilerPayloadPath}\provenance.json"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion
 Source: "{#CompilerPayloadPath}\rules.json"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion
 Source: "{#CompilerPayloadPath}\NOTICE"; DestDir: "{app}\runtime\acompiler"; Flags: ignoreversion
@@ -164,8 +168,10 @@ Source: "..\bridges\sources\max_mcp\max_mcp_startup.py"; DestDir: "{app}\bridges
 Source: "..\bridges\whatsapp\*"; DestDir: "{app}\bridges\whatsapp"; Flags: ignoreversion
 Source: "..\bridges\telegram\*"; DestDir: "{app}\bridges\telegram"; Flags: ignoreversion
 ; Compiled add-in closure per Revit / AutoCAD year the build machine carries; none when it carries none.
-Source: "{#HostPayloadPath}\bridges\revit\*"; DestDir: "{app}\bridges\revit"; Flags: recursesubdirs createallsubdirs ignoreversion skipifsourcedoesntexist
-Source: "{#HostPayloadPath}\bridges\autocad\*"; DestDir: "{app}\bridges\autocad"; Flags: recursesubdirs createallsubdirs ignoreversion skipifsourcedoesntexist
+; replacesameversion, not ignoreversion: a DLL already there with the same version and content is not copied,
+; so installing the same build again does not touch what a running Revit or AutoCAD has loaded.
+Source: "{#HostPayloadPath}\bridges\revit\*"; DestDir: "{app}\bridges\revit"; Flags: recursesubdirs createallsubdirs replacesameversion skipifsourcedoesntexist
+Source: "{#HostPayloadPath}\bridges\autocad\*"; DestDir: "{app}\bridges\autocad"; Flags: recursesubdirs createallsubdirs replacesameversion skipifsourcedoesntexist
 Source: "{#HostPayloadPath}\HOST_ARTIFACTS.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\colleague_setup.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -272,6 +278,15 @@ begin
     { Only files this install placed and still byte-identical. }
     RemoveOwnAutocadBundle(ExpandConstant('{userappdata}') + '\Autodesk\ApplicationPlugins\ArchHub.AcadMCP.bundle');
   end;
+end;
+
+function NotAlreadyThere(Sha256: String): Boolean;
+var
+  Installed: String;
+begin
+  { The same content is left where it is: a program that is running needs no set-aside. }
+  Installed := ExpandConstant(CurrentFileName);
+  Result := not FileExists(Installed) or (CompareText(GetSHA256OfFile(Installed), Sha256) <> 0);
 end;
 
 function NodeRuntimeNeedsInstall(): Boolean;

@@ -180,6 +180,13 @@ def test_first_install_same_build_again_and_an_update_over_it(setup, tmp_path):
     try:
         time.sleep(0.5)
         assert all(p.poll() is None for p in processes)
+        # The same build again, every program running and the bridge loaded.
+        stamp = bridge.stat().st_mtime_ns
+        code, log = run_setup(one[0], app, tmp_path)
+        assert code == 0 and "Rolling back changes" not in log, log[-5000:]
+        assert bridge.stat().st_mtime_ns == stamp and bridge.read_bytes() == one[2]
+        for relative in CHECKED:  # the same content is left alone, so nothing had to be set aside
+            assert not list((app / relative).parent.glob(Path(relative).name + ".old-*")), relative
         # A new build over it.
         code, log = run_setup(two[0], app, tmp_path)
         assert code == 0 and "Rolling back changes" not in log, log[-5000:]

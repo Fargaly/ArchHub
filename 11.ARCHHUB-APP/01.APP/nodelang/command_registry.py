@@ -210,7 +210,12 @@ def _ends_inside(token):
 
 
 # A Revit script that takes elements away names one of these; a list's or a text's Remove is none of them.
-_REVIT_ERASES = re.compile(r'\b(?:Delete|Purge|Ungroup|Demolish)\w*|\w+Purge\w*|\bDemolishedPhaseId\b|\bPHASE_DEMOLISHED\b')
+# Disassemble drops an assembly; resolving a failure may delete elements as its default fix.
+_REVIT_ERASES = re.compile(r'\b(?:Delete|Purge|Ungroup)\w*|\w+Purge\w*|\bDisassemble\b|\bResolveFailures?\b')
+# Two words that together take data from every element, or name a parameter that cannot be read here.
+_REVIT_ERASES_TOGETHER = (
+    (re.compile(r'\bParameterBindings\b'), re.compile(r'\b(?:Remove|Erase|Clear)\b')),  # a project parameter and its values
+    (re.compile(r'\bBuiltInParameter\b'), re.compile(r'\bEnum\s*\.\s*(?:Try)?Parse\b')))
 
 
 def _script_read(code) -> str:
@@ -224,7 +229,10 @@ def _script_read(code) -> str:
 
 def may_erase_in_revit(code) -> bool:
     """This Revit script can delete from the model, or how it reads is not clear."""
-    return bool(_REVIT_ERASES.search(_script_read(code))) or '\\u' in str(code).casefold()
+    raw, read = str(code or '').casefold(), _script_read(code)
+    return ('demolish' in raw or '\\u' in raw  # demolishing is also named in a text: "Phase Demolished"
+            or bool(_REVIT_ERASES.search(read))
+            or any(first.search(read) and second.search(read) for first, second in _REVIT_ERASES_TOGETHER))
 
 
 def stays_in_revit_model(code) -> bool:

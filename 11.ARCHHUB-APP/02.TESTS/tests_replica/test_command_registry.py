@@ -596,3 +596,49 @@ def test_home_layout_saved_before_home_finished_reading_keeps_the_rest(tmp_path)
     assert saved == {'width': 320, 'collapsed': True, 'resume': 'a', 'order': ['a'], 'hidden': [], 'sections': ['Today']}
     with pytest.raises(ValueError, match='could not be saved'):
         home_layout('setHomeLayout', [{'unknown': 1}], settings)
+
+
+# Scripts in the open model that take elements or their data away, and ordinary edits that he can undo.
+TAKES_AWAY = {
+    'demolish named in a text': 'wall.LookupParameter("Phase Demolished").Set(phase);',
+    'demolish named in pieces': 'var p = (BuiltInParameter)Enum.Parse(typeof(BuiltInParameter), "PHASE_" + "DEMOLISHED");',
+    'a parameter named at run time': 'BuiltInParameter p; Enum.TryParse(name, out p); wall.get_Parameter(p).Set(id);',
+    'remove a project parameter': 'Doc.ParameterBindings.Remove(definition);',
+    'erase the project parameters': 'var map = Doc.ParameterBindings; map.Erase(definition);',
+    'clear the project parameters': 'var map = Doc.ParameterBindings; map.Clear();',
+    'disassemble': 'assembly.Disassemble();',
+    'resolve one failure': 'failures.ResolveFailure(message);',
+    'resolve failures': 'failures.ResolveFailures(messages);',
+}
+ORDINARY_EDITS = {
+    'remove a field': 'schedule.Definition.RemoveField(fieldId);',
+    'remove a filter': 'view.RemoveFilter(filterId);',
+    'remove a segment': 'run.RemoveSegment(1);',
+    'unload a link': 'link.Unload(null);',
+    'clear a value': 'wall.get_Parameter(BuiltInParameter.ALL_MODEL_MARK).ClearValue();',
+}
+
+
+@pytest.mark.parametrize('case', TAKES_AWAY)
+def test_in_the_default_mode_taking_elements_or_their_data_away_waits(monkeypatch, case):
+    server, calls = _revit(monkeypatch)
+    value = _call(server, 'revit_execute_csharp', {'code': TAKES_AWAY[case]})
+    assert value.get('approvalId') and not calls, value
+
+
+@pytest.mark.parametrize('case', ORDINARY_EDITS)
+def test_in_the_default_mode_an_ordinary_edit_runs_at_once(monkeypatch, case):
+    server, calls = _revit(monkeypatch)
+    value = _call(server, 'revit_execute_csharp', {'code': ORDINARY_EDITS[case]})
+    assert not value.get('approvalId') and len(calls) == 1, value
+
+
+def test_run_without_asking_runs_all_of_them(monkeypatch):
+    from nodelang.hook_decision import SETTINGS_WRITER, write_permissions
+    server, calls = _revit(monkeypatch)
+    write_permissions({'runMode': 'Run without asking'}, writer=SETTINGS_WRITER)
+    scripts = [*TAKES_AWAY.values(), *ORDINARY_EDITS.values()]
+    for code in scripts:
+        value = _call(server, 'revit_execute_csharp', {'code': code})
+        assert not value.get('approvalId'), (code, value)
+    assert len(calls) == len(scripts)

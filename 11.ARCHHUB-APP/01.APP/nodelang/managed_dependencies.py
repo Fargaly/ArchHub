@@ -235,6 +235,8 @@ def _files(part):
     if kind == 'meeting-model':
         rows = [(root / 'meeting-models' / name / file, size) for file, size, _sha in pinned.MEETING_MODELS[name][2]]
         return rows, all(file.is_file() for file, _size in rows)
+    if name == 'whisper' and pinned.bundled_speech():
+        return [], True  # it came with the installer: nothing of it downloads
     return ([(root / 'downloads' / Path(row['url']).name, row['bytes']) for row in pinned.RUNTIMES[name]['files']],
             (pinned.runtime_home(name) / 'ready.json').is_file())
 

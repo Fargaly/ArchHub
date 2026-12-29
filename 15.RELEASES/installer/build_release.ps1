@@ -9,6 +9,8 @@ param(
     [string]$NodePath,
     # The output folder of packaging/windows/build_goose.py (pinned source). This build never downloads or builds Goose.
     [string]$GooseBuildPath,
+    # ArchHub's whisper.cpp build (the whisper-b5454 artifact of speech-parts.yml, unpacked); pinned by speech-pin.json.
+    [string]$SpeechBuildPath,
     [string]$PythonPath,
     [string]$RuntimePythonPath,
     [switch]$PrepareCandidateManifest,
@@ -112,6 +114,7 @@ $selectedInputs = @(
     'packaging/windows/stage_goose.py', 'packaging/windows/goose-pin.json',
     'packaging/windows/build_goose.py', 'packaging/windows/goose/patches', 'packaging/windows/goose/Cargo.lock',
     'packaging/windows/stage_betterleaks.py', 'packaging/windows/betterleaks-pin.json',
+    'packaging/windows/stage_speech.py', 'packaging/windows/speech-pin.json',
     'packaging/windows/licenses/Goose-Apache-2.0.txt', 'packaging/windows/licenses/Hermes-MIT.txt',
     'packaging/windows/licenses/Betterleaks-MIT.txt'
 ) + $acompilerInputs
@@ -222,6 +225,7 @@ function Test-CandidateInput([string]$Source, [string]$Path) {
             'LICENSE.md', 'NOTICE', 'docs/SPEC.md', 'packaging/windows/goose-pin.json', 'packaging/windows/stage_goose.py',
             'packaging/windows/build_goose.py', 'packaging/windows/goose/Cargo.lock',
             'packaging/windows/betterleaks-pin.json', 'packaging/windows/stage_betterleaks.py',
+            'packaging/windows/speech-pin.json', 'packaging/windows/stage_speech.py',
             'package.json', 'packaging/compile_studio.cjs', 'packaging/design_source.cjs', 'packaging/preflight_imports.py', 'packaging/pack_runtime.py',
     'tools/real_app_check/real_app_check.py', 'tools/real_app_check/profile_guard.py',
     'tools/real_app_check/graph_owner.py',
@@ -881,6 +885,12 @@ $goosePayload = Join-Path $output 'goose-payload'
 & $PythonPath -E -s (Join-Path $selectedRoot 'packaging/windows/stage_goose.py') $GooseBuildPath $goosePayload --archhub-rev $sourceRevision
 if ($LASTEXITCODE -ne 0) { throw 'Pinned Goose staging failed; no installer was compiled.' }
 $gooseManifest = [IO.File]::ReadAllText((Join-Path $goosePayload 'manifest.json')) | ConvertFrom-Json
+if (-not $SpeechBuildPath -or -not (Test-Path -LiteralPath $SpeechBuildPath -PathType Container)) {
+    throw 'Supply the speech build folder (speech-parts.yml artifact, unpacked) via -SpeechBuildPath; no installer was compiled.'
+}
+$speechPayload = Join-Path $output 'speech-payload'
+& $PythonPath -E -s (Join-Path $selectedRoot 'packaging/windows/stage_speech.py') (Resolve-Path -LiteralPath $SpeechBuildPath).Path $speechPayload
+if ($LASTEXITCODE -ne 0) { throw 'The speech build differs from its pins; no installer was compiled.' }
 $betterleaksPayload = Join-Path $output 'betterleaks-payload'
 & $PythonPath -E -s (Join-Path $selectedRoot 'packaging/windows/stage_betterleaks.py') $betterleaksPayload
 if ($LASTEXITCODE -ne 0) { throw 'Pinned Betterleaks fetch failed; no installer was compiled.' }
@@ -941,7 +951,7 @@ if (-not $candidate) {
     & $PythonPath -E -s -B -c $checkHostCoverage $hostChecker $installedManifest $BuildId check_host_payloads
     if ($global:LASTEXITCODE -ne 0) { throw 'Stable release native host coverage failed; no installer was compiled.' }
 }
-& $compiler "/DInstalledManifestPath=$installedManifest" "/DInstalledManifestSha256=$installedManifestSha" "/DBuildId=$BuildId" "/DRequirementsSha256=$requirementsSha" "/DBuildMetadataPath=$buildMetadataPath" "/DNodeRuntimePath=$node" "/DNodeLicensePath=$nodeLicense" "/DGoosePayloadPath=$goosePayload" "/DBetterleaksPayloadPath=$betterleaksPayload" "/DCompilerPayloadPath=$(Join-Path $selectedRoot 'runtime/acompiler')" "/DHookLauncherPath=$(Join-Path $selectedRoot 'runtime/hooks')" "/DWheelhousePath=$wheelhouse" "/DHostPayloadPath=$hostPayload" "/DPreflightFilesPath=$(Join-Path $preflightOutput 'preflight-files.iss')" "/DPreflightCodePath=$(Join-Path $preflightOutput 'preflight-code.iss')" "/O$output" $installer
+& $compiler "/DInstalledManifestPath=$installedManifest" "/DInstalledManifestSha256=$installedManifestSha" "/DBuildId=$BuildId" "/DRequirementsSha256=$requirementsSha" "/DBuildMetadataPath=$buildMetadataPath" "/DNodeRuntimePath=$node" "/DNodeLicensePath=$nodeLicense" "/DGoosePayloadPath=$goosePayload" "/DBetterleaksPayloadPath=$betterleaksPayload" "/DSpeechPayloadPath=$speechPayload" "/DCompilerPayloadPath=$(Join-Path $selectedRoot 'runtime/acompiler')" "/DHookLauncherPath=$(Join-Path $selectedRoot 'runtime/hooks')" "/DWheelhousePath=$wheelhouse" "/DHostPayloadPath=$hostPayload" "/DPreflightFilesPath=$(Join-Path $preflightOutput 'preflight-files.iss')" "/DPreflightCodePath=$(Join-Path $preflightOutput 'preflight-code.iss')" "/O$output" $installer
 if ($LASTEXITCODE -ne 0) { throw "Selected installer compilation failed with exit code $LASTEXITCODE." }
 if ((Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant() -cne $nodeRuntimeSha) {
     throw 'Node runtime changed during installer compilation; retain artifact for inspection only.'

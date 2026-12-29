@@ -1,0 +1,30 @@
+{
+ "source": "https://github.com/ggml-org/whisper.cpp",
+ "tag": "b5454",
+ "commit": "d1be6fde11ac6e0407606b4e42fe72d34add8037",
+ "files": {
+  "ggml-base.dll": "d3efa2adad0eeee84837cc3d19d50cf7b5eb1e2ddc9c0a2c7ea50f894e9efddb",
+  "ggml-cpu-alderlake.dll": "90f5f77410679b598bb705866921bc91ab7fe8851f073e4244fb777fc325293d",
+  "ggml-cpu-cannonlake.dll": "e649e5bac64cc99eecf468e632f457a7cb978b90c8e89474723e8a93afac8580",
+  "ggml-cpu-cascadelake.dll": "acbd05eaae342fa9ad4bd51b5fb5fbf7a4d11bca779c7a7e4f48c82a8ee15eb3",
+  "ggml-cpu-cooperlake.dll": "d83e415748614a95cf7746aca4572ff3db3b2d582ca707325377cbdb0c7a244e",
+  "ggml-cpu-haswell.dll": "380729c58fe3b0daa42b09f5506c0f4b814a3cc1885ff4842a48531abe8cdf3c",
+  "ggml-cpu-icelake.dll": "d9ab8a188aa7b257e8b913b1b3d6a52e890957df15745a4d1c3a2e7e7d8523dd",
+  "ggml-cpu-ivybridge.dll": "23b11ff005c32b7ffb4e32b7c3e638f7d5a5ef96c5ecc7ff84087fb40a629977",
+  "ggml-cpu-piledriver.dll": "324bf1917a099ad3d2067955bea2e84a27fca420fd3b9fbf52ac8e3f7d0ee70d",
+  "ggml-cpu-sandybridge.dll": "32f4d7a77c2aedd737a16a440638b7d8c584976232eb1374431ad91f9d2b58e6",
+  "ggml-cpu-sapphirerapids.dll": "773650df239983b6c335834c898a5bfb4bfbd77a409455b12e03b1bb9db37e01",
+  "ggml-cpu-skylakex.dll": "d9498885961d0fdcd92ddb4cbb39f531ab9f22a51fa80e9d775826ea3b4f4d1e",
+  "ggml-cpu-sse42.dll": "25455cfcb0222c0df9a10b61ecf57f92dc3efa6eb9fdc571ca46da23c1da3077",
+  "ggml-cpu-x64.dll": "d4b9fc58deda5f40e323666b1f1a4f0e80194cb9027dcf6f266311883da0e1fe",
+  "ggml-cpu-zen4.dll": "eb8d24c211e3628eea15219c0262c771a46bf2e6ca9b74fb7b8d0c3d55d7ee78",
+  "ggml.dll": "a6d369449df775b1ee3b4f8c2514b86346793307ef0de5e89352b09b374b648c",
+  "libparakeet.dll": "b3a2a37c2ceb16c29624d26debe903e3b2a13099ffb1713b635c5c90b2d49fd4",
+  "libwhisper.dll": "ea3a25665844e2e34e732d6b23e05bdfd171cf1831bee4b5071d3c65643c1f66",
+  "LICENSE-gcc-COPYING.RUNTIME.txt": "90077ba306ee9d8ed966cab1b4abd69b6e728acf08777283cc50283cd9503fa6",
+  "LICENSE-gcc-COPYING.txt": "e55f40e907647a4ae74b6f9cf10dd72ac9996c5d2b227d8e226e7154a85b531d",
+  "LICENSE-whisper.cpp.txt": "bcd8ec749126d45cb06737d0690295d73df4b6e7e194205bcf91190368f27285",
+  "LICENSE-winpthreads-COPYING.txt": "1c8d23063c3772b9435831410b31b51fef3d9cf2138a442dc367ef5d72239f67",
+  "whisper-cli.exe": "42a192f84bf5e4486c3ae1a4e12f65ba4044ac182d7b1e6e475c48f3315f7144"
+ }
+}

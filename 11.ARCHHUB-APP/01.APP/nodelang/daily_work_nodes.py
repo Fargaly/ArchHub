@@ -194,7 +194,10 @@ WHISPER_MODELS = {
     'small-q5_1': {'url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
                    'sha256': 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb', 'bytes': 190085487},
 }
-# Microsoft's files that this build of whisper.cpp loads and does not bring. Empty once ArchHub's own build is pinned.
+# The installer brings ArchHub's own build of this whisper.cpp (speech-pin.json), which asks Windows for nothing of
+# Microsoft's Visual C++. The download above is for a copy without it (a source checkout).
+BUNDLED_SPEECH = Path(__file__).resolve().parents[1] / 'runtime' / 'whisper'
+# Microsoft's files that the downloaded build of whisper.cpp loads and does not bring.
 WHISPER_NEEDS = ('vcruntime140.dll', 'msvcp140.dll', 'vcomp140.dll')
 
 
@@ -226,8 +229,15 @@ def tool_lacks(name) -> str:
     return '%s does not work on this PC yet: Windows lacks %s.' % (name, ', '.join(missing)) if missing else ''
 
 
+def bundled_speech():
+    """The installer's speech program, when its file is really on this PC; else None."""
+    return BUNDLED_SPEECH if (BUNDLED_SPEECH / 'bin' / 'whisper-cli.exe').is_file() else None
+
+
 def speech_lacks() -> str:
     """Why speech to text can't work on this PC: the Windows files it needs that are not here; '' when all are."""
+    if bundled_speech():
+        return ''
     missing = _missing(WHISPER_NEEDS, [_system(), *(Path(part) for part in os.environ.get('PATH', '').split(os.pathsep) if part)])
     return ('Speech to text, also for WhatsApp voice notes, does not work on this PC yet: Windows lacks %s.'
             % ', '.join(missing)) if missing else ''
@@ -330,7 +340,10 @@ def _sha256(path: Path) -> str:
 
 
 def runtime_home(name: str) -> Path:
-    """Where this pin of a runtime lives; whole only once ready.json is in it."""
+    """Where this pin of a runtime lives; whole only once ready.json is in it. The installer's speech program is used
+    where it is."""
+    if name == 'whisper' and bundled_speech():
+        return BUNDLED_SPEECH
     return runtimes_root() / ('%s-%s' % (name, _pin_digest(RUNTIMES[name])))
 
 
@@ -354,6 +367,8 @@ def ensure_runtime(name: str, *, budget_s: float = 900, told=None) -> Path:
     """The pinned runtime folder, fetched and verified on first use. told(held, size) hears each download."""
     spec = RUNTIMES[name]
     home = runtime_home(name)
+    if home == BUNDLED_SPEECH:
+        return home
     from .canvas_documents import locked
     with locked(home, timeout=budget_s):
         if (home / 'ready.json').is_file():

@@ -86,6 +86,7 @@ Codex - Apache-2.0. https://github.com/openai/codex
 Gemini CLI - Apache-2.0. https://github.com/google-gemini/gemini-cli
 OpenCode - MIT. https://github.com/anomalyco/opencode
 Speech to text: whisper.cpp - MIT. https://github.com/ggml-org/whisper.cpp
+  Built by ArchHub with gcc; the GCC runtime (GPL-3.0 with the Runtime Library Exception) and winpthreads (MIT and BSD) are inside it.
 Whisper models (OpenAI) - MIT. https://github.com/openai/whisper
 Text from images: RapidOCR and its PaddleOCR models - Apache-2.0. https://github.com/RapidAI/RapidOCR
 Meeting assistant: faster-whisper and its models - MIT. https://github.com/SYSTRAN/faster-whisper

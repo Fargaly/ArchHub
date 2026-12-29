@@ -92,7 +92,7 @@ ROUTES = {"tool": _tool, "canvas node": _canvas_node, "run in program": _run_in_
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("form", SYNCS)
 def test_a_sync_to_central_never_reaches_revit(sent, route, form):
-    with pytest.raises(ValueError, match="his alone, by his own click in Revit"):
+    with pytest.raises(ValueError, match="may not sync to central"):
         ROUTES[route](SYNCS[form])
     assert sent == []
 

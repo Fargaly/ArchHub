@@ -48,8 +48,22 @@ def persona_instructions():
             + '\nYou are an AI assistant. Never claim to be human. Report tool outcomes truthfully.')
 
 
+_DONE = ('ok', 'completed', 'succeeded', 'success')
+# What a second try may correct; every other argument says what the call was about. A script is what it was about: another
+# script that works says nothing of the one that failed.
+_CORRECTED = frozenset(('content', 'text', 'type', 'value'))
+
+
+def _target(step):
+    return {key: value for key, value in (step.get('args') or {}).items() if key not in _CORRECTED}
+
+
 def host_outcome(steps):
-    """A terminal host receipt outranks every sentence proposed by a model."""
+    """A terminal host receipt outranks every sentence proposed by a model. A step that failed and was then done
+    (the same tool on the same target) is not an outcome any more. A call that names no target is never known to be done."""
+    steps = [row for at, row in enumerate(steps) if not (isinstance(row, dict) and row.get('tool') and _target(row) and any(
+        isinstance(later, dict) and later.get('tool') == row['tool'] and _target(later) == _target(row)
+        and later.get('status') in _DONE and not _failed_receipt(later.get('result')) for later in steps[at + 1:]))]
     statuses = [row.get('status') for row in steps if isinstance(row, dict)]
     for row in steps:
         if isinstance(row, dict) and _failed_receipt(row.get('result')):
@@ -58,7 +72,7 @@ def host_outcome(steps):
         return 'A tool failed. Open the task for its status.'
     if any(s in ('denied', 'rejected', 'refused') for s in statuses):
         return 'A tool was refused. Open the task for its status.'
-    if any(s not in ('ok', 'completed', 'succeeded', 'success') for s in statuses):
+    if any(s not in _DONE for s in statuses):
         return 'A tool outcome is unconfirmed. Open the task for its status.'
     return None
 

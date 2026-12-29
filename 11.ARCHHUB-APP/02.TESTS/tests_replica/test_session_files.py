@@ -737,3 +737,58 @@ def test_session_summaries_survive_a_restart_and_notice_every_change(tmp_path, m
     found, document = files.linked_session({'session_file': str(folder / 'old-name.archhub'), 'skill': changed['id']})
     assert found == str(paths[1]) and document['id'] == changed['id']
     assert read == ['old-name.archhub', 'work-003.archhub', 'work-001.archhub']
+
+
+def _wired_run(value, wire, **options):
+    from nodelang.session_files import validate
+    document = {**new_document('Wire settings'), 'id': 'wire-settings-test'}
+    document['nodes'] = [_list_node('a', value, 0),
+                         {'id': 'b', 'type': 'watch.preview', 'item': 'w_watch', 'title': 'Watch', 'params': {'as': 'list'}, 'position': {'x': 320, 'y': 0}}]
+    document['wires'] = [{'id': 'w', 'from': {'node': 'a', 'socket': 'value'}, 'to': {'node': 'b', 'socket': 'in'}, **wire}]
+    validate(document)
+    return run_document(document, **options)['results']['b']
+
+
+@pytest.mark.parametrize('value, wire, delivered', [
+    ([1, [2, [3]]], {}, [1, [2, [3]]]),
+    ([1, [2, [3]]], {'tree': 'Flatten'}, [1, 2, 3]),
+    ([1, 2], {'tree': 'Graft'}, [[1], [2]]),
+    ([1, '2', 3.5], {'operation': 'Sum'}, 6.5),
+    (['a', 2, None], {'operation': 'Join as text'}, 'a, 2, '),
+    ([7, 8], {'operation': 'First item'}, 7),
+    ([[1, 2], [3]], {'tree': 'Flatten', 'operation': 'Sum'}, 6),
+    ([1, 5, 9], {'rule': '> 4', 'onBlock': 'Skip item'}, [5, 9]),
+])
+def test_each_wire_setting_changes_what_the_next_step_receives(value, wire, delivered):
+    result = _wired_run(value, wire)
+    assert (result['status'], result['output'].get('out')) == ('Done', delivered), result
+
+
+def test_a_rule_that_does_not_pass_follows_the_on_block_choice():
+    from nodelang import session_files
+    session_files._WIRE_LAST.clear()
+    assert _wired_run([1], {'operation': 'First item', 'rule': '> 4'})['status'] == 'Error'
+    assert _wired_run([1], {'operation': 'First item', 'rule': '> 4', 'onBlock': 'Skip item'})['status'] == 'Skipped'
+    last = {'operation': 'First item', 'rule': '> 4', 'onBlock': 'Use last value'}
+    never = _wired_run([1], last)
+    assert never['status'] == 'Error' and 'no earlier value' in never['error']
+    assert _wired_run([6], last)['output']['out'] == 6
+    held = _wired_run([1], last)
+    assert (held['status'], held['output']['out']) == ('Done', 6)
+
+
+def test_throttle_spaces_deliveries_on_run_and_never_slows_editing(monkeypatch):
+    from nodelang import session_files
+    waits = []
+    real = session_files._hold_throttle
+    monkeypatch.setattr(session_files, '_hold_throttle', lambda wires, *rest: (waits.extend(wires), real(wires, *rest)))
+    session_files._WIRE_SENT.clear()
+    _wired_run([1], {'throttle': 400})
+    sent = session_files._WIRE_SENT['wire-settings-test', 'w']
+    _wired_run([1], {'throttle': 400}, pure_only=True)
+    assert len(waits) == 1 and session_files._WIRE_SENT['wire-settings-test', 'w'] == sent
+    _wired_run([1], {'throttle': 400})
+    assert session_files._WIRE_SENT['wire-settings-test', 'w'] - sent >= .4
+    for bad in (-1, 2001, '50', True):
+        with pytest.raises(ValueError, match='throttle'):
+            _wired_run([1], {'throttle': bad})

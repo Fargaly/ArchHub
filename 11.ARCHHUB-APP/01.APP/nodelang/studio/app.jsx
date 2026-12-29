@@ -2058,7 +2058,8 @@
     m,
     saved
   }, event) {
-    const handler = () => saved(m.run);
+    // An action that finishes without an answer is done: the question closes. A failure answers null and stays.
+    const handler = () => saved(async () => { const done = await m.run(); return done === undefined ? true : done; });
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
   }
   function appShellControl33({

@@ -124,6 +124,13 @@ def test_connect_starts_baboom_and_shows_his_own_reason_when_he_cannot(monkeypat
     monkeypatch.setitem(baboom_nograph._STATE, 'error', 'The packaged Goose brain is missing.')
     with pytest.raises(server.Refused, match='packaged Goose brain is missing'):
         connect('goose', act=True)
+    # A Workshop busy for longer than the button waits: Connect answers, and the start goes on by itself.
+    import threading
+    free = threading.Event()
+    monkeypatch.setattr(server, '_CONNECT_REFRESH_S', 0.05)
+    monkeypatch.setattr(baboom_nograph, 'start', lambda *args, **kwargs: free.wait(30) and object())
+    assert connect('goose', act=True) == {'step': 'start'}
+    free.set()
 
 
 def test_an_open_desktop_app_is_open_but_a_helper_of_it_is_not():

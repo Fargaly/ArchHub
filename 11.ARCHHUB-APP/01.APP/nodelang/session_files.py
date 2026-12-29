@@ -49,7 +49,45 @@ _WIRE_MENUS = (
     ('units', ('From source', 'From target')),
     ('conversion', ('None', 'Number', 'Text')),
     ('route', ('Bezier', 'Straight', 'Step')),
+    ('tree', ('Keep', 'Flatten', 'Graft')),
+    ('onBlock', ('Stop', 'Skip item', 'Use last value')),
+    ('operation', ('Pass', 'Sum', 'Join as text', 'First item')),
 )
+WIRE_THROTTLE_MAX = 2000  # milliseconds
+
+
+def wire_throttle(wire):
+    """Smallest gap between two deliveries over this wire, in milliseconds. Missing means none."""
+    held = wire.get('throttle', 0)
+    if type(held) is not int or not 0 <= held <= WIRE_THROTTLE_MAX:
+        raise ValueError('Wire throttle must be 0 to %d ms' % WIRE_THROTTLE_MAX)
+    return held
+
+
+class WireSkipped(Exception):
+    """The wire's rule held its one value back and the wire says to skip it: the target step is Skipped."""
+
+
+# shortcut: kept while ArchHub is open, not in the file; save it on the wire if it must survive a restart.
+_WIRE_LAST, _WIRE_SENT = {}, {}
+
+
+def _remember(held, key, value):
+    held.pop(key, None)
+    held[key] = value
+    while len(held) > 512:
+        held.pop(next(iter(held)))
+
+
+def _hold_throttle(wires, document_id, stopped, deadline):
+    """Wait until every wire's gap since its last delivery has passed."""
+    gaps = [(wire, wire_throttle(wire)) for wire in wires]
+    due = max([0, *(_WIRE_SENT.get((document_id, wire['id']), 0) + gap / 1000 for wire, gap in gaps if gap)])
+    while (left := due - time.monotonic()) > 0 and time.monotonic() < deadline and not (stopped is not None and stopped()):
+        time.sleep(min(left, .05))
+    for wire, gap in gaps:
+        if gap:
+            _remember(_WIRE_SENT, (document_id, wire['id']), time.monotonic())
 
 
 def wire_choice(wire, name):
@@ -93,8 +131,24 @@ def _convert_carried(kind, value):
     raise ValueError('Wire conversion %r is not one this version applies' % (kind,))
 
 
+def _operate(operation, value):
+    if operation == 'Pass':
+        return value
+    items = value if isinstance(value, list) else [value]
+    if operation == 'First item':
+        if not items:
+            raise ValueError('Wire operation First item got an empty list')
+        return items[0]
+    if operation == 'Join as text':
+        return ', '.join('' if item is None else str(item) for item in items)
+    try:
+        return sum(_convert_carried('Number', item) for item in items)
+    except (TypeError, ValueError):
+        raise ValueError('Wire operation Sum needs a list of numbers') from None
+
+
 def _shape_carried(wire, value):
-    """Order, then missing values, then conversion, on the one value this wire carries.
+    """Order, then missing values, then conversion, tree and operation, on the one value this wire carries.
 
     Units stay on the record and are not converted here. Route is the drawn path.
     From, To, Data, Access, Direction and State are read from the sockets and the run.
@@ -106,7 +160,35 @@ def _shape_carried(wire, value):
         value = [item for item in value if item is not None]
     elif missing == 'Blank':
         value = _blank_missing(value)
-    return _convert_carried(wire_choice(wire, 'conversion'), value)
+    value = _convert_carried(wire_choice(wire, 'conversion'), value)
+    tree = wire_choice(wire, 'tree')
+    if tree != 'Keep':
+        from .stem_graph_evaluation import _restructure
+        value = _restructure(tree.lower(), value)
+    return _operate(wire_choice(wire, 'operation'), value)
+
+
+def _gated(wire, gate, value, document_id):
+    """The value the rule lets through, or what the wire's On block choice says to do when it does not."""
+    from .stem_graph_evaluation import _carry, _Refusal, rule_holds
+    on_block, rule = wire_choice(wire, 'onBlock'), str(wire.get('rule') or '').strip()
+    if on_block == 'Skip item' and rule and not rule.startswith('count') and isinstance(value, list):
+        held = [rule_holds(rule, item) for item in value]
+        if None in held:
+            raise ValueError('Wire condition %r is not one this version evaluates' % rule)
+        return [item for item, passed in zip(value, held) if passed]
+    carried = _carry(gate, value)
+    if not isinstance(carried, _Refusal):
+        if on_block == 'Use last value':
+            _remember(_WIRE_LAST, (document_id, wire['id']), copy.deepcopy(carried))
+        return carried
+    if on_block == 'Stop' or rule_holds(rule, value) is None:
+        raise ValueError(carried.reason)
+    if on_block == 'Skip item':
+        raise WireSkipped(carried.reason)
+    if (document_id, wire['id']) not in _WIRE_LAST:
+        raise ValueError(carried.reason + '; no earlier value has passed this wire since ArchHub opened')
+    return copy.deepcopy(_WIRE_LAST[document_id, wire['id']])
 
 
 def _match_feeds(rows):
@@ -132,10 +214,10 @@ def _match_feeds(rows):
             row[2] = [item for item in original for _count in range(span)]
 
 
-def _split_each_wires(wired, nodes, outputs, engine, target_id):
+def _split_each_wires(wired, nodes, outputs, engine, target_id, document_id=''):
     """Separate foreach.each streams from inputs that stay constant."""
     from .library_engines import canonical_engine_interface
-    from .stem_graph_evaluation import StemWire, _carry, _Refusal, foreach_each_items
+    from .stem_graph_evaluation import StemWire, foreach_each_items
     shaped = []
     streams = {}
     for wire in wired:
@@ -148,20 +230,17 @@ def _split_each_wires(wired, nodes, outputs, engine, target_id):
         gate = StemWire(source['id'], str(socket), target_id, wire['to']['socket'], condition=wire.get('rule', ''))
         items = foreach_each_items(source['type'], socket, produced)
         if items is None:
-            value = _carry(gate, _shape_carried(wire, produced[socket]))
-            if isinstance(value, _Refusal):
-                raise ValueError(value.reason)
-            shaped.append([wire, target, value])
+            shaped.append([wire, target, _gated(wire, gate, _shape_carried(wire, produced[socket]), document_id)])
             continue
         ordered = _shape_carried(wire, items)
         if not isinstance(ordered, list):
             ordered = [ordered]
         carried = []
         for item in ordered:
-            value = _carry(gate, item)
-            if isinstance(value, _Refusal):
-                raise ValueError(value.reason)
-            carried.append(value)
+            try:
+                carried.append(_gated(wire, gate, item, document_id))
+            except WireSkipped:
+                continue
         streams[target] = carried
     return shaped, streams
 
@@ -602,6 +681,7 @@ def validate(document):
         for name, _choices in _WIRE_MENUS:
             if name in wire:
                 wire_choice(wire, name)
+        wire_throttle(wire)
     viewport = document.get('viewport', {'x':0,'y':0,'zoom':1})
     if not isinstance(viewport, dict) or any(type(viewport.get(k)) not in (int,float) or not math.isfinite(viewport[k]) for k in ('x','y','zoom')) or not 0 < viewport['zoom'] <= 10:
         raise ValueError('Invalid session viewport')
@@ -2292,7 +2372,9 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
                 outputs[key] = {'result': node['params'].get('result', '')}
                 results[key] = {'status': 'Skipped', 'output': outputs[key]}
                 continue
-            shaped, streams = _split_each_wires(wired, nodes, outputs, engine, key)
+            shaped, streams = _split_each_wires(wired, nodes, outputs, engine, key, document.get('id', ''))
+            if not pure_only:  # a live re-solve while he edits never waits
+                _hold_throttle(wired, document.get('id', ''), stopped, deadline)
             _match_feeds(shaped)
             constants = {}
             for _wire, socket_name, value in shaped:
@@ -2347,6 +2429,8 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
                         rows.append((None, None, 'Stopped by you.'))
                         continue
                     try:
+                        if index and not pure_only:
+                            _hold_throttle(wired, document.get('id', ''), stopped, deadline)
                         each_state = {'rows': rows, 'remaining': plans[index+1:]}
                         produced, display = run_once(plan)
                         if isinstance(produced, dict) and produced.get('approvalId'):
@@ -2373,6 +2457,8 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
                 if error:
                     held_result['error'] = error
                 results[key] = held_result
+        except WireSkipped as reason:
+            results[key] = {'status': 'Skipped', 'output': {}, 'display': str(reason)}
         except UnconfirmedHostRun as error:
             results[key] = {'status': 'Unconfirmed', 'output': {}, 'error': str(error)}
         except Exception as error:

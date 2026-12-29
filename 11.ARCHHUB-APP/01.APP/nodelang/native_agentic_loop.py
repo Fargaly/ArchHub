@@ -1,4 +1,4 @@
-"""Bounded model/tool loop: ArchHub's own universal agent (any model route, every ArchHub tool)."""
+"""Bounded model/tool loop: BABOOM, ArchHub's own agent (any model route, every ArchHub tool; D-093)."""
 from __future__ import annotations
 
 import ast
@@ -412,18 +412,30 @@ def archhub_tools(server=None) -> dict[str, ToolSpec]:
 
 
 def run_universal_agent(task: str, *, route: str = "", instructions: str = "", max_steps: int = 12,
-                        tools: Mapping[str, ToolSpec] | None = None, **router_options) -> dict[str, object]:
-    """One task on any model route through model_router, with ArchHub's own tools. Blank route = the default model."""
+                        tools: Mapping[str, ToolSpec] | None = None, is_halted: Callable[[], bool] | None = None,
+                        **router_options) -> dict[str, object]:
+    """One task on any model route through model_router, with ArchHub's own tools: BABOOM's loop (D-093).
+    Blank route = the default model. router_options reach route_chat (fallback_routes, ...). The result carries
+    the tokens its model calls reported, for the agent budget."""
     from .model_router import route_chat
     if not route:
         from .settings_owner import read_router_settings
         route = read_router_settings()["default_model"]
     specs = archhub_tools() if tools is None else tools
+    used = {"tokens": 0, "counted": False, "model": ""}
 
     def model_turn(transcript, schemas):
-        return route_chat(route, list(transcript), tools=list(schemas), **router_options)
+        answer = route_chat(route, list(transcript), tools=list(schemas), **router_options)
+        tokens = (answer.get("usage") or {}).get("total_tokens") if isinstance(answer, Mapping) else None
+        if type(tokens) is int and tokens >= 0:
+            used.update(tokens=used["tokens"] + tokens, counted=True)
+        if isinstance(answer, Mapping):
+            used["model"] = str(answer.get("actual_model") or answer.get("model") or used["model"])
+        return answer
     messages = ([{"role": "system", "content": instructions}] if instructions else []) + [{"role": "user", "content": task}]
-    return {**run_agentic_tool_loop(model_turn, specs, messages, max_steps=max_steps), "route": route}
+    result = run_agentic_tool_loop(model_turn, specs, messages, max_steps=max_steps, is_halted=is_halted)
+    return {**result, "route": route, "model": used["model"] or route,
+            "tokens": used["tokens"] if used["counted"] else None}
 
 
 __all__ = ["NO_TOOLS_MESSAGE", "ToolSpec", "archhub_tools", "run_agentic_tool_loop", "run_universal_agent"]

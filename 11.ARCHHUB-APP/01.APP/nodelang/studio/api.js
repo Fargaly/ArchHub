@@ -196,12 +196,15 @@ async function routerChat(prompt,agent,replyTo,task,extra) {
 // extra: {continue:true} for the thread's running chat, {fresh:true} for a session made for this start, or nothing
 async function streamChat(prompt,agent,replyTo,task,extra) {
  requireDesktop();const streamAccount=accountEpoch;
+ // Asked on the Canvas, BABOOM works on the file that is open: it is saved first, so its tools read what he sees.
+ let canvasFile='';
+ if(activeSurface==='canvas'&&sessionDocument&&(agent||'BABOOM')==='BABOOM'&&!pcOffline){await flushAutosave();canvasFile=sessionPath;}
  const generation=++composerGeneration;let answer='',who='Routing',steps=[];
  publish({composerAnswer:{answer:'',provider:'Routing',model:'Free model'}});
  if(pcOffline)return cloudChat(prompt,generation,streamAccount);
  let response;try{response=await fetch('/api/router/chat',{method:'POST',headers:{'Content-Type':'application/json',
   'X-ArchHub-Session':session?.token||'','X-ArchHub-CSRF':session?.csrf||'','X-ArchHub-Desktop-Subject':desktopSubject||'',
-  'X-ArchHub-Canvas-Key':window.ARCHHUB_AUTHORITY?.canvas_key||''},body:JSON.stringify({prompt,agent,...(extra||{}),...(replyTo?{reply_to:replyTo}:{}),...(task?{task}:{})})});}catch(cause){throw Error('ArchHub did not respond. Check the result before retrying.',{cause});}
+  'X-ArchHub-Canvas-Key':window.ARCHHUB_AUTHORITY?.canvas_key||''},body:JSON.stringify({prompt,agent,...(canvasFile?{canvas:canvasFile}:{}),...(extra||{}),...(replyTo?{reply_to:replyTo}:{}),...(task?{task}:{})})});}catch(cause){throw Error('ArchHub did not respond. Check the result before retrying.',{cause});}
  if(streamAccount!==accountEpoch)throw Error('The account changed while this request was in flight.');
  if(response.headers.get('X-ArchHub-PC')==='offline')return cloudChat(prompt,generation,streamAccount);  // the account's PC went away mid-session (studio_tunnel)
  if(!response.ok){const result=await response.json();if(result.code==='desktop_access_required')lockDesktop(result.state||'unavailable');throw Error(result.error||'The model request was refused.');}
@@ -2082,10 +2085,11 @@ function fileNode(node, document=sessionDocument){
   output:node.result?.output??[],status:node.result?.status==='Declined'?'Rejected':node.result?.status||'Idle',error:node.result?.error||'',display:node.result?.display||'',elapsedMs:node.result?.elapsed_ms};
 }
 // session_files.py _WIRE_MENUS, mirrored for the inspector. First choice is the omitted-field value.
-const WIRE_MENUS=[['matching',['By index','Longest','Shortest','Cross']],['order',['Source order','Reverse']],['missing',['Preserve','Drop','Blank']],['units',['From source','From target']],['conversion',['None','Number','Text']],['route',['Bezier','Straight','Step']]];
+const WIRE_MENUS=[['matching',['By index','Longest','Shortest','Cross']],['order',['Source order','Reverse']],['missing',['Preserve','Drop','Blank']],['units',['From source','From target']],['conversion',['None','Number','Text']],['route',['Bezier','Straight','Step']],['tree',['Keep','Flatten','Graft']],['onBlock',['Stop','Skip item','Use last value']],['operation',['Pass','Sum','Join as text','First item']]];
 function projectSessionWire(w,nodes){
  const row={id:w.id,inferred:!!w.inferred,from:w.from.node,fromPort:w.from.socket,to:w.to.node,toPort:w.to.socket,rule:w.rule||'',enabled:w.enabled!==false,type:nodes.find(n=>n.id===w.from.node)?.outputs.find(p=>p.id===w.from.socket)?.type||'any'};
  for(const [name,choices] of WIRE_MENUS)row[name]=choices.includes(w[name])?w[name]:choices[0];
+ row.throttle=w.throttle||0;
  return row;
 }
 function projectGroups(nodes,wires){
@@ -2924,6 +2928,10 @@ api.setWireParam=async(id,key,value)=>{
  if(!sessionDocument)throw Error('Open a session first.');
  const current=sessionDocument.wires.find(w=>w.id===id);
  if(!current)throw Error('Wire is absent');
+ if(key==='throttle'){
+  if(!Number.isInteger(value)||value<0||value>2000)throw Error('Throttle must be 0 to 2000 ms');
+  return fileEdit(d=>{const w=d.wires.find(item=>item.id===id);if(value)w.throttle=value;else delete w.throttle;},[current.to.node]);
+ }
  const menu=WIRE_MENUS.find(row=>row[0]===key);
  if(!menu||!menu[1].includes(value))throw Error('That is not a choice for this wire parameter');
  return fileEdit(d=>{const w=d.wires.find(item=>item.id===id);if(value===menu[1][0])delete w[key];else w[key]=value;},[current.to.node]);

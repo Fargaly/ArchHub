@@ -115,6 +115,8 @@ def register_host_tools(server, control=None, *, read_only=False) -> None:
         return
 
     register_mcp_tools(server)  # the person's own MCP servers: mcp_tools, mcp_call (one definition)
+    from .revit_sync import register as register_sync
+    register_sync(server)  # sync to central, only on his typed order
 
     @server.tool(name="revit_ping")
     def revit_ping() -> dict:

@@ -89,6 +89,52 @@ def test_anything_but_his_own_typed_order_syncs_nothing(revit, rows):
     assert revit.synced == []
 
 
+ORDER = "sync P1-BH-ARCH_sam"
+
+
+@pytest.mark.parametrize("later", [
+    "لما متعملش كسم السينك كأننا معملناش كسم الشغل",
+    "ولو متعملش سينك الشغل بيضيع",
+    "ليه متعملش سينك؟",
+    "طول ما ما تعملش سينك مفيش شغل",
+    "when you don't sync it is as if we did nothing",
+    "why do not you sync?",
+])
+def test_speaking_of_a_sync_that_did_not_happen_keeps_the_order(revit, later):
+    assert revit.sync([typed(ORDER, hours=2), typed(later)], ["P1-BH-ARCH_sam"], ORDER)["ok"]
+
+
+@pytest.mark.parametrize("later", [
+    "متعملش سينك",
+    "متسينكش",
+    "بلاش سينك",
+    "don't sync",
+    "no sync for now",
+    "لما تخلص متعملش سينك",
+    "لو سمحت متعملش سينك",
+    "لما متعملش حاجة، بلاش سينك",
+    "لو متعملش سينك يبقى أحسن",
+    "if you don't mind, do not sync",
+    "when you finish don't sync",
+    "if not, no sync",
+    "don't sync until I say",
+])
+def test_every_stop_order_still_refuses(revit, later):
+    with pytest.raises(Refused, match="forbid"):
+        revit.sync([typed(ORDER, hours=2), typed(later)], ["P1-BH-ARCH_sam"], ORDER)
+    assert revit.synced == []
+
+
+@pytest.mark.parametrize("words,order", [
+    ("لما متعملش كسم السينك كأننا معملناش كسم الشغل", "متعملش كسم السينك"),
+    ("when you don't sync P1-BH-ARCH_sam it is lost", "sync P1-BH-ARCH_sam"),
+])
+def test_speaking_of_a_missing_sync_is_no_order_by_itself(revit, words, order):
+    with pytest.raises(Refused, match="do not order"):
+        revit.sync([typed(words)], ["P1-BH-ARCH_sam"], order)
+    assert revit.synced == []
+
+
 def test_a_code_two_models_share_and_an_unopened_name_are_refused(revit):
     with pytest.raises(Refused, match="did not name"):
         revit.sync([typed("sync ARCH now")], ["P1-BH-ARCH_sam"], "sync ARCH now")

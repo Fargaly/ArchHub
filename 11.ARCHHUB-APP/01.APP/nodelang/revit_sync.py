@@ -16,9 +16,17 @@ ORDER_SECONDS = 24 * 3600
 
 _SYNC = r"(?:\bsync\w*|\bsynchroni[sz]\w*|سينك|مزامنة)"
 # A negator close before the sync word. In his dialect "ما تعمل سينك" (no final ش) is an order, so only ش forms forbid.
-_FORBIDDEN = re.compile(
-    r"(?:\bdon['’]?t\b|\bdo\s+not\b|\bnever\b|\bno\b|\bnot\b|\bwithout\b|\bstop\b|متعمل\w*ش|ما\s*تعمل\w*ش|مت\w*سينك\w*ش|"
-    r"ما\s*ت\w*سينك\w*ش|بلاش|من\s*غير|ممنوع)[^.!?؟\n]{0,30}?" + _SYNC, re.I)
+# A negated verb ("verb") may instead be speaking of the sync not happening; every other negator always forbids.
+_VERB_NOT = r"\bdon['’]?t\b|\bdo\s+not\b|متعمل\w*ش|ما\s*تعمل\w*ش"
+_NOT = r"(?:" + _VERB_NOT + r"|\bnever\b|\bno\b|\bnot\b|\bwithout\b|\bstop\b|بلاش|من\s*غير|ممنوع)"
+# The lookahead keeps every negator of a sentence its own match; متسينكش carries the sync word itself.
+_FORBIDDEN = re.compile(r"(?P<self>(?:مت|ما\s*ت)\w*سينك\w*ش)|(?=" + _NOT + r"(?P<gap>[^.!?؟\n]{0,30}?)" + _SYNC
+                        + r")" + _NOT, re.I)
+# "When / if / why ... you don't": the condition or question word sits right before the negated verb.
+_HANGS = re.compile(r"(?:(?<!\w)[وف]?(?:لما|لو|ليه|[إا]زاي|طول\s+ما)|\b(?:when|if|why|unless|until)\b"
+                    r"(?:\s+(?:you|we|i|it|they))?)\s+$", re.I)
+# "Better if you don't" is a stop order.
+_WISH = re.compile(r"[أا]حسن|[أا]فضل|يا\s*ريت|\bbetter\b|\bprefer|\bwish\b", re.I)
 _ALL_MODELS = re.compile(r"\ball\s+(?:(?:the|of\s+the|open|my)\s+)*models\b|كل\s+(?:ال)?(?:مو?ديل|مودل)\w*|"
                          r"جميع\s+(?:ال)?(?:مو?ديل|مودل)\w*", re.I)
 # Text he pasted, or a program put beside his words, is not his order.
@@ -120,6 +128,19 @@ def typed_messages(path) -> list:
     return found
 
 
+def _negations(text: str):
+    """(start, end, whether it only speaks of a sync not happening) of each negated sync in text."""
+    for found in _FORBIDDEN.finditer(text):
+        end = found.end() if found["self"] else re.compile(_SYNC, re.I).search(text, found.end()).end()
+        verb = found["self"] or re.fullmatch(_VERB_NOT, found.group(), re.I)
+        yield found.start(), end, bool(verb and _HANGS.search(text[:found.start()]) and not _WISH.search(text)
+                                       and not re.search(r"[,،;؛:]", found["gap"] or ""))
+
+
+def _forbids(text: str) -> bool:
+    return not all(about for _start, _end, about in _negations(text))
+
+
 def the_order(messages, order: str, now: float) -> tuple:
     """(message id, the message) that carries his order; refused with the reason otherwise."""
     order = str(order or "").strip()
@@ -133,9 +154,13 @@ def the_order(messages, order: str, now: float) -> tuple:
             raise Refused("He typed those words more than 24 hours ago. A new order is needed.")
         start = words.index(order)
         head = max(words.rfind(mark, 0, start) for mark in ".!?؟\n") + 1
-        if _FORBIDDEN.search(words[head:start + len(order)]) or any(
-                _FORBIDDEN.search(later) for _at, _id, later in messages[index + 1:]):
+        sentence = words[head:start + len(order)]
+        if _forbids(sentence) or any(_forbids(later) for _at, _id, later in messages[index + 1:]):
             raise Refused("His words forbid the sync.")
+        for first, end, _about in _negations(sentence):  # words about a sync not happening order nothing
+            sentence = sentence[:first] + " " * (end - first) + sentence[end:]
+        if not re.search(_SYNC, sentence[start - head:], re.I):
+            raise Refused("Those words speak of a sync that did not happen; they do not order one.")
         return identity, words
     raise Refused("Those words are not, word for word, in a message he typed in this session.")
 

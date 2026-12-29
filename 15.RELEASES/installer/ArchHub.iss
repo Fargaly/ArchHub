@@ -190,8 +190,6 @@ Source: "..\archhub.ico"; DestDir: "{app}"; Flags: ignoreversion
 ; Only the runtime images Setup itself set aside (StageLockedRuntimeBinary).
 Type: files; Name: "{app}\runtime\*.exe.old-*"
 Type: files; Name: "{app}\runtime\*.dll.old-*"
-Type: files; Name: "{app}\runtime\goose\*.exe.old-*"
-Type: files; Name: "{app}\runtime\goose\*.dll.old-*"
 Type: files; Name: "{app}\runtime\betterleaks\*.exe.old-*"
 Type: files; Name: "{app}\runtime\betterleaks\*.dll.old-*"
 Type: files; Name: "{app}\runtime\acompiler\*.exe.old-*"
@@ -257,11 +255,79 @@ begin
         Log('Runtime binary restored after an unfinished setup: ' + RuntimeRetiredFrom[I]);
 end;
 
+{ Exactly the names StageLockedRuntimeBinary makes: <name>.exe.old-<digits>-<digits>, or .dll. }
+function IsSetAsideName(const Name: String): Boolean;
+var
+  At, I, Dashes: Integer;
+  Rest, Extension: String;
+begin
+  Result := False;
+  At := Pos('.old-', Lowercase(Name));
+  if At < 2 then Exit;
+  Extension := Lowercase(ExtractFileExt(Copy(Name, 1, At - 1)));
+  if (Extension <> '.exe') and (Extension <> '.dll') then Exit;
+  Rest := Copy(Name, At + 5, Length(Name));
+  Dashes := 0;
+  for I := 1 to Length(Rest) do
+    if Rest[I] = '-' then
+    begin
+      if (I = 1) or (I = Length(Rest)) then Exit;
+      Dashes := Dashes + 1;
+    end
+    else if (Rest[I] < '0') or (Rest[I] > '9') then Exit;
+  Result := Dashes = 1;
+end;
+
+{ Deletes set-aside files in a folder and its subfolders; a link is never followed. }
+procedure RemoveSetAsideIn(const Dir: String);
+var
+  Found: TFindRec;
+  Path: String;
+begin
+  if not FindFirst(AddBackslash(Dir) + '*', Found) then
+    Exit;
+  try
+    repeat
+      if (Found.Name <> '.') and (Found.Name <> '..') and ((Found.Attributes and $400) = 0) then
+      begin
+        Path := AddBackslash(Dir) + Found.Name;
+        if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+        begin
+          RemoveSetAsideIn(Path);
+          RemoveDir(Path);
+        end
+        else if IsSetAsideName(Found.Name) then
+          DeleteFile(Path);
+      end;
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+procedure RemoveSetAsideGoose();
+var
+  Found: TFindRec;
+  Folder: String;
+begin
+  Folder := ExpandConstant('{app}\runtime\goose');
+  if not FindFirst(Folder, Found) then
+    Exit;
+  FindClose(Found);
+  if (Found.Attributes and $400) <> 0 then
+    Exit;
+  RemoveSetAsideIn(Folder);
+  if RemoveDir(Folder) then
+    RemoveDir(ExpandConstant('{app}\runtime'));
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   HookResult: Integer;
 begin
   { Only this user's registrations that load from this install's bridges\revit\. }
+  if CurUninstallStep = usPostUninstall then
+    RemoveSetAsideGoose();
   if CurUninstallStep = usUninstall then
   begin
     { Before [Files] go: take out exactly the end-of-turn entries this install

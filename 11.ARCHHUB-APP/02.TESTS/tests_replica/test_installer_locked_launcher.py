@@ -50,8 +50,7 @@ def compile_setup(work, build, program, bridge):
                     python.replace("'", "''") + "';\nend;", script)
     script = re.sub(r"(?m)^      RemoveRetiredRuntimeTask\(.*?;", "", script)
     # Uninstall would look through this user's real Autodesk folders.
-    script, count = re.subn(r"(?ms)^procedure CurUninstallStepChanged\(.*?^end;",
-                            "procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);\nbegin\nend;", script)
+    script, count = re.subn(r"(?ms)^  if CurUninstallStep = usUninstall then\r?\n  begin\r?\n.*?^  end;", "", script)
     assert count == 1
     definitions = {name: str(work / name) for name in re.findall(r"#ifndef (\w+)", script)}
     definitions.update(BuildId=build, InstalledManifestSha256="a" * 64, RequirementsSha256="b" * 64)
@@ -262,6 +261,7 @@ def test_the_next_start_leaves_a_set_aside_program_that_still_runs(tmp_path):
     running = app / "runtime/tool.exe.old-123-456"
     running.parent.mkdir(parents=True)
     running.write_bytes(_program())
+    (app / "runtime/tool.exe").write_bytes(b"new")  # what an update leaves under the name
     process = _start(running)
     try:
         time.sleep(0.5)
@@ -271,3 +271,28 @@ def test_the_next_start_leaves_a_set_aside_program_that_still_runs(tmp_path):
         _stop([process])
     qu.begin_update_boot(tmp_path / "state", app, attempts=1)
     assert not running.exists()
+
+
+def test_the_next_start_puts_back_a_program_a_killed_setup_left_set_aside(tmp_path):
+    app = tmp_path / "ArchHub"
+    older = _retired(app / "runtime/goose", "goose.exe.old-9-9")
+    newer = _retired(app / "runtime/goose", "goose.exe.old-1-1")
+    older.write_bytes(b"older")
+    newer.write_bytes(b"newer")
+    os.utime(older, (1_000_000, 1_000_000))
+    os.utime(newer, (2_000_000, 2_000_000))
+    qu.begin_update_boot(tmp_path / "state", app, attempts=1)
+    assert (app / "runtime/goose/goose.exe").read_bytes() == b"newer"
+    assert not older.exists() and not newer.exists()
+
+
+def test_uninstall_reaches_goose_subfolders_and_never_follows_a_link(setup, tmp_path):
+    one = setup[BUILD_ONE]
+    app = tmp_path / "ArchHub"
+    assert run_setup(one[0], app, tmp_path)[0] == 0
+    gone = [_retired(app / "runtime/goose/sub/deeper", "a.dll.old-3-4"), _retired(app / "runtime/goose/sub")]
+    kept = [_retired(app / "runtime/goose/sub", "notes.old-1-2"), _retired(tmp_path / "outside")]
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(app / "runtime/goose/link"), str(tmp_path / "outside")],
+                   check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    _uninstall(app)
+    assert not any(path.exists() for path in gone) and all(path.exists() for path in kept)

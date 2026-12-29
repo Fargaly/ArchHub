@@ -1578,15 +1578,27 @@ def _cleanup_retired_runtime_binaries(app_dir: Path) -> None:
             folders[:] = [name for name in folders
                           if not (Path(directory) / name).is_symlink()
                           and not (Path(directory) / name).is_junction()]
+            retired = {}
             for name in names:
-                if not re.fullmatch(r".+\.(?:exe|dll)\.old-[0-9]+-[0-9]+", name, re.IGNORECASE):
-                    continue
-                path = Path(directory) / name
+                match = re.fullmatch(r"(.+\.(?:exe|dll))\.old-[0-9]+-[0-9]+", name, re.IGNORECASE)
+                if match:
+                    retired.setdefault(match[1], []).append(Path(directory) / name)
+            for name, paths in retired.items():
+                target = Path(directory) / name
                 try:
-                    _plain(path)
-                    path.unlink()
+                    if not os.path.lexists(target):  # a Setup that was killed: the newest one is the program
+                        newest = max(paths, key=lambda path: _plain(path) or path.stat().st_mtime_ns)
+                        os.rename(newest, target)
+                        paths.remove(newest)
                 except (OSError, ValueError) as exc:
-                    logging.getLogger(__name__).debug("Retired runtime binary retained for the next start: %s: %s", path, exc)
+                    logging.getLogger(__name__).debug("Set-aside runtime binary could not be put back: %s: %s", target, exc)
+                    continue
+                for path in paths:
+                    try:
+                        _plain(path)
+                        path.unlink()
+                    except (OSError, ValueError) as exc:
+                        logging.getLogger(__name__).debug("Retired runtime binary retained for the next start: %s: %s", path, exc)
     except (OSError, ValueError) as exc:
         logging.getLogger(__name__).debug("Runtime cleanup deferred until the next start: %s", exc)
 

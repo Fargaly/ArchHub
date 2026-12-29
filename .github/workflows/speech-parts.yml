@@ -41,7 +41,7 @@ jobs:
           cmake -S source -B build -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release `
             -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON `
             -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF -DWHISPER_CURL=OFF `
-            -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_SHARED_LINKER_FLAGS=-static -DCMAKE_MODULE_LINKER_FLAGS=-static
+            -DCMAKE_EXE_LINKER_FLAGS=-static "-DCMAKE_SHARED_LINKER_FLAGS=-static -Wl,--exclude-libs,ALL" "-DCMAKE_MODULE_LINKER_FLAGS=-static -Wl,--exclude-libs,ALL"
           if ($LASTEXITCODE -ne 0) { throw 'Configure failed.' }
           cmake --build build
           if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }

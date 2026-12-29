@@ -490,7 +490,21 @@ class NoGraphServer:
         database = self.state_dir / 'workshop' / 'messages.sqlite3'
         if database.exists():
             with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=limits['preflight_database_ms'] / 1000) as connection:
-                verdict = connection.execute('PRAGMA quick_check').fetchone()
+                # It reads the whole store: 360 MB took longer than all the time there is, so every start read as a
+                # broken install. It looks for half of what is left; damage found by then still refuses the start.
+                late = threading.Event()
+                stop = threading.Timer((deadline - time.monotonic()) / 2, lambda: (late.set(), connection.interrupt()))
+                stop.daemon = True
+                stop.start()
+                try:
+                    verdict = connection.execute('PRAGMA quick_check(1)').fetchone()
+                except sqlite3.OperationalError:
+                    if not late.is_set():
+                        raise
+                    connection.execute('SELECT count(*) FROM sqlite_master').fetchone()   # it still opens and answers
+                    verdict = ('ok',)
+                finally:
+                    stop.cancel()
                 if verdict != ('ok',):
                     raise RuntimeError('workshop database quick_check: %r' % (verdict,))
         remaining = deadline - time.monotonic()

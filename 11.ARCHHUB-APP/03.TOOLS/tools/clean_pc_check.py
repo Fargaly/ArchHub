@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
+import ctypes
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -619,6 +620,16 @@ def answer_of(output, code):
     return last[3:]
 
 
+def why_closed(state, code):
+    """What the app's own start logs end with, paths removed, so a run that can't open ArchHub says why."""
+    print('the start ended with code %s' % code, flush=True)
+    for file in [state / 'launcher.log', *sorted((state / 'logs').glob('*.log'))]:
+        if file.is_file():
+            print('  end of %s:' % file.name, flush=True)
+            for line in file.read_text(encoding='utf-8', errors='replace').splitlines()[-15:]:
+                print('    ' + re.sub(r"(?i)[a-z]:[\\/][^'\"<>|]*|\\\\[^'\" ]+", '(a path)', line)[:200], flush=True)
+
+
 # ------------------------------------------------------------------ the check --
 def check(installer: Path, sha256: str, scratch: Path, offline: bool):
     params = CHECK_NODE['params']
@@ -677,10 +688,19 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
                     return answer.status == 200
             except (OSError, ValueError):
                 return False
-        _until(alive, params['boot_timeout_seconds'], 'ArchHub did not open in time')
-        passed(3, 'ArchHub is open with %d of %d programs ready' % (len(ready()), len(BASE)))
+        def opens():
+            _until(alive, params['boot_timeout_seconds'], 'ArchHub did not open in time')
+            return 'ArchHub is open with %d of %d programs ready' % (len(ready()), len(BASE))
+
+        attempt(broken, 'STEP 3 (ArchHub opens)', opens)
+        if broken:
+            code = ctypes.c_ulong()
+            desktop.k32.GetExitCodeProcess(ctypes.c_void_p(shown.hProcess), ctypes.byref(code))
+            why_closed(state, 'none, it still runs' if code.value == 259 else code.value)
 
         python = str(app / '.venv' / 'Scripts' / 'python.exe')
+        if not os.path.isfile(python):  # every later step is run by the app's own Python
+            raise Failed('these did not hold: ' + ', '.join(broken + ['ArchHub set up no Python of its own, so no later step can run']))
         pick = subprocess.Popen([python, '-E', '-s', '-c', PICK, str(scratch)], cwd=app, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
                                 errors='replace', creationflags=_NO_WINDOW)  # he picks Claude Code and sends a message at once

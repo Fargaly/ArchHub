@@ -28,13 +28,13 @@ jobs:
         with:
           repository: ggml-org/whisper.cpp
           ref: d1be6fde11ac6e0407606b4e42fe72d34add8037 # tag b5454
-          path: source
+          path: speech-source
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
       - name: Build
-        run: ./selected/15.RELEASES/windows/build_speech.ps1 -Source source -Out own
+        run: ./selected/15.RELEASES/windows/build_speech.ps1 -Source speech-source -Out own
       - name: What our build asks Windows for
         run: |
           python -B selected/15.RELEASES/windows/speech_parts.py imports own --own
@@ -50,13 +50,13 @@ jobs:
           Get-Pinned https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898 model.bin
           Expand-Archive official.zip official
           python -B selected/15.RELEASES/windows/speech_parts.py imports official
-          python -B selected/15.RELEASES/windows/speech_parts.py compare official own model.bin source/samples/jfk.wav
+          python -B selected/15.RELEASES/windows/speech_parts.py compare official own model.bin speech-source/samples/jfk.wav
           exit $LASTEXITCODE
       - name: Pack
         run: |
           $ErrorActionPreference = 'Stop'
-          git -C source archive --format=tar --output=../source.tar HEAD
-          "SOURCE whisper.cpp $(git -C source rev-parse HEAD) sha256=$((Get-FileHash source.tar -Algorithm SHA256).Hash.ToLowerInvariant())"
+          git -C speech-source archive --format=tar --output=../source.tar HEAD
+          "SOURCE whisper.cpp $(git -C speech-source rev-parse HEAD) sha256=$((Get-FileHash source.tar -Algorithm SHA256).Hash.ToLowerInvariant())"
           Compress-Archive own/* whisper-b5454-archhub-x64.zip
           $file = Get-Item whisper-b5454-archhub-x64.zip
           "PIN $($file.Name) sha256=$((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()) bytes=$($file.Length)"

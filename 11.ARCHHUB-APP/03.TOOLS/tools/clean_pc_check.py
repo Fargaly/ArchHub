@@ -199,6 +199,11 @@ with sync_playwright() as pw:
     pw.chromium.launch(channel="msedge", headless=True).close()
 print("OK its parts load, it hears and its Edge window starts; no meeting was opened")
 '''
+NO_WINDOW = HEAD + '''
+import nodelang  # as a connector or a helper does: no window of the app is loaded here
+import numpy, highspy, greenlet, spacy
+print("OK the libraries of ArchHub load without the window")
+'''
 GOOSE = HEAD + '''
 from nodelang.goose_runtime import GooseRuntime
 # The app's window has PyQt6 loaded, which puts its folder on PATH: there goose.exe finds Microsoft's files.
@@ -531,7 +536,8 @@ def agent_reads_one_page(env, folder: Path):
     source.write_bytes(TWO_PAGES)
     _offered, _results, pictures = _claude_calls(env, folder, 'Read', {'file_path': str(source), 'pages': '2'}, 'Read')
     if not pictures:
-        raise Failed('Claude Code did not read a single page of a PDF')
+        raise Failed('Claude Code did not read a single page of a PDF; pdftoppm on PATH: %s; it answered: %s'
+                     % (shutil.which('pdftoppm', path=env['PATH']), ' '.join(_results)[:900] or 'nothing'))
 
 
 def _claude_calls(env, folder: Path, tool, given, allowed, *more):
@@ -665,6 +671,13 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
     subprocess.run([str(installer), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/TASKS=connectassistants',
                     '/LOG=' + str(scratch / 'installer.log')], env=env, cwd=scratch, check=True, timeout=params['install_timeout_seconds'])
     passed(2, 'Setup finished')
+    # TEST BRANCH ONLY: the two changed files laid over the installed Setup, to prove the fix before the rebuild.
+    for name in ('__init__.py', 'daily_work_worker.py'):
+        target = app / 'nodelang' / name
+        if not target.is_file():
+            raise Failed('the installed app has no nodelang/' + name)
+        shutil.copyfile(Path(__file__).resolve().parents[2] / '01.APP' / 'nodelang' / name, target)
+    print('OVERLAY: nodelang/__init__.py and daily_work_worker.py from this branch', flush=True)
 
     def ready():
         return {name for name in BASE if any(runtimes.glob(name + '-*/ready.json'))}
@@ -787,6 +800,7 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
         attempt(broken, 'STEP 11 (text from images)', lambda: probe(PICTURE))
         attempt(broken, 'STEP 12 (meeting assistant)', lambda: probe(MEETING, seconds=params['meeting_timeout_seconds']))
         attempt(broken, 'STEP 13 (Goose)', lambda: probe(GOOSE))
+        attempt(broken, 'STEP 13b (libraries without the window)', lambda: probe(NO_WINDOW))
         for number, agent in enumerate(('codex', 'gemini-cli', 'opencode'), 14):
             attempt(broken, 'STEP %d (%s)' % (number, agent), lambda: probe(CONNECT, agent))
         attempt(broken, 'STEP 17 (no install text)', nothing_to_install)

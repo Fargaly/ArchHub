@@ -43,3 +43,17 @@ def _use_packed_runtime():
 
 
 _use_packed_runtime()
+
+
+def _microsoft_files():
+    """Every ArchHub process gets Microsoft's msvcp140.dll the same way, also one without the app's window (a connector,
+    a helper): numpy, HiGHS, spaCy, greenlet and IfcOpenShell need it and don't bring it."""
+    from .daily_work_worker import vc_runtime
+    try:
+        vc_runtime()
+    except OSError as failed:  # ArchHub still starts; what needs the file says so itself
+        import sys
+        sys.stderr.write("Microsoft's library file did not load: %s\n" % failed)
+
+
+_microsoft_files()

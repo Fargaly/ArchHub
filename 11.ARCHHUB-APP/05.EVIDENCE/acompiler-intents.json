@@ -14251,6 +14251,21 @@
         "02.TESTS/tests_replica/test_library_whole_design.py",
         "02.TESTS/tests_replica/test_session_files.py",
         "02.TESTS/tests_replica/test_update_release_path.py",
+        "01.APP/nodelang/baboom_native_companion.py",
+        "01.APP/nodelang/baboom_persona.py",
+        "01.APP/nodelang/canvas_tools.py",
+        "01.APP/nodelang/clean_revit_adapter.py",
+        "01.APP/nodelang/native_agentic_loop.py",
+        "01.APP/nodelang/native_host_tools.py",
+        "01.APP/nodelang/revit_sync.py",
+        "01.APP/nodelang/workshop_mailbox.py",
+        "02.TESTS/tests_replica/test_central_sync_stop.py",
+        "02.TESTS/tests_replica/test_native_host_tools.py",
+        "02.TESTS/tests_replica/test_revit_sync.py",
+        "02.TESTS/tests_replica/test_command_registry.py",
+        "02.TESTS/tests_replica/test_live_fix.py",
+        "02.TESTS/tests_replica/test_workshop_idle_reads.py",
+        "03.TOOLS/tools/live_fix.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
     }

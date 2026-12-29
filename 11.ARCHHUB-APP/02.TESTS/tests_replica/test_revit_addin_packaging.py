@@ -469,3 +469,26 @@ def test_bridge_packager_refuses_a_stale_host_api_pin(tmp_path, installed):
     else:
         assert result.returncode == 0, message
         assert set(json.loads((out / "HOST_ARTIFACTS.json").read_text())["revit"]) == {"2027"}
+
+
+@pytest.mark.parametrize("year", sorted(json.loads(
+    (ROOT / "../15.RELEASES/windows/host-api-pins.json").read_text(encoding="utf-8"))["autocad"]))
+def test_the_autocad_reference_package_restores_without_autocad(tmp_path, year):
+    """A real NuGet restore (needs the network or a warm package cache): the runner has no AutoCAD."""
+    import shutil
+    import subprocess
+    dotnet = shutil.which("dotnet")
+    if not dotnet:
+        pytest.skip("no .NET SDK on this machine")
+    for name in ("acad_mcp", "shared"):
+        shutil.copytree(ROOT / "01.APP/bridges/sources" / name, tmp_path / name,
+                        ignore=shutil.ignore_patterns("bin", "obj"))
+    # The same framework per year as Get-Framework in build_host_bridges.ps1.
+    framework = ("net47" if int(year) <= 2020 else "net48" if int(year) <= 2024
+                 else "net8.0-windows" if int(year) <= 2026 else "net10.0-windows")
+    result = subprocess.run(
+        [dotnet, "restore", str(tmp_path / "acad_mcp/AcadMCP.csproj"), "-nodeReuse:false",
+         "-p:TargetFramework=" + framework, "-p:AcadYear=" + year,
+         "-p:AcadInstallDir=" + str(tmp_path / "no-autocad")],
+        capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stdout + result.stderr

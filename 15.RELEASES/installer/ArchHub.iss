@@ -44,6 +44,9 @@
 #ifndef BetterleaksPayloadPath
 #error Build with installer/build_release.ps1: pinned BetterleaksPayloadPath is required.
 #endif
+#ifndef SpeechPayloadPath
+#error Build with installer/build_release.ps1: pinned SpeechPayloadPath is required.
+#endif
 #ifndef CompilerPayloadPath
 #error Build with installer/build_release.ps1: verified CompilerPayloadPath is required.
 #endif
@@ -123,6 +126,7 @@ Source: "{#GoosePayloadPath}\*"; DestDir: "{app}\runtime\goose"; Flags: recurses
 Source: "{#BetterleaksPayloadPath}\betterleaks.exe"; DestDir: "{app}\runtime\betterleaks"; DestName: "betterleaks.exe"; Flags: ignoreversion
 Source: "{#BetterleaksPayloadPath}\manifest.json"; DestDir: "{app}\runtime\betterleaks"; Flags: ignoreversion
 Source: "..\packaging\windows\licenses\Betterleaks-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#SpeechPayloadPath}\*"; DestDir: "{app}\runtime\whisper\bin"; Flags: ignoreversion
 Source: "..\LICENSE.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\SPEC.md"; DestDir: "{app}\docs"; Flags: ignoreversion

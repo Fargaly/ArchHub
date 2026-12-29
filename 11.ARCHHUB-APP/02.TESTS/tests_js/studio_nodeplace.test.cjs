@@ -100,7 +100,7 @@ async function mount(t, graph = fixture()) {
       window.ReactDOM.createRoot(document.getElementById('root')).render(h(App));
     };
   },graph);
-  for(const name of ['ds_library.jsx','ds_screens.jsx'])await page.addScriptTag({content:transformSync(readCanvas(name),{loader:'jsx'}).code});
+  for(const name of ['answer-widgets.jsx','ds_library.jsx','ds_screens.jsx'])await page.addScriptTag({content:transformSync(readCanvas(name),{loader:'jsx'}).code});
   await page.evaluate(()=>window.mountFixture());
   await page.locator('[data-graph-node]').first().waitFor({timeout:5000});
   await page.waitForTimeout(120);
@@ -162,7 +162,7 @@ test('NODEPLACE explicit drops bypass placement and failed creation releases the
 
 async function mountReal(t) {
  const browser=await chromium.launch({channel:'chrome',headless:true});t.after(()=>browser.close());
- const page=await browser.newPage({viewport:{width:1800,height:1200}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const page=await browser.newPage({viewport:{width:2200,height:1200}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
  // api.js reads crypto.randomUUID at load (d2535174); the app always runs in a secure context, so the fixture page does too.
  await page.route('https://nodeplace.test/**',r=>r.fulfill({contentType:'text/html',body:'<div id="root" style="display:grid;height:100vh"></div>'}));await page.goto('https://nodeplace.test/');await page.addStyleTag({content:xyflow.css()+readCanvas('style.css')+'html,body{margin:0;height:100%}'});
  for(const name of ['vendor/react.js','vendor/react-dom.js','xyflow','tokens.jsx','ds/index.jsx','icons.jsx','panels','ui.jsx'])await page.addScriptTag({content:name.endsWith('.jsx')?transformSync(readCanvas(name),{loader:'jsx'}).code:name==='xyflow'?xyflow.script():name==='panels'?readCanvas('compiled/react-resizable-panels.js'):readCanvas(name)});
@@ -190,7 +190,7 @@ async function mountReal(t) {
    GraphProperties:()=>null,NodeRunPolicy:()=>null,MixedProperties:()=>null,CompositeParameters:()=>null};
   window.mountReal=()=>{function App(){const [libraryOpen,setLibraryOpen]=R.useState(false),[selectedNodeId,setSelectedNodeId]=R.useState(null);window.realApp={libraryOpen,setLibraryOpen,selectedNodeId,setSelectedNodeId,act:f=>Promise.resolve(f()),show(){},go(){}};return h(window.UI.Canvas);}window.realRoot=R.createElement(App);window.realDOMRoot=window.ReactDOM.createRoot(document.getElementById('root'));window.realDOMRoot.render(window.realRoot);};
  });
- for(const name of ['ds_library.jsx','ds_screens.jsx'])await page.addScriptTag({content:transformSync(readCanvas(name),{loader:'jsx'}).code});
+ for(const name of ['answer-widgets.jsx','ds_library.jsx','ds_screens.jsx'])await page.addScriptTag({content:transformSync(readCanvas(name),{loader:'jsx'}).code});
  await page.evaluate(()=>window.mountReal());await page.waitForTimeout(200);await page.locator('[data-graph-node]').first().waitFor({timeout:3000});await page.waitForTimeout(120);
  t.after(()=>assert.deepEqual(errors,[]));return page;
 }
@@ -240,6 +240,20 @@ test('NODEPLACE bounded rendering wait does not move a node after navigation',as
  assert.equal(api.getSessionDocument().id,'other');assert.equal(added(api).length,0,'the new node stays in its own file');
  const saves=requests.filter(r=>r.url==='/api/session-files'&&r.body.action==='autosave'&&r.body.document.id==='g');
  assert.ok(saves.length);for(const save of saves)assert.deepEqual(save.body.document.nodes.map(n=>n.position),[{x:400,y:300}],'never moved');
+});
+for(const moved of [false,true])test('NODEPLACE a card whose form loads late '+(moved?'stays where he put it':'is placed once more at its full height'),async()=>{
+ const {api,window,document}=await adapter({signed_in:false},{'/api/session-files':sessionOwner(sessionFile())});
+ document.hidden=false;window.requestAnimationFrame=fn=>setTimeout(fn,0);let asks=0;
+ window.addEventListener('archhub:canvas-insertion',e=>{
+  if(e.detail.nodeId)asks++;
+  const loading=!!e.detail.nodeId&&asks<3;
+  e.detail.loading=loading;e.detail.point={x:400,y:e.detail.nodeId&&!loading?20:300,w:300,h:loading?160:400};
+ });
+ const made=await api.addNode('def');assert.equal(made.y,300,'shown at once, before the form is read');
+ if(moved)await api.moveNode(made.id,{x:50,y:60});
+ await new Promise(resolve=>setTimeout(resolve,900));
+ assert.deepEqual({...added(api)[0].position},moved?{x:50,y:60}:{x:400,y:20});
+ if(!moved){await api.undo();assert.equal(added(api).length,0,'one undo removes the card; the second placing is not a step of its own');}
 });
 test('NODEPLACE actual-height overflow keeps the new node and reports direction without deleting',async()=>{
  const {api,window,document}=await adapter({signed_in:false},{'/api/session-files':sessionOwner(sessionFile())});

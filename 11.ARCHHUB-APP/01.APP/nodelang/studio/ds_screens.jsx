@@ -898,7 +898,7 @@
       ports = [...n.inputs.filter(p => (u.advanced || !ADVANCED_ONLY(n, p.id)) && !twin(p)).map(p => [p, 'in']), ...n.outputs.map(p => [p, 'out'])];
     // The design's node Inspector (archhub-directions renderInsp): state line, Run, Parameters, Output, Sockets, Fork from here.
     return <Tag className={embedded ? "inspector-content" : "pane inspector"} data-node-inspector={n.id} aria-label="Properties" style={{borderLeft: embedded ? 0 : '1px solid ' + A.line, padding: embedded ? 0 : 16, overflow: 'auto'}}>
-      {!embedded && <span className="insp-eyebrow">{(n.category && n.category !== 'Node' ? n.category : n.kind || 'Step') + ' node'}</span>}
+      {!embedded && <span className="insp-eyebrow">{(n.category && n.category !== 'Node' ? n.category : n.fixed && n.type === 'thing.agent' ? 'Agent' : n.kind || 'Step') + ' node'}</span>}
       {!embedded && <h2 style={{margin:'4px 0 0'}}>{n.title}</h2>}
       <p className="insp-sub" data-insp-state=""><span style={{color: stateColor}}>● {state}</span>{s.graph.name ? ' · ' + s.graph.name : ''}{!n.fixed && <><br/>{/^trigger\./.test(n.type || '') ? 'Starts the session when it fires. Pause it in Automations.' : n.pure ? 'Pure: re-solves on every edit.' : 'Side effect: waits for Run and your approval.'}</>}</p>
       {n.type==='script.python'&&<ScriptInspector n={n} u={u}/>}
@@ -1372,8 +1372,8 @@
           picked = boxes.find(b=>b.id===selected.at(-1)), center = {x:(left+right-w)/2,y:(top+bottom-h)/2};
         const clear = c=>!occupied.some(b=>c.x<b.x+b.w+16 && c.x+w+16>b.x && c.y<b.y+b.h+16 && c.y+h+16>b.y);
         const free = c=>c.x>=left && c.y>=top && c.x+w<=right && c.y+h<=bottom && clear(c);
-        // The view moves to show a new card, so its first spot stays while nothing overlaps it.
-        const kept = event.detail.at && clear(event.detail.at) ? event.detail.at : null;
+        // Its first spot stays while nothing overlaps it and it fits the view, or the view has moved since.
+        const at = event.detail.at, looked = [z,p.x,p.y].join(' '), kept = at && clear(at) && (free(at) || at.view !== looked) ? {x:at.x,y:at.y} : null;
         let point = kept || [made,picked && {x:picked.x+Math.max(300,picked.w+36),y:picked.y},center].find(c=>c&&free(c));
         // Search obstacle edges lazily; keep the STUDIOFIX 300px adjacent offset.
         const xs = new Set([left,center.x,right-w]), ys = new Set([top,center.y,bottom-h]);
@@ -1388,7 +1388,9 @@
           }
         }
         const offscreen = [point.x<left && 'left',point.x+w>right && 'right',point.y<top && 'above',point.y+h>bottom && 'below'].filter(Boolean).join(' and ');
-        event.detail.point = {...point,w,h,offscreen};
+        event.detail.point = {...point,w,h,offscreen,view:looked};
+        // A card that still reads its form grows later; the adder asks for its place once more then.
+        event.detail.loading = !!event.detail.nodeId && !!area.current.querySelector('[data-graph-node="' + event.detail.nodeId + '"] [role="status"][aria-label="Loading"]');
       };
       window.addEventListener('archhub:canvas-insertion',place);
       return () => window.removeEventListener('archhub:canvas-insertion',place);

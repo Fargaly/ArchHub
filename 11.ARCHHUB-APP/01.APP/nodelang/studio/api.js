@@ -2655,15 +2655,29 @@ api.addNode=async(name,position={})=>{
   if(reservation&&!document.hidden&&window.requestAnimationFrame){
    await new Promise(resolve=>{const timer=setTimeout(resolve,Number(state.canvasPolicy?.viewport_commit_debounce_ms??140));window.requestAnimationFrame(()=>window.requestAnimationFrame(()=>{clearTimeout(timer);resolve();}));});
    if(scope!==scopeEpoch+':'+state.graph.id||document.hidden||!sessionDocument?.nodes.some(n=>n.id===node.id))return shown();
-   const detail={reserved:[...insertionReservations].filter(point=>point!==reservation&&point.scope===scope),nodeId:node.id,at:{x:position.x,y:position.y},point:null,error:null};
+   const detail={reserved:[...insertionReservations].filter(point=>point!==reservation&&point.scope===scope),nodeId:node.id,at:{x:position.x,y:position.y,view:position.view},point:null,error:null};
    window.dispatchEvent(new CustomEvent('archhub:canvas-insertion',{detail}));
    if(detail.point&&(detail.point.x!==position.x||detail.point.y!==position.y))await api.moveNodes({[node.id]:{x:detail.point.x,y:detail.point.y}});
    if(detail.point)Object.assign(reservation,detail.point);
+   if(detail.loading)settlePlace(node.id,scope,detail.point);
   }
   if(reservation?.offscreen)notice('Added off-screen — '+reservation.offscreen);
   return shown();
  }finally{if(reservation)insertionReservations.delete(reservation);}
 };
+// A card whose form was still loading gets its place once more at full height; one he moved, or a canvas he left, stays as it is.
+async function settlePlace(id,scope,at){
+ for(let turn=0;turn<40;turn++){
+  await new Promise(resolve=>setTimeout(resolve,Number(state.canvasPolicy?.viewport_commit_debounce_ms??140)));
+  const held=sessionDocument?.nodes.find(n=>n.id===id);
+  if(!held||scope!==scopeEpoch+':'+state.graph.id||document.hidden||held.position.x!==at.x||held.position.y!==at.y)return;
+  const detail={reserved:[...insertionReservations].filter(point=>point.scope===scope),nodeId:id,at:{x:at.x,y:at.y,view:at.view},point:null,error:null};
+  window.dispatchEvent(new CustomEvent('archhub:canvas-insertion',{detail}));
+  if(detail.loading)continue;
+  if(detail.point&&(detail.point.x!==at.x||detail.point.y!==at.y))fileEdit(d=>{const n=d.nodes.find(n=>n.id===id);if(n)n.position={x:detail.point.x,y:detail.point.y};},null,null,false);
+  return;
+ }
+}
 api.moveNode=(id,position)=>api.moveNodes({[id]:position});
 // afterPaint (a canvas drop): the file edit now, the redraw after the drop's frame is painted.
 api.moveNodes=async(positions,afterPaint=false)=>fileEdit(d=>{

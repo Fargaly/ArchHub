@@ -34,6 +34,12 @@ var
   Found: TFindRec;
   Source, Target: String;
 begin
+  { Versioned Revit builds are immutable dependency closures. Moving only the
+    loaded main DLL strands the running host's lazy-loaded sibling assemblies.
+    New builds have distinct paths; the shared pruner retires an unused build
+    only as a whole. Never stage any file out of an existing Revit build. }
+  if Pos('revit\', Lowercase(Relative)) = 1 then
+    exit;
   if not FindFirst(AddBackslash(Dir) + '*', Found) then
     exit;
   try

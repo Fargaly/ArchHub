@@ -276,6 +276,75 @@ def _held_open(path):
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='real Windows file locks')
+@pytest.mark.parametrize('locked_name', ['RevitMCP.dll', 'RevitMCPCore.dll'])
+def test_revit_build_prune_keeps_locked_folder_whole_then_retries(install_root, locked_name):
+    root = install_root
+    digest = _manifest(root)
+    folder = root / 'bridges/revit/2023/20261214-1347-759107d'
+    folder.mkdir(parents=True)
+    before = {name: name.encode() for name in ('RevitMCP.dll', 'RevitMCPCore.dll')}
+    for name, data in before.items():
+        (folder / name).write_bytes(data)
+        os.utime(folder / name, (1, 1))
+    (root / 'BUILD_ID').write_text('old')
+    prune.save_state(root, {'manifest': None, 'installed_at_ns': (root / 'BUILD_ID').stat().st_mtime_ns,
+                           'bridge_years': ['bridges/revit/2023'], 'pending_prune': {}})
+    with _held_open(folder / locked_name):
+        prune.prune(root, digest)
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+        pending = json.loads((root / prune.RECEIPT).read_text())['pending_prune']
+        assert len(pending) == 2
+        prune.prune(root, digest)  # another update while the host is still running
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+    prune.prune(root, digest)
+    assert not folder.exists()
+
+
+def test_revit_build_prune_keeps_unowned_siblings_whole(install_root):
+    root = install_root
+    digest, _, _ = _seed(root)
+    folder = root / 'bridges/revit/2027/old'
+    (folder / 'RevitMCPCore.dll').write_bytes(b'core')
+    os.utime(folder / 'RevitMCPCore.dll', (1, 1))
+    (folder / 'RevitMCP.deps.json').write_bytes(b'{}')
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    prune.prune(root, digest)
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows read-only attribute')
+def test_revit_build_prune_readonly_sibling_keeps_whole_folder(install_root):
+    import stat
+    root = install_root
+    digest, _, _ = _seed(root)
+    folder = root / 'bridges/revit/2027/old'
+    sibling = folder / 'RevitMCPCore.dll'
+    sibling.write_bytes(b'core')
+    os.utime(sibling, (1, 1))
+    sibling.chmod(stat.S_IREAD)
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    try:
+        prune.prune(root, digest)
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+    finally:
+        sibling.chmod(stat.S_IWRITE)
+
+
+def test_revit_build_prune_does_not_adopt_changed_file_for_retry(install_root):
+    root = install_root
+    digest, _, _ = _seed(root)
+    folder = root / 'bridges/revit/2027/old'
+    dll = folder / 'RevitMCP.dll'
+    cutoff = json.loads((root / prune.RECEIPT).read_text())['installed_at_ns']
+    os.utime(dll, ns=(cutoff + 1_000_000_000, cutoff + 1_000_000_000))
+    assert dll.stat().st_mtime_ns > cutoff
+    before = dll.read_bytes()
+    prune.prune(root, digest)
+    prune.prune(root, digest)
+    assert dll.read_bytes() == before
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='real Windows file locks')
 def test_f253_locked_revit_and_logs_defer_then_retry(install_root, capsys, legacy_inventory):
     root = install_root
     digest = _manifest(root)

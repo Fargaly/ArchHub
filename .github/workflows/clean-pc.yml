@@ -9,7 +9,7 @@ on:
 
 env:
   BUILD_RUN: '52570669348'
-  SETUP_SHA256: ''
+  SETUP_SHA256: '15ec6840034cbb83a7dded1802d50327f3757de8b2a5c24cbe32777b7adf8c9a'
 
 permissions:
   contents: read

@@ -201,6 +201,8 @@ print("OK its parts load, it hears and its Edge window starts; no meeting was op
 '''
 GOOSE = HEAD + '''
 from nodelang.goose_runtime import GooseRuntime
+# The app's window has PyQt6 loaded, which puts its folder on PATH: there goose.exe finds Microsoft's files.
+import PyQt6
 app = Path.cwd()
 shown = version_of(run([str(app / "runtime" / "goose" / "goose.exe"), "--version"], 120))
 goose = GooseRuntime(app_root=app, state_dir=scratch / "goose-check", control=None)
@@ -684,7 +686,7 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
             try:
                 port = int((state / 'nograph-http-port').read_text(encoding='ascii'))
                 with urllib.request.urlopen('http://127.0.0.1:%d/api/alive' % port, timeout=params['answer_timeout_seconds']) as answer:
-                    return answer.status == 200
+                    return answer.status == 204  # what /api/alive answers
             except (OSError, ValueError):
                 return False
         def opens():

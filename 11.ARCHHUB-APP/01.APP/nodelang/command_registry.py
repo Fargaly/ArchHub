@@ -211,11 +211,14 @@ def _ends_inside(token):
 
 # A Revit script that takes elements away names one of these; a list's or a text's Remove is none of them.
 # Disassemble drops an assembly; resolving a failure may delete elements as its default fix.
-_REVIT_ERASES = re.compile(r'\b(?:Delete|Purge|Ungroup)\w*|\w+Purge\w*|\bDisassemble\b|\bResolveFailures?\b')
-# Two words that together take data from every element, or name a parameter that cannot be read here.
-_REVIT_ERASES_TOGETHER = (
-    (re.compile(r'\bParameterBindings\b'), re.compile(r'\b(?:Remove|Erase|Clear)\b')),  # a project parameter and its values
-    (re.compile(r'\bBuiltInParameter\b'), re.compile(r'\bEnum\s*\.\s*(?:Try)?Parse\b')))
+_REVIT_ERASES = re.compile(r'\b(?:Delete|Purge|Ungroup)\w*|\w+Purge\w*|\bDisassemble\b|\bResolveFailures?\b'
+                           r'|\bDemolish\w*|\bPHASE_DEMOLISHED\b')
+_REVIT_DEMOLISH_BY_NAME = re.compile(r'LookupParameter\s*\(\s*@?\$?"[^"]*demolish', re.I)
+# A parameter read from a text is not seen here; a category or another enum read from a text is no concern.
+_REVIT_PARSED_PARAMETER = re.compile(r'\bEnum\s*\.\s*(?:Try)?Parse\s*(?:<\s*BuiltInParameter\b'
+                                     r'|\(\s*typeof\s*\(\s*BuiltInParameter\b)|\bout\s+BuiltInParameter\b')
+# The project parameters' map, held in a variable: taking from it removes their values from every element.
+_REVIT_BINDING_MAP = re.compile(r'\b(\w+)\s*=\s*(?:\w+\s*\.\s*)*ParameterBindings\b|\bBindingMap\s+(\w+)')
 
 
 def _script_read(code) -> str:
@@ -229,10 +232,15 @@ def _script_read(code) -> str:
 
 def may_erase_in_revit(code) -> bool:
     """This Revit script can delete from the model, or how it reads is not clear."""
-    raw, read = str(code or '').casefold(), _script_read(code)
-    return ('demolish' in raw or '\\u' in raw  # demolishing is also named in a text: "Phase Demolished"
-            or bool(_REVIT_ERASES.search(read))
-            or any(first.search(read) and second.search(read) for first, second in _REVIT_ERASES_TOGETHER))
+    raw, read = str(code or ''), _script_read(code)
+    if ('\\u' in raw.casefold() or _REVIT_ERASES.search(read) or _REVIT_PARSED_PARAMETER.search(read)
+            or _REVIT_DEMOLISH_BY_NAME.search(raw)):
+        return True
+    declared = re.findall(r'\bBuiltInParameter\s+(\w+)\s*[;=]', read)
+    if declared and re.search(r'\bEnum\s*\.\s*TryParse\b[^;]*\bout\s+(?:%s)\b' % '|'.join(declared), read):
+        return True
+    maps = ['ParameterBindings', *(name for found in _REVIT_BINDING_MAP.findall(read) for name in found if name)]
+    return any(re.search(r'\b%s\s*\.\s*(?:Remove|Erase|Clear)\b' % name, read) for name in maps)
 
 
 def stays_in_revit_model(code) -> bool:

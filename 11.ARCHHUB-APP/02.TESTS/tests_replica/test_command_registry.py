@@ -609,6 +609,8 @@ TAKES_AWAY = {
     'disassemble': 'assembly.Disassemble();',
     'resolve one failure': 'failures.ResolveFailure(message);',
     'resolve failures': 'failures.ResolveFailures(messages);',
+    'clear the map held in a variable': 'var held = uidoc.Document.ParameterBindings; var n = held.Size; held.Clear();',
+    'a map handed over as BindingMap': 'BindingMap map = bindings; map.Remove(definition);',
 }
 ORDINARY_EDITS = {
     'remove a field': 'schedule.Definition.RemoveField(fieldId);',
@@ -616,6 +618,15 @@ ORDINARY_EDITS = {
     'remove a segment': 'run.RemoveSegment(1);',
     'unload a link': 'link.Unload(null);',
     'clear a value': 'wall.get_Parameter(BuiltInParameter.ALL_MODEL_MARK).ClearValue();',
+    'read a category from a text': 'BuiltInCategory c; Enum.TryParse("OST_Walls", out c); '
+                                   'Enum.TryParse("OST_Doors", out BuiltInCategory d); '
+                                   'var mark = BuiltInParameter.ALL_MODEL_MARK;',
+    'read the bindings, clear a text': 'var n = Doc.ParameterBindings.Size; var sb = new System.Text.StringBuilder(); '
+                                       'sb.Clear();',
+    'add a binding, trim a list': 'Doc.ParameterBindings.Insert(definition, binding); names.Remove("a");',
+    'walk the bindings, clear a list': 'var map = Doc.ParameterBindings; var it = map.ForwardIterator(); found.Clear();',
+    'demolish only in a comment': '// Demolished walls stay\nwall.LookupParameter("Mark").Set("1");',
+    'demolish only as a value': 'wall.LookupParameter("Comments").Set("Demolished in phase 2");',
 }
 
 

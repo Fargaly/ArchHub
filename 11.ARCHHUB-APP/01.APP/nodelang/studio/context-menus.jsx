@@ -39,7 +39,7 @@
       contextual = (contextCommandGroups({...context,nodeId:context.id,close:u.close},s,u,actionState,context.more,
         more=>u.show('Search',{commandContext:{...context,more}})) || []).flat().map(row=>row.command)
         .filter(row=>(mode==='All'||row.group===mode)&&row.label.toLowerCase().includes(query.toLowerCase()));
-      if (mode !== 'Workflows' && (mode !== 'All' || !query.trim())) return contextual;
+      if (mode !== 'Workflows' && !query.trim()) return contextual;  // typing searches everything, on any screen
     }
     const workflows = [...(s.templates || []).filter(t => !t.path).map(t => ({
       label: t.title,
@@ -61,7 +61,7 @@
     // A card the catalogue marks not available (no engine, or coming soon) cannot be added, so it is not offered here;
     // an agent session is a conversation record, not a skill, so it is not offered as a node either.
     const agentSessions = (s.templates || []).filter(t => t.kind === 'agent-session').map(t => t.id);
-    const bindings = context ? workflows : [...workflows, ...s.catalogue.filter(c => !c.unavailable && !agentSessions.includes(c.id)).map(c => ({
+    const bindings = context && !query.trim() ? workflows : [...workflows, ...s.catalogue.filter(c => !c.unavailable && !agentSessions.includes(c.id)).map(c => ({
         label: c.name,
         commandId: 'palette.add_node',
         action: async () => {
@@ -95,6 +95,15 @@
       })), {
         commandId: 'palette.mcp_tools',
         action: () => window.executeAction('projects.ds_library.MCPTools.10', {u})
+      }, {
+        commandId: 'palette.app_health',
+        action: () => u.show('App health')
+      }, {
+        commandId: 'palette.my_secrets',
+        action: () => u.show('My secrets')
+      }, {
+        commandId: 'palette.connect_account',
+        action: () => u.show('Connect')
       }, {
         commandId: 'palette.share_session',
         action: () => window.executeAction('projects.ds_library.ExportRecipe.8', {u})
@@ -262,7 +271,8 @@
     let groups = [];
     if (kind === 'Open tasks') {
       groups = [tasks.filter(row => row.status !== 'ARCHIVED' && !(u.canvasTabs?.tabs || []).some(tab => tab.id === row.id)).map(row =>
-        bind('menu.item', () => run(() => u.openTaskFile(row.id)), row.title, false))];
+        bind('menu.item', () => run(() => u.openTaskFile(row.id)), row.title, false)),
+        [bind('menu.item', () => {close();u.show('New task');}, 'New session…', false)]];
     } else if (kind === 'Canvas attachments') {
       groups = [[bind('menu.file', () => {close();u.pickFile();}, null, false),
         bind('menu.meeting.notes', () => {close();if(u.route==='task-file')window.dispatchEvent(new CustomEvent('archhub:meeting-notes'));else u.setToast?.('Open a session to add meeting notes to its thread.');}, null, false)]];
@@ -348,7 +358,7 @@
             return made?.id ? api.setNodeParam(made.id, 'skill_file', embedPath) : made;
           }), null, !embedPath && 'Save this skill to a file first.'),
           bind('menu.embed.detach', () => run(() => api.detachSession(n.id)), null, false),
-          bind('menu.delete.50', () => u.confirm('Delete ' + n.title + '?', () => api.deleteNode(n.id)), null, n.fixed ? 'Pinned nodes stay on this task.' : false)]
+          bind('menu.delete.50', () => u.confirm('Delete ' + n.title + '?', () => api.deleteNode(n.id), {detail: 'Undo brings it back.'}), null, n.fixed ? 'Pinned nodes stay on this task.' : false)]
       ];
     } else if ((kind === 'Node menu' || kind === 'Group menu') && n) {
       const isGroupNode = n.children?.length > 0 && !n.fixed, frame = !!n.frameMembers;
@@ -371,7 +381,7 @@
           [bind('menu.save.as.skill', ()=>u.show('Save node type',{id:n.id,skill:true}), null, false),
             bind('menu.save.as.node.type', ()=>u.show('Save node type',{id:n.id}), null, false)],
           [bind('menu.ungroup', ()=>run(()=>api.ungroupNode(n.id)), null, false),
-            bind('menu.delete.group.and.nodes', ()=>u.confirm('Delete '+n.title+' and its nodes?',()=>api.deleteGroup(n.id)), null, false)]
+            bind('menu.delete.group.and.nodes', ()=>u.confirm('Delete '+n.title+' and its nodes?',()=>api.deleteGroup(n.id), {detail: 'Undo brings it back.'}), null, false)]
         ];
       } else {
         const approvals = s.approvals || [];
@@ -431,7 +441,7 @@
             ...(isNote ? [bind('menu.edit.note', ()=>u.show('Note',{id:n.id,text:n.params?.text ?? n.text ?? ''}), null, false)] : []),
             bind('menu.group', ()=>run(()=>canvas?.group?.()), null, selected.length<1)],
           [bind('menu.more', ()=>setMore(true), null, false)],
-          [bind('menu.delete.50', ()=>u.confirm('Delete '+n.title+'?',()=>api.deleteNode(n.id)), null, n.fixed?'Pinned nodes stay on this task.':false)]
+          [bind('menu.delete.50', ()=>u.confirm('Delete '+n.title+'?',()=>api.deleteNode(n.id), {detail: 'Undo brings it back.'}), null, n.fixed?'Pinned nodes stay on this task.':false)]
         ];
       }
     } else if (kind === 'Selection menu') {
@@ -441,7 +451,7 @@
         [bind('menu.align.left', ()=>run(()=>api.alignNodes(editable,'x')), null, false),bind('menu.align.top', ()=>run(()=>api.alignNodes(editable,'y')), null, false),
           bind('menu.distribute.evenly', ()=>run(()=>distributeSelectedNodes(s.graph, editable, api)), null, editable.length < 2 ? 'Select at least 2 editable nodes.' : false)],
         [bind('menu.duplicate.56', ()=>run(()=>api.duplicateNodes(editable)), null, false),bind('menu.copy.57', ()=>run(()=>api.copyNodes(editable)), null, false),bind('menu.cut.58', ()=>run(()=>api.cutNodes(editable)), null, false)],
-        [bind('menu.item.59', ()=>u.confirm('Delete '+editable.length+' nodes?',()=>api.deleteSelection(editable)), 'Delete '+editable.length+' nodes', false)]];
+        [bind('menu.item.59', ()=>u.confirm('Delete '+editable.length+' nodes?',()=>api.deleteSelection(editable), {detail: 'Undo brings it back.'}), 'Delete '+editable.length+' nodes', false)]];
     } else if (kind === 'Canvas menu') {
       const undoName = String(s.graph?.undoLabel || s.undoLabel || s.graph?.lastAction || s.lastAction || '').trim();
       const redoName = String(s.graph?.redoLabel || s.redoLabel || s.graph?.nextAction || s.nextAction || '').trim();

@@ -330,16 +330,17 @@
     const collapsed = s.libraryCollapsed || rawTree.map(row => row.id);
     const toggleSection = name => u.act(() => api.setLibraryCollapsed(collapsed.includes(name) ? collapsed.filter(value => value !== name) : [...collapsed, name]));
 
-    const q = query.trim().toLowerCase();
+    const q = query.trim().toLowerCase(), words = q.split(/\s+/);
+    const matches = text => words.every(word => text.toLowerCase().includes(word));  // every word he typed, in any order
     const foundCard = (c, group) => {
       if (!q) return true;
       const prog = programOf(c, portById.get(c.id));
-      return `${c.name} ${c.description || ''} ${c.descriptor?.engine || ''} ${prog} ${group.label}`.toLowerCase().includes(q);
+      return matches(`${c.name} ${c.description || ''} ${c.descriptor?.engine || ''} ${prog} ${group.label}`);
     };
     const matchingSettingsAreas = typeof api?.exposeSettingsPage === 'function'
-      ? SETTINGS_AREAS.filter(area => !q || `${area.key} ${area.label} ${area.description} ${area.pages.join(' ')} settings`.toLowerCase().includes(q))
+      ? SETTINGS_AREAS.filter(area => !q || matches(`${area.key} ${area.label} ${area.description} ${area.pages.join(' ')} settings`))
       : [];
-    const matchingExtraWorkflows = extraWorkflowRows.filter(w => !q || `${w.name} workflows and skills`.toLowerCase().includes(q));
+    const matchingExtraWorkflows = extraWorkflowRows.filter(w => !q || matches(`${w.name} workflows and skills`));
 
     const placeNode = async c => {
       const portItem = portById.get(c.id);
@@ -539,7 +540,7 @@
     }).filter(sec => sec.count > 0);
 
     const isOpen = group => Boolean(q) || !collapsed.includes(group.id);
-    const commItems = (window.UI.communityWorkflows?.(s) || []).filter(c => !q || `${c.name} ${c.by} ${(c.steps || []).join(' ')}`.toLowerCase().includes(q));
+    const commItems = (window.UI.communityWorkflows?.(s) || []).filter(c => !q || matches(`${c.name} ${c.by} ${(c.steps || []).join(' ')}`));
     const commShown = Boolean(q) || commOpen;
     const openImportDialog = () => {
       u?.show?.('Install mod');

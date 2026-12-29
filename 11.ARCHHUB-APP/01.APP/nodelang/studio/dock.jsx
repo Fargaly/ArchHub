@@ -738,7 +738,7 @@
     // whatever an older declaration of its last agent still says (founder 2026-11-26).
     const stopped = task => Boolean(task && window.UI.taskRowReason(task));
     const live = (s.agentGraph?.sessions || []).filter(agent => agent.status === 'working' && !stopped(tasks.find(task => task.id === agent.task)));
-    const working = [...live.map(agent => ({key: 'live:' + agent.id, name: agent.name, task: tasks.find(task => task.id === agent.task)})),
+    const working = [...live.map(agent => ({key: 'live:' + agent.id, id: agent.id, name: agent.name, task: tasks.find(task => task.id === agent.task)})),
       ...tasks.filter(task => task.status === 'WIP' && !stopped(task) && !live.some(agent => agent.task === task.id)).map(task => ({key: task.id, name: task.owner || (task.agents || [])[0] || 'Agent', task}))];
     const run = async (key, action) => {
       if (acting.current) return;
@@ -781,8 +781,8 @@
             <Btn sm ghost onClick={event => executeAction('ui.select', () => onShow({task, nodeId: row.id}), event)}>Show</Btn></div></div>)}
         </section>}
       <section className="wssec" aria-label="Working now"><span className="eyebrow"><Icon name="users" size={12} />Working now</span>
-        {working.map(({key, name, task}) => { const step = (task?.activity || []).find(row => row.status === 'Running'); return <button type="button" className="wsl" key={key} data-ws-working={key}
-          onClick={event => executeAction('ui.select', () => task ? onShow({task}) : u.go('settings/Agents'), event)} title={name}><Av id={shortName(name)} size={22} /><span><b>{shortName(name)}</b>{task ? ' · ' + task.title : ''}{step && <em>On: {stepTitle(task, step.id)}</em>}</span><i className="wsd" /></button>; })}
+        {working.map(({key, id, name, task}) => { const step = (task?.activity || []).find(row => row.status === 'Running'); return <button type="button" className="wsl" key={key} data-ws-working={key}
+          onClick={event => executeAction('ui.select', () => task ? onShow({task}) : u.show('Agent', {id}), event)} title={name}><Av id={shortName(name)} size={22} /><span><b>{shortName(name)}</b>{task ? ' · ' + task.title : ''}{step && <em>On: {stepTitle(task, step.id)}</em>}</span><i className="wsd" /></button>; })}
         </section>
       {(threads => <section className="wssec" aria-label="Threads"><span className="eyebrow"><Icon name="workshop" size={12} />Threads · {threads.length}</span>
         {threads.slice(0, 8).map(({task, messages}) => { const last = [...messages].reverse().find(row => row.who !== 'You') || messages.at(-1);

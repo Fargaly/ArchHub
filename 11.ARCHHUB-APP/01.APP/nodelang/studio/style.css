@@ -456,6 +456,9 @@ html[data-reduced-motion="true"] *::after{transition:none!important;animation:no
 .sheet-divider{border-top:1px solid var(--color-line);padding-top:16px;margin-top:24px!important}
 .sheet-models{margin-top:16px}
 .sheet-session-summary{margin-top:24px!important;font-size:calc(13px * var(--text-scale,1))!important}
+.sheet-agents>p:first-child{grid-column:1/-1}
+.sheet-agents-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 12px 12px}.sheet-agents-foot p{margin:0}
+.sheet-registers{margin:8px 12px}
 .sheet-knowledge{margin:24px 0 12px!important}
 .sheet-knowledge+.sheet-field+p{margin-top:12px}
 .sheet-themes{display:flex;gap:12px;margin:16px 0}
@@ -1784,6 +1787,10 @@ path[data-wire-list-gap]{stroke-width:calc(var(--wire-width,2px) * .85)}
 .v48-session-port-handle{position:absolute;top:50%;height:22px;transform:translateY(-50%);line-height:0;z-index:2}
 .v48-session-port-row.in .v48-session-port-handle{left:-11px}
 .v48-session-port-row.out .v48-session-port-handle{right:-11px}
+.v48-session-panel{position:relative}
+.v48-panel-port{position:absolute;top:21px;height:22px;transform:translateY(-50%);line-height:0;z-index:2}
+.v48-panel-port[data-side=in]{left:-11px}
+.v48-panel-port[data-side=out]{right:-11px}
 .v48-session-ports .socket[data-port-key*=':out:']{right:auto!important}
 .v48-session-ports .socket[data-port-key*=':in:']{left:auto!important}
 [data-spec="parameter"] input[type=range]{padding:0!important;margin:0!important;height:20px;border:0;background:transparent}
@@ -1886,7 +1893,7 @@ path[data-wire-list-gap]{stroke-width:calc(var(--wire-width,2px) * .85)}
 .hbbar{display:inline-flex;gap:3px}.hbbar i{width:16px;height:4px;border-radius:2px;background:var(--color-line)}
 .hbbar .k-done{background:var(--color-ok)}.hbbar .k-running{background:var(--color-accent)}.hbbar .k-approval{background:var(--color-warn)}.hbbar .k-failed{background:var(--color-err)}
 .hbnone{display:flex;align-items:center;gap:7px;margin:2px 10px 6px;color:var(--color-ink-muted);font-size:12.5px}.hbnone svg{color:var(--color-ok)}
-.hbempty{display:grid;justify-items:center;text-align:center;gap:6px;padding:48px 24px;color:var(--color-ink-muted)}.hbempty b{color:var(--color-ink);font-weight:600}.hbempty p{margin:0;max-width:34ch;font-size:12.5px;line-height:1.5}.hbempty.sm{padding:24px 16px}.hbempty .btn{margin-top:6px}
+.hbempty{display:grid;justify-items:center;text-align:center;gap:6px;padding:48px 24px;color:var(--color-ink-muted)}.hbempty b{color:var(--color-ink);font-weight:600}.hbempty p{margin:0;max-width:min(34ch,100%);overflow-wrap:anywhere;font-size:12.5px;line-height:1.5}.hbempty.sm{padding:24px 16px}.hbempty .btn{margin-top:6px}
 /* subsessions, compact rows, a session opened in place */
 .hbkids{margin:-2px 0 4px 22px;padding-left:10px;border-left:1px solid var(--color-line)}
 .hbrow.kid{padding-top:8px;padding-bottom:8px}.hbrow.kid>.av{width:22px;height:22px;font-size:10px}.hbrow.kid .hbname{font-weight:500}
@@ -1900,7 +1907,7 @@ path[data-wire-list-gap]{stroke-width:calc(var(--wire-width,2px) * .85)}
 .hbplan{font-size:11.5px;color:var(--color-accent);background:var(--color-accent-soft);padding:2px 8px;border-radius:10px}
 .hbkv{display:flex;gap:8px;flex-wrap:wrap;margin:2px 8px 6px;font-size:12px}.hbkv span{color:var(--color-ink-muted)}.hbkv b{font-weight:500}
 .hbacts.pad{padding:4px 8px 0}
-.hbavs{display:inline-flex;flex:none}.hbavs .av{width:22px;height:22px;font-size:10px}.hbavs .av+.av{margin-left:-5px}
+.hbavs{display:inline-flex;flex:none}.hbavs .av{width:22px;height:22px;font-size:10px}.hbavs .av+.av{margin-left:-5px}.hbavs em{align-self:center;margin-left:4px;font-style:normal;font-size:11px;color:var(--color-ink-muted)}
 .hbmini{position:relative;flex:none;border:1px solid var(--color-line-soft);border-radius:8px;background:var(--color-bg-canvas) radial-gradient(circle,var(--color-line) 1px,transparent 1.2px) 0 0/16px 16px;overflow-x:auto;overflow-y:hidden;cursor:default;scrollbar-width:thin}
 .hbmin{position:relative}.hbmin>svg{position:absolute;left:0;top:0;pointer-events:none}.hbmin>svg path{fill:none;stroke:var(--color-line);stroke-width:1.5}
 .hbmini path.k-done{stroke:color-mix(in srgb,var(--color-ok) 70%,var(--color-line))}.hbmini path.k-running,.hbmini path.k-working{stroke:var(--color-accent)}
@@ -1926,7 +1933,7 @@ path[data-wire-list-gap]{stroke-width:calc(var(--wire-width,2px) * .85)}
 .hbpj.on{background:var(--color-bg-soft);border-radius:8px}
 .hbpjh{display:flex;align-items:center;gap:8px}
 .hbpji{display:grid;place-items:center;width:26px;height:26px;border-radius:7px;background:var(--color-bg-soft);color:var(--color-accent);flex:none}
-.hbpjt{flex:1;min-width:0;display:grid;gap:1px}.hbpjn{text-align:left;font-weight:600;font-size:13.5px;justify-self:start}.hbpjn:hover{color:var(--color-accent-hi)}
+.hbpjt{flex:1;min-width:0;display:grid;gap:1px}.hbpjn{text-align:left;padding:0;font-weight:600;font-size:13.5px;justify-self:start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hbpjn:hover{color:var(--color-accent-hi)}
 .hbpjt .hbpjf{display:flex;flex-wrap:wrap;gap:0 10px;margin:0}.hbpjt .hbfile{white-space:nowrap}.hbpjt .hbfile{height:auto;padding:0;background:none;font-size:11.5px;color:var(--color-ink-muted)}.hbpjt button.hbfile:hover{color:var(--color-ink);text-decoration:underline}
 .hbpjb{display:grid;grid-template-columns:repeat(4,1fr);margin-top:8px;border-radius:7px;background:var(--color-bg-canvas);overflow:hidden}
 .hbpc{display:flex;align-items:baseline;gap:5px;padding:6px 8px;text-align:left}.hbpc+.hbpc{box-shadow:inset 1px 0 0 var(--color-line-hair,var(--color-line-soft))}.hbpc:hover{background:var(--color-bg-hover)}
@@ -2034,3 +2041,5 @@ button.hbli{grid-template-columns:28px minmax(0,1fr)}
 .listbutton.pfrow{display:grid;grid-template-columns:18px auto minmax(0,1fr) 12px;align-items:center;gap:10px;padding:7px 8px;font-weight:400;font-size:13px;text-align:left}
 .pfrow>span{white-space:nowrap}.pfrow em{justify-self:end;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-style:normal;font-size:12px;color:var(--color-ink-muted)}.pfrow>svg:first-child{color:var(--color-ink-soft)}.pfrow>svg:last-child{color:var(--color-ink-muted)}
 .notes-pop .note span{display:grid}.notes-pop .note em{font-style:normal;color:var(--color-ink-soft);font-size:12px}
+/* A session's agent list opens in place, inside its card or inspector, never over the next control. */
+.v48-session-param em{display:block;font-style:normal;color:var(--color-ink-soft)}.v48-session-param.agent{grid-template-columns:minmax(0,1fr)}.session-agent{min-width:0}.session-agent .ws-to{display:block}.session-agent .ws-to-list{max-height:216px;overflow-y:auto;position:static;min-width:0;max-width:none;margin-top:6px;box-shadow:none}.session-agent .ws-to-list .listbutton{display:grid;gap:2px;white-space:normal}

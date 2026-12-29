@@ -32,6 +32,12 @@ DOCUMENT_NODE = {'id': 'canvas.document', 'params': {'history_limit': 200, 'chec
                                                      'loop': {'trigger': 'Run', 'stop': 'list exhausted', 'evaluator': '', 'cap': 1000}}}
 _READ = re.compile(r'\.(read|info|list|search|inbox|get|query|ping|status|preview|probe)(_|$)')
 _PURITY = threading.local()
+# Engines that only compute on their inputs and parameters: no file, program, network, model or setting is touched.
+# Each function was read before it was listed; anything that reaches outside stays out and keeps its Approve.
+_COMPUTE_ENGINES = frozenset({
+    'input.slider', 'math.expression', 'math.series', 'text.ops', 'archhub.dry_run_diff',
+    'library.set_field', 'library.move', 'library.rotate', 'library.scale', 'library.add_text',
+    'library.dimensions', 'library.build_schedule', 'library.make_legend', 'library.rule_check'})
 
 
 # --------------------------------------------------------------- purity --
@@ -60,7 +66,7 @@ def is_pure(engine, params=None):
             _PURITY.active = active
     if engine == 'thing.agent' and (params or {}).get('reference') is True:
         return True
-    if engine in STEM_RUN_ENGINES or engine in ('note', 'data.convert', 'param.value', 'data.dataset', 'data.field', 'research.weighted', 'decide.optimize', 'decide.schedule'):
+    if engine in STEM_RUN_ENGINES or engine in _COMPUTE_ENGINES or engine in ('note', 'data.convert', 'param.value', 'data.dataset', 'data.field', 'research.weighted', 'decide.optimize', 'decide.schedule'):
         return True
     if engine in THING_ENGINES:
         return THING_ENGINES[engine]['pure']

@@ -183,6 +183,25 @@ test('every existing menu item preserves its state and owner action calls alongs
 // The doors that left the Library shelf: command id, label, command-list group, and the call the registered action makes.
 const LIBRARY_DOORS=[['palette.mcp_tools','MCP tools','Hosts',['u.show','MCP tools']],['palette.share_session','Share session','Workflows',['u.download','Recipe']]];
 
+test('typing in Search finds App health and pages, also with something selected on the Canvas', async()=>{
+  const state={graph:{nodes:[]},catalogue:[],templates:[],tasks:[],liveAgents:[],agents:[],graphs:[],hosts:[],pages:['Account']};
+  const now=runtime(fs.readFileSync(path.join(studio,'compiled/context-menus.js'),'utf8'),state);
+  const read=options=>now.sandbox.window.UI.paletteCommands(state,now.u,now.api,options);
+  for(const context of [null,{kind:'Canvas menu',id:'x'}]){
+    const found=read({query:'app health',context}).filter(row=>row.id==='palette.app_health');
+    assert.equal(found.length,1);
+    now.calls.length=0;await found[0].action();
+    assert.deepEqual(plain(now.calls),[['u.show','App health']]);
+    for(const [query,id,opens] of [['secrets','palette.my_secrets','My secrets'],['connect an','palette.connect_account','Connect']]){
+      const row=read({query,context}).filter(item=>item.id===id);
+      assert.equal(row.length,1);
+      now.calls.length=0;await row[0].action();
+      assert.deepEqual(plain(now.calls),[['u.show',opens]]);
+    }
+    assert.ok(read({query:'account',mode:'Settings',context}).some(row=>row.label==='Account'),'the Settings tab answers');
+  }
+});
+
 test('all old palette sources and every navigation page preserve their actions', async()=>{
   const source=execFileSync('git',['show','60dc0f8e:01.APP/nodelang/studio/app.jsx'],{cwd:root,encoding:'utf8'});
   const start=source.indexOf('      const searchOrder = '),end=source.indexOf('      body = <><input',start);
@@ -193,7 +212,7 @@ test('all old palette sources and every navigation page preserve their actions',
   const old=runtime('',state),now=runtime(fs.readFileSync(path.join(studio,'compiled/context-menus.js'),'utf8'),state);
   const prior=vm.runInContext(expression,old.sandbox)(state,old.u,old.api,old.sandbox.window.ArchHubRouteNames,'','All');
   // The two doors that left the Library shelf are new rows; the next test proves them. Every old entry stays as it was.
-  const items=now.sandbox.window.UI.paletteCommands(state,now.u,now.api).filter(x=>!LIBRARY_DOORS.some(([id])=>id===x.id));
+  const items=now.sandbox.window.UI.paletteCommands(state,now.u,now.api).filter(x=>!['palette.app_health','palette.my_secrets','palette.connect_account'].includes(x.id)&&!LIBRARY_DOORS.some(([id])=>id===x.id));
   assert.deepEqual(plain(items.map(x=>[x.label,x.group])),plain(prior.map(x=>[x.label,x.group])));
   for(let index=0;index<items.length;index++){
     old.calls.length=now.calls.length=0;

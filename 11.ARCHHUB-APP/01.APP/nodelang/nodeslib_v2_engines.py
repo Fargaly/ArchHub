@@ -14,6 +14,7 @@ import html
 import json
 import math
 import operator
+import re
 import time
 import zipfile
 from collections.abc import Mapping
@@ -718,16 +719,32 @@ def text_ops(params: Mapping[str, object], feeds: Mapping[str, object]):
     elif op == "join":
         out = _text(params, "separator", ",").join(str(item) for item in _rows(_wired(feeds, "items", "in") or value))
     elif op == "format":
-        out = _text(params, "template", "{value}").format(value=value, **{str(k): v for k, v in params.items()})
+        template = _text(params, "template", "{value}")
+        if re.search(r"\d{6}", template):
+            raise ValueError("the template asks for too many characters")
+        out = template.format(value=value, **{str(k): v for k, v in params.items()})
     elif op == "pad":
-        out = value.rjust(int(params.get("width") or 0), _text(params, "fill", " ")[:1] or " ")
+        width = int(params.get("width") or 0)
+        if width > _MAX_TEXT:
+            raise ValueError("width must be at most %d" % _MAX_TEXT)
+        out = value.rjust(width, _text(params, "fill", " ")[:1] or " ")
     else:
         raise ValueError("operation must be replace, split, join, format or pad")
     return {"text": out, "out": out}, "%s text" % op
 
 
+_MAX_TEXT = 100_000
+
+
+def _power(left, right):
+    """A power whose whole-number answer stays small enough to compute at once."""
+    if isinstance(left, int) and isinstance(right, int) and right > 0 and left.bit_length() * right > 10_000:
+        raise ValueError("the power is too large")
+    return operator.pow(left, right)
+
+
 _BIN = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
-        ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow}
+        ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: _power}
 _UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 _FUNCS = {"abs": abs, "min": min, "max": max, "round": round, "sqrt": math.sqrt, "floor": math.floor, "ceil": math.ceil}
 

@@ -76,7 +76,7 @@
       Retry:()=>access.notice?start():api.refreshDesktopAccess(true),
     });
     const busy=actionState.status==='waiting';
-    return <><p>Sign in to archhub.io to use ArchHub. An internet connection is required.</p><p role="status">{access.admitted?'Opening your workspace…':access.notice||(access.signingIn?'Complete sign-in in your browser.':access.state==='pending'?'Checking your account…':access.state==='unavailable'?'Connection lost. Reconnect to continue.':access.state==='session_invalid'?'Your session could not be verified. Sign in again.':'Sign in with your account to continue.')}</p>{actionState.status!=='loaded'&&<window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/>}<div className="flex"><Btn p disabled={busy} onClick={event=>runAction('appShell.DesktopSignIn',event)}>Sign in with your browser</Btn><Btn disabled={busy} onClick={event=>runAction('appShell.DesktopRetry',event)}>Retry</Btn><QuitDesktop/></div></>;
+    return <>{!access.admitted&&<p>Sign in to archhub.io to use ArchHub. An internet connection is required.</p>}<p role="status">{access.admitted?'Opening your workspace…':access.notice||(access.signingIn?'Complete sign-in in your browser.':access.state==='pending'?'Checking your account…':access.state==='unavailable'?'Connection lost. Reconnect to continue.':access.state==='session_invalid'?'Your session could not be verified. Sign in again.':'Sign in with your account to continue.')}</p>{actionState.status!=='loaded'&&<window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/>}<div className="flex">{!access.admitted&&<Btn p disabled={busy} onClick={event=>runAction('appShell.DesktopSignIn',event)}>Sign in with your browser</Btn>}<Btn disabled={busy} onClick={event=>runAction('appShell.DesktopRetry',event)}>Retry</Btn><QuitDesktop/></div></>;
   }
   function DesktopSignIn() {
 
@@ -781,7 +781,7 @@
           {(() => { const ready = (s.hosts||[]).filter(h=>h.state==='connected'||h.state==='listening'), rows = window.UI.homeRows(s, s.homeLayout);
             return <><button data-design="header.pc" className="button-reset muted header-pc" title="This PC and its programs: Settings › Connections" onClick={event => executeAction("appShell.Control.13", {go}, event)}><span data-design="status.on-this-pc">On this PC</span></button>
               {ready.length > 0 && <button data-design="header.programs" className="button-reset muted" title="Programs ArchHub works in: Settings › Connections" onClick={event => executeAction("appShell.Control.13", {go}, event)}>{ready.map(h => h.name + ' ready').join(' · ')}</button>}
-              <span data-design="header.agents" className="header-agents">{[['Running', rows.running, 'running', 'Nothing running', 'Sessions an agent works on now'], ['Needs you', rows.needsYou, 'need you', 'Nothing needs you', 'Sessions that wait for you']].map(([filter, count, word, none, title], i) => <React.Fragment key={filter}>{i ? <span className="muted" aria-hidden="true"> · </span> : null}<button data-design={'header.' + word.replace(' ', '-')} className="button-reset muted" title={title + ' · show them on Home'} onClick={event => executeAction("appShell.RunningWaitForYou.14", {act, api, go, filter}, event)}>{count ? count + ' ' + word : none}</button></React.Fragment>)}</span></>; })()}</></div>{/* Design: no search box in the header; the composer, "/" and the search key open Search. */}{/* One update state at a time: while the status read is being retried the header says so; "Update failed" is the updater's own answer. */}{(s.update.available || s.update.state==='failed' && s.connectionNotice !== 'Checking for updates…') && <button className="button-reset header-update" title={s.update.state==='failed' ? (s.update.detail || 'Update failed') : `${s.update.installed} → ${s.update.next}. Unsent text is lost; your saved graphs and settings stay with you.`} aria-label={s.update.state==='failed' ? (s.update.detail || 'Update failed') : 'Update available'} onClick={event => executeAction("appShell.Control.3", {
+              <span data-design="header.agents" className="header-agents">{[['Running', rows.running, 'running', 'Nothing running', 'Sessions an agent works on now'], ['Needs you', rows.needsYou, 'need you', 'Nothing needs you', 'Sessions that wait for you']].map(([filter, count, word, none, title], i) => <React.Fragment key={filter}>{i ? <span className="muted" aria-hidden="true"> · </span> : null}<button data-design={'header.' + word.replace(' ', '-')} className="button-reset muted" title={title + ' · show them on Home'} onClick={event => executeAction("appShell.RunningWaitForYou.14", {act, api, go, filter}, event)}>{count ? count + ' ' + word : none}</button></React.Fragment>)}</span></>; })()}</></div>{/* Design: no search box in the header; the composer, "/" and the search key open Search. */}{/* One update state at a time: while the status read is being retried the header says so; "Update failed" is the updater's own answer. */}{(s.update.available || s.update.state==='failed' && !s.update.checkFailed && s.connectionNotice !== 'Checking for updates…') && <button className="button-reset header-update" title={s.update.state==='failed' ? (s.update.detail || 'Update failed') : `${s.update.installed} → ${s.update.next}. Unsent text is lost; your saved graphs and settings stay with you.`} aria-label={s.update.state==='failed' ? (s.update.detail || 'Update failed') : 'Update available'} onClick={event => executeAction("appShell.Control.3", {
             act,
             api,
             go,
@@ -1151,6 +1151,20 @@
     const requestState=error?'error':!name.trim()?'empty':scan?'loaded':'waiting';
     return <div className="v22g-node-type"><label>Name<input data-design="field.name" aria-label="Node type name" value={name} onChange={e=>setName(e.target.value)}/></label><div className="flex"><label>Category<select data-design="field.category" aria-label="Category" value={category} onChange={e=>setCategory(e.target.value)}>{['Scripts','Files','Checks','Project','Skills: yours'].map(c=><option key={c}>{c}</option>)}</select></label><label>Kind<div className="flex" role="group" aria-label="Pure or effect"><button type="button" disabled={!scan?.pure} title={!scan?.pure?"This definition contains effects":undefined} aria-pressed={!!scan?.pure&&kind==="pure"} onClick={event=>executeAction('projects.controls.activate',{handler:()=>setKind("pure")},event)}>Pure</button><button type="button" aria-pressed={!scan?.pure||kind==="effect"} onClick={event=>executeAction('projects.controls.activate',{handler:()=>setKind("effect")},event)}>Effect</button></div></label></div><b>Sockets</b>{nodes.filter(n=>selected.has(n.id)).map(n=><p key={n.id}>{n.inputs.length?n.inputs.map(p=>p.name).join(', '):'No inputs'} → {n.outputs.length?n.outputs.map(p=>p.name).join(', '):'No outputs'}</p>)}<b>Public parameters</b><p>Ticked ones appear on the node. The others stay as they are inside.</p>{parameters.map(p=><label className="flex" key={p.node+':'+p.key}><input type="checkbox" checked={picked.includes(p.node+':'+p.key)} onChange={e=>setPicked(old=>e.target.checked?[...old,p.node+':'+p.key]:old.filter(key=>key!==p.node+':'+p.key))}/>{p.name}<span>{String(p.value)}</span></label>)}{!parameters.length&&<p>It has no parameters.</p>}{requestState==='waiting'&&<p role="status">Checking the selected nodes…</p>}{requestState==='empty'&&<p>Name the node type to check it.</p>}{requestState==='loaded'&&<p role="status">No embedded credentials detected. {scan.paths?'Local paths are present; expose them as parameters before sharing.':scan.pure?'Pure nodes only.':'Effects keep their Run and Approve boundary.'}</p>}{requestState==='error'&&<p role="alert">{error}<button type="button" onClick={event=>executeAction('projects.controls.activate',{handler:()=>setScanAttempt(value=>value+1)},event)}>Retry check</button></p>}<div className="flex"><button type="button" data-design="action.cancel" onClick={event=>executeAction('projects.controls.activate',{handler:close},event)}>Cancel</button><button type="button" data-design="action.save" disabled={!scan||busy||!name.trim()} onClick={event=>executeAction('projects.controls.activate',{handler:save},event)}>Save</button></div></div>;
   }
+  // Opened without an account: choose it here, then sign in to it here.
+  function ConnectAccounts() {
+    const s = useData(), u = window.UI.useApp(), read = window.UI.useAction();
+    const load = () => read.run(() => window.UI.api.refreshSocialConnections().then(rows => rows.length ? rows : null));
+    React.useEffect(() => { void load(); }, []);
+    const open = s.connections.filter(c => !c.connected);
+    return <>
+      {open.length > 0 && <div className="grid">{open.map(c => <div className="spread row" key={c.id}><span><b>{c.name}</b>{c.blocker && <small className="muted" style={{display: 'block'}}>{c.blocker}</small>}</span><Btn sm aria-label={'Connect ' + c.name} onClick={event => executeAction('projects.controls.activate', {handler: () => u.show('Connect', {id: c.id, name: c.name})}, event)}>Connect</Btn></div>)}</div>}
+      {read.state === 'waiting' && <>{!open.length && <Empty>Reading accounts…</Empty>}</>}
+      {read.state === 'empty' && <Empty>This PC offers no accounts to connect.</Empty>}
+      {read.state === 'loaded' && <>{!open.length && <Empty>Every account is connected.</Empty>}</>}
+      {read.state === 'error' && <div className="spread" role="alert"><p>{'Could not read the accounts: ' + read.error}</p><Btn sm onClick={event => executeAction('projects.controls.activate', {handler: load}, event)}>Retry</Btn></div>}
+    </>;
+  }
   function Dialog({
     modal: m,
     close
@@ -1454,7 +1468,7 @@
       const searchOrder = window.ArchHubCommandRegistry.palette_order;
       const items = window.UI.paletteCommands(s,u,api,{query,mode,context:m.commandContext,actionState:formAction});
       body = <><input data-design="palette.input" aria-label="Search everything" placeholder="Find an agent, workflow, program, setting, node or chat…" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => {
-          if (e.key === 'Enter' && items[0] && !items[0].disabled) items[0].action();
+          if (e.key === 'Enter' && items[0] && !items[0].disabled) { e.preventDefault(); items[0].action(); }  // the same Enter must not press the first button of what opens
         }} /><div className="flex">{['All', ...searchOrder].map(t => <Btn key={t} sm ghost plain aria-pressed={mode === t} onClick={event => executeAction("appShell.Control.29", {
             setMode,
             t
@@ -1469,8 +1483,8 @@
     }
     else if (k === 'Rename task') body = <><label className="grid">Task name<input aria-label="Task name" value={text} onChange={e => setText(e.target.value)} /></label><div className="flex"><Btn onClick={event=>executeAction('projects.controls.activate',{handler:close},event)}>Cancel</Btn><Btn p disabled={!text.trim()} onClick={event=>executeAction('projects.controls.activate',{handler:() => u.act(async () => {const result=await api.renameTask(m.id,text.trim());if(result)close();return result;})},event)}>Rename</Btn></div></>;
     else if (k === 'Confirm') {
-      const detail = m.detail !== undefined ? m.detail : 'Undo brings it back.';
-      body = <><p>{m.title}</p>{detail ? <p className="muted">{detail}</p> : null}<div className="flex"><Btn onClick={event => executeAction("appShell.Cancel.31", {
+      const detail = m.detail;
+      body = <>{m.heading ? <p>{m.title}</p> : null}{detail ? <p className="muted">{detail}</p> : null}<div className="flex"><Btn onClick={event => executeAction("appShell.Cancel.31", {
           close
         }, event)}>Cancel</Btn><Btn danger onClick={event => executeAction("appShell.Confirm.32", {
           m,
@@ -1699,6 +1713,8 @@
           close,
           u
         }, event)}>Message in Workshop</Btn></>;
+    } else if (k === 'Connect' && !m.id) {
+      body = <ConnectAccounts />;
     } else if (k === 'Connection' || k === 'Connect') {
       const c = s.connections.find(c => c.id === m.id);
       body = <><h2>{c?.name || m.name}</h2><p className="muted">{c?.qr ? (m.id === 'telegram' ? 'On your phone: Telegram › Settings › Devices › Link Desktop Device, then scan this code.' : 'On your phone: WhatsApp › Settings › Linked devices › Link a device, then scan this code.') : c?.connected ? 'Connected to your account' : c?.kind === 'linked' ? (c?.blocker || 'Link it with your phone: ArchHub shows a code here to scan. Nothing to copy or paste.') : 'Sign in with your browser. Nothing to copy or paste.'}</p><LinkCode connection={c} />{(c?.accounts || []).length > 1 && <ul className="connection-accounts" aria-label={'Accounts on ' + c.name}>{c.accounts.map(account => <li key={account.account_id}><span>{account.display_name}</span><small>{account.state === 'connected' ? 'Connected' : account.blocker || 'Linking'}</small><Btn sm onClick={event => executeAction('projects.controls.activate', {handler: () => u.confirm('Disconnect ' + account.display_name + '?', () => api.setConnection(m.id, {connected: false, account_id: account.account_id}))}, event)}>Disconnect</Btn></li>)}</ul>}<div className="flex"><Btn p onClick={event => executeAction("appShell.Control.83", {
@@ -1817,7 +1833,7 @@
     go,
     s
   }, event) {
-    const handler = () => s.update.available ? act(api.installUpdate) : go('settings/Updates & About');
+    const handler = () => act(s.update.available ? api.installUpdate : api.checkForUpdates);
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
   }
   function appShellControl4({
@@ -2089,7 +2105,7 @@
   function appShellConnectAnAccount38({
     u
   }, event) {
-    const handler = () => u.go('settings/Connections');
+    const handler = () => u.show('Connect');
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
   }
   function appShellAddFile39({
@@ -2340,7 +2356,7 @@
     n,
     u
   }, event) {
-    const handler = () => u.confirm('Delete ' + n.title + '?', () => api.deleteNode(n.id));
+    const handler = () => u.confirm('Delete ' + n.title + '?', () => api.deleteNode(n.id), {detail: 'Undo brings it back.'});
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
   }
   function appShellAddNode67({

@@ -111,6 +111,7 @@
   }
   const hostLabel = {fontSize: 'calc(11px * var(--text-scale,1))', color:A.inkSoft};
   const hostControl = {width:'100%', boxSizing:'border-box', background:A.bgSoft, color:A.ink, border:'1px solid '+A.line, borderRadius:A.rad.sm, padding:'6px 8px', font:'12px Inter, sans-serif'};
+  const hostBody = {padding:'8px 10px', borderTop:'1px solid '+A.line};
   const hostBlock = {display:'flex', flexDirection:'column', gap:4, marginBottom:8};
   function codeLanguage(host) {
     if (host === 'revit' || host === 'acad') return 'C#';
@@ -130,51 +131,58 @@
     const u = useApp();
     const [attempt, setAttempt] = React.useState(0);
     const [load, setLoad] = React.useState({status:'waiting', runMode:'', message:''});
+    // the mode that decides for the open session (D-056); it is changed here, where it is shown
+    const show = result => setLoad({status: result.mode ? 'loaded' : 'empty', runMode: result.mode || '', modes: result.modes || [], locked: !!result.locked, message:''});
     React.useEffect(() => {
       let live = true;
       setLoad(current => ({...current, status:'waiting'}));
       api.readApprovals().then(result => {
         if (!live) return;
-        const mode = result.effective || '';  // the mode that decides for the open session (D-056)
-        setLoad({status: mode ? 'loaded' : 'empty', runMode: mode, message:''});
+        show(result);
       }).catch(error => { if (live) setLoad({status:'error', runMode:'', message: error.message || 'Could not read the run mode.'}); });
       return () => { live = false; };
     }, [attempt]);
     const pending = Number(count) > 0;
     const hot = !!waiting || pending;
-    const label = pending ? load.runMode + ' · ' + count : load.runMode;
     return <>
       {load.status === 'waiting' && <span role="status" style={{fontSize: 'calc(11px * var(--text-scale,1))', color:A.inkSoft}}>Reading run mode</span>}
       {load.status === 'empty' && <span data-run-mode="" style={{fontSize: 'calc(11px * var(--text-scale,1))', color:A.inkSoft}}>Run mode: not reported</span>}
       {load.status === 'error' && <span role="alert" style={{fontSize: 'calc(11px * var(--text-scale,1))', color:A.err}}>{load.message} <button type="button" className="button-reset" onClick={event => executeAction('projects.controls.activate', {handler:() => setAttempt(value => value + 1)}, event)}>Retry</button></span>}
-      {load.status === 'loaded' && <button type="button" data-run-mode={load.runMode} data-ask-count={pending ? count : 0} className="button-reset" onClick={event => executeAction('projects.controls.activate', {handler:() => u.go('settings/Hooks')}, event)} style={{height:20, padding:'0 8px', borderRadius:A.rad.pill, border:'1px solid '+(hot ? A.warn : A.line), color: hot ? A.warn : A.inkSoft, background:'transparent', fontSize: 'calc(11px * var(--text-scale,1))'}}>{label}</button>}
+      {load.status === 'loaded' && <span className="flex" style={{gap:4}}><select className="nodrag" aria-label="Run mode for this session" title={load.locked ? 'Your office locked the run mode.' : 'Run mode for this session'} data-run-mode={load.runMode} data-ask-count={pending ? count : 0} value={load.runMode} disabled={load.locked}
+        onChange={event => {const mode = event.target.value; u.act(() => api.setApprovals('Session', mode)).then(result => {if (result) show(result);});}}
+        style={{height:20, minHeight:20, padding:'0 4px 0 8px', borderRadius:A.rad.pill, border:'1px solid '+(hot ? A.warn : A.line), color: hot ? A.warn : A.inkSoft, background:'transparent', fontSize: 'calc(11px * var(--text-scale,1))'}}>{[...new Set([load.runMode, ...load.modes])].map(mode => <option key={mode}>{mode}</option>)}</select>{pending && <span style={{color:A.warn}}>{count}</span>}</span>}
     </>;
   }
-  function HostExecNode({n, selected, headerProps, renderPort}) {
+  // Run from a card: what needs his Approve opens its card right here.
+  const runFromCard = (u, id) => u.act(() => api.runNode(id)).then(result => { if (result?.approvalId) u.show('Approve', {id: result.approvalId}); return result; });
+  function HostExecNode({n, selected, headerProps, headerEnd, renderPort}) {
     const u = useApp();
     const params = n.params || {};
     const [attempt, setAttempt] = React.useState(0);
     const [load, setLoad] = React.useState({status:'waiting', programs:[], state:null, message:''});
+    // Read again when a program opens or closes, so Run never waits on an old answer.
+    const programStates = (useData().hosts || []).map(row => row.id + ':' + row.state).join(' ');
     React.useEffect(() => {
       let live = true;
-      setLoad(current => ({...current, status:'waiting'}));
+      setLoad(current => ({...current, status: current.programs.length ? current.status : 'waiting'}));
       Promise.all([api.hostPrograms(), api.hostProgramState(params.host || 'revit')]).then(([programs, state]) => {
         if (!live) return;
         const rows = programs.programs || [];
         setLoad({status: rows.length ? 'loaded' : 'empty', programs: rows, state, message:''});
+        if (state?.refresh_s) setTimeout(() => { if (live) setAttempt(value => value + 1); }, state.refresh_s * 1000);
       }).catch(error => { if (live) setLoad({status:'error', programs:[], state:null, message: error.message || 'Could not read the program.'}); });
       return () => { live = false; };
-    }, [attempt, params.host]);
+    }, [attempt, params.host, programStates]);
     const save = (key, value) => u.act(() => api.setNodeParam(n.id, key, value));
     const reachable = !!(load.state && load.state.reachable);
     const word = runWord(n);
     const runLabel = reachable ? 'Run' : (load.state && load.state.state) || 'Not available';
     const foot = <span style={{display:'flex', alignItems:'center', gap:8}}><RunModeChip waiting={word === 'Waiting for you'} /><span style={{color: word === 'Failed' ? A.err : word === 'Waiting for you' ? A.warn : A.ink}}>{word}</span></span>;
-    return <D.Node data-host-exec="" w={LAYOUT.nodeWidth} title="Run in program" sub={load.status === 'loaded' && load.state ? load.state.state : 'Run in program'} selected={selected} headerProps={headerProps} renderPort={renderPort} ins={n.inputs} outs={n.outputs} foot={foot} footc={word === 'Failed' ? A.err : word === 'Waiting for you' ? A.warn : A.inkSoft} glyph={<window.AHIcon name="folder" size={12} />} gc={A.inkSoft}>
-      {load.status === 'waiting' && <div role="status" aria-label="Loading" style={{display:'grid', gap:6}}><div style={{height:32, borderRadius:A.rad.sm, background:A.bgSoft}} /><div style={{height:32, borderRadius:A.rad.sm, background:A.bgSoft}} /></div>}
-      {load.status === 'empty' && <p style={{fontSize: 'calc(12px * var(--text-scale,1))', color:A.inkSoft}}>No programs available.</p>}
-      {load.status === 'error' && <div role="alert" style={{fontSize: 'calc(12px * var(--text-scale,1))', color:A.err}}>{load.message} <button type="button" className="button-reset" onClick={event => executeAction('projects.controls.activate', {handler:() => setAttempt(value => value + 1)}, event)}>Retry</button></div>}
-      {load.status === 'loaded' && <div>
+    return <D.Node data-host-exec="" w={LAYOUT.nodeWidth} title="Run in program" sub={load.status === 'loaded' && load.state ? load.state.state : 'Run in program'} selected={selected} headerProps={headerProps} headerEnd={headerEnd} renderPort={renderPort} ins={n.inputs} outs={n.outputs} foot={foot} footc={word === 'Failed' ? A.err : word === 'Waiting for you' ? A.warn : A.inkSoft} glyph={<window.AHIcon name="folder" size={12} />} gc={A.inkSoft}>
+      {load.status === 'waiting' && <div role="status" aria-label="Loading" style={{...hostBody, display:'grid', gap:6}}><div style={{height:32, borderRadius:A.rad.sm, background:A.bgSoft}} /><div style={{height:32, borderRadius:A.rad.sm, background:A.bgSoft}} /></div>}
+      {load.status === 'empty' && <p style={{...hostBody, margin:0, fontSize: 'calc(12px * var(--text-scale,1))', color:A.inkSoft}}>No programs available.</p>}
+      {load.status === 'error' && <div role="alert" style={{...hostBody, fontSize: 'calc(12px * var(--text-scale,1))', color:A.err}}>{load.message} <button type="button" className="button-reset" onClick={event => executeAction('projects.controls.activate', {handler:() => setAttempt(value => value + 1)}, event)}>Retry</button></div>}
+      {load.status === 'loaded' && <div style={hostBody}>
         <label style={hostBlock}><span style={hostLabel}>Program</span>
           <select aria-label="Program" value={params.host || ''} onChange={event => save('host', event.target.value)} style={hostControl}>{load.programs.map(row => <option key={row.id} value={row.id}>{row.label}</option>)}</select>
         </label>
@@ -189,11 +197,11 @@
         <label style={hostBlock}><span style={hostLabel}>Transaction name</span>
           <input aria-label="Transaction name" value={params.transaction_name || ''} onChange={event => save('transaction_name', event.target.value)} style={hostControl} />
         </label>
-        <button type="button" disabled={!reachable} onClick={event => executeAction('projects.controls.activate', {handler:() => reachable ? api.runNode(n.id) : undefined}, event)} style={{height:28, padding:'0 12px', borderRadius:A.rad.sm, border: reachable ? 'none' : '1px dashed '+A.line, background: reachable ? A.accent : 'transparent', color: reachable ? A.onFill : A.inkSoft, fontSize: 'calc(12px * var(--text-scale,1))'}}>{runLabel}</button>
+        <button type="button" disabled={!reachable} onClick={event => executeAction('projects.controls.activate', {handler:() => reachable ? runFromCard(u, n.id) : undefined}, event)} style={{height:28, padding:'0 12px', borderRadius:A.rad.sm, border: reachable ? 'none' : '1px dashed '+A.line, background: reachable ? A.accent : 'transparent', color: reachable ? A.onFill : A.inkSoft, fontSize: 'calc(12px * var(--text-scale,1))'}}>{runLabel}</button>
       </div>}
     </D.Node>;
   }
-  function ConnectorActionNode({n, selected, headerProps, renderPort}) {
+  function ConnectorActionNode({n, selected, headerProps, headerEnd, renderPort}) {
     const u = useApp();
     const params = n.params || {};
     const [attempt, setAttempt] = React.useState(0);
@@ -205,7 +213,7 @@
       api.connectorActions(params.connector || '').then(result => {
         if (!live) return;
         const actions = result.actions || [];
-        setLoad({status: result.error ? 'error' : actions.length ? 'loaded' : 'empty', connectors: result.connectors || [], actions, message: result.error || ''});
+        setLoad({status: result.error ? 'error' : actions.length ? 'loaded' : 'empty', connectors: result.connectors || [], actions, message: result.error || '', connect: !!result.connect});
       }).catch(error => { if (live) setLoad({status:'error', connectors:[], actions:[], message: error.message || 'Could not read actions.'}); });
       return () => { live = false; };
     }, [attempt, params.connector]);
@@ -219,16 +227,27 @@
     const chosen = load.actions.find(row => row.name === params.action);
     const word = runWord(n);
     const foot = <span style={{display:'flex', alignItems:'center', gap:8}}><RunModeChip waiting={word === 'Waiting for you'} /><span style={{color: word === 'Failed' ? A.err : word === 'Waiting for you' ? A.warn : A.ink}}>{word}</span></span>;
-    return <D.Node data-connector-action="" w={LAYOUT.nodeWidth} title="Connector action" sub="Connector action" selected={selected} headerProps={headerProps} renderPort={renderPort} ins={n.inputs} outs={n.outputs} foot={foot} footc={word === 'Failed' ? A.err : word === 'Waiting for you' ? A.warn : A.inkSoft} glyph={<window.AHIcon name="send" size={12} />} gc={A.inkSoft}>
-      {load.status === 'waiting' && <div role="status" aria-label="Loading" style={{display:'grid', gap:6}}><div style={{height:32, borderRadius:A.rad.sm, background:A.bgSoft}} /><div style={{height:32, borderRadius:A.rad.sm, background:A.bgSoft}} /></div>}
-      {load.status === 'empty' && <div>
+    return <D.Node data-connector-action="" w={LAYOUT.nodeWidth} title="Connector action" sub="Connector action" selected={selected} headerProps={headerProps} headerEnd={headerEnd} renderPort={renderPort} ins={n.inputs} outs={n.outputs} foot={foot} footc={word === 'Failed' ? A.err : word === 'Waiting for you' ? A.warn : A.inkSoft} glyph={<window.AHIcon name="send" size={12} />} gc={A.inkSoft}>
+      {load.status === 'waiting' && <div role="status" aria-label="Loading" style={{...hostBody, display:'grid', gap:6}}><div style={{height:32, borderRadius:A.rad.sm, background:A.bgSoft}} /><div style={{height:32, borderRadius:A.rad.sm, background:A.bgSoft}} /></div>}
+      {load.status === 'empty' && <div style={hostBody}>
         <label style={hostBlock}><span style={hostLabel}>Connector</span>
           <select aria-label="Connector" value={params.connector || ''} onChange={event => save('connector', event.target.value)} style={hostControl}>{(load.connectors || []).map(row => <option key={row.id} value={row.id}>{row.label}</option>)}</select>
         </label>
         <p style={{fontSize: 'calc(12px * var(--text-scale,1))', color:A.inkSoft}}>No actions available. Connect the account, then choose an action.</p>
       </div>}
-      {load.status === 'error' && <div role="alert" style={{fontSize: 'calc(12px * var(--text-scale,1))', color:A.err}}>Could not read actions. {load.message} <button type="button" className="button-reset" onClick={event => executeAction('projects.controls.activate', {handler:() => setAttempt(value => value + 1)}, event)}>Retry</button></div>}
-      {load.status === 'loaded' && <div>
+      {load.status === 'error' && <div style={hostBody}>
+        <label style={hostBlock}><span style={hostLabel}>Connector</span>
+          <select aria-label="Connector" value={params.connector || ''} onChange={event => save('connector', event.target.value)} style={hostControl}>{(load.connectors || []).map(row => <option key={row.id} value={row.id}>{row.label}</option>)}</select>
+        </label>
+        {load.connect ? <>
+          <p style={{fontSize: 'calc(12px * var(--text-scale,1))', color:A.inkSoft, margin:'0 0 8px'}}>{load.message}</p>
+          <button type="button" disabled={load.connecting} onClick={event => executeAction('projects.controls.activate', {handler:() => {
+            setLoad(current => ({...current, connecting:true}));
+            return u.act(() => api.connectNotion()).finally(() => setAttempt(value => value + 1));
+          }}, event)} style={{height:28, padding:'0 12px', borderRadius:A.rad.sm, border:'none', background:A.accent, color:A.onFill, fontSize: 'calc(12px * var(--text-scale,1))'}}>{load.connecting ? 'Finish in your browser' : 'Connect'}</button>
+        </> : <div role="alert" style={{fontSize: 'calc(12px * var(--text-scale,1))', color:A.err}}>{load.message || 'Could not read actions.'} <button type="button" className="button-reset" onClick={event => executeAction('projects.controls.activate', {handler:() => setAttempt(value => value + 1)}, event)}>Retry</button></div>}
+      </div>}
+      {load.status === 'loaded' && <div style={hostBody}>
         <label style={hostBlock}><span style={hostLabel}>Connector</span>
           <select aria-label="Connector" value={params.connector || ''} onChange={event => save('connector', event.target.value)} style={hostControl}>{load.connectors.map(row => <option key={row.id} value={row.id}>{row.label}</option>)}</select>
         </label>
@@ -243,7 +262,7 @@
         </label>}
         {preview.preview && <div style={hostBlock}><span style={hostLabel}>Text to send</span><p style={{margin:0, whiteSpace:'pre-wrap', fontSize: 'calc(12px * var(--text-scale,1))', color:A.ink}}>{preview.preview}</p></div>}
         <div aria-label="Result" style={{fontSize: 'calc(11px * var(--text-scale,1))', color:A.inkSoft, marginBottom:8}}>Result {word === 'Done' && n.output ? (typeof n.output.result === 'object' ? JSON.stringify(n.output.result) : String(n.output.result ?? '')) : ''}</div>
-        <button type="button" onClick={event => executeAction('projects.controls.activate', {handler:() => api.runNode(n.id)}, event)} style={{height:28, padding:'0 12px', borderRadius:A.rad.sm, border:'none', background:A.accent, color:A.onFill, fontSize: 'calc(12px * var(--text-scale,1))'}}>Run</button>
+        <button type="button" onClick={event => executeAction('projects.controls.activate', {handler:() => runFromCard(u, n.id)}, event)} style={{height:28, padding:'0 12px', borderRadius:A.rad.sm, border:'none', background:A.accent, color:A.onFill, fontSize: 'calc(12px * var(--text-scale,1))'}}>Run</button>
       </div>}
     </D.Node>;
   }
@@ -432,6 +451,8 @@
     // onSave: a field inside a record saves through its record (one write of the whole value).
     const save = v => { setDraft(v); return Promise.resolve(onSave ? onSave(v) : u.act(() => api.setNodeParam(n.id, p.key, v))).then(() => setDraft(null)); };
     if (!p.editable) return <span title={String(shown)}>{summary(shown)}</span>;
+    if (p.key === 'agent' && n.type === 'thing.agent' && !onSave) return <window.UI.SessionAgentPicker label={label} value={value}
+      choose={row => { const task = n.fixed && api.getSnapshot().graph.taskContext?.task; return task ? api.setTaskDelegate(task, row.id) : api.setNodeParam(n.id, p.key, row.name); }}/>;
     if (Array.isArray(raw) && raw.every(item=>typeof item==='string')) return <details className="v48-list-widget nodrag nowheel"><summary>{raw.length} {raw.length===1?'item':'items'}</summary><div>{raw.map((item,index)=><label key={index}><input aria-label={label+' item '+(index+1)} value={item} onChange={event=>save(raw.map((value,i)=>i===index?event.target.value:value))}/><button type="button" className="button-reset" aria-label={'Remove '+label+' item '+(index+1)} onClick={event=>executeAction('projects.controls.activate',{handler:()=>save(raw.filter((_,i)=>i!==index))},event)}>×</button></label>)}<button type="button" className="button-reset" onClick={event=>executeAction('projects.controls.activate',{handler:()=>save([...raw,''])},event)}>Add item</button></div></details>;
     // R35: a record is edited field by field, each field in this same widget (numbers, yes/no, text, text lists and
     // nested records); a field it cannot edit (null, mixed lists) is shown and kept exactly as it is.
@@ -465,7 +486,8 @@
   function ParameterNode({n, socket, selected, u}) {
     // LimitParameter: one typed value, inline stepper and slider, one output socket; the value lives in this node only.
     // A value the owner does not hold (router.json without it) shows "unset", never a default.
-    const p = n.parameterSchema?.find(x => x.key === 'value') || {key: 'value', type: 'number', editable: true}, unset = typeof n.params.value !== 'number',
+    const held = n.parameterSchema?.find(x => x.key === 'value') || {key: 'value', type: 'number', editable: true},
+      p = n.type === 'input.slider' ? {...held, min: n.params.min ?? held.min, max: n.params.max ?? held.max, step: n.params.step || held.step} : held, unset = typeof n.params.value !== 'number',
       value = unset ? NaN : n.params.value, max = p.max ?? (unset || Math.abs(value) <= 2 ? 2 : Math.abs(value) * 2), min = p.min ?? Math.min(0, unset ? 0 : value), step = p.step ?? (max <= 2 ? .05 : 1),
       out = n.outputs[0], save = v => Number.isFinite(v) ? u.act(() => api.setNodeParam(n.id, 'value', Math.min(p.max ?? Infinity, Math.max(p.min ?? -Infinity, v)))) : undefined;
     return <div data-ds-node="" data-spec="parameter" className="node-header" style={{...CARD, width: 180, height: 88, minHeight: 88, outline: selected ? '1.5px solid ' + A.accent : 'none', outlineOffset: 2}}>
@@ -550,7 +572,7 @@
     const [attempt, setAttempt] = React.useState(0), [load, setLoad] = React.useState({status: 'waiting'});
     React.useEffect(() => {
       let current = true; setLoad({status: 'waiting'});
-      api.readApprovals().then(row => { if (current) setLoad({status: (row.runModes || []).length ? 'loaded' : 'empty', row}); },
+      api.readApprovals().then(row => { if (current) setLoad({status: (row.modes || []).length ? 'loaded' : 'empty', row}); },
         error => { if (current) setLoad({status: 'error', message: error.message}); });
       return () => { current = false; };
     }, [attempt, s.graph.id]);
@@ -561,7 +583,7 @@
     if (load.status === 'loaded') {
       const row = load.row, own = row.levels.Session || '', parent = row.levels.Project ? 'Project' : 'Everywhere';
       const inherited = (parent === 'Project' ? 'Project: ' : 'Everywhere: ') + (row.levels.Project || row.levels.Everywhere);
-      return <label className="v48-session-param" data-run-mode-level={row.level}><span>Permissions<em>{row.locked ? 'Locked everywhere in Settings › Agents' : own ? 'This session only' : 'Follows ' + parent.toLowerCase()}</em></span><select className="nodrag" aria-label="Permissions" disabled={row.locked || !row.session} value={row.locked ? '' : own} onChange={event => save(event.target.value)}><option value="">{row.locked ? 'Everywhere: ' + row.levels.Everywhere : inherited}</option>{row.runModes.map(mode => <option key={mode} value={mode}>{mode}</option>)}</select></label>;
+      return <label className="v48-session-param" data-run-mode-level={row.level}><span>Permissions<em>{row.locked ? 'Locked everywhere in Settings › Agents' : own ? 'This session only' : 'Follows ' + parent.toLowerCase()}</em></span><select className="nodrag" aria-label="Permissions" disabled={row.locked || !row.session} value={row.locked ? '' : own} onChange={event => save(event.target.value)}><option value="">{row.locked ? 'Everywhere: ' + row.levels.Everywhere : inherited}</option>{row.modes.map(mode => <option key={mode} value={mode}>{mode}</option>)}</select></label>;
     }
     return null;
   }
@@ -578,13 +600,14 @@
     const thread = fixed.find(row => row.type === 'thing.workshop');
     const name = agent?.params.agent || task?.agents?.[0] || 'Session';
     const live = (s.liveAgents || []).find(row=>[row.agent,row.name,row.handle].includes(name));
+    const roster = (s.agents || []).find(row => row.name === name);  // the agent app itself, when no session of it has joined
     // Design header: the agent's own name over "<agent> session"; with no agent yet it says so instead of "Session / Session".
     const agentName = live?.name || (s.providers || []).find(p => p.id === name)?.name || name;
     const headerName = name === 'Session' ? 'Session' : (agent?.title && agent.title !== agentName && !/^agent$/i.test(agent.title) ? agent.title : agentName);
     const expanded = !!u.canvasTabs?.expanded;
     const connectedCount = (s.hosts || []).filter(h => h.state === 'connected').length;
     const panels = [
-      ['Agent', 'user', name, agent],
+      ['Agent', 'user', name === 'Session' ? 'No agent on it yet' : name, agent],
       ['You', 'user', [s.profile.name, s.profile.role].filter(Boolean).join(' · ') || 'Your profile', you],
       ['Parameters', 'settings', [n.params.run_budget, n.params.reply_in && 'Reply in ' + n.params.reply_in].filter(Boolean).join(' · ') || 'How this session runs', n],
       ['Tools', 'code', connectedCount + (connectedCount === 1 ? ' connected program' : ' connected programs') + ((n.params.tools_off || []).length ? ' · ' + n.params.tools_off.length + ' off' : ''), n],
@@ -593,7 +616,7 @@
     ];
     const usedPorts = (owner, side) => (owner?.[side === 'out' ? 'outputs' : 'inputs'] || []).filter(p => s.graph.wires.some(w => side === 'out' ? w.from === owner.id && w.fromPort === p.id && !(s.graph.nodes.find(r => r.id === w.to)?.fixed && !expanded) && !sessionAgents.some(row=>row.id===w.to) : w.to === owner.id && w.toPort === p.id && !(s.graph.nodes.find(r => r.id === w.from)?.fixed && !expanded) && !sessionAgents.some(row=>row.id===w.from)));
     const panelSocket = (owner, p, side) => socket({...p, id: owner.id === n.id ? p.id : owner.id + ':' + p.id}, side);
-    const edit = owner => (owner?.parameterSchema || []).filter(p => p.editable).map(p => <label key={p.key} className="v48-session-param"><span>{p.label || p.key}</span><ValueWidget n={owner} p={p} value={owner.params[p.key]} u={u}/></label>);
+    const edit = owner => (owner?.parameterSchema || []).filter(p => p.editable).map(p => { const Wrap = p.key === 'agent' ? 'div' : 'label'; return <Wrap key={p.key} className={'v48-session-param' + (p.key === 'agent' ? ' agent' : '')}><span>{p.label || p.key}</span><ValueWidget n={owner} p={p} value={owner.params[p.key]} u={u}/></Wrap>; });
     // R28 + B:313: the Parameters, Tools and Context panels are the session node's own values, including the live prefer_no_agent toggle.
     const group = name => new Set((n.paramDefs || []).filter(d => d.group === name).map(d => d.id).concat(name === 'Parameters' ? ['workspace'] : []));
     const editGroup = name => {
@@ -618,7 +641,7 @@
       <header className="node-header"><window.UI.Av id={name} size={24}/><div><b>{headerName}</b>{projectNumber && <small>Project {projectNumber}</small>}<small>{name === 'Session' ? 'No agent on it yet' : agentName + ' session'}</small></div><span className="v48-state-dot"/>
         {/* Folded by default as the design draws it; he can show the profile, thread and agent as their own cards and fold them again. A view, never a file write. */}
         <button type="button" className="button-reset nodrag v48-session-pins" data-design="session.pins" aria-expanded={expanded} aria-label={'On every canvas · ' + (expanded ? 'Collapse' : 'Expand')} title={expanded ? 'Fold the profile, thread and agent into this card' : 'Show the profile, thread and agent as their own cards'} onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.act(()=>u.saveCanvasTabs({...u.canvasTabs, expanded: !expanded}))},event)}><window.AHIcon name={expanded ? 'minus' : 'plus'} size={12}/></button></header>
-      <div className="v48-session-body"><div><span>Task</span><b>{task?.title || s.graph.name}</b></div><div><span>Runs</span><b>{n.params.model || sessionAgents.find(row=>row.params.model)?.params.model || agent?.params.model || live?.model || 'No active agent'}</b></div>{messages.length > 0 && <p>{messages.at(-1).text}</p>}<button type="button" className="button-reset nodrag" onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.setTaskFace('split')},event)}>Open thread</button></div>
+      <div className="v48-session-body"><div><span>Task</span><b>{task?.title || s.graph.name}</b></div><div><span>Runs</span><b>{n.params.model || sessionAgents.find(row=>row.params.model)?.params.model || agent?.params.model || live?.model || (roster ? [name, roster.status_text || roster.presence].filter(Boolean).join(' · ') : 'No active agent')}</b></div>{live && messages.length > 0 && <p>{messages.at(-1).text}</p>}<button type="button" className="button-reset nodrag" onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.setTaskFace('split')},event)}>Open thread</button></div>
       {/* Design app.js:1374: the task socket is always there to wire from; every other socket shows only where something outside reads or feeds it. */}
       {(() => { const usedOut = new Set(usedPorts(n, 'out').map(p => p.id)), outs = (n.outputs || []).filter(p => !panelPorts.has(p.id) && (p.id === 'value' || p.name === 'task' || usedOut.has(p.id)));
         return (outs.length > 0 || usedPorts(n, 'in').length > 0) && <div className="v48-session-ports" data-port-band="">{['in', 'out'].map(side => {
@@ -630,13 +653,15 @@
           {label==='Agent'?<window.UI.Av id={name} size={22}/>:<span className="v48-panel-tile"><window.AHIcon name={icon} size={12}/></span>}<b>{label}</b><em>{summary}</em><span>{open[label] ? '⌄' : '→'}</span>
         </button>
         {(label==='Agent'?[owner,...sessionAgents]:[owner]).filter(row=>row&&row.id!==n.id).map(row=>['in','out'].map(side=>usedPorts(row,side).map(p=><span className="v48-panel-port" data-side={side} key={row.id+side+p.id}>{panelSocket(row,p,side)}</span>)))}
-        {(panelOuts[label] || []).map(id => (n.outputs || []).find(p => p.id === id)).filter(Boolean).map(p => <span className="v48-panel-port" data-side="out" data-design={'session.socket.' + p.id.replace(' ', '-')} key={'panel-out-' + p.id} title={p.name}>{panelSocket(n, p, 'out')}</span>)}
+        {/* The first socket sits on the row's edge; a second or third gets its own named row, so each one can be wired. */}
+        {(panelOuts[label] || []).map(id => (n.outputs || []).find(p => p.id === id)).filter(Boolean).map((p, index) => index
+          ? <div key={'panel-out-' + p.id} className="v48-session-port-row out" data-side="out" data-design={'session.socket.' + p.id.replace(' ', '-')}><span className="v48-session-port-handle">{panelSocket(n, p, 'out')}</span><span className="v48-session-port-name">{p.name}</span></div>
+          : <span className="v48-panel-port" data-side="out" data-design={'session.socket.' + p.id.replace(' ', '-')} key={'panel-out-' + p.id} title={p.name}>{panelSocket(n, p, 'out')}</span>)}
         {open[label] && label !== 'Thread' && <div className="v48-session-panel-body nodrag nowheel">
           {owner && owner !== n && edit(owner)}
           {label === 'Parameters' && <><SessionPermissions/>{editGroup('Parameters')}</>}
           {label === 'Context' && editGroup('Context')}
           {label === 'Agent' && sessionAgents.map(row=><button key={row.id} type="button" className="dx-link" onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.show('Node',{id:row.id})},event)}>{row.title} · Properties</button>)}
-          {label === 'Agent' && <button type="button" className="dx-link" onClick={() => u.go('settings/Agents')}>Manage agents</button>}
           {label === 'You' && <button type="button" className="dx-link" onClick={() => u.go('settings/Account')}>Settings › You</button>}
           {label === 'Tools' && <>{(s.hosts || []).map(h => <label key={h.id} className="v48-session-param"><span>{h.name}<em>{h.state}</em></span><input type="checkbox" className="nodrag" aria-label={h.name + ' · the agent may use it'} checked={!toolsOff.includes(h.id)} onChange={event => setToolOff(h.id, !event.target.checked)}/></label>)}<button type="button" className="dx-link" onClick={event=>executeAction('projects.controls.activate',{handler:()=>u.setLibraryOpen(true)},event)}>As nodes on this Canvas</button><button type="button" className="dx-link" onClick={() => u.go('settings/Connections')}>Connections</button></>}
         </div>}
@@ -762,8 +787,16 @@
       headerProps={{className:'node-header'}} selected={selected} headerEnd={menu} width={268} />;
     const field = n.column && fieldColumn(n, s.graph);
     if (field) return <FieldNode n={n} field={field} selected={selected} headerProps={{className: 'node-header'}} renderSocket={socket} />;
-    const scalarParameter = ['thing.setting', 'param.value'].includes(n.type) && n.outputs.length === 1 && (typeof n.params.value === 'number' || n.params.value === null);
+    // A Slider with a limit wired in keeps the full card, so the wire has its socket.
+    const scalarParameter = (['thing.setting', 'param.value'].includes(n.type) || n.type === 'input.slider' && !api.getSnapshot().graph.wires.some(w => w.to === n.id)) && n.outputs.length === 1 && (typeof n.params.value === 'number' || n.params.value === null);
     if (scalarParameter) return <ParameterNode n={n} socket={socket} selected={selected} u={u} />;
+    const ProgramCard = {'host.exec': HostExecNode, 'connector.call': ConnectorActionNode}[n.type];
+    if (ProgramCard) {
+      // The card's own fields hold the parameters; a socket shows for the text to run and for whatever is wired.
+      const wired = new Set((s.graph.wires || []).filter(w => w.to === n.id).map(w => w.toPort));
+      return <ProgramCard n={{...n, inputs: n.inputs.filter(p => ['code', 'args'].includes(p.id) || wired.has(p.id))}} selected={selected} headerProps={{className: 'node-header'}} headerEnd={menu}
+        renderPort={(p, i, side) => <div className="canvas-port-row" style={{position: 'relative', height: 22, display: 'flex', alignItems: 'center', justifyContent: side === 'out' ? 'flex-end' : undefined, padding: '0 12px', fontSize: 12}}><span style={{position:'absolute',top:0,[side==='in'?'left':'right']:-11}}>{socket(p, side)}</span>{p.name || p.id}</div>} />;
+    }
     const liveSession=n.fixed && n.type==='thing.session' && (s.liveAgents || []).find(agent=>task?.declarations?.some(row=>row.agent===agent.agent) || agent.task && [task?.title,task?.description].includes(agent.task));
     const [state, stateColor] = n.fixed && n.type==='thing.session' ? [liveSession ? String(liveSession.status || 'Unknown').replace(/^./,c=>c.toUpperCase()) : 'Idle',liveSession && /running|working/i.test(liveSession.status) ? A.accent : A.inkSoft] : nodeState(n, !!refusal), wiresIn = s.graph.wires.filter(w => w.to === n.id),
       sourceOf = port => { const w = wiresIn.find(x => x.toPort === port), a = w && s.graph.nodes.find(x => x.id === w.from); return a && a.title + '.' + (a.outputs.find(p => p.id === w.fromPort)?.name || w.fromPort); },
@@ -777,6 +810,8 @@
       params = pending || pinned && compact ? [] : compact ? shown.slice(0, rowLimit) : shown,
       refusedHere = port => refusal && refusal.to.port === port && <RefusedChip refusal={refusal} onConvert={onConvert} onDismiss={onDismissRefusal} />;
     for (const p of params) for (const port of n.inputs.filter(x => x.id === p.key || x.id === 'param:' + p.key)) slotPorts.add(port.id);
+    // One socket per parameter: the plain twin of a param: socket shows only while a saved wire uses it.
+    for (const x of n.inputs) if (n.inputs.some(q => q.id === 'param:' + x.id) && !wiresIn.some(w => w.toPort === x.id)) slotPorts.add(x.id);
     const headerSetting=s.settings.find(row=>row.id==='Appearance.Node header colour');
     const requestedHeader=n.color || (headerSetting?.value!==headerSetting?.default ? headerSetting?.value : '');
     const headerColor=typeof requestedHeader==='string'&&/^#[0-9a-f]{6}$/i.test(requestedHeader)?requestedHeader:undefined;
@@ -856,7 +891,9 @@
       command = id => (window.ArchHubCommandRegistry?.commands || []).find(row => row.id === id)?.label,
       runCommand = id => u.act(() => window.UI.nodeCommand(id, n)).then(done => { if (done?.approvalId) u.show('Approve', {id: done.approvalId}); }),
       inputs = n.inputs.filter(p => !params.some(q => q.key === p.id || 'param:' + q.key === p.id) && (u.advanced || !ADVANCED_ONLY(n, p.id))),
-      ports = [...n.inputs.filter(p => u.advanced || !ADVANCED_ONLY(n, p.id)).map(p => [p, 'in']), ...n.outputs.map(p => [p, 'out'])];
+      // A parameter is one socket: its plain twin is listed only while a saved wire still uses it.
+      twin = p => n.inputs.some(q => q.id === 'param:' + p.id) && !s.graph.wires.some(x => x.to === n.id && x.toPort === p.id),
+      ports = [...n.inputs.filter(p => (u.advanced || !ADVANCED_ONLY(n, p.id)) && !twin(p)).map(p => [p, 'in']), ...n.outputs.map(p => [p, 'out'])];
     // The design's node Inspector (archhub-directions renderInsp): state line, Run, Parameters, Output, Sockets, Fork from here.
     return <Tag className={embedded ? "inspector-content" : "pane inspector"} data-node-inspector={n.id} aria-label="Properties" style={{borderLeft: embedded ? 0 : '1px solid ' + A.line, padding: embedded ? 0 : 16, overflow: 'auto'}}>
       {!embedded && <span className="insp-eyebrow">{(n.category && n.category !== 'Node' ? n.category : n.kind || 'Step') + ' node'}</span>}
@@ -1323,15 +1360,17 @@
         const overlays = [...area.current.closest('[data-screen="canvas"]').querySelectorAll('[data-canvas-overlay]')].map(el=>{
           const r=el.getBoundingClientRect();return {x:(r.left-rect.left-p.x)/z,y:(r.top-rect.top-p.y)/z,w:r.width/z,h:r.height/z};
         });
-        const made = boxes.find(b=>b.id===event.detail.nodeId), w = made?.w || 224,
+        const made = boxes.find(b=>b.id===event.detail.nodeId), w = made?.w || 300,
           h = made?.h || Math.max(160,...boxes.map(b=>b.h)),
           unrendered = api.getSnapshot().graph.nodes.filter(atLevel).filter(n=>!boxes.some(b=>b.id===n.id))
-            .map(n=>({x:n.x,y:n.y,w:224,h})),
+            .map(n=>({x:n.x,y:n.y,w:300,h})),
           occupied = [...boxes.filter(b=>b.id!==event.detail.nodeId),...unrendered,...overlays,...event.detail.reserved],
           picked = boxes.find(b=>b.id===selected.at(-1)), center = {x:(left+right-w)/2,y:(top+bottom-h)/2};
         const clear = c=>!occupied.some(b=>c.x<b.x+b.w+16 && c.x+w+16>b.x && c.y<b.y+b.h+16 && c.y+h+16>b.y);
         const free = c=>c.x>=left && c.y>=top && c.x+w<=right && c.y+h<=bottom && clear(c);
-        let point = [made,picked && {x:picked.x+Math.max(300,picked.w+36),y:picked.y},center].find(c=>c&&free(c));
+        // The view moves to show a new card, so its first spot stays while nothing overlaps it.
+        const kept = event.detail.at && clear(event.detail.at) ? event.detail.at : null;
+        let point = kept || [made,picked && {x:picked.x+Math.max(300,picked.w+36),y:picked.y},center].find(c=>c&&free(c));
         // Search obstacle edges lazily; keep the STUDIOFIX 300px adjacent offset.
         const xs = new Set([left,center.x,right-w]), ys = new Set([top,center.y,bottom-h]);
         for (const b of occupied) { xs.add(b.x+b.w+16); xs.add(b.x-w-16); ys.add(b.y+b.h+16); ys.add(b.y-h-16); }
@@ -1525,7 +1564,7 @@
       setSelected([]);
       setSelectedWires([]);
       setWireId(null);
-    });
+    }, {detail: 'Undo brings it back.'});
     const ownerSocket = (id, port) => {const owner=s.graph.nodes.find(n=>n.fixed&&n.type!=='thing.session'&&port?.startsWith(n.id+':'));return owner ? {id:owner.id,port:port.slice(owner.id.length+1)} : {id,port};};
     const connect = async (out, input) => {
       out=ownerSocket(out.id,out.port);input=ownerSocket(input.id,input.port);
@@ -2346,7 +2385,7 @@ function projectsdsscreensjsxAddANodeCtrlK24({u}, event) {
   return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
 }
 function projectsdsscreensjsxDeleteWire28({api,u,wire}, event) {
-  const handler = () => u.confirm('Delete this wire?', () => api.deleteWire(wire.id));
+  const handler = () => u.confirm('Delete this wire?', () => api.deleteWire(wire.id), {detail: 'Undo brings it back.'});
   return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
 }
 function projectsdsscreensjsxSettings30({u}, event) {

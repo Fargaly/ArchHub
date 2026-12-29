@@ -2114,7 +2114,7 @@ def _restore_archived_task(task, revision):
     return {'ok':True, 'task':task}
 
 
-_CONNECT_REFRESH_S = 2                          # how often the app looks again while an agent signs in or starts
+_CONNECT_REFRESH_S = 2                          # how often the app looks again while a check, a sign-in or a start runs
 _CONNECT_WAIT_S = {'sign_in': 300, 'start': 60}  # and how long before it says so
 
 
@@ -2915,7 +2915,8 @@ def r_settings_action(s, req):
         label = next((row['label'] for row in program_choices() if row['id'] == key), '')
         state = _plain_status(row.get('state')) if row else 'Checking' if found is None else 'Not found on this PC'
         return {'ok': True, 'result': {'id': key, 'label': label, 'state': state,
-                                     'reachable': row.get('state') == 'connected'}}
+                                     'reachable': row.get('state') == 'connected',
+                                     **({'refresh_s': _CONNECT_REFRESH_S} if state == 'Checking' else {})}}
     if function == 'connectorActions':
         from .host_exec import ConnectorNotConnected, ConnectorUnreachable, connector_actions, connectors
         name = args[0] if args else ''

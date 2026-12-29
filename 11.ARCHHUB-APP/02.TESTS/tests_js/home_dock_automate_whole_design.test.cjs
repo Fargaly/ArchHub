@@ -329,8 +329,7 @@ test('Canvas toolbar, preview tab pin, split peek Work here, Layout menu/Bottom/
   await autoPanel.locator('[data-automate-runs] .arow2').first().waitFor();
 
   await firstCard.getByRole('button', {name: /Delete/}).click();
-  await firstCard.locator('[data-trigger-delete-confirm]').getByText('Delete this trigger?').waitFor();
-  await firstCard.locator('[data-confirm-delete-trigger]').click();
+  await page.getByRole('button', {name: 'Undo', exact: true}).waitFor();
   assert.equal(await autoPanel.locator('[data-trigger-card]').count(), 2);
 
   // Session tab ([data-design="inspector.tab.session"]) keeps section.v48-session-inspector working

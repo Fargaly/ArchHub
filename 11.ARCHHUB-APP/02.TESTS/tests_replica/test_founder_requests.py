@@ -1,5 +1,5 @@
-"""Founder requests: his words kept verbatim with a stable id; founder briefs need his words + a Principle line;
-routine work passes untouched; the release court fails a change reviewed as covering only the example.
+"""Founder requests: his words kept verbatim with a stable id; a brief is never refused for how it is
+written; routine work passes untouched; the release court fails a change reviewed as covering only the example.
 
 Real Workshop SQLite file in a temp state dir, the real call() entry agents use, a real git repo. No mocks.
 """
@@ -51,48 +51,48 @@ def test_relayed_words_are_kept_verbatim_with_a_stable_id_and_fed_to_the_writer(
         assert content.startswith("To research:\n") and first["id"] in content and content.endswith(WORDS)
 
 
-def test_founder_brief_without_his_words_is_refused_and_with_them_accepted(state):
+def test_founder_work_is_recorded_and_accepted_however_it_is_written(state):
+    """His order 2026-12-29: no invented refusals. His words are still recorded, each time, and become the acceptance."""
     relay = {"words": WORDS, "source": "whatsapp"}
-    with pytest.raises(ValueError, match=r"^Refused: the brief for REQ-[0-9a-f]{10} does not quote his words verbatim"):
-        _create({"title": "Make the Settings screen faster", "founder": relay})
-    with pytest.raises(ValueError, match=r"^Refused: no \"Principle:\" line"):
-        _create({"title": "Founder: \"" + WORDS + "\"\nTest cases:\n- Settings", "founder": relay})
-    with pytest.raises(ValueError, match=r"^Refused: an example sits outside"):
-        _create({"title": "\"" + WORDS + "\"\nPrinciple: fast screens, e.g. Settings", "founder": relay})
-    with pytest.raises(ValueError, match=r"^Refused: REQ-00000000aa is not a recorded founder request"):
-        _create({"title": GOOD, "intent": "REQ-00000000aa"})
-    made = _create({"title": GOOD, "founder": relay})
+    for title in ("Make the Settings screen faster", "\"" + WORDS + "\"\nTest cases:\n- Settings",
+                  "\"" + WORDS + "\"\nPrinciple: fast screens, e.g. Settings"):
+        made = _create({"title": title, "founder": relay})
+        assert made["request_id"].startswith("REQ-") and made["task"]["acceptance"]["request"] == made["request_id"]
+        with application_history() as history:
+            assert founder_requests.get(history, made["request_id"])["words"] == WORDS
+    plain = _create({"title": "Another piece, no principle line", "founder": relay})["task"]["acceptance"]
+    assert plain["criteria"] == ["What he asked for works: " + WORDS]
+    unknown = _create({"title": "Work for a request nobody recorded", "intent": "REQ-00000000aa"})
+    assert "request_id" not in unknown and unknown["task"]["purpose"] == "REQ-00000000aa"
+
+
+def test_a_principle_and_test_cases_he_gives_become_the_acceptance(state):
+    made = _create({"title": GOOD, "founder": {"words": WORDS, "source": "whatsapp"}})
     task = made["task"]
-    assert made["request_id"].startswith("REQ-") and task["purpose"] == made["request_id"]
+    assert task["purpose"] == made["request_id"]
     acceptance = task["acceptance"]
-    assert acceptance["request"] == made["request_id"]
     assert acceptance["criteria"][0].startswith("Principle holds everywhere it applies, not only in the test cases: "
                                                 "every screen opens in under a second, app-wide.")
     assert "Test case: the Settings screen he named opens in under a second" in acceptance["criteria"]
-    # a later edit cannot drop the principle and keep only the example
+    # a later edit that names only the example keeps the principle beside it
+    case = "Test case: the Settings screen he named opens in under a second"
     with application_history() as history:
-        owner = task["owner"]
-        with pytest.raises(ValueError, match="Keep the founder's principle"):
-            workshop_tasks.acceptance_update(history, task["id"], owner,
-                {"criteria": ["Test case: the Settings screen he named opens in under a second"], "reviewer": "qa"})
-    # citing the recorded id (no relay) needs the same quote
-    with pytest.raises(ValueError, match="does not quote his words"):
-        _create({"title": "Follow-up for " + made["request_id"] + "\nPrinciple: faster"})
+        workshop_tasks.acceptance_update(history, task["id"], task["owner"], {"criteria": [case, case], "reviewer": "qa"})
+        assert workshop_tasks.get(history, task["id"])["acceptance"]["criteria"] == [acceptance["principle"], case]
 
 
-def test_send_brief_is_guarded_but_replies_reports_and_routine_notes_pass(state):
+def test_a_relayed_message_is_recorded_and_sent_however_it_is_written(state):
     relay = {"words": WORDS, "source": "voice"}
-    with pytest.raises(ValueError, match="^Refused: the brief for REQ-"):
-        call("send", {"to": "*", "text": "Builder: make Settings fast", "founder": relay}, {}, peer=_peer())
-    sent = call("send", {"to": "*", "text": GOOD, "founder": relay}, {}, peer=_peer())
-    with application_history() as history:
-        content = history._db.execute("SELECT content FROM messages WHERE id=?", (sent["message_id"],)).fetchone()[0]
-    rid = founder_requests.REQUEST_ID.search(content).group(0)
-    assert content.startswith("To *:\nRequest " + rid + "\n")
-    # a report back citing the id, a message to the founder, and routine notes are never refused (F4)
-    call("send", {"to": "*", "text": "done " + rid, "reply_to": sent["message_id"]}, {}, peer=_peer())
-    call("send", {"to": "founder", "text": "status on " + rid}, {}, peer=_peer())
-    call("send", {"to": "*", "text": "rebased wt-x, e.g. tidy imports"}, {}, peer=_peer())
+    for text in ("Builder: make Settings fast", GOOD):
+        sent = call("send", {"to": "*", "text": text, "founder": relay}, {}, peer=_peer())
+        with application_history() as history:
+            content = history._db.execute("SELECT content FROM messages WHERE id=?", (sent["message_id"],)).fetchone()[0]
+            rid = founder_requests.REQUEST_ID.search(content).group(0)
+            assert founder_requests.get(history, rid)["words"] == WORDS
+        assert content == "To *:\nRequest " + rid + "\n" + text
+    for body in ({"to": "*", "text": "new thread on " + rid}, {"to": "*", "text": "done " + rid, "reply_to": sent["message_id"]},
+                 {"to": "founder", "text": "status on " + rid}, {"to": "*", "text": "rebased wt-x, e.g. tidy imports"}):
+        call("send", body, {}, peer=_peer())
 
 
 def test_routine_task_passes_untouched(state):

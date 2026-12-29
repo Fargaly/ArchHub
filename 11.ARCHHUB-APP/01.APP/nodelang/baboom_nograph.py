@@ -77,7 +77,7 @@ class OwnLoop:
                                                reply_instruction(agent_reply_language()), context)))
         if before_dispatch:
             before_dispatch()
-        result = run_universal_agent(prompt, route=model, instructions=instructions, max_steps=max_turns or 12,
+        result = run_universal_agent(prompt, route=model, instructions=instructions, max_steps=max_turns or 0,
                                      fallback_routes=list(fallbacks),
                                      is_halted=lambda: bool(is_halted and is_halted()) or time.monotonic() > deadline)
         if result.get('stopped') and time.monotonic() > deadline and not (is_halted and is_halted()):

@@ -250,7 +250,7 @@ SESSION_PARAMS = (
 )
 
 
-# The Run budget a session sets, in the seconds the run engine stops at; None = the sum of its nodes' own budgets.
+# The Run budget a session sets, in the seconds the run engine stops at; None = each step keeps its own, no total.
 RUN_BUDGET_SECONDS = {'Node budgets': None, '1 minute': 60, '5 minutes': 300, '15 minutes': 900}
 
 

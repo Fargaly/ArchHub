@@ -21,12 +21,13 @@ def test_rows_are_setting_nodes_with_defaults_and_refuse_bad_values(owner):
     from nodelang.settings_owner import preference_settings
     rows = {row['label']: row for row in preference_settings()['appearanceSettings'] if row['id'].startswith('Agents.')}
     assert rows['Effort']['value'] == 'Medium' and rows['Effort']['options'] == ['Low', 'Medium', 'High']
-    assert rows['Time per run']['control'] == 'range' and (rows['Time per run']['min'], rows['Time per run']['max']) == (10, 600)
+    assert rows['Time per run']['value'] == rows['Questions an agent may ask you a day']['value'] == 'No limit'
+    assert '1 hour' in rows['Time per run']['options']
     assert {'thing:setting:Agents.' + label for label in rows} <= {item['id'] for item in thing_items()}
     with pytest.raises(ValueError):
         owner('Effort', 'Extreme')
     with pytest.raises(ValueError):
-        owner('Time per run', 5)
+        owner('Time per run', '5 seconds')
     owner('Effort', 'High')
     assert next(r for r in preference_settings()['appearanceSettings'] if r['id'] == 'Agents.Effort')['value'] == 'High'
 
@@ -52,6 +53,49 @@ def test_budget_trigger_reaction_stop_and_loop_follow_the_rows(owner):
     owner('Loop rounds', 10)
     produced, shown = run_stem_operation('control.foreach', {}, {'items': list(range(25))})
     assert produced['results'] == list(range(10)) and '10 of 25' in shown
+
+
+def test_a_run_has_no_time_limit_until_he_sets_one(owner, monkeypatch):
+    """Each clock read is 1000 s later: with the old 600 s stop no step would run."""
+    from nodelang import session_files
+
+    def work():   # a new document each time: a finished step is reused, never run twice
+        document = session_files.new_document('Long work')
+        document['nodes'] = [{'id': 'note', 'type': 'data.constant', 'item': 'n_text', 'title': 'Text', 'params': {'value': 'ok'},
+                              'position': {'x': 0, 'y': 0}}]
+        return document
+    ticks = iter(range(10000))
+    monkeypatch.setattr(session_files.time, 'monotonic', lambda: next(ticks) * 1000.0)
+    assert session_files.run_document(work())['results']['note']['status'] == 'Done'
+    owner('Time per run', '10 minutes')
+    held = session_files.run_document(work())['results']['note']
+    assert held['status'] == 'Stopped' and held['error'] == 'Run budget of 600 s reached before this step.'
+
+
+def test_an_agent_in_a_run_keeps_its_last_model_call_for_the_answer(owner, monkeypatch):
+    from nodelang import model_router
+    from nodelang.native_agentic_loop import ToolSpec, run_universal_agent
+    made = []
+
+    def route(route, messages, *, tools=None, **options):
+        counted = model_router.RUN_CALLS.get()
+        assert counted is None or counted[0] < counted[1]
+        if counted:
+            counted[0] += 1
+        made.append(bool(tools))
+        done = not tools or len(made) == 40
+        return {'answer': 'Found it'} if done else {'tool_calls': [{'name': 'look', 'arguments': {}}]}
+    monkeypatch.setattr(model_router, 'route_chat', route)
+    tools = {'look': ToolSpec('look', lambda name, args: 'more')}
+    token = model_router.RUN_CALLS.set([0, 20])
+    try:
+        assert run_universal_agent('check', route='x', tools=tools)['answer'] == 'Found it'
+    finally:
+        model_router.RUN_CALLS.reset(token)
+    assert made == [True] * 19 + [False]
+    made.clear()   # outside a run (BABOOM) nothing counts its steps: it works until it has the answer
+    result = run_universal_agent('check', route='x', tools=tools)
+    assert result['answer'] == 'Found it' and result['stopped'] is False and len(made) == 40
 
 
 def test_a_run_stops_at_its_model_calls_before_any_send(owner):
@@ -89,7 +133,9 @@ def test_workshop_rules_refuse_by_setting_and_hold_questions_over_the_cap(owner)
     with pytest.raises(ValueError, match='coordinator'):
         _agent_send_rules(None, {'to': 'codex', 'text': 'hi'}, identity)
     assert _agent_send_rules(None, {'to': '717', 'text': 'hi'}, identity)['to'] == '717'
-    owner('Questions an agent may ask you a day', 0)
+    with application_history() as history:
+        assert _agent_send_rules(history, question, identity) == question   # no cap until he sets one
+    owner('Questions an agent may ask you a day', '0')
     with application_history() as history:
         held = _agent_send_rules(history, question, identity)
     assert held['to'] == 'workshop' and held['reply_to'] and held['text'].startswith('Waiting for you')

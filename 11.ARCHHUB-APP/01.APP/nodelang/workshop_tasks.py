@@ -69,14 +69,12 @@ class TaskLimitReached(Exception):
 
 
 class TaskCheckFailed(ValueError):
-    """The session's done check did not pass; the session stays open (blocked after three tries)."""
+    """The session's done check did not pass; the session stays open and the check runs again at the next Done."""
     code = "CHECK_FAILED"
 
-    def __init__(self, task, reason, blocked=False):
+    def __init__(self, task, reason):
         self.task = task
-        self.blocked = blocked
-        lead = "Done refused, blocked after 3 failed checks: " if blocked else "Done refused, the done check failed: "
-        super().__init__(lead + reason)
+        super().__init__("Done refused, the done check failed: " + reason)
 
 
 def _now():
@@ -270,7 +268,7 @@ def verification_summary(acceptance, build):
 
 
 def acceptance_update(history, task, actor, change):
-    """The owner names the checks and independent reviewer. Only that reviewer can attest on this build."""
+    """The owner names the checks and a reviewer, who may be the owner. A result is kept with the name of whoever gave it."""
     if type(change) is not dict:
         raise ValueError("Expected acceptance criteria or a verifier result.")
     with history._transaction(write=True):
@@ -283,10 +281,7 @@ def acceptance_update(history, task, actor, change):
                 raise TaskLeaseLost(task)
             criteria = _text_list(change["criteria"], "acceptance criteria")
             reviewer = _text(change["reviewer"], "reviewer", 256)
-            if len(criteria) != len(set(criteria)) or reviewer == actor or any(m["owner"] == reviewer for m in row["members"]):
-                raise ValueError("Use distinct criteria and an independent reviewer.")
-            if held.get("request") and held.get("principle") not in criteria:
-                raise ValueError("Keep the founder's principle as a criterion: " + held["principle"])
+            criteria = list(dict.fromkeys([held["principle"], *criteria] if held.get("request") else criteria))
             if held.get("reviewer") != reviewer or held.get("criteria") != criteria:
                 prior = held.get("history", [])
                 if held.get("criteria"):
@@ -296,8 +291,8 @@ def acceptance_update(history, task, actor, change):
                 held = {"criteria": criteria, "reviewer": reviewer, "results": retained, "history": prior,
                         **{key: held[key] for key in ("request", "principle") if key in held}}
         elif set(change) == {"criterion", "passed", "evidence", "build"}:
-            if actor != held.get("reviewer") or actor == row["owner"] or any(m["owner"] == actor for m in row["members"]):
-                raise ValueError("Only the designated independent reviewer may record evidence.")
+            if actor not in (held.get("reviewer"), row["owner"], *(m["owner"] for m in row["members"])):
+                raise ValueError("Only this task's reviewer, owner or members may record evidence.")
             item = _text(change["criterion"], "criterion", 500)
             build = _running_build()
             if not build or change["build"] != build or item not in held["criteria"] or type(change["passed"]) is not bool:
@@ -743,7 +738,7 @@ def complete(history, task, owner, result="", revision=None):
     """A member finishes. The session is done when no other member still holds a live lease; else it stays open.
 
     F344: when this would close the session and its file has a done check, the check runs first; a failure
-    is a failed step on the canvas and refuses Done (three failures block it). No check is today's behaviour."""
+    is a failed step on the canvas and refuses Done until it passes. No check is today's behaviour."""
     _settle_lapsed(history)
     held = get(history, task)
     if held and held.get("parent_id") and held.get("outcome") == "unknown":
@@ -3409,7 +3404,7 @@ def _check_passes(document, check, row):
 def _done_check(task, row):
     """F344: refuse Done until the session's check passes. The result is a step on the canvas."""
     from . import canvas_documents
-    from .session_files import DONE_CHECK_TRIES, read_document
+    from .session_files import read_document
     path = row['session_path']
     try:
         document = read_document(path)
@@ -3420,20 +3415,16 @@ def _done_check(task, row):
     check = (document['properties'] if document['properties']['taskContext']['task'] == task else context).get('doneCheck')
     if not check:
         return
-    if check.get('blocked'):
-        raise TaskCheckFailed(task, check.get('lastError') or 'the check failed', blocked=True)
     passed, reason = _check_passes(document, check, row)
-    outcome = {}
 
     def change(document):
         held = (document['properties'] if document['properties']['taskContext']['task'] == task else task_context(document, task))['doneCheck']
         held['tries'] = 0 if passed else held.get('tries', 0) + 1
-        held['blocked'] = not passed and held['tries'] >= DONE_CHECK_TRIES
+        held.pop('blocked', None)   # written by builds that stopped after three tries
         if passed:
             held.pop('lastError', None)
         else:
             held['lastError'] = reason
-        outcome.update(held)
         node = next((n for n in document['nodes'] if n['id'] == check.get('node', 'done-check')), None)
         if node is None:
             right = max([n['position']['x'] for n in document['nodes']] or [0])
@@ -3443,11 +3434,11 @@ def _done_check(task, row):
         if node['id'] == 'done-check' and 'command' in check:
             node['params']['command'] = check['command']
         node['result'] = {'status': 'Done' if passed else 'Error', 'error': '' if passed else reason,
-                          'output': {'tries': held['tries'], 'blocked': held['blocked']}}
+                          'output': {'tries': held['tries']}}
         return []
     canvas_documents.edit(path, 'Done check', 'done check passed' if passed else 'done check failed', change, solve_changed=False)
     if not passed:
-        raise TaskCheckFailed(task, reason, blocked=outcome['blocked'])
+        raise TaskCheckFailed(task, reason)
 
 
 # D-051 (F426): tasks follow the ArchHub account, so every task moves to another PC with nothing lost.

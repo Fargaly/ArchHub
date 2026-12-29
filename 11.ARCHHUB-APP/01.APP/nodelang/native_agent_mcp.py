@@ -339,8 +339,7 @@ def build_server(*, session=None, mailbox_call=None, read_only=False, _registry_
         delivered to a default agent. Another project's note reaches you only when it names you.
         Keep idempotency_key unchanged when retrying an uncertain send.
         founder = {"words": his exact words, "source": chat|whatsapp|voice|workshop} when relaying the founder: his
-        words are recorded as a request (REQ-...). A new message relaying him or citing a REQ id must quote his words
-        verbatim, then a "Principle:" line, with examples only under "Test cases:"; otherwise it is refused.
+        words are recorded as a request (REQ-...) and the message names it.
         """
         context = _caller_context(ctx)
         start(context)
@@ -369,9 +368,8 @@ def build_server(*, session=None, mailbox_call=None, read_only=False, _registry_
                     founder: dict[str, str] | None = None) -> dict[str, object]:
         """Join existing open work by title, intent or explicit continue_task id; new work gets one session.
         parent: add a subtask on its parent canvas. Supply a stable piece ID to reuse it on retry. canvas_task: add a task on that existing canvas.
-        Founder work (founder={"words", "source"} relayed, or a REQ-... id in title/intent): the title must quote his
-        words verbatim, then a "Principle:" line, with examples only under "Test cases:"; otherwise it is refused.
-        The task's acceptance is written against that principle, each example one test case. Routine tasks pass."""
+        Founder work (founder={"words", "source"} relayed, or a REQ-... id in title/intent): his words are recorded and
+        the task's acceptance is taken from them, or from a "Principle:" line and "Test cases:" list in the title."""
         return call("task_create", {"title": title, **({"continue_task": continue_task} if continue_task else {}), **({"intent": intent} if intent else {}), **({"piece": piece} if piece else {}), **({"parent": parent} if parent else {}), **({"canvas_task": canvas_task} if canvas_task else {}), **({"founder": founder} if founder else {})}, _caller_context(ctx))
 
     @server.tool(name="task.list", annotations=ToolAnnotations(destructiveHint=False))
@@ -413,8 +411,8 @@ def build_server(*, session=None, mailbox_call=None, read_only=False, _registry_
         """Write this task's session fields into its .archhub file. Does not switch the open canvas.
         begin_write: true alone before starting a child task effect. Repeating an outstanding write is refused.
         reconcile: {applied, observation} after re-reading an interrupted external effect.
-        acceptance: by itself, {criteria, reviewer (sender key)} to assign checks, or
-        {criterion, passed, evidence, build} to attest as that independent reviewer.
+        acceptance: by itself, {criteria, reviewer (sender key, may be you)} to assign checks, or
+        {criterion, passed, evidence, build} to record a result; it is kept with your name.
         handover: what is done, what is next and where the results are, for the next agent of any vendor."""
         values: dict[str, object] = {}
         if begin_write:

@@ -462,13 +462,12 @@ def test_tell_founder_with_no_channel_sends_nothing(tmp_path, monkeypatch):
     assert not (tmp_path / "whatsapp" / "link.sqlite3").exists()
 
 
-def test_tell_founder_is_rate_limited_and_deduplicated(root):
+def test_tell_founder_sends_every_new_note_and_a_repeat_once(root):
     assert whatsapp_link.tell_founder("same warning", root)["state"] == "queued"
     assert whatsapp_link.tell_founder("same warning", root)["state"] == "already_told"
-    for n in range(whatsapp_link._P["notice_per_hour"] - 1):
+    for n in range(12):
         assert whatsapp_link.tell_founder("warning %d" % n, root)["state"] == "queued"
-    assert whatsapp_link.tell_founder("one too many", root)["state"] == "refused"
-    assert len(_outbox(root)) == whatsapp_link._P["notice_per_hour"]
+    assert len(_outbox(root)) == 13
 
 
 def test_tell_founder_redacts_secrets(root):
@@ -502,7 +501,7 @@ db.exec(`CREATE TABLE messages (id TEXT, chat TEXT, sender TEXT, from_me INTEGER
 const now = 1000000, G = 'g@g.us';
 const n = (t) => 'notice:' + createHash('sha256').update(t).digest('hex');
 const check = (row, channel = G) => authorize({ db, channelDb: db, row: { seq: 999, created: now, kind: 'text', ...row },
-  founderIds: new Set(), channel, now, triggerWindowS: 1800, cardWindowS: 60, noticePerHour: 2, noticeDedupeS: 3600 });
+  founderIds: new Set(), channel, now, triggerWindowS: 1800, cardWindowS: 60, noticeDedupeS: 3600 });
 const out = [
   check({ chat: G, text: 'a', trigger: n('a') }),                        // his channel
   check({ chat: 'x@s.whatsapp.net', text: 'a', trigger: n('a') }),       // any other destination
@@ -515,12 +514,12 @@ const out = [
 const sent = db.prepare("INSERT INTO outbox (chat, text, state, created, kind, trigger) VALUES (?, ?, 'sent', ?, 'text', ?)");
 sent.run(G, 'a', now - 10, n('a'));
 out.push(check({ chat: G, text: 'a', trigger: n('a') }));              // the same text again within the hour
-out.push(check({ chat: G, text: 'b', trigger: n('b') }));              // a new text: 1 of 2 this hour
+out.push(check({ chat: G, text: 'b', trigger: n('b') }));              // a new text
 sent.run(G, 'b', now - 5, n('b'));
-out.push(check({ chat: G, text: 'c', trigger: n('c') }));              // over the rate
+out.push(check({ chat: G, text: 'c', trigger: n('c') }));              // and another
 console.log(JSON.stringify(out));
 """)
-    assert out[0] == [True, False, False, False, False, False, False, False, True, False]
+    assert out[0] == [True, False, False, False, False, False, False, False, True, True]
 
 
 def test_an_agent_telling_the_founder_never_becomes_an_approve_card(tmp_path):

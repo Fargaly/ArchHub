@@ -2131,7 +2131,11 @@
     f,
     u
   }, event) {
-    const handler = () => u.confirm('Remove ' + f.name + ' from this list?', () => api.removeFile(f.id));
+    const handler = () => u.act(async () => {
+      const removed = await api.removeFile(f.id);
+      u.setToast({text: f.name + ' removed from this list.', label: 'Undo', open: () => u.act(api.undo)});
+      return removed;
+    });
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
   }
   function appShellControl42({
@@ -2357,7 +2361,7 @@
     n,
     u
   }, event) {
-    const handler = () => u.confirm('Delete ' + n.title + '?', () => api.deleteNode(n.id), {detail: 'Undo brings it back.'});
+    const handler = () => u.act(() => api.deleteNode(n.id));
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
   }
   function appShellAddNode67({

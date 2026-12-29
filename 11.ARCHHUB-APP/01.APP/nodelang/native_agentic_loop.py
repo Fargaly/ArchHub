@@ -5,6 +5,7 @@ import ast
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from itertools import count
 import json
 import re
 from typing import Callable, Mapping, Sequence
@@ -282,14 +283,15 @@ def run_agentic_tool_loop(
     tools: Mapping[str, ToolSpec],
     messages: Sequence[Mapping[str, object]],
     *,
-    max_steps: int = 12,
+    max_steps: int = 0,
     model_supports_tools: bool = True,
     grant_checker: Callable[[str, Mapping[str, object]], bool] | None = None,
     is_halted: Callable[[], bool] | None = None,
     halt_generation: Callable[[], object] | None = None,
 ) -> dict[str, object]:
-    if type(max_steps) is not int or not 1 <= max_steps <= 32:
-        raise ValueError("agentic loop step cap must be 1..32")
+    """max_steps 0 = it works until it has the answer or is stopped."""
+    if type(max_steps) is not int or max_steps < 0:
+        raise ValueError("The step limit is a whole number; 0 means no limit.")
     if not model_supports_tools:
         return {"answer": NO_TOOLS_MESSAGE, "steps": [], "model_turns": 0, "stopped": False}
     transcript = _with_tool_guidance(messages, tools)
@@ -298,7 +300,7 @@ def run_agentic_tool_loop(
     halted = is_halted or (lambda: False)
     generation = halt_generation or (lambda: None)
     unknown_retry_used = False
-    for turn in range(1, max_steps + 1):
+    for turn in range(1, max_steps + 1) if max_steps else count(1):
         turn_generation = generation()
         if halted():
             return _stopped_by_user(steps, turn - 1)
@@ -430,7 +432,7 @@ def archhub_tools(server=None) -> dict[str, ToolSpec]:
     return specs
 
 
-def run_universal_agent(task: str, *, route: str = "", instructions: str = "", max_steps: int = 12,
+def run_universal_agent(task: str, *, route: str = "", instructions: str = "", max_steps: int = 0,
                         tools: Mapping[str, ToolSpec] | None = None, is_halted: Callable[[], bool] | None = None,
                         **router_options) -> dict[str, object]:
     """One task on any model route through model_router, with ArchHub's own tools: BABOOM's loop (D-093).
@@ -452,6 +454,11 @@ def run_universal_agent(task: str, *, route: str = "", instructions: str = "", m
             used["model"] = str(answer.get("actual_model") or answer.get("model") or used["model"])
         return answer
     messages = ([{"role": "system", "content": instructions}] if instructions else []) + [{"role": "user", "content": task}]
+    from .model_router import RUN_CALLS
+    counted = RUN_CALLS.get()   # inside a workflow run: keep its last model call for the answer
+    if counted is not None:
+        left = max(1, counted[1] - counted[0] - 1)
+        max_steps = min(max_steps, left) if max_steps else left
     result = run_agentic_tool_loop(model_turn, specs, messages, max_steps=max_steps, is_halted=is_halted)
     return {**result, "route": route, "model": used["model"] or route,
             "tokens": used["tokens"] if used["counted"] else None}

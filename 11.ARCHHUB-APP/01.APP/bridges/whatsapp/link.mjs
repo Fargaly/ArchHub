@@ -69,7 +69,7 @@ async function useSealedAuthState(folder) {
 }
 
 // The link node's typed parameters (milliseconds).
-const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖', noticePerHour: 6, noticeDedupeS: 3600, gapMinS: 120 } };  // voice limits: VOICE in voice.mjs
+const NODE = { id: 'whatsapp.link', params: { reconnectMs: 3000, outboxPollMs: 1500, historyPage: 50, busyMs: 10000, triggerWindowS: 1800, cardWindowS: 60, askEmoji: '🤖', noticeDedupeS: 3600, gapMinS: 120 } };  // voice limits: VOICE in voice.mjs
 const PARAMS = NODE.params;
 // libsignal prints session records (key bytes) through console.*; nothing of that may reach bridge.log.
 const warn = (...parts) => process.stderr.write(parts.map(String).join(' ') + '\n');
@@ -366,7 +366,7 @@ const channelFile = join(process.env.ARCHHUB_WA_MAIN_DB ? join(process.env.ARCHH
 const followups = () => { try { return Boolean(JSON.parse(readFileSync(channelFile, 'utf8')).followups); } catch { return false; } };
 const authorized = (row) => authorize({ db, channelDb, row, founderIds, channel: CHANNEL, now: Date.now() / 1000,
   triggerWindowS: NODE.params.triggerWindowS, cardWindowS: NODE.params.cardWindowS, followups: followups(),
-  noticePerHour: NODE.params.noticePerHour, noticeDedupeS: NODE.params.noticeDedupeS });
+  noticeDedupeS: NODE.params.noticeDedupeS });
 
 // One outbox action at a time, at human pace, and only for an authorized row.
 let live = null;

@@ -526,7 +526,7 @@ def test_run_budget_stops_deterministically_and_nothing_polls(running, monkeypat
     assert held['properties']['canvasRun']['state'] == 'Ended'
     before = {thread.ident for thread in threading.enumerate()}
     paused = run()
-    assert paused['run']['budget_s'] == sum(canvas_documents.BUDGET_DEFAULT['seconds'] for _ in range(3))
+    assert paused['run']['budget_s'] is None   # no total limit until he sets one
     assert {thread.ident for thread in threading.enumerate()} <= before
     assert counts == {'one': 1, 'two': 0, 'three': 0}
     approve(paused)

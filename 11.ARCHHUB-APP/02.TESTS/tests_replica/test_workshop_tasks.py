@@ -720,7 +720,9 @@ def test_verified_progress_is_scoped_to_installed_build(tmp_path, monkeypatch):
         update("builder", {"criteria": ["One", "Two", "Three", "Four"], "reviewer": "reviewer"})
         verdict = {"criterion": "One", "build": "first-build", "passed": True, "evidence": "Saved and reopened."}
         with pytest.raises(ValueError):
-            update("builder", verdict)
+            update("a stranger", verdict)
+        update("builder", verdict)   # the owner may record it; the result says who did
+        assert workshop_tasks.get(history, task)["acceptance"]["results"]["first-build"]["One"]["reviewer"] == "builder"
         update("reviewer", verdict)
         summary = update("reviewer", {**verdict, "criterion": "Two"})
         assert (summary["verified"], summary["total"]) == (2, 4)

@@ -292,7 +292,7 @@
     const model = {state: 'loaded', row: load.row}, links = load.links, setModel = next => setLoad(held => ({...held, row: next.row}));
     const checks = s.graph.nodes.filter(row => !row.fixed && (/check/i.test(row.type) || /check/i.test(row.category || '') || /check/i.test(row.title || '')));
     const done = model.state === 'loaded' ? model.row.doneCheck : null, tries = done?.tries || 0;
-    const doneState = !done ? 'Not set' : done.blocked ? 'Blocked · failed 3 of 3' : tries ? 'Failed ' + tries + ' of 3' : 'Not run yet';
+    const doneState = !done ? 'Not set' : tries ? 'Failed ' + tries + (tries === 1 ? ' time' : ' times') : 'Not run yet';
     const setDone = node => u.act(() => api.setSessionModel(path, {doneCheck: node ? {node} : null}).then(row => { setModel({state: 'loaded', row}); return row; }));
     const readOnly = session?.params?.read_only_agents || [], members = (task?.members || []).map(row => row.name).concat(task?.members?.length ? [] : task?.agents || []);
     const setReadOnly = (name, on) => u.act(() => api.setNodeParam(session.id, 'read_only_agents', on ? [...new Set([...readOnly, name])] : readOnly.filter(row => row !== name)));
@@ -408,7 +408,7 @@
       } else {
         setLocalTriggers(prev => prev.filter(item => item.id !== trig.id));
       }
-      u.setToast?.('Trigger removed.');
+      u.setToast?.(trig.fromGraph ? {text: 'Trigger removed.', label: 'Undo', open: () => u.act(api.undo)} : 'Trigger removed.');
     });
     const runTriggerNow = trig => u.act(async () => {
       if (trig.fromGraph && typeof api.runNode === 'function') {
@@ -445,7 +445,7 @@
               <button type="button" className="dx-quiet" aria-pressed={trig.armed} onClick={event => executeAction('ui.select', () => toggleTrigger(trig), event)}>{trig.armed ? 'Pause' : 'Arm'}</button>
               <button type="button" className="dx-quiet" onClick={event => executeAction('ui.select', () => runTriggerNow(trig), event)}>Run now</button>
               {trig.fromGraph && <button type="button" className="dx-link" onClick={event => executeAction('ui.select', () => onInspect?.({nodeId: trig.id, wireId: null}), event)}>Show its trigger node</button>}
-              <button type="button" className="dx-link" aria-label={'Delete ' + trig.title} onClick={event => executeAction('ui.select', () => setConfirmDeleteId(trig.id), event)}>Remove</button>
+              <button type="button" className="dx-link" aria-label={'Delete ' + trig.title} onClick={event => executeAction('ui.select', () => trig.fromGraph ? removeTrigger(trig) : setConfirmDeleteId(trig.id), event)}>Remove</button>
             </div>
             {confirmDeleteId === trig.id && <div className="abanner err" role="alert" data-trigger-delete-confirm="">
               <span>Delete this trigger?</span>

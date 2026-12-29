@@ -32,6 +32,7 @@
         "../.github/workflows/claude-code-places.yml",
         "../.github/workflows/clean-pc.yml",
         "../.github/workflows/speech-parts.yml",
+        "01.APP/nodelang/__init__.py",
         "01.APP/nodelang/acp_client.py",
         "01.APP/nodelang/agent_parity_tools.py",
         "01.APP/nodelang/assistant_registration.py",

@@ -182,6 +182,7 @@ def test_declared_codex_agents_without_a_transcript_do_not_walk_the_sessions_fol
     # ~/.codex/sessions (rglob) for each declared Codex agent that has no transcript yet; a miss was never kept.
     import json, sqlite3, time
     from datetime import datetime, timezone
+    from pathlib import Path
     from nodelang import agent_status, baboom_reactions
     from nodelang.user_paths import state_directory
     monkeypatch.setenv('ARCHHUB_AGENT_PROFILE', str(tmp_path / 'home'))
@@ -199,6 +200,8 @@ def test_declared_codex_agents_without_a_transcript_do_not_walk_the_sessions_fol
     walks = []
     real = agent_status._transcripts   # the one function that walks the folder
     monkeypatch.setattr(agent_status, '_transcripts', lambda root, runtime: walks.append(runtime) or real(root, runtime))
+    globbed = Path.rglob   # and a slip back to the walk per agent counts too
+    monkeypatch.setattr(Path, 'rglob', lambda self, pattern: walks.append(pattern) or globbed(self, pattern))
     agent_status._REACTION_FILES.clear()
     agent_status._TRANSCRIPT_INDEX.clear()
     baboom_reactions.latest()

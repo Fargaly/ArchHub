@@ -294,6 +294,47 @@ def test_the_work_list_is_encoded_once_while_nothing_changes_and_his_own_write_s
         assert len(ng._task_answer(True)['result']) == 2
 
 
+def test_a_change_to_one_task_builds_only_its_row_and_the_list_equals_a_fresh_one(monkeypatch, tmp_path):
+    import json
+    from nodelang import nograph_server as ng
+    from nodelang import workshop_tasks as wt
+    built, real = [], wt._column_entry
+    monkeypatch.setattr(wt, '_column_entry', lambda row, *a, **k: (built.append(row['id']), real(row, *a, **k))[1])
+    clock, now = [0.0], time.time
+    monkeypatch.setattr(wt.time, 'time', lambda: now() + clock[0])
+    with mb.application_history() as history:
+        ids = [wt.create(history, 'Piece %d' % n, 'tester')['id'] for n in range(12)]
+        for path in {row['session_path'] for row in wt.rows(history, settle=False) if row.get('session_path')}:
+            os.utime(path, (now() - 60,) * 2)
+
+        def after(change, *changed):
+            """The list after one change: the rows that were built for it, and the same content as a list built whole."""
+            change()
+            ng._drop_column()
+            built.clear()
+            answer = ng._task_answer(True)
+            assert sorted(built) == sorted(changed)
+            fresh = wt.column(history, include_archived=True, settle=False)
+            assert json.loads(answer.sent()) == json.loads(json.dumps({'ok': True, 'result': fresh}))
+            return {row['id']: row for row in answer['result']}
+        after(lambda: None, *ids)
+        after(lambda: None)
+        after(lambda: history.append(mb.ROOM, author='A', content='To x:\nnames no task', category=mb.CATEGORY, idempotency_key='n1'))
+        rows = after(lambda: history.append(mb.ROOM, author='A', content='To x:\nabout it', category=mb.CATEGORY,
+                                            refs=(ids[3],), idempotency_key='n2'), ids[3])
+        assert rows[ids[3]]['agentLog'][-1]['text'] == 'about it'
+        assert after(lambda: wt.claim(history, ids[4], 'agent-a', 'Agent A'), ids[4])[ids[4]]['status'] == 'WIP'
+        # only the clock moves: the lease has lapsed
+        assert after(lambda: clock.__setitem__(0, 86400.0), ids[4])[ids[4]]['status'] != 'WIP'
+        after(lambda: history._db.execute('UPDATE workshop_tasks SET archived=1 WHERE id=?', (ids[5],)), ids[5])
+        after(lambda: history._db.execute('DELETE FROM workshop_tasks WHERE id=?', (ids[6],)))
+    ng._drop_column()
+    first = ng._task_answer(True)
+    with mb.application_history() as history:   # another program's note, nothing in the list changes
+        history.append(mb.ROOM, author='B', content='To y:\nhello', category=mb.CATEGORY, idempotency_key='n3')
+    assert ng._task_answer(True)['result'] == first['result']
+
+
 def test_the_dates_of_many_session_files_come_from_one_listing_and_equal_the_files_own(tmp_path, monkeypatch):
     from nodelang import workshop_tasks as wt
     monkeypatch.setattr(wt, '_FULL_STAMPS', {})

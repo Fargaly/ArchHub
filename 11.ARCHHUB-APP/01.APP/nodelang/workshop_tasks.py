@@ -1609,6 +1609,11 @@ def _save_session_contexts():
 _FULL_STAMPS = {}   # path -> (its folder entry's (mtime, size), the full stamp read while the entry said so)
 
 
+@lru_cache(maxsize=65536)
+def _folder_and_name(path):
+    return os.path.dirname(path), os.path.normcase(os.path.basename(path))
+
+
 def file_stamps(paths):
     """{path: (mtime_ns, size, file id) as on disk now, or None}. Many files of one folder are read from one listing
     of it: asking for each of his 391 sessions took 170 ms, the listing takes 2. The file id is not in a listing, so
@@ -1616,7 +1621,7 @@ def file_stamps(paths):
     import logging
     folders, stamps = {}, {}
     for path in paths:
-        folders.setdefault(os.path.dirname(path), []).append(path)
+        folders.setdefault(_folder_and_name(path)[0], []).append(path)
 
     def full(path):
         try:
@@ -1634,7 +1639,7 @@ def file_stamps(paths):
             except (OSError, ValueError):
                 entries = None
         for path in members:
-            entry = entries.get(os.path.normcase(os.path.basename(path))) if entries is not None else None
+            entry = entries.get(_folder_and_name(path)[1]) if entries is not None else None
             if entry is None:   # not listed under this name: asked for itself
                 stamps[path] = full(path)
                 continue
@@ -1749,25 +1754,27 @@ def _task_threads(history):
     if not history._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
         return bound, last
     # Founder 2026-11-25 'very slow': every Work column read re-scanned json_each over the whole room (~34k notes).
-    # The room only grows (retention deletes old notes): an unchanged room costs one indexed count, new notes are
-    # read from the last sequence, and a deletion below it rebuilds once.
+    # The room only grows (retention deletes old notes): new notes are read from the last sequence, and a deletion
+    # below it rebuilds once. The room's own category counts say how many notes it holds; counting them took 28 ms.
     store = history._db.execute("PRAGMA database_list").fetchone()[2]
     if not store:   # an in-memory room has no identity to key a cache on
         return _thread_rows(history, ROOM, 0, math.inf, bound, last, DELIVERY_AUTHOR, DELIVERY_CATEGORY)
     place = (store, os.stat(store).st_ino)
-    count, newest = history._db.execute(
-        "SELECT count(*), coalesce(max(sequence), 0) FROM messages WHERE conversation_id=?", (ROOM,)).fetchone()
+    count, oldest, newest = history._db.execute(
+        "SELECT (SELECT coalesce(sum(amount),0) FROM category_counts WHERE conversation_id=:room AND audience_kind='all'), "
+        "(SELECT coalesce(min(sequence),0) FROM messages WHERE conversation_id=:room), "
+        "(SELECT coalesce(max(sequence),0) FROM messages WHERE conversation_id=:room)", {"room": ROOM}).fetchone()
     with _THREADS_LOCK:
         held = _THREADS.get(place)
-        if held is not None and (held[0], held[1]) == (count, newest):
+        if held is not None and (held[0], held[1], held[4]) == (count, newest, oldest):
             return held[2], held[3]
         after = 0
-        if held is not None and newest >= held[1] and history._db.execute(
-                "SELECT count(*) FROM messages WHERE conversation_id=? AND sequence<=?", (ROOM, held[1])).fetchone()[0] == held[0]:
+        if held is not None and newest >= held[1] and oldest == held[4] and count - history._db.execute(
+                "SELECT count(*) FROM messages WHERE conversation_id=? AND sequence>?", (ROOM, held[1])).fetchone()[0] == held[0]:
             after, bound, last = held[1], held[2], held[3]
         _THREADS.clear()   # one store in use per process; a failed pass leaves nothing half-built behind
         _thread_rows(history, ROOM, after, newest, bound, last, DELIVERY_AUTHOR, DELIVERY_CATEGORY)
-        _THREADS[place] = (count, newest, bound, last)
+        _THREADS[place] = (count, newest, bound, last, oldest)
     return bound, last
 
 
@@ -1972,16 +1979,26 @@ def maintain_tasks(history, paused=None):
         fold_declarations(history, declarations)
 
 
-def column(history, project=None, stale_hours=None, *, include_archived=False, settle=True):
+class KeptRows(dict):
+    """One reader's Work rows by task id: [what the row was built from, the row, its encoded bytes or None]. A row
+    whose inputs are the same is handed back as the same object, so that reader never changes a row it was given.
+    stamps: the session files' dates this list was read at."""
+    roots, stamps = None, {}
+
+
+def column(history, project=None, stale_hours=None, *, include_archived=False, settle=True, kept=None):
     """Studio Work rows. Declaration fields fill the view. A project shows only its own tasks.
-    Stale declared work leaves in-progress. Within one list each shared canvas file is read once."""
+    Stale declared work leaves in-progress. Within one list each shared canvas file is read once.
+    kept: the caller's KeptRows, for one that asks again and again; only changed rows are then built."""
     try:
-        return _column(history, project, stale_hours, include_archived=include_archived, settle=settle, documents={})
+        return _column(history, project, stale_hours, include_archived=include_archived, settle=settle, documents={},
+                       kept=kept)
     finally:
         _save_session_contexts()
 
 
-def _column(history, project=None, stale_hours=None, *, include_archived=False, settle=True, documents=None):
+def _column(history, project=None, stale_hours=None, *, include_archived=False, settle=True, documents=None,
+            kept=None):
     from .workshop_mailbox import read_declarations
     hours = TASKS_NODE["params"]["stale_hours"] if stale_hours is None else stale_hours
     declarations = read_declarations(history._db, include_archived=True, shared=True)
@@ -2015,10 +2032,26 @@ def _column(history, project=None, stale_hours=None, *, include_archived=False, 
     roots = _registered_roots()
     _load_session_contexts()
     stamps = file_stamps({row["session_path"] for row in listed if isinstance(row.get("session_path"), str) and row["session_path"]})
+    before = {}
+    if kept is not None:
+        before = dict(kept) if kept.roots == roots else {}   # a renamed workspace is on every row
+        kept.clear()
+        kept.roots, kept.stamps = copy.deepcopy(roots), stamps
     for row in listed:
         if row["id"].startswith("declared-") and row.get("owner") in working:
             continue
         declaration = _declaration_for(row, declarations, index)
+        if kept is not None:
+            path, bound = row.get("session_path"), threads.get(row["id"]) or [{"id": None}]
+            inputs = (row, declaration, stamps.get(path), project, "ARCHIVED" if row.get("archived") else state(row),
+                      row["id"] in live, last.get(row["id"]), len(bound), bound[0]["id"], bound[-1]["id"], path == current,
+                      member_presence(row.get("members") or [], declarations, by_owner))
+            held = before.get(row["id"])
+            if held and held[0] == inputs and (not path or stamps.get(path)):   # an unreadable file is asked again
+                kept[row["id"]] = held
+                if held[1] is not None:
+                    built.append(held[1])
+                continue
         session = _session_context(row.get("session_path"), roots=roots, task_row=row, documents=documents, stamps=stamps)
         try:
             item = _column_entry(row, session, declaration, project, state, last, threads, live, current,
@@ -2029,6 +2062,8 @@ def _column(history, project=None, stale_hours=None, *, include_archived=False, 
                                        fresh=True)
             item = _column_entry(row, session, declaration, project, state, last, threads, live, current,
                                  declarations, by_owner)
+        if kept is not None:
+            kept[row["id"]] = [inputs, item, None]
         if item is not None:
             built.append(item)
     return built

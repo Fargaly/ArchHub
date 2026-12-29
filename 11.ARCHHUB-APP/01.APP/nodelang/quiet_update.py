@@ -1811,13 +1811,26 @@ def _published_release(opener, budget, cache_seconds, now):
     return (seen[1], seen[2]) if seen else (None, "GitHub did not answer within %g s" % budget)
 
 
+_TRAIN_HELD, _TRAIN_LOCK = {}, threading.Lock()   # the train found at one Workshop version: every poll asks
+
+
 def _open_train(rows=None):
     """The newest open Workshop task titled "Release ...", read only (no settle, no write)."""
     if rows is None:
         # The Workshop's existing read-only task reader: it never creates or writes the store, and an unreadable
         # store is its own empty answer.
-        from .baboom_work_presence import read_workshop_task_rows
-        rows = read_workshop_task_rows()
+        from .baboom_work_presence import read_workshop_task_rows, workshop_version
+        version = workshop_version()
+        with _TRAIN_LOCK:
+            if version in _TRAIN_HELD:
+                return _TRAIN_HELD[version]
+        train = _open_train(read_workshop_task_rows())
+        with _TRAIN_LOCK:
+            for old in [key for key in _TRAIN_HELD if version is None or key[:2] == version[:2]]:
+                del _TRAIN_HELD[old]
+            if version is not None:
+                _TRAIN_HELD[version] = train
+        return train
     trains = [row for row in rows if str(row.get('status') or '').lower() not in ('done', 'archived') and not row.get('archived')
               and _TRAIN_TITLE.match(str(row.get('title') or ''))]
     if not trains:

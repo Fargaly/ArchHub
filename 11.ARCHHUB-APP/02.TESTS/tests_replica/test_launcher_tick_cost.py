@@ -253,11 +253,13 @@ def test_task_threads_cache_identical_and_invalidated(monkeypatch):
         threads, last = wt._task_threads(history)
         assert (threads, last) == _old_task_threads(history)
         assert threads["task-new"][-1]["id"] == added["id"] and last["task-1"] == "To x:\nnew"
-        # ... and a removed one rebuilds (retention deletes old notes).
+        # ... and one removed the way the app removes old notes (the one deleter of the room) rebuilds.
         with history._transaction(write=True):
             first = history._db.execute("SELECT id FROM messages WHERE conversation_id=? AND refs!='[]' "
                                         "ORDER BY sequence LIMIT 1", (mb.ROOM,)).fetchone()[0]
-            history._db.execute("DELETE FROM messages WHERE conversation_id=? AND id=?", (mb.ROOM, first))
+            history._db.execute("UPDATE messages SET created_at='2000-01-01T00:00:00+00:00' WHERE id=?", (first,))
+        mb._retain_messages(history)
+        assert not history._db.execute("SELECT 1 FROM messages WHERE id=?", (first,)).fetchone()
         assert wt._task_threads(history) == _old_task_threads(history)
     print("\n_task_threads, 3000 notes, unchanged room: before %.1f ms, after %.2f ms" % (before, after))
     assert after < before

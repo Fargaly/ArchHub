@@ -206,6 +206,19 @@ def baboom_work_presence(rows: object, *, now: datetime | None = None, done_seco
     )
 
 
+def workshop_version() -> object:
+    """Moves with every commit to the Workshop store; None when it cannot be told."""
+    from .baboom_reactions import REACTION_NODE
+    from .workshop_mailbox import thread_watch
+    try:
+        watch = thread_watch(REACTION_NODE["params"]["sqlite_seconds"])
+        # The number belongs to one connection, and each asking thread keeps its own.
+        version = (str(state_directory()), watch, watch.version()) if watch else None
+    except (OSError, ValueError, sqlite3.Error):
+        version = None   # nothing is kept: the reader below opens the file itself and gives its own answer
+    return version
+
+
 def read_workshop_task_rows() -> list[dict[str, object]]:
     """Read Workshop task rows. Never creates the database.
 

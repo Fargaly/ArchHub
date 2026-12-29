@@ -398,9 +398,24 @@ def _named(message, identity, declaration=None):
     return _personally_addressed(message, identity, declaration)
 
 
+def _before_it_joined(message, row):
+    """A note written before a session first declared itself is not its mail when it names only the app
+    ("To ArchHub:" reaches every connection of that runtime). A role, a name or its session id still reaches it."""
+    first = str((row or {}).get("first_at") or "")
+    if not first or str(message.get("created_at") or first) >= first:
+        return False
+    app = _GENERIC_ALIASES | {str(row.get("runtime") or "").casefold(),
+                              str(row.get("agent") or "").split(" / ", 1)[0].casefold()}
+    own = _row_aliases(row) - app
+    native = str(row.get("native_session_id") or "").casefold()
+    return not any(_names(target, own, native) for target in _header_targets(message))
+
+
 def _deliver_to(message, identity, declaration=None, history=None):
     """Inject only a note sent to this agent: its To line names it, or it answers this agent's own message
     under the label that message was written with."""
+    if _before_it_joined(message, declaration):
+        return False
     return _named(message, identity, declaration) or (message.get("category") == CATEGORY and _reply_reaches(
         _replied_author(history, message), message, declaration or {}))
 
@@ -602,7 +617,7 @@ def _recipient_rows(message, declarations):
 def _resolve(history, message, declarations):
     """Who a message goes to. One rule for every path (send, the sender-side push, the app's background loop):
     the agents its To line names, then the answered message's author when the To line names that author."""
-    rows = _recipient_rows(message, declarations)
+    rows = [row for row in _recipient_rows(message, declarations) if not _before_it_joined(message, row)]
     author, sessions = _replied_author(history, message), {row["session"] for row in rows}
     rows += [row for row in _resolver(declarations).current if row["session"] not in sessions
              and _reply_reaches(author, message, row)]
@@ -933,6 +948,16 @@ def record_claim_outcome(history, message_id, recipient, step, outcome, reason="
         history._db.execute("UPDATE workshop_claims SET outcome=?, reason=?, outcome_at=? WHERE message_id=? "
             "AND recipient=? AND step=? AND outcome IS NULL", (outcome, reason, datetime.now(timezone.utc).isoformat(),
             message_id, json.dumps(list(identity)), step))
+
+
+def _events_of(history, message_id, session, declarations):
+    """One addressee's receipts for one message; {} when the message is gone."""
+    with history._transaction():
+        message = history.get(ROOM, message_id, principal=DELIVERY_AUTHOR)
+        if message is None:
+            return {}
+        groups, owner = receipts(history, message, declarations)
+    return groups.get(owner.get(session), {})
 
 
 def _routed_to(history, message, declaration, declarations):
@@ -1348,6 +1373,8 @@ class WorkshopInjection:
             if value.get("event") == "attempt" and raw["reply_to"]:
                 attempts[(raw["reply_to"], value["recipient"])] = raw["created_at"]
         handled = set()
+        closed = {row["session"] for row in declarations if not row.get("current", True)}
+        closed -= {row["session"] for row in declarations if row.get("current")}
         for (message_id, session), at in sorted(attempts.items(), key=lambda item: item[1]):
             elapsed = now - datetime.fromisoformat(at).timestamp()
             due = [step for step, seconds in zip(WATCH_STEPS, retry) if elapsed >= seconds]
@@ -1400,8 +1427,12 @@ class WorkshopInjection:
                 continue
             recipient = {"session":session, "agent":(addressed or attempt)["label"]}
             if step == "escalated":
+                if session in closed:
+                    continue   # nobody is there to chase; the message stays
+                others = sum(1 for other, holder in attempts if holder == session and other != message_id and
+                             "answered" not in _events_of(history, other, session, declarations))
                 if self._escalate(history, message, {**target, "agent":recipient["agent"]}, recipient, int(elapsed),
-                                  declarations, now):
+                                  declarations, now, others):
                     return True
                 continue   # another watcher escalated it
             status = "not-pushed"
@@ -1428,15 +1459,17 @@ class WorkshopInjection:
             return True  # one effect per pass, like the initial push
         return False
 
-    def _escalate(self, history, message, target, recipient, elapsed, declarations, now):
+    def _escalate(self, history, message, target, recipient, elapsed, declarations, now, others=0):
         """Escalate once: the shared claim, the escalated receipt and the coordinator note commit together (a stop
         leaves none of them, and the next pass redoes it); the coordinator push follows, under its own claim. The
-        recipient is not pushed again, and the message's outcome stays uncertain. False when another watcher won."""
+        recipient is not pushed again, and the message's outcome stays uncertain. One note for a silent session until
+        it speaks again. False when another watcher won, or that session's note is already written."""
         label, separator, _session = message["author"].removesuffix("]").rpartition(" [")
         to = "717" + (", " + label if separator and label else "")  # the asking agent too; never the founder
         text = ("%s has not answered Workshop message %s after %d s and %d follow-ups. Reach it another way "
                 "or reassign the work." % (recipient["agent"], message["id"], elapsed, len(WATCH_STEPS) - 1))
-        key = _ESCALATION_KEY + sha256((message["id"] + "\0" + recipient["session"]).encode()).hexdigest()
+        if others:
+            text += " %d more message(s) to it are also unanswered." % others
         with history._transaction(write=True):
             if not claim_delivery(history, message, target, "escalated", "watch", now=now, declarations=declarations)[0]:
                 return False
@@ -1444,6 +1477,14 @@ class WorkshopInjection:
                 elapsed_seconds=elapsed)
             record_activity(history, DELIVERY_AUTHOR, "escalated", message["id"], recipient=recipient["session"],
                 status="not-pushed")
+            # One key per silent spell: the session's own newest note ends the last one.
+            spoke = history._db.execute("SELECT id FROM messages WHERE conversation_id=? AND author LIKE ? "
+                "ORDER BY sequence DESC LIMIT 1", (ROOM, "%[" + recipient["session"] + "]")).fetchone()
+            key = _ESCALATION_KEY + sha256((recipient["session"] + "\0" + (spoke[0] if spoke else "")).encode()).hexdigest()
+            if history._db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND idempotency_key=?",
+                    (ROOM, key)).fetchone():
+                record_claim_outcome(history, message["id"], target, "escalated", "uncertain", declarations=declarations)
+                return False
             # The escalation prefix keeps this note out of the injection queue; it is pushed below instead.
             note = history.append(ROOM, author=DELIVERY_AUTHOR, content="To " + to + ":\n" + text, category=CATEGORY,
                 refs=(recipient["session"],), reply_to=message["id"], idempotency_key=key)
@@ -2121,6 +2162,10 @@ def _declare(history, body, context, identity, runtime, peer, native_session):
         changed = old is None or any(old.get(key) != value for key, value in row.items())
         row.update(version=(old["version"] if old else 0) + int(changed),
                    updated_at=datetime.now(timezone.utc).isoformat())
+        # When this session first declared; a row written before this field stays without it (unknown, unrestricted).
+        first = old.get("first_at") if old else row["updated_at"]
+        if first:
+            row["first_at"] = first
         history._db.execute("INSERT INTO workshop_declarations VALUES(?,?) ON CONFLICT(root) "
                             "DO UPDATE SET record=excluded.record", (root, json.dumps(row)))
         for archived in expired:

@@ -2,6 +2,7 @@
 their ~80,000 receipts every second, because a waiting message counted as progress on every tick."""
 import os
 import time
+from hashlib import sha256
 from types import SimpleNamespace
 
 import psutil
@@ -96,3 +97,40 @@ def test_an_absent_agent_returning_gets_its_waiting_mail_in_order(database):
         for second in range(4, 9):   # before the next watcher pass is due
             worker._tick(history, now + second)
     assert doors.pushed == [('returner', message + ':initial') for message in reversed(ids)]
+
+
+# 2026-12-29 notice flood: every new app connection was handed each old "To <app>:" note, then each silence was told
+# to the coordinator on its own.
+@pytest.mark.parametrize('target,handed', [
+    ('codex', 0), ('Codex, session-%s' % sha256(b'returner').hexdigest()[:12], 1)])
+def test_an_old_note_to_the_app_is_not_a_new_sessions_mail_unless_it_names_it(database, target, handed):
+    doors = Doors()
+    with mb.application_history(database=database) as history:
+        post(history, 1, target, 'old')
+    declare(database, 'returner', 'builder:x')
+    with mb.application_history(database=database) as history:
+        worker = mb.WorkshopInjection(None, doors)
+        for second in range(4):
+            worker._tick(history, time.time() + second)
+    assert len(doors.pushed) == handed
+
+
+@pytest.mark.parametrize('closed,notices', [(False, 1), (True, 0)])
+def test_many_unanswered_notes_to_one_session_are_one_notice_and_none_once_it_closed(database, closed, notices):
+    silent = {'current': not closed, 'runtime': 'archhub', 'session': 'silent', 'native_session_id': 'n-silent',
+              'agent': 'Agent'}
+    with mb.application_history(database=database) as history:
+        for row in [history.append(mb.ROOM, author='Writer [writer]', content='To Agent:\nquestion %d?' % number,
+                                   category=mb.CATEGORY, idempotency_key='ask-%d' % number) for number in range(15)]:
+            with history._transaction(write=True):
+                for event in ('addressed', 'attempt'):
+                    mb._delivery_receipt(history, row, {'session': 'silent', 'agent': 'Agent'}, event,
+                                         runtime='archhub', native_session_id='n-silent')
+        worker = mb.WorkshopInjection(None, Doors())
+        for pass_number in range(20):
+            worker._watched_at = -1e9
+            worker._watch(history, time.time() + 500 + pass_number, [silent])
+        found = [row[0] for row in history._db.execute(
+            "SELECT content FROM messages WHERE idempotency_key LIKE 'workshop-escalation:%'")]
+    assert len(found) == notices
+    assert not notices or '14 more message(s)' in found[0]

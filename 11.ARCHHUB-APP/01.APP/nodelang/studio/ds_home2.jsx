@@ -879,7 +879,7 @@
     const hasUnapprovedEffects = approvalSteps.length > 0 ||
       s.graph.nodes.some(node => !node.fixed && (node.pure === false || /approval/i.test(node.status || '')) && !['Done', 'Solved'].includes(node.status));
     // The design's Inspector: This task · Session · Properties · Automate, with the eyebrow naming what is shown (REVIT NODE, SESSION SETTINGS, THIS TASK).
-    const selectionEyebrow = inspectedWire ? 'WIRE' : inspectedNode ? String(inspectedNode.fixed ? inspectedNode.kind || 'Session' : (inspectedNode.category && inspectedNode.category !== 'Node' ? inspectedNode.category : inspectedNode.kind) || 'Step').toUpperCase() + ' NODE' : 'PROPERTIES';
+    const selectionEyebrow = inspectedWire ? 'WIRE' : inspectedNode ? String(inspectedNode.fixed ? (inspectedNode.type === 'thing.agent' ? 'Agent' : inspectedNode.kind || 'Session') : (inspectedNode.category && inspectedNode.category !== 'Node' ? inspectedNode.category : inspectedNode.kind) || 'Step').toUpperCase() + ' NODE' : 'PROPERTIES';
     const propertiesPane = <aside className="shared-properties" data-properties-pane="" aria-label="Properties">
       <header className="shared-properties-head">
         <span className="properties-eyebrow">{propertyTab === 'Selection' ? selectionEyebrow : propertyTab === 'Session' ? 'SESSION SETTINGS' : 'THIS TASK'}</span>

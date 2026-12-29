@@ -426,7 +426,10 @@
   };
   const HIDDEN_VALUE = /(?:[a-f0-9]{32,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|(?:assembly|template|node)-instance:|^\s*[\[{][\s\S]*[\]}]\s*$)/i;
   // Use lens: a skill's id and its linked file path are Advanced only (spec §6); Use shows its name and Open.
-  const ADVANCED_ONLY = (n, key) => n.type === 'skill' && ['skill', 'session_file'].includes(String(key).replace(/^param:/, ''));
+  // Engine internals and raw ids: shown only with Advanced on.
+  const ADVANCED_KEYS = {skill: ['skill', 'session_file'], 'thing.session': ['workspace'],
+    'host.exec': ['min_free_bytes', 'max_hidden_core', 'log_sentinel', 'load_module', 'isolate_user', 'isolate_folder']};
+  const ADVANCED_ONLY = (n, key) => !!ADVANCED_KEYS[n.type]?.includes(String(key).replace(/^param:/, ''));
   const HIDDEN_PARAM = /(^_|(?:^|_)(?:id|hash|instance|ref)(?:_|$)|^template_|^(?:engine|responsibility|last_result|last_attempt)$)/i;
   const LAYOUT = {nodeWidth: parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue('--layout-node-width')) || 256, datasetWidth: 340, inspectorWidth: 320};
   const FIELD_WIDTH = {text: 70, number: 92, integer: 108, point: 112, object: 112, bool: 70, choice: 108, date: 108, file: 112, folder: 112, list: 112};
@@ -911,6 +914,7 @@
           {sourceOf('param:' + p.key) || sourceOf(p.key) ? <b data-linked-source="">{sourceOf('param:' + p.key) || sourceOf(p.key)}</b> : n.params[p.key] === null && !(p.type === 'number' && ['min','max'].includes(p.key)) ? <b className="insp-muted">unset</b> : <span className="insp-value"><ValueWidget n={n} p={p} value={n.params[p.key]} u={u} /></span>}</label>)}
         {!inputs.length && !params.length && <div className="insp-prow"><span>No parameters</span></div>}</div>
       {!n.fixed && <button type="button" className="button-reset insp-link insp-scadd" onClick={event => executeAction('projects.controls.activate', {handler: () => u.show('Add parameter', {id: n.id})}, event)}><window.AHIcon name="plus" size={12} /> Add parameter</button>}
+      {(n.parameterSchema || []).some(p => p.editable && ADVANCED_ONLY(n, p.key)) && <button type="button" className="button-reset insp-link" aria-expanded={!!u.advanced} onClick={event => executeAction('projects.controls.activate', {handler: () => u.setAdvanced(!u.advanced)}, event)}>{u.advanced ? 'Hide advanced' : 'Show advanced'}</button>}
       <span className="insp-eyebrow">Output</span>
       <div className="insp-outbox">{result ? <b>{result}</b> : <span>{n.status === 'Running' ? 'Running' : n.outputs.length ? 'Not run yet' : 'No output'}</span>}<span>{n.outputs.map(p => typeName(p)).join(', ')}</span></div>
       {ports.length > 0 && <><span className="insp-eyebrow">Sockets</span>{ports.map(([p, side]) => <div key={side + p.id} className="insp-skr" data-socket-row={side}><D.Socket t={p.type} list={p.list} size={10} filled={false} aria-hidden="true" />{p.name}<em>{typeName(p)} · {side}</em></div>)}</>}

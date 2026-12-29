@@ -108,8 +108,8 @@ async function mount(t,{raw=fixture(),shell=false,system=false}={}) {
    Home:()=>null,AccountIdentity:()=>null,BaboomSprite:()=>null,GraphProperties:()=>null,NodeRunPolicy:()=>null,MixedProperties:()=>null,CapabilityRows:()=>null};
   window.fixtureState=()=>state;window.fixturePublish=publish;
   window.mountFixture=system=>{
-   function Fixture(){const [libraryOpen,setLibraryOpen]=R.useState(true),[selectedNodeId,setSelectedNodeId]=R.useState(null);
-    const app={libraryOpen,setLibraryOpen,selectedNodeId,setSelectedNodeId,act:f=>Promise.resolve(f()),show:(kind,data)=>window.fixtureCalls.push({action:'show',kind,data}),go:route=>window.fixtureCalls.push({action:'go',route}),close:()=>window.fixtureCalls.push({action:'close'})};
+   function Fixture(){const [libraryOpen,setLibraryOpen]=R.useState(true),[selectedNodeId,setSelectedNodeId]=R.useState(null),[advanced,setAdvanced]=R.useState(false);
+    const app={advanced,setAdvanced,libraryOpen,setLibraryOpen,selectedNodeId,setSelectedNodeId,act:f=>Promise.resolve(f()),show:(kind,data)=>window.fixtureCalls.push({action:'show',kind,data}),go:route=>window.fixtureCalls.push({action:'go',route}),close:()=>window.fixtureCalls.push({action:'close'})};
     // system: the design's System graph dialog (Settings › This PC › System graph › Open full map, a86ca877/96bffa5c).
     return h(window.UI.Ctx.Provider,{value:app},h(system?window.UI.SystemMapDialog:window.UI.Canvas));}
    window.ReactDOM.createRoot(document.getElementById('root')).render(h(Fixture));
@@ -447,4 +447,17 @@ test('CARDPOLISH declared editable text remains reachable regardless of key or v
  assert.equal(await card.locator('[data-parameter]').count(),3);
  await card.getByRole('button',{name:'+4 more',exact:true}).click();
  assert.equal(await card.getByRole('textbox',{name:'Level root_id',exact:true}).inputValue(),'edited-root_id');
+});
+test('Run in program lists what he sets; engine internals wait for Advanced',async t=>{
+ const raw=fixture(),level=raw.nodes[0];level.engine='host.exec';level.label='Run in program';
+ level.properties=[prop('host','revit','text'),prop('code','','text'),prop('timeout',900,'number'),prop('load_module','acismobj25.dbx','text'),prop('log_sentinel','ARCHHUB_CORE_DONE','text'),prop('min_free_bytes',2147483648,'number')];
+ const page=await mount(t,{raw});await card(page,'level').locator('.node-header').click();
+ const names=async()=>page.locator('[data-node-inspector="level"] input:not([type=checkbox]),[data-node-inspector="level"] textarea,[data-node-inspector="level"] select').evaluateAll(all=>all.map(el=>el.getAttribute('aria-label')).filter(name=>/^Run in program /.test(name||'')).map(name=>name.replace('Run in program ','')));
+ await page.locator('[data-node-inspector="level"]').waitFor();
+ assert.deepEqual(await names(),['host','code','timeout']);
+ assert.doesNotMatch(await page.locator('[data-node-inspector="level"]').innerText(),/load module|log sentinel|min free bytes/i);
+ const more=page.locator('[data-node-inspector="level"]').getByRole('button',{name:'Show advanced',exact:true});await more.click();
+ assert.deepEqual(await names(),['host','code','timeout','load_module','log_sentinel','min_free_bytes'],'the same place shows them, nothing is lost');
+ await page.locator('[data-node-inspector="level"]').getByRole('button',{name:'Hide advanced',exact:true}).click();
+ assert.deepEqual(await names(),['host','code','timeout']);
 });

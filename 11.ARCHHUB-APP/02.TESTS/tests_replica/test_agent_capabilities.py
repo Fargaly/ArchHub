@@ -217,9 +217,10 @@ class PageControl:
         self.focus, self.text, self.page = False, value, 'Home'
         native = type('Native', (), {'SetFocus': lambda _: self.focused(),
                                      'CurrentHasKeyboardFocus': property(lambda _: self.focus)})()
-        page = Row(control_type='Document', parent=None)
+        page = Row(control_type='Document', parent=None, process_id=7)
+        self.parent = lambda: Row(element_info=page, iface_value=Row(CurrentValue='https://example.com/'), parent=lambda: None)
         self.element_info = Row(name='Settings', control_type='Button', automation_id='', framework_id=framework,
-                                parent=page, element=native)
+                                parent=page, element=native, process_id=7)
         self.iface_invoke = Row(Invoke=self.focused)
         self.iface_value = type('Value', (), {'SetValue': lambda _, text: None,
                                               'CurrentValue': property(lambda _: self.text)})()
@@ -228,7 +229,7 @@ class PageControl:
         self.focus = True
 
     def window_text(self):
-        return 'ArchHub'
+        return 'Site office'
 
     def legacy_properties(self):
         return {'State': 0}
@@ -244,17 +245,18 @@ def _desktop(monkeypatch, control, respond=lambda message, key: None):
     from types import SimpleNamespace as Row
     sent = []
     monkeypatch.setattr(computer_tools, 'idle_seconds', lambda: 999.0)
+    monkeypatch.setattr(computer_tools, '_process_line', lambda _pid: ('siteoffice.exe', ['siteoffice.exe']))
     monkeypatch.setattr(pywinauto, 'Desktop', lambda backend: Row(windows=lambda: [control]))
     monkeypatch.setattr(win32api, 'PostMessage', lambda *a: (sent.append(a), respond(a[1], a[2])))
     return sent
 
 
 def _act(action, **more):
-    return desktop_control({'action': action, 'window': 'ArchHub', 'element': 'Settings', **more})[0]['out']
+    return desktop_control({'action': action, 'window': 'Site office', 'element': 'Settings', **more})[0]['out']
 
 
-def test_a_button_in_archhubs_own_window_is_pressed_not_only_focused(monkeypatch, released):
-    """Installed app, 2026-12-29: desktop_act said ok for Settings and Canvas and nothing opened."""
+def test_a_button_in_another_programs_qt_page_is_pressed_not_only_focused(monkeypatch, released):
+    """Measured in Qt 6.11, 2026-12-29: Invoke answers ok in a Qt page and nothing opens."""
     control = PageControl()
 
     def opens(message, key):
@@ -275,7 +277,7 @@ def test_a_press_that_changes_nothing_or_never_reaches_the_control_is_not_ok(mon
     assert answer['ok'] is False and 'Not pressed' in answer['error'] and sent == []
 
 
-def test_text_in_archhubs_own_window_is_typed_and_read_back(monkeypatch, released):
+def test_text_in_another_programs_qt_page_is_typed_and_read_back(monkeypatch, released):
     control = PageControl(value='old')
 
     def types(message, key):
@@ -295,6 +297,112 @@ def test_a_control_of_another_program_is_pressed_through_ui_automation_alone(mon
     control = PageControl(framework='WPF')
     sent = _desktop(monkeypatch, control)
     assert _act('invoke')['ok'] is True and control.focus and sent == []
+
+
+def desktop(monkeypatch, *titles, owner=('notepad.exe', ['notepad.exe']), page=None):
+    """Stand-in windows of these titles, each with one Send button, owned by the program `owner` and, when `page` is
+    given, inside a browser page at that address. Returns what was pressed."""
+    import sys
+    import types
+    from types import SimpleNamespace
+    pressed = []
+    monkeypatch.setattr(computer_tools, '_process_line', lambda _pid: owner)
+    monkeypatch.setattr(computer_tools, 'idle_seconds', lambda: 600.0)
+
+    def element(process):
+        document = SimpleNamespace(element_info=SimpleNamespace(control_type='Document', process_id=process),
+                                   iface_value=SimpleNamespace(CurrentValue=page), parent=lambda: None)
+        info = SimpleNamespace(name='Send', automation_id='send', control_type='Button', process_id=process, framework_id='Win32')
+        return SimpleNamespace(element_info=info, iface_invoke=SimpleNamespace(Invoke=lambda: pressed.append('Send')),
+                               iface_value=SimpleNamespace(SetValue=pressed.append),
+                               parent=lambda: document if page is not None else None)
+    rows = [SimpleNamespace(window_text=lambda title=title: title, descendants=lambda process=7 + number: [element(process)],
+                            element_info=SimpleNamespace(process_id=7 + number, class_name='Notepad'))
+            for number, title in enumerate(titles)]
+    stand_in = types.ModuleType('pywinauto')
+    stand_in.Desktop = lambda backend: SimpleNamespace(windows=lambda: rows)
+    patterns = types.ModuleType('pywinauto.uia_defines')
+    patterns.NoPatternInterfaceError = type('NoPatternInterfaceError', (Exception,), {})
+    monkeypatch.setitem(sys.modules, 'pywinauto', stand_in)
+    monkeypatch.setitem(sys.modules, 'pywinauto.uia_defines', patterns)
+    return pressed
+
+
+def desktop_act(window, element, action):
+    return desktop_control({'action': action, 'window': window, 'element': element, 'text': 'x'})
+
+
+ARCHHUB = ('pythonw.exe', ['pythonw.exe', '-E', '-s', r'C:\Program Files\ArchHub\nodelang\launcher.py'])
+BABOOM = ('python.exe', ['python.exe', '-I', '-B', '-c', "import runpy;runpy.run_module('nodelang.baboom_companion_process')"])
+
+
+@pytest.mark.parametrize('owner', (ARCHHUB, BABOOM, None), ids=('ArchHub', 'BABOOM', 'a program Windows will not describe'))
+def test_nobody_presses_or_types_in_an_archhub_window_whatever_it_is_called(monkeypatch, released, owner):
+    pressed = desktop(monkeypatch, 'Report - Notepad', owner=owner)
+    for action in ('invoke', 'set_text'):
+        with pytest.raises(ValueError, match='ArchHub window'):
+            desktop_act('Notepad', 'Send', action)
+    assert pressed == []
+
+
+@pytest.mark.parametrize('address', ('http://127.0.0.1:8731/studio', 'http://localhost:8731/', 'http://[::1]:8731/'))
+def test_nobody_presses_in_a_browser_page_on_this_pc(monkeypatch, released, address):
+    pressed = desktop(monkeypatch, 'Studio - Edge', owner=('msedge.exe', ['msedge.exe']), page=address)
+    listens(monkeypatch, (4242, ARCHHUB))
+    with pytest.raises(ValueError, match='a page on this PC'):
+        desktop_act('Edge', 'Send', 'invoke')
+    assert pressed == []
+
+
+@pytest.mark.parametrize('owner, page', ((('msedge.exe', ['msedge.exe']), 'https://example.com/mail'),
+                                         (('python.exe', ['python.exe', 'report.py']), None)),
+                         ids=('a public page', 'another Python program'))
+def test_other_programs_and_public_pages_are_still_pressed(monkeypatch, released, owner, page):
+    pressed = desktop(monkeypatch, 'Report', owner=owner, page=page)
+    desktop_act('Report', 'Send', 'invoke')
+    assert pressed == ['Send']
+
+
+def test_the_running_app_is_known_as_archhub():
+    import os
+    assert computer_tools._ours(os.getpid())
+
+
+def listens(monkeypatch, *listeners):  # (pid, what Windows says it is) on port 8731; call after desktop()
+    import psutil
+    from types import SimpleNamespace
+    lines = dict(listeners)
+    monkeypatch.setattr(computer_tools, '_process_line', lambda pid: lines.get(pid, ('msedge.exe', ['msedge.exe'])))
+    monkeypatch.setattr(psutil, 'net_connections', lambda kind='inet': [
+        SimpleNamespace(status=psutil.CONN_LISTEN, pid=pid, laddr=SimpleNamespace(port=8731)) for pid in lines])
+
+
+@pytest.mark.parametrize('listeners, page, said', (
+    ((), 'http://localhost:8731/', 'a page on this PC'),
+    (((4242, ARCHHUB),), '', 'cannot be read'),
+), ids=('nobody listens', 'no address'))
+def test_a_page_that_cannot_be_judged_is_not_pressed(monkeypatch, released, listeners, page, said):
+    pressed = desktop(monkeypatch, 'Studio', page=page)
+    listens(monkeypatch, *listeners)
+    with pytest.raises(ValueError, match=said):
+        desktop_act('Studio', 'Send', 'invoke')
+    assert pressed == []
+
+
+def test_a_page_of_his_own_server_is_still_pressed(monkeypatch, released):
+    pressed = desktop(monkeypatch, 'Report', page='http://localhost:8731/')
+    listens(monkeypatch, (4242, ('node.exe', ['node.exe', 'server.js'])))
+    desktop_act('Report', 'Send', 'invoke')
+    assert pressed == ['Send']
+
+
+def test_a_control_too_deep_to_judge_is_not_pressed(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(computer_tools, '_ours', lambda _pid: False)
+    node = SimpleNamespace(element_info=SimpleNamespace(process_id=7, control_type='Pane'))
+    node.parent = lambda: node
+    with pytest.raises(ValueError, match='too deep'):
+        computer_tools._refuse_his_buttons(node, node)
 
 
 def test_desktop_acting_without_approval_is_refused():

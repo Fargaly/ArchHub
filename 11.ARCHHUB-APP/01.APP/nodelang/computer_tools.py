@@ -9,15 +9,19 @@ agent through the archhub-agent MCP connector.
 - Desktop reads Windows programs through UI Automation (pywinauto, already shipped) and acts only through
   UIA patterns (Invoke, Value): it never moves the mouse or types. A Qt web view (ArchHub's own window)
   answers those and does nothing, so there it posts the keys to that one window, never to the keyboard. It
-  refuses to act while the person is using the PC (GOVERNANCE F13).
+  refuses to act while the person is using the PC (GOVERNANCE F13), and never acts in ArchHub's or BABOOM's windows or in a page ArchHub or BABOOM serves.
 - A click, a fill, an invoke or a set_text can send or change something outside the document, so each
   one waits for the Approve card on the canvas (session_files) and for agents (command_registry).
 """
 from __future__ import annotations
 
+import ipaddress
+import logging
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Mapping
+from urllib.parse import urlsplit
 
 ACTING = {'browse.page': frozenset({'click', 'fill'}), 'desktop.control': frozenset({'invoke', 'set_text'})}
 BROWSE_ACTIONS = ('read', 'extract', 'click', 'fill')
@@ -126,7 +130,6 @@ def browse_page(params: Mapping[str, object], feeds: Mapping[str, object] | None
     url = str(feeds.get('url') or params.get('url') or '').strip()
     action = str(params.get('action') or 'read')
     selector = str(params.get('selector') or '').strip()
-    from urllib.parse import urlsplit
     if not _SCHEMES.match(url):
         raise ValueError('Give an http or https address.')
     host = urlsplit(url).hostname or ''
@@ -182,6 +185,89 @@ def _element(window, name):
         if name in (info.name, info.automation_id):
             return element
     raise ValueError('No element named %r in %r.' % (name, window.window_text()))
+
+
+def _process_line(pid):
+    """(program name, command line) of a process, or None when Windows will not say."""
+    import psutil
+    try:
+        process = psutil.Process(pid)
+        if process.name().casefold().startswith('qtwebengine'):  # ArchHub's page renderer: its owner answers for it
+            process = process.parent() or process
+        return process.name().casefold(), process.cmdline()
+    except (psutil.Error, TypeError, ValueError) as error:  # the caller counts it as ArchHub's and refuses
+        logging.getLogger(__name__).debug('Process %s gave no description: %s', pid, type(error).__name__)
+        return None
+
+
+def _ours(pid):
+    """Is this ArchHub or BABOOM, whose windows carry the person's own Run, Approve and Send? A process Windows will
+    not describe counts as one of them."""
+    line = _process_line(pid)
+    if pid == os.getpid() or line is None:
+        return True
+    name, command = line
+    return name.startswith(('archhub', 'baboom')) or (name.startswith('python')
+                                                      and any('nodelang' in part.casefold() for part in command))
+
+
+def _on_this_pc(address):
+    parts = urlsplit(address)
+    host = (parts.hostname or '').rstrip('.')
+    if parts.scheme not in ('http', 'https') or not host:
+        return False
+    if host == 'localhost' or host.endswith('.localhost'):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_unspecified
+
+
+_BROWSERS = ('msedge', 'chrome', 'firefox', 'brave', 'opera', 'vivaldi', 'msedgewebview2', 'chromium')
+
+
+def _served_by_us(address):
+    """Who listens on the page's port. When that cannot be known: yes."""
+    import psutil
+    parts = urlsplit(address)
+    try:
+        port = parts.port or (443 if parts.scheme == 'https' else 80)
+        owners = {row.pid for row in psutil.net_connections(kind='tcp')
+                  if row.status == psutil.CONN_LISTEN and row.laddr.port == port}
+    except (psutil.Error, OSError, ValueError) as error:
+        logging.getLogger(__name__).debug('Who serves this page is not known: %s', type(error).__name__)
+        return True
+    # 4 is Windows' own web service, not ArchHub
+    return not owners or any(pid is None or pid != 4 and _ours(pid) for pid in owners)
+
+
+def _refuse_his_buttons(window, element):
+    """No agent presses or types in ArchHub's own windows or in a page ArchHub or BABOOM serves:
+    that would be the person's Run, Approve or Send. Judged by the process that gets the call, never by a title."""
+    if _ours(window.element_info.process_id) or _ours(element.element_info.process_id):
+        raise ValueError('Not done: that is an ArchHub window, or one Windows will not describe. '
+                         'Its buttons are for the person, not for an agent.')
+    node = element
+    for _ in range(64):  # up to the window: a page can sit inside another page
+        if node is None:
+            return
+        if node.element_info.control_type == 'Document':
+            try:
+                address = str(node.iface_value.CurrentValue or '')
+            except Exception as error:  # noqa: BLE001 - a document with no address is no web page
+                logging.getLogger(__name__).debug('A document gave no address: %s', type(error).__name__)
+                address = ''
+            if not address:
+                line = _process_line(node.element_info.process_id)
+                if line is None or line[0].removesuffix('.exe') in _BROWSERS:
+                    raise ValueError('Not done: the address of this page cannot be read, so it may be one ArchHub serves.')
+            if _on_this_pc(address) and _served_by_us(address):
+                raise ValueError('Not done: that is a page on this PC that ArchHub or BABOOM may serve. '
+                                 'Its buttons are for the person, not for an agent.')
+        node = node.parent()
+    raise ValueError('Not done: this control sits too deep to tell which page it is in.')
 
 
 def _in_qt_page(element):
@@ -291,6 +377,7 @@ def desktop_control(params: Mapping[str, object], feeds: Mapping[str, object] | 
     title, row, result = window.window_text(), _row(element), {'ok': True}  # read first: a press can remove the control
     text, in_page = str(params.get('text') or ''), _in_qt_page(element)
     settle = _int(params, 'settle_s', 2, 1, 30)
+    _refuse_his_buttons(window, element)  # last, on the very control about to be pressed
     if action == 'invoke':
         from pywinauto.uia_defines import NoPatternInterfaceError
         try:

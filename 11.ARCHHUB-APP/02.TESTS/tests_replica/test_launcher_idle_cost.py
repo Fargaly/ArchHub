@@ -303,3 +303,56 @@ def test_delivery_events_parsed_once_identical():
         assert json.dumps(cold, sort_keys=True) == json.dumps(warm, sort_keys=True) and len(cold) == 40
         warm["agent:session:0"]["addressed"]["status"] = "changed by a caller"
         assert mb.delivery_events(history, parent)["agent:session:0"]["addressed"]["status"] == "ok"
+
+
+def test_the_agent_check_reads_the_whole_process_list_only_for_an_agent_program(monkeypatch):
+    """85 ms per read with the 1,000 programs on the founder's PC, every 5 seconds."""
+    import psutil
+    from nodelang import agent_runtime_registry as registry
+    names = {1: "explorer.exe", 2: "claude.exe"}
+    reads, clock = [], [100.0]
+
+    class Program:
+        def __init__(self, pid=0):
+            self.pid = pid
+            if pid and pid not in names:
+                raise psutil.NoSuchProcess(pid)
+
+        def name(self):
+            if names[self.pid] is None:
+                raise psutil.AccessDenied(self.pid)
+            return names[self.pid]
+
+        def username(self):
+            return "he"
+
+        def create_time(self):
+            return 50.0 + self.pid
+
+        def cmdline(self):
+            return [names[self.pid]]
+
+    monkeypatch.delenv("ARCHHUB_TEST_STATE_DIR", raising=False)
+    monkeypatch.setattr(psutil, "Process", Program)
+    monkeypatch.setattr(psutil, "pids", lambda: list(names))
+    monkeypatch.setattr(registry.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(registry, "_kept_processes", (float("-inf"), {}))
+    monkeypatch.setattr(registry, "_runtime_process_cache", {})
+    monkeypatch.setattr(registry, "_runtime_process_table", lambda: reads.append(1) or {
+        pid: {"name": (name or "guard.exe").casefold(), "ppid": 0} for pid, name in names.items()})
+
+    def seen():
+        return sorted(row["pid"] for row in registry.discover_runtime_processes()["processes"])
+
+    assert seen() == [2] and len(reads) == 1
+    names[3] = "notepad.exe"
+    assert seen() == [2] and len(reads) == 1        # another program started: no whole read
+    names[4] = "Codex.exe"
+    assert seen() == [2, 4] and len(reads) == 2     # an agent started: shown at once
+    del names[2]
+    assert seen() == [4] and len(reads) == 2        # an agent ended: gone at once
+    names[5] = None
+    assert seen() == [4] and len(reads) == 3        # a refused name is never guessed
+    names[3] = "claude.exe"                         # the id now belongs to another program
+    clock[0] += registry.PROCESS_NODE["params"]["full_list_seconds"]
+    assert seen() == [3, 4] and len(reads) == 4

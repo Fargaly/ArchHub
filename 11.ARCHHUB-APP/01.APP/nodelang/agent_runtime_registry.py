@@ -193,6 +193,43 @@ def _runtime_process_table():
     return {process.pid:process.info for process in psutil.process_iter(['name','ppid'])}
 
 
+# Windows gives a used id to another program at times: all names are read again after this many seconds.
+PROCESS_NODE = {'id': 'agents.processes', 'params': {'full_list_seconds': 60.0}}
+_AGENT_EXECUTABLES = {name for definition in RUNTIMES.values() for name in definition['executables']} | {
+    'node', 'goose', 'antigravity', 'chatgpt', 'opencode-desktop'}
+_kept_processes = (float('-inf'), {})   # (when all were read, {pid: {name, ppid}})
+
+
+def _processes():
+    """Every running process, read whole only when an agent's program may have started.
+
+    The whole list costs 85 ms with the 1,000 programs on the founder's PC, every 5 seconds; the ids alone cost 2 ms.
+    A program that is no agent's is kept with its name only: nothing asks for its parent.
+    """
+    import psutil
+    global _kept_processes
+    read_at, kept = _kept_processes
+    if time.monotonic() - read_at < PROCESS_NODE['params']['full_list_seconds']:
+        running = set(psutil.pids())
+        table = {pid: row for pid, row in kept.items() if pid in running}
+        for pid in running - kept.keys():
+            try:
+                name = psutil.Process(pid).name().casefold()
+            except psutil.NoSuchProcess:
+                continue   # it ended meanwhile
+            except (psutil.Error, OSError):
+                break      # its name is refused: the whole list knows it
+            if Path(name).stem in _AGENT_EXECUTABLES:
+                break
+            table[pid] = {'name': name, 'ppid': None}
+        else:
+            _kept_processes = (read_at, table)
+            return table
+    table = _runtime_process_table()
+    _kept_processes = (time.monotonic(), table)
+    return table
+
+
 def discover_runtime_processes():
     """One snapshot; fresh generations guard cached metadata, never PID alone."""
     if 'ARCHHUB_TEST_STATE_DIR' in os.environ:
@@ -200,19 +237,18 @@ def discover_runtime_processes():
     import psutil
     global _runtime_process_cache
     deadline = time.monotonic() + .3
-    table = _runtime_process_table()
+    table = _processes()
     processes = {}
     cache = {}
     candidates = {}
     apps = set()  # agents whose desktop app is open: running, with no terminal session of its own
     complete = True
     username = psutil.Process().username()
-    executable_names = {name for definition in RUNTIMES.values() for name in definition['executables']} | {'node','goose','antigravity','chatgpt','opencode-desktop'}
     for index, (pid, info) in enumerate(table.items()):
         if index >= 8192 or time.monotonic() >= deadline:
             complete = False
             break
-        if Path(info.get('name') or '').stem.casefold() not in executable_names:
+        if Path(info.get('name') or '').stem.casefold() not in _AGENT_EXECUTABLES:
             continue
         try:
             process = psutil.Process(pid)

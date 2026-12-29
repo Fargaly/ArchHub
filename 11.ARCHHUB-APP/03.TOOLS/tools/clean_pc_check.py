@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
-import ctypes
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -29,7 +28,7 @@ import winreg
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.fresh_machine_check import require_disposable_account
-from tools.real_app_check.real_app_check import HiddenDesktop, RunJob
+from tools.real_app_check.real_app_check import RunJob
 
 CHECK_NODE = {'id': 'tool.clean_pc_check', 'params': {
     'install_timeout_seconds': 900, 'boot_timeout_seconds': 900, 'programs_timeout_seconds': 2400,
@@ -673,15 +672,14 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
     with ExitStack() as cleanup:
         job = RunJob()
         cleanup.callback(job.close)
-        desktop = HiddenDesktop(job)
-        cleanup.callback(desktop.close)
-        shown = desktop.spawn(subprocess.list2cmdline([os.path.join(os.environ['SystemRoot'], 'System32', 'cscript.exe'), '//B',
-                                                       '//Nologo', str(app / 'ArchHub.vbs')]), cwd=str(app), env=env)
-        cleanup.callback(desktop.k32.CloseHandle, shown.hProcess)
-        cleanup.callback(desktop.k32.CloseHandle, shown.hThread)
+        # On the normal desktop, as a person opens it: ArchHub refuses his state on any other one. This PC has no screen to
+        # disturb, and the window is drawn offscreen.
+        shown = subprocess.Popen([os.path.join(os.environ['SystemRoot'], 'System32', 'cscript.exe'), '//B', '//Nologo',
+                                  str(app / 'ArchHub.vbs')], cwd=str(app), env=env)
+        job.adopt(int(shown._handle))
 
         def alive():
-            if desktop.k32.WaitForSingleObject(shown.hProcess, 0) == 0:
+            if shown.poll() is not None:
                 raise Failed('ArchHub closed before it was ready')
             try:
                 port = int((state / 'nograph-http-port').read_text(encoding='ascii'))
@@ -695,9 +693,7 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
 
         attempt(broken, 'STEP 3 (ArchHub opens)', opens)
         if broken:
-            code = ctypes.c_ulong()
-            desktop.k32.GetExitCodeProcess(ctypes.c_void_p(shown.hProcess), ctypes.byref(code))
-            why_closed(state, 'none, it still runs' if code.value == 259 else code.value)
+            why_closed(state, 'none, it still runs' if shown.poll() is None else shown.poll())
 
         python = str(app / '.venv' / 'Scripts' / 'python.exe')
         if not os.path.isfile(python):  # every later step is run by the app's own Python
@@ -723,13 +719,16 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
             return 'offline it stays open; the network is back, nothing is pressed'
 
         def programs_arrive():
-            _until(lambda: ready() == set(BASE), remaining(params['programs_timeout_seconds']),
+            # alive() ends the wait at once when ArchHub has closed: nothing arrives after that
+            _until(lambda: ready() == set(BASE) and alive(), remaining(params['programs_timeout_seconds']),
                    lambda: 'these programs did not arrive: ' + ', '.join(sorted(set(BASE) - ready())))
             outside = new_process_environment()
             return 'started outside ArchHub: ' + ', '.join('%s %s' % (name, starts(name, outside)) for name in BASE.values())
 
         def settings_reads():
             # the probe waits for the downloads itself and still needs time to say which one did not arrive
+            if shown.poll() is not None:
+                raise Failed('ArchHub is not open, so nothing arrives by itself')
             seconds = remaining(params['programs_timeout_seconds'])
             return probe(SETTINGS, str(max(60, seconds - 420)), seconds=seconds)
 

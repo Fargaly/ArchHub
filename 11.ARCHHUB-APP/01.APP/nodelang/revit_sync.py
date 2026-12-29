@@ -54,6 +54,7 @@ result = rows;
 
 # The bridge puts the script inside a method; the last lines close it so a class can sit beside it (the only way
 # to tell Revit not to wait for a locked central), then reopen a method for the bridge's own closing lines.
+# What the sync borrowed goes back, as with Revit's Synchronize Now; a workset he opened as editable stays his.
 _SYNC_ONE = """System.AppDomain.CurrentDomain.SetData(%(key)s, null);
 var title = %(title)s;
 Document doc = null;
@@ -73,7 +74,7 @@ else {
         sync.Comment = %(comment)s;
         sync.Compact = false;
         var back = new RelinquishOptions(false);
-        back.CheckedOutElements = true;
+        back.CheckedOutElements = back.ViewWorksets = back.FamilyWorksets = back.StandardWorksets = true;
         sync.SetRelinquishOptions(back);
         doc.SynchronizeWithCentral(central, sync);
         result = new[] { "SYNCED", System.DateTime.Now.ToString("s") };

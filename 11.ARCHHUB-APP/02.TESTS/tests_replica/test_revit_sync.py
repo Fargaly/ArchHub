@@ -1,6 +1,7 @@
 """Sync to central runs only on his typed order, once, on the named models. Revit is a stand-in here."""
 import datetime
 import json
+import re
 
 import pytest
 
@@ -278,6 +279,20 @@ def test_a_synced_answer_the_model_does_not_show_is_reported_with_both(revit, tm
     monkeypatch.setattr(revit_sync, "_state", lambda run, port, title: {"has_all_central_changes": False})
     result = Long(revit).sync(tmp_path)
     assert result["outcome"] == "SYNCED" and result["warning"] and result["state"] == {"has_all_central_changes": False}
+
+
+def test_a_sync_gives_back_what_it_borrowed_and_leaves_him_the_worksets_he_opened(revit, monkeypatch):
+    """After a real sync five new views stayed his, so nobody else could edit them."""
+    sent, plain = [], revit.run
+    monkeypatch.setattr(revit, "run", lambda port, code, wait=None: (sent.append(code), plain(port, code, wait))[1])
+    assert revit.sync([typed("sync P1-BH-ARCH_sam")], ["P1-BH-ARCH_sam"], "sync P1-BH-ARCH_sam")["ok"]
+    [script] = [code for code in sent if "SynchronizeWithCentral(" in code]
+    given = {name: value == "true"
+             for left, value in re.findall(r"((?:back\.\w+ = )+)(true|false);", script) for name in re.findall(r"back\.(\w+)", left)}
+    assert "new RelinquishOptions(false)" in script and script.index("SetRelinquishOptions(back)") < script.index("doc.SynchronizeWithCentral(")
+    assert {name for name, back in given.items() if back} == {
+        "CheckedOutElements", "ViewWorksets", "FamilyWorksets", "StandardWorksets"}
+    assert not given.get("UserWorksets")
 
 
 def test_a_slow_listing_that_answers_on_the_third_try_is_asked_again(revit, tmp_path):

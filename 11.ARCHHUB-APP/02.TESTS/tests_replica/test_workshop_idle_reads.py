@@ -1,0 +1,98 @@
+"""An idle Workshop reads nothing: 2026-12-29 the installed app spent a core re-reading 874 waiting messages and
+their ~80,000 receipts every second, because a waiting message counted as progress on every tick."""
+import os
+import time
+from types import SimpleNamespace
+
+import psutil
+import pytest
+
+from nodelang import workshop_mailbox as mb
+
+
+@pytest.fixture
+def database(tmp_path):
+    path = tmp_path / 'messages.sqlite3'
+    with mb.application_history(database=path):
+        pass
+    return path
+
+
+class Doors:
+    def __init__(self):
+        self.pushed = []
+
+    def inject(self, target, text, *, message_id, **_):
+        self.pushed.append((target['id'], message_id))
+        return {'status': 'injected', 'dispatch_attempted': True}
+
+
+def declare(database, session, role):
+    process = psutil.Process(os.getpid())
+    peer = SimpleNamespace(pid=process.pid, created_at=process.create_time(), cwd=os.getcwd())
+    return mb.call('declare', {'task': 'Idle reads', 'paths': [os.getcwd()], 'status': 'working',
+                               'request_id': 'unassigned', 'role': role}, {'threadId': session},
+                   database=database, peer=peer)
+
+
+def post(history, count, target, key):
+    history._db.execute("CREATE TABLE IF NOT EXISTS workshop_waiting(message_id TEXT PRIMARY KEY, target TEXT NOT NULL)")
+    ids = []
+    with history._transaction(write=True):
+        for number in range(count):
+            row = history.append(mb.ROOM, author='Writer [writer]', content='To %s:\nnote %d' % (target, number),
+                                 category=mb.CATEGORY, idempotency_key='%s-%d' % (key, number))
+            history._db.execute('INSERT INTO workshop_waiting VALUES(?,?)', (row['id'], target))
+            ids.append(row['id'])
+    return ids
+
+
+def counting(monkeypatch):
+    read = []
+    real = mb.delivery_events
+    monkeypatch.setattr(mb, 'delivery_events', lambda history, message: (read.append(message['id']), real(history, message))[1])
+    return read
+
+
+def test_idle_ticks_over_a_thousand_waiting_messages_read_none_of_them(database, monkeypatch):
+    with mb.application_history(database=database) as history:
+        ids = post(history, 1200, 'coordinator', 'backlog')
+        worker = mb.WorkshopInjection(None, Doors())
+        now = time.time()
+        for _ in range(12):   # the start-up read of the room is 128 rows a tick
+            worker._tick(history, now)
+        read = counting(monkeypatch)
+        probes, real = [], mb.read_declarations
+        monkeypatch.setattr(mb, 'read_declarations', lambda *a, **k: (probes.append(1), real(*a, **k))[1])
+        for second in range(1, 9):   # no watcher pass due
+            worker._tick(history, now + second)
+        assert read == [] and probes == []
+        worker._tick(history, now + 11)   # the watcher's pass: the roster, not the waiting mail
+        assert read == [] and len(probes) == 1
+        new = post(history, 1, 'coordinator', 'later')
+        worker._tick(history, now + 12)
+        assert set(read) == set(new)   # only the note that is new
+        read.clear()
+        worker._tick(history, now + 13)   # its addressed/attempt rows, if any, are its own
+        assert set(read) <= set(new)
+        read.clear()
+        history.append(mb.ROOM, author='Writer [writer]', content='a room note', category=mb.CATEGORY,
+                       reply_to=ids[5], idempotency_key='reply-to-one')
+        worker._tick(history, now + 14)
+        assert set(read) == {ids[5]}   # a row answering it makes that one message worth reading again
+
+
+def test_an_absent_agent_returning_gets_its_waiting_mail_in_order(database):
+    doors = Doors()
+    with mb.application_history(database=database) as history:
+        ids = post(history, 3, 'coordinator', 'held')
+        worker = mb.WorkshopInjection(None, doors)
+        now = time.time()
+        for second in range(4):
+            worker._tick(history, now + second)
+        assert doors.pushed == []
+    declare(database, 'returner', 'coordinator')
+    with mb.application_history(database=database) as history:
+        for second in range(4, 9):   # before the next watcher pass is due
+            worker._tick(history, now + second)
+    assert doors.pushed == [('returner', message + ':initial') for message in reversed(ids)]

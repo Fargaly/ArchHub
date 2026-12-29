@@ -1271,7 +1271,11 @@ class WorkshopInjection:
         self._settled = set()
         self._replies_done = set()  # replies whose "answered" receipts are written; never re-read per tick
         self._waiting_roster = ()   # the declared roster (count, newest update) at the last full pass
-        self._progress = True       # the last full pass delivered or settled something
+        self._progress = True       # True: read every pending message again on the next tick
+        # Pending messages a pass could not move; read again only after a new row answering them (receipt, reply) or a
+        # change of the roster or of who is running. _held: waiting on a paused agent, retried at the watcher's pace.
+        self._still, self._held, self._live = set(), set(), frozenset()
+        self._seen = 0              # the room's newest sequence already accounted for
         self._tick_lock = threading.Lock()
         self.last_error = None
         self._reads, self._reads_lock = {}, threading.Lock()
@@ -1553,18 +1557,39 @@ class WorkshopInjection:
         direct = message_id is not None
         cutoff = datetime.fromtimestamp(now - self.backfill_seconds, timezone.utc).isoformat()
         with history._transaction():
+            last = (history._db.execute("SELECT last_sequence FROM conversations WHERE id=?", (ROOM,)).fetchone() or (0,))[0]
             rows = history._db.execute("SELECT * FROM messages WHERE conversation_id=? AND public=1 "
                 "AND category=? AND sequence>? AND idempotency_key NOT LIKE 'workshop-escalation:%' ORDER BY sequence LIMIT 128", (ROOM, CATEGORY, self._cursor)).fetchall()
-            latest = history._db.execute("SELECT * FROM messages WHERE conversation_id=? AND public=1 "
-                "AND category=? AND idempotency_key NOT LIKE 'workshop-escalation:%' ORDER BY sequence DESC LIMIT 128", (ROOM, CATEGORY)).fetchall()
             if message_id is not None:
                 rows = history._db.execute("SELECT * FROM messages WHERE conversation_id=? AND id=?",
                     (ROOM, message_id)).fetchall()
-                latest = []
-        waiting_rows = []
-        if history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_waiting'").fetchone():
-            waiting_rows = history._db.execute("SELECT m.* FROM workshop_waiting w CROSS JOIN messages m ON m.id=w.message_id "
-                "WHERE m.conversation_id=? ORDER BY m.sequence LIMIT 2000", (ROOM,)).fetchall()
+        # Mail waiting for an absent holder only moves when the declared roster changes: one SQL read, no probes.
+        roster = _roster(history._db)
+        if self._progress or roster != self._waiting_roster:
+            self._still.clear()
+        elif last > self._seen:   # every receipt and reply is a row naming the message it answers
+            # The receipts this loop writes itself before a delivery say nothing new about the message.
+            self._still.difference_update(row[0] for row in history._db.execute(
+                "SELECT reply_to FROM messages WHERE conversation_id=? AND sequence>? AND reply_to IS NOT NULL "
+                "AND NOT (author=? AND category=? AND json_extract(content,'$.event') IN "
+                "('addressed','attempt','native-control','paused'))",
+                (ROOM, self._seen, DELIVERY_AUTHOR, DELIVERY_CATEGORY)))
+        self._still.discard(message_id)
+        due = now - self._watched_at >= WATCH_NODE["params"]["check_seconds"]
+        if due:
+            self._still -= self._held
+        news = bool(direct or rows or self._progress or roster != self._waiting_roster or (due and last != self._seen)
+                    or any(key not in self._still for key in self._pending))
+        if not (news or due):
+            # Idle: nothing new, no movable work, no watcher pass due. The roster scan probes every declared process.
+            return
+        latest, waiting_rows = [], []
+        if news:
+            if not direct:
+                latest = history._db.execute("SELECT * FROM messages WHERE conversation_id=? AND public=1 "
+                    "AND category=? AND idempotency_key NOT LIKE 'workshop-escalation:%' ORDER BY sequence DESC LIMIT 128", (ROOM, CATEGORY)).fetchall()
+            if history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_waiting'").fetchone():
+                waiting_rows = history._db.execute("SELECT m.* FROM workshop_waiting w CROSS JOIN messages m ON m.id=w.message_id WHERE m.conversation_id=? ORDER BY m.sequence LIMIT 2000", (ROOM,)).fetchall()
         latest += waiting_rows
         waiting_ids = {row["id"] for row in waiting_rows}
         for raw in [*rows, *latest]:
@@ -1573,21 +1598,13 @@ class WorkshopInjection:
                     and (str(message.get("created_at") or "") >= cutoff or message["id"] in waiting_ids)):
                 self._pending[message["id"]] = message["sequence"]
         replies = [raw for raw in [*rows, *latest] if raw["reply_to"] is not None and raw["id"] not in self._replies_done]
-        # Mail waiting for an absent holder only moves when the declared roster changes: one SQL read, no probes.
-        roster = _roster(history._db)
-        # Pending mail is worth a pass while the last pass made progress or the roster changed; a backlog that the
-        # last pass could not move (its holders are absent) waits for a new declaration.
-        movable = bool(self._pending) and (self._progress or roster != self._waiting_roster)
-        if not (direct or rows or replies or movable
-                or now - self._watched_at >= WATCH_NODE["params"]["check_seconds"]):
-            # Idle: nothing new, no movable work, no watcher pass due. The roster scan probes every declared process.
-            if rows:
-                self._cursor = rows[-1]["sequence"]
-            return
         # Process liveness probes must not keep SQLite readers blocking a sender's COMMIT.
         declarations = _Known(read_declarations(history._db, include_archived=True, shared=True))   # names indexed once per tick
         declared = max(["", *(row.get("updated_at", "") for row in declarations)])
-        self._waiting_roster, self._progress = roster, False
+        live_now = frozenset(_resolver(declarations).live)
+        if live_now != self._live:   # an agent started or stopped without a new declaration
+            self._still.clear()
+            self._live = live_now
         if len(self._replies_done) > 10000:
             self._replies_done.clear()  # shortcut: bounded memory; a cleared reply is only re-checked once
         # Replies are new room notes even when their parent has settled.
@@ -1611,12 +1628,18 @@ class WorkshopInjection:
             self._replies_done.add(raw["id"])
         if rows:
             self._cursor = rows[-1]["sequence"]
-        if not direct and self._watch(history, now, declarations):
-            self._progress = True
-            return
+        self._waiting_roster, self._progress = roster, False
+        if not direct:
+            self._seen = last
+            if self._watch(history, now, declarations):
+                return
+        if not news:
+            return   # only the watcher was due
         for message_id, _sequence in sorted(self._pending.items(), key=lambda item:item[1], reverse=True):
             if self._stop.is_set():
                 return
+            if message_id in self._still:
+                continue
             with history._transaction():
                 message = history.get(ROOM, message_id, principal=DELIVERY_AUTHOR)
                 if message is None:
@@ -1625,7 +1648,6 @@ class WorkshopInjection:
                 recorded = delivery_events(history, message)
             if message["id"] in waiting_ids and _settle_waiting(history, message, declarations):
                 self._pending.pop(message["id"], None)
-                self._progress = True
                 continue
             routing = _routing(message)
             control_data = routing.get("native_control") if routing else None
@@ -1661,7 +1683,7 @@ class WorkshopInjection:
                 recipients = _resolve(history, message, declarations)
             controls = [events["native-control"] for events in recorded.values() if "native-control" in events]
             asks_for_reply = _asks_for_reply(message)
-            settled = bool(recipients)
+            settled, held = bool(recipients), False
             for recipient in recipients:
                 if "[" + recipient["session"] + "]" in message["author"] or message["author"] == recipient["agent"]:
                     continue
@@ -1697,7 +1719,7 @@ class WorkshopInjection:
                             _delivery_receipt(history, message, recipient, "paused", now=now)
                             record_activity(history, DELIVERY_AUTHOR, "paused", message["id"],
                                 recipient=recipient["session"])
-                        settled = False
+                        settled, held = False, True
                         continue  # held, not dropped: pushed once the agent is under its cap again
                     native_id, runtime = recipient.get("native_session_id"), recipient.get("runtime")
                     dispatch = self.transport is not None and runtime in ("claude", "codex", "opencode") and bool(native_id)
@@ -1730,12 +1752,12 @@ class WorkshopInjection:
                     delivery_outcome(outcome.get("status", "uncertain"), outcome.get("dispatch_attempted")),
                     public_delivery_reason(outcome.get("delivery_reason", "")))
                 if not direct:
-                    self._progress = True
                     return  # The app yields between effects; a direct send completes its own recipients.
+            (self._held.add if held else self._held.discard)(message["id"])
+            self._still.add(message["id"])
             if settled:
                 self._pending.pop(message["id"], None)
                 self._settled.add(message["id"])
-                self._progress = True
 
 
 def _text(value, label, maximum):

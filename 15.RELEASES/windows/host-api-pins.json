@@ -1,0 +1,84 @@
+{
+  "schema": "archhub-host-api-pins/v1",
+  "revit": {
+    "2020": {
+      "RevitAPI.dll": {
+        "size": 27434888,
+        "sha256": "f5b567315bc86794b3df47ff88ab5c46c39cbd766669651e35b6b7b58a6918a3",
+        "file_version": "20.2.12.1"
+      },
+      "RevitAPIUI.dll": {
+        "size": 2752392,
+        "sha256": "45cffbed0eabf9d236bb91f4360ec4f3529cd373e9f64455c9d943ed3d4b3751",
+        "file_version": "20.2.12.1"
+      }
+    },
+    "2023": {
+      "RevitAPI.dll": {
+        "size": 32812832,
+        "sha256": "6c9737a59ced9f9abcda282e7bd7a04b456a9f8bca187729ba7fa459505a7547",
+        "file_version": "23.1.70.22"
+      },
+      "RevitAPIUI.dll": {
+        "size": 2650400,
+        "sha256": "57393f8f914e3b42257576ced474d8e935896c5229b1ec1eb1a7b0cca3fe42c7",
+        "file_version": "23.1.70.22"
+      }
+    },
+    "2024": {
+      "RevitAPI.dll": {
+        "size": 33583904,
+        "sha256": "d5c3ec1da9f985b2042f3b262d80bab0123c3ccc6458281a164a3de0cfa63b09",
+        "file_version": "24.1.11.26"
+      },
+      "RevitAPIUI.dll": {
+        "size": 2760480,
+        "sha256": "f6f1a2471bb38d943bf078f0910fe670461775fdb11a625839210d987dc8786c",
+        "file_version": "24.1.11.26"
+      }
+    },
+    "2025": {
+      "RevitAPI.dll": {
+        "size": 33960280,
+        "sha256": "b164dbdfb69087a700ba24c81175097dfa3c5a49f88bb19e8d82cf5c744f5173",
+        "file_version": "25.4.60.9"
+      },
+      "RevitAPIUI.dll": {
+        "size": 2887000,
+        "sha256": "df69e795b62feafe779ca9f10e71643d4c5dbc81f9ee67ca5bf1c330efc94437",
+        "file_version": "25.4.60.9"
+      }
+    },
+    "2027": {
+      "RevitAPI.dll": {
+        "size": 34030936,
+        "sha256": "aeedd233e3b7f941d1107c93bd487756459da9e3870e853a4dc7945e80ccdf97",
+        "file_version": "27.3.0.28"
+      },
+      "RevitAPIUI.dll": {
+        "size": 3346264,
+        "sha256": "427110c8e2fcda299139b62c0aa3ff1304bdd4c7a71ee1b1e77d8cc1daa10e6d",
+        "file_version": "27.3.0.28"
+      }
+    }
+  },
+  "autocad": {
+    "2026": {
+      "acmgd.dll": {
+        "size": 3576096,
+        "sha256": "ac0bb730a3f2e70199c182e595405ae65203e8fbf057e20835034f093ff67864",
+        "file_version": "25.1.74.0"
+      },
+      "acdbmgd.dll": {
+        "size": 6754592,
+        "sha256": "cf74f78a3afbdf81301b11f3faa3067860d8529f320b8a73679cef5fdf93b88e",
+        "file_version": "25.1.74.0"
+      },
+      "accoremgd.dll": {
+        "size": 1010968,
+        "sha256": "0292352a48b2b4954caa709cd28c13c6255838b8d6520c09a4e93b77e822089e",
+        "file_version": "25.1.74.0"
+      }
+    }
+  }
+}

@@ -91,19 +91,31 @@ def _valid_build_notes(notes: str, build_id: str, built_at: str, asset_sha: str)
             and ("SHA256 %s: %s\n" % (qu.ASSET_NAME, asset_sha)) in tail)
 
 
-# The API assemblies build_host_bridges.ps1 compiles each stable year against.
+# The host API assemblies each stable year is pinned against (host-api-pins.json).
 HOST_SDK_FILES = {"revit": ("Revit", ("RevitAPI.dll", "RevitAPIUI.dll")),
                   "autocad": ("AutoCAD", ("acmgd.dll", "acdbmgd.dll", "accoremgd.dll"))}
+HOST_PINS_SCHEMA = "archhub-host-api-pins/v1"
 
 
-def missing_host_sdks(program_files) -> list:
-    """Each stable host year whose SDK this machine lacks, checked before any long compile."""
+def missing_host_pins(pins_path) -> list:
+    """Each stable host year the committed pins do not cover, checked before any long compile."""
+    try:
+        pins = json.loads(Path(pins_path).read_bytes())
+    except (OSError, ValueError):
+        pins = None
+    if not isinstance(pins, dict) or pins.get("schema") != HOST_PINS_SCHEMA:
+        pins = {}
+
+    def pinned(row):
+        return (isinstance(row, dict) and type(row.get("size")) is int and row["size"] > 0
+                and re.fullmatch(r"[0-9a-f]{64}", str(row.get("sha256"))) is not None)
+
     missing = []
     for host, years in STABLE_HOST_YEARS.items():
-        product, names = HOST_SDK_FILES[host]
+        names = HOST_SDK_FILES[host][1]
         for year in years:
-            folder = Path(program_files) / "Autodesk" / f"{product} {year}"
-            absent = [name for name in names if not (folder / name).is_file()]
+            rows = (pins.get(host) or {}).get(str(year)) or {}
+            absent = [name for name in names if not pinned(rows.get(name))]
             if absent:
                 missing.append(f"{host} {year} ({', '.join(absent)})")
     return missing
@@ -444,9 +456,9 @@ def preview_publication(directory, report, mode, phase, stable_id, preview_id, p
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["--missing-host-sdks"] and len(argv) == 2:
+    if argv[:1] == ["--missing-host-pins"] and len(argv) == 2:
         # Build preflight: a plain argument, so every Windows shell passes it unchanged.
-        missing = missing_host_sdks(argv[1])
+        missing = missing_host_pins(argv[1])
         print("; ".join(missing))
         return 1 if missing else 0
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])

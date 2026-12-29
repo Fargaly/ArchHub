@@ -20,12 +20,17 @@ param(
     # install never overwrites a DLL a running Revit or AutoCAD has loaded.
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[A-Za-z0-9._-]{1,128}$')]
-    [string]$BuildId
+    [string]$BuildId,
+    # packaging/windows/host-api-pins.json of the same snapshot: the host years
+    # to build and the size and SHA-256 of each year's Autodesk API assemblies.
+    [Parameter(Mandatory = $true)]
+    [string]$PinsPath
 )
 
-# Build the authenticated host bridges once per host year installed on this
-# build machine, each against that year's own API assemblies, and write the
-# index setup reads (HOST_ARTIFACTS.json):
+# Build the authenticated host bridges once per host year in the committed host
+# API pins, each against that year's own API assemblies (the installed ones, or
+# the NuGet reference packages the projects fall back to), and write the index
+# setup reads (HOST_ARTIFACTS.json):
 #   revit.<year>   -> bridges/revit/<year>/ + host-artifacts.json, the
 #                     archhub-host-artifacts/v1 manifest setup verifies before
 #                     it registers the add-in for that year;
@@ -35,8 +40,8 @@ param(
 #                     (nodelang/autocad_broker_installation.py);
 #   max            -> the single startup script shipped at bridges/max/, pinned,
 #                     deployed by setup only when the review is present.
-# A year that is not installed here gets no payload: its host API pins could
-# not be taken from a real installation.
+# The host API pins come from PinsPath, never from this machine: the file is
+# written from real installations by packaging/windows/write_host_api_pins.py.
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
@@ -65,6 +70,25 @@ function Get-Pin([string]$Path) {
         size   = [int64]$item.Length
         sha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
     }
+}
+
+$pins = Get-Content -LiteralPath $PinsPath -Raw | ConvertFrom-Json
+if ($pins.schema -cne 'archhub-host-api-pins/v1') { throw 'PinsPath is not a host API pins file.' }
+
+# The committed pins of one host year. An installed assembly that no longer
+# matches is reported: its pins file is due to be written again.
+function Get-HostApi($Row, [string]$HostDir, [string[]]$Names) {
+    $result = [ordered]@{}
+    foreach ($name in $Names) {
+        $pin = $Row.$name
+        if (-not ($pin.size -gt 0 -and $pin.sha256 -cmatch '^[0-9a-f]{64}$')) { throw "Host API pins lack $name for $HostDir." }
+        $installed = Join-Path $HostDir $name
+        if ((Test-Path -LiteralPath $installed -PathType Leaf) -and (Get-Pin $installed).sha256 -cne $pin.sha256) {
+            Write-Warning "$installed differs from the committed host API pin; run write_host_api_pins.py."
+        }
+        $result[$name] = [ordered]@{ size = [int64]$pin.size; sha256 = [string]$pin.sha256 }
+    }
+    return $result
 }
 
 function Get-Framework([int]$Year, [int]$LastNet48) {
@@ -132,11 +156,9 @@ $index = [ordered]@{
 }
 $autodesk = Join-Path $env:ProgramFiles 'Autodesk'
 
-foreach ($year in 2020..2030) {
+foreach ($year in @($pins.revit.PSObject.Properties | ForEach-Object { [int]$_.Name } | Sort-Object)) {
     $hostDir = Join-Path $autodesk "Revit $year"
-    $api = Join-Path $hostDir 'RevitAPI.dll'
-    $apiUi = Join-Path $hostDir 'RevitAPIUI.dll'
-    if (-not ((Test-Path -LiteralPath $api -PathType Leaf) -and (Test-Path -LiteralPath $apiUi -PathType Leaf))) { continue }
+    $hostApi = Get-HostApi $pins.revit."$year" $hostDir @('RevitAPI.dll', 'RevitAPIUI.dll')
     $framework = Get-Framework $year 2024
     $work = Join-Path $output ".build-revit-$year"
     $folder = "bridges/revit/$year/$BuildId"
@@ -161,7 +183,7 @@ foreach ($year in 2020..2030) {
         host_version    = "$year"
         assembly        = "$folder/RevitMCP.dll"
         files           = (Get-Closure $payload $folder)
-        host_api        = [ordered]@{ 'RevitAPI.dll' = (Get-Pin $api); 'RevitAPIUI.dll' = (Get-Pin $apiUi) }
+        host_api        = $hostApi
     }
     if ($review) {
         $manifest.runtime_closure_reviewed = $true
@@ -181,10 +203,9 @@ foreach ($year in 2020..2030) {
     }
 }
 
-foreach ($year in 2020..2030) {
+foreach ($year in @($pins.autocad.PSObject.Properties | ForEach-Object { [int]$_.Name } | Sort-Object)) {
     $hostDir = Join-Path $autodesk "AutoCAD $year"
-    $apis = @('acmgd.dll', 'acdbmgd.dll', 'accoremgd.dll') | ForEach-Object { Join-Path $hostDir $_ }
-    if (@($apis | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }).Count -ne 0) { continue }
+    $hostApi = Get-HostApi $pins.autocad."$year" $hostDir @('acmgd.dll', 'acdbmgd.dll', 'accoremgd.dll')
     $framework = Get-Framework $year 2024
     $work = Join-Path $output ".build-autocad-$year"
     $folder = "bridges/autocad/$year/$BuildId"
@@ -192,8 +213,6 @@ foreach ($year in 2020..2030) {
     New-Item -ItemType Directory -Path $payload -Force | Out-Null
     Build-Project 'acad_mcp/AcadMCP.csproj' @("-p:TargetFramework=$framework", "-p:AcadYear=$year", "-p:AcadInstallDir=$hostDir") $payload $work
     Remove-BuildScratch $work
-    $hostApi = [ordered]@{}
-    foreach ($api in $apis) { $hostApi[[IO.Path]::GetFileName($api)] = Get-Pin $api }
     $index.autocad["$year"] = [ordered]@{
         assembly  = "$folder/AcadMCP.dll"
         files     = (Get-Closure $payload $folder)

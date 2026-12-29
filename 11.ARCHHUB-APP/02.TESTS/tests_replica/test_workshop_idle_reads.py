@@ -175,3 +175,207 @@ def test_a_restarted_watcher_reads_again_every_note_recent_enough_to_be_handed_o
         for second in range(4):
             again._tick(history, time.time() + second)
         assert set(ids) <= set(again._pending)
+
+
+# 2026-12-29: 31,337 agent records (32 MB, nearly all of ended sessions) were read, parsed and indexed again whenever
+# one agent reported, and 1,300 waiting messages with their receipts after it.
+def _fresh(database):
+    """The full read with nothing kept from before."""
+    held = mb._RECORDS, mb._BUILT, mb._SHARED, mb._LAST_ENTRIES
+    mb._RECORDS, mb._BUILT, mb._SHARED, mb._LAST_ENTRIES = {}, {}, (None, None, None), (None, None)
+    try:
+        with mb.application_history(database=database) as history:
+            return mb.read_declarations(history._db, include_archived=True)
+    finally:
+        mb._RECORDS, mb._BUILT, mb._SHARED, mb._LAST_ENTRIES = held
+
+
+def test_one_report_reads_one_record_and_rebuilds_one_row(database):
+    import json
+    for number in range(30):
+        declare(database, 'agent-%d' % number, 'builder:%d' % (number % 7))
+    with mb.application_history(database=database) as history:
+        def shared():
+            return mb.read_declarations(history._db, include_archived=True, shared=True)
+
+        def looked_up(rows):
+            keys = {'sessions': mb._sessions, 'roles': mb._roles, 'agents': mb._agents}
+            return {name: {key: [row['root'] for row in found] for key, found in rows.grouped(name, by).items() if found}
+                    for name, by in keys.items()}
+
+        def same():
+            assert json.dumps(shared(), sort_keys=True) == json.dumps(_fresh(database), sort_keys=True)
+            assert looked_up(shared()) == looked_up(mb._Known(_fresh(database)))   # followed, not built again
+        first, asked = shared(), []
+        by_session = first.by_session
+        assert shared().by_session is by_session   # an unchanged roster is indexed once
+        history._db.set_trace_callback(asked.append)
+        declare(database, 'agent-3', 'builder:3')
+        second = shared()
+        history._db.set_trace_callback(None)
+        assert not [text for text in asked if 'SELECT root,record FROM workshop_declarations ORDER' in text]
+        kept = {id(row) for row in first}
+        changed = {row['role'] for row in second if id(row) not in kept}
+        assert changed == {'builder:3'} and second.by_session is not by_session
+        same()
+        for change in ("DELETE FROM workshop_declarations WHERE root=(SELECT min(root) FROM workshop_declarations)",
+                       "UPDATE workshop_declarations SET record=json_set(record,'$.status','done','$.role','builder:1') "
+                       "WHERE root=(SELECT max(root) FROM workshop_declarations)",
+                       "UPDATE workshop_declarations SET record=json_set(record,'$.task','all of them')"):
+            history._db.execute(change)
+            same()
+        declare(database, 'agent-new', 'builder:2')
+        same()
+        # A writer whose changes the log missed (its trigger gone for a while) is still seen: the numbers disagree.
+        history._db.execute('DROP TRIGGER workshop_declarations_changes_update')
+        history._db.execute("UPDATE workshop_declarations SET record=json_set(record,'$.task','unlogged')")
+        same()
+
+
+def test_a_report_reads_again_only_the_messages_that_reach_that_agent(database, monkeypatch):
+    for session in ('one', 'two'):
+        declare(database, session, 'builder:' + session)
+    with mb.application_history(database=database) as history:
+        ids = {target: post(history, 5, target, target) for target in ('builder:one', 'builder:two', 'builder:three')}
+        worker = mb.WorkshopInjection(None, None)
+        now = time.time()
+        for second in range(6):
+            worker._tick(history, now + second)
+        read = counting(monkeypatch)
+        declare(database, 'one', 'builder:one')
+        worker._tick(history, now + 6)
+        assert set(read) == set(ids['builder:one'])
+        read.clear()
+        declare(database, 'three', 'builder:three')   # the holder two of them waited for arrives
+        worker._tick(history, now + 7)
+        assert set(ids['builder:three']) <= set(read) and not set(read) & set(ids['builder:two'])
+
+
+def test_the_watcher_goes_on_after_the_escalations_already_claimed(database):
+    with mb.application_history(database=database) as history:
+        worker = mb.WorkshopInjection(None, None)
+        worker._tick(history, time.time())
+
+        def escalate(key):
+            return history.append(mb.ROOM, author=mb.DELIVERY_AUTHOR, content='To 717:\nsilent', category=mb.CATEGORY,
+                                  idempotency_key=mb._ESCALATION_KEY + key)
+        note = escalate('a')
+        worker._watched_at = -1e9
+        worker._watch(history, time.time(), [])
+        assert worker._claimed_to == note['sequence'] - 1   # nobody took it: every pass asks again
+        assert mb.claim_delivery(history, note, {**mb._ESCALATION_CLAIM, 'agent': 'x'}, 'escalation', 'watch')[0]
+        for _ in range(2):
+            worker._watched_at = -1e9
+            worker._watch(history, time.time(), [])
+        assert worker._claimed_to >= note['sequence']
+        later = escalate('b')
+        worker._watched_at = -1e9
+        worker._watch(history, time.time(), [])
+        assert worker._claimed_to == later['sequence'] - 1
+
+
+def test_the_work_list_is_encoded_once_while_nothing_changes_and_his_own_write_shows_at_once(monkeypatch):
+    from nodelang import nograph_server as ng
+    from nodelang import workshop_tasks as wt
+    encoded, real = [], ng._encoded
+    monkeypatch.setattr(ng, '_encoded', lambda payload: (encoded.append(1), real(payload))[1])
+    ng._drop_column()
+    with mb.application_history() as history:
+        made = wt.create(history, 'First piece of work', 'tester')
+        os.utime(wt.get(history, made['id'])['session_path'], (time.time() - 60,) * 2) if made.get('session_path') else None
+        settings = mb.profile_database().parent.parent / 'settings/workspaces.json'
+        if settings.is_file():
+            os.utime(settings, (time.time() - 60,) * 2)
+        first = ng._task_answer(True)
+        assert [ng._task_answer(True).sent() for _ in range(4)] == [real(first)] * 4 and len(encoded) == 1
+        ng._list_tasks(True)[0]['title'] = 'changed by a reader'
+        assert ng._task_answer(True)['result'][0]['title'] == first['result'][0]['title']
+        wt.create(history, 'Second piece of work', 'tester')
+        assert len(ng._task_answer(True)['result']) == 2
+
+
+def test_the_dates_of_many_session_files_come_from_one_listing_and_equal_the_files_own(tmp_path, monkeypatch):
+    from nodelang import workshop_tasks as wt
+    monkeypatch.setattr(wt, '_FULL_STAMPS', {})
+    paths = [str(tmp_path / ('Session %02d.archhub' % n)) for n in range(12)]
+    for path in paths:
+        open(path, 'w').write('one')
+
+    def own():
+        found = {}
+        for path in paths:
+            try:
+                stat = os.stat(path)
+                found[path] = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            except OSError:
+                found[path] = None
+        return found
+    assert wt.file_stamps(paths) == own()
+    asked, real = [], os.stat
+    monkeypatch.setattr(wt.os, 'stat', lambda path, *a, **k: (asked.append(str(path)), real(path, *a, **k))[1])
+    wt.file_stamps(paths)
+    assert not set(asked) & set(paths)
+    open(paths[1], 'w').write('longer text')
+    (tmp_path / 'new').write_text('two')
+    os.replace(tmp_path / 'new', paths[2])
+    os.unlink(paths[3])
+    assert wt.file_stamps(paths) == own()
+    assert wt.file_stamps(paths)[paths[3]] is None
+
+
+def test_transcripts_are_found_from_folder_changes_only(tmp_path, monkeypatch):
+    from nodelang import agent_status as st
+    monkeypatch.setattr(st, '_TRANSCRIPT_INDEX', {})
+    monkeypatch.setattr(st, '_LISTED', {})
+    monkeypatch.setenv('ARCHHUB_AGENT_PROFILE', str(tmp_path))
+    claude, codex = tmp_path / '.claude/projects/c--work', tmp_path / '.codex/sessions/2026/12/29'
+    for folder in (claude, codex):
+        folder.mkdir(parents=True)
+    (claude / 'abc.jsonl').write_text('{}')
+    (codex / 'rollout-2026-12-29T10-00-00-0199-aa.jsonl').write_text('{}')
+    past = time.time() - 60
+    for folder in (claude, codex, *codex.parents[:3], claude.parent):
+        os.utime(folder, (past, past))
+    assert st.indexed_transcript('claude', 'abc') == claude / 'abc.jsonl'
+    assert st.indexed_transcript('codex', '0199-aa').name.endswith('0199-aa.jsonl')
+    scanned, real = [], os.scandir
+    monkeypatch.setattr(st.os, 'scandir', lambda folder: (scanned.append(str(folder)), real(folder))[1])
+    st._TRANSCRIPT_INDEX.clear()
+    assert st.indexed_transcript('claude', 'abc') and st.indexed_transcript('codex', '0199-aa') and scanned == []
+    (claude / 'new.jsonl').write_text('{}')
+    st._TRANSCRIPT_INDEX.clear()
+    assert st.indexed_transcript('claude', 'new') == claude / 'new.jsonl' and scanned == [str(claude)]
+
+
+def test_a_program_not_installed_is_searched_again_only_after_a_path_folder_changes(tmp_path, monkeypatch):
+    import shutil
+    from nodelang import model_router as router
+    monkeypatch.setattr(router, '_WHICH', {})
+    monkeypatch.setattr(router, '_PATH_TIMES', {})
+    env, asked, real = {'PATH': str(tmp_path)}, [], shutil.which
+    monkeypatch.setattr(shutil, 'which', lambda *a, **k: (asked.append(1), real(*a, **k))[1])
+    for _ in range(3):
+        assert router.find_assistant('idle-probe', env) is None
+    assert len(asked) == 1
+    program = tmp_path / ('idle-probe.exe' if os.name == 'nt' else 'idle-probe')
+    program.write_bytes(b'')
+    program.chmod(0o755)
+    router._PATH_TIMES.clear()   # a second later
+    assert router.find_assistant('idle-probe', env).lower() == str(program).lower()
+
+
+def test_whatsapp_key_files_are_opened_again_only_when_they_changed(tmp_path, monkeypatch):
+    from pathlib import Path
+    from nodelang import whatsapp_link as link
+    monkeypatch.setattr(link, '_KEY_TEXTS', {})
+    for number in range(20):
+        (tmp_path / ('key-%02d.json' % number)).write_text('{"n": %d}' % number, encoding='utf-8')
+    (tmp_path / 'other.txt').write_text('no')
+    first, opened, real = link._key_texts(tmp_path), [], Path.read_text
+    assert first == {p.name: real(p, encoding='utf-8') for p in sorted(tmp_path.glob('*.json'))}
+    monkeypatch.setattr(Path, 'read_text', lambda self, *a, **k: (opened.append(self.name), real(self, *a, **k))[1])
+    assert link._key_texts(tmp_path) == first and opened == []
+    (tmp_path / 'key-03.json').write_text('{"n": 3000}', encoding='utf-8')
+    (tmp_path / 'key-04.json').unlink()
+    again = link._key_texts(tmp_path)
+    assert opened == ['key-03.json'] and again['key-03.json'] == '{"n": 3000}' and 'key-04.json' not in again

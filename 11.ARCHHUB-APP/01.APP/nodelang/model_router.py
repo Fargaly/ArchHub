@@ -458,7 +458,24 @@ ASSISTANT_INSTALL_PATHS = {
 _DISCOVER = object()
 
 
-_WHICH = {}  # (program, PATH) -> (monotonic time, which() answer)
+_WHICH = {}  # (program, PATH) -> (monotonic time, which() answer, the PATH folders' change times when it was absent)
+_PATH_TIMES = {}  # PATH -> (monotonic time, its folders' change times)
+
+
+def _path_times(path):
+    """The change time of every folder on PATH, read at most once a second: installing a program into one moves it."""
+    now, held = time.monotonic(), _PATH_TIMES.get(path)
+    if held and now - held[0] < 1:
+        return held[1]
+    times = []
+    for folder in dict.fromkeys((path or "").split(os.pathsep)):
+        try:
+            times.append(os.stat(folder).st_mtime_ns)
+        except (OSError, ValueError):
+            times.append(None)
+    _PATH_TIMES.clear()
+    _PATH_TIMES[path] = (now, tuple(times))
+    return _PATH_TIMES[path][1]
 
 
 def find_assistant(executable: str, environ=None) -> Optional[str]:
@@ -469,12 +486,13 @@ def find_assistant(executable: str, environ=None) -> Optional[str]:
     # so one removed under an unchanged PATH is noticed within a minute.
     key, now = (executable, env.get("PATH")), time.monotonic()
     held = _WHICH.get(key)
-    if held and now - held[0] < 60:
+    if held and now - held[0] < 60 and (held[1] or held[2] == _path_times(env.get("PATH"))):
         found = held[1]
     else:
+        times = _path_times(env.get("PATH"))
         found = shutil.which(executable, path=env.get("PATH")) if "PATH" in env else shutil.which(executable)
-        if found:  # an absent program is looked up again next time, so a fresh install shows at once
-            _WHICH[key] = (now, found)
+        # An absent program is looked up again as soon as a PATH folder changes, so a fresh install shows at once.
+        _WHICH[key] = (now, found, times)
     if found:
         return found
     for variable, *parts in ASSISTANT_INSTALL_PATHS.get(executable, ()):

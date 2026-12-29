@@ -528,7 +528,8 @@ class _Resolver:
 
     def __init__(self, declarations):
         self.declarations = declarations
-        self.current = [row for row in declarations if row.get("current")]
+        self.current = (declarations.current if isinstance(declarations, _Known)
+                        else [row for row in declarations if row.get("current")])
         self.names = {}
         for position, row in enumerate(self.current):
             for alias in _row_aliases(row):
@@ -581,12 +582,7 @@ class _Resolver:
 
 
 def _resolver(declarations):
-    found = getattr(declarations, "resolver", None)
-    if found is None:
-        found = _Resolver(declarations)
-        if isinstance(declarations, _Known):
-            declarations.resolver = found
-    return found
+    return declarations.index("resolver", _Resolver) if isinstance(declarations, _Known) else _Resolver(declarations)
 
 
 def _recipient_rows(message, declarations):
@@ -617,6 +613,7 @@ def _recipient_rows(message, declarations):
 def _resolve(history, message, declarations):
     """Who a message goes to. One rule for every path (send, the sender-side push, the app's background loop):
     the agents its To line names, then the answered message's author when the To line names that author."""
+    declarations = declarations if isinstance(declarations, _Known) else _Known(declarations)
     rows = [row for row in _recipient_rows(message, declarations) if not _before_it_joined(message, row)]
     author, sessions = _replied_author(history, message), {row["session"] for row in rows}
     rows += [row for row in _resolver(declarations).current if row["session"] not in sessions
@@ -1170,12 +1167,102 @@ def _pending(history, identity, runtime, records=None):
 
 
 class _Known(list):
-    """Declarations with their session index, built once for a poll: the first row of each session, as a search finds it."""
-    def __init__(self, rows):
+    """Declarations with what is looked up in them, each index built once. A copy of the same rows shares the indexes
+    (read_declarations shared: every poll gets a copy), so an unchanged roster of 31,337 rows is indexed once, not on
+    every poll. earlier: the group indexes of the read before this one, each with the rows changed since it was built."""
+    def __init__(self, rows, earlier=None):
         super().__init__(rows)
-        self.by_session = {}
-        for row in rows:
-            self.by_session.setdefault(row.get("session"), row)
+        self.indexes = rows.indexes if isinstance(rows, _Known) else {}
+        self.earlier = rows.earlier if isinstance(rows, _Known) else earlier or {}
+
+    def index(self, name, build):
+        found = self.indexes.get(name)
+        if found is None:
+            found = self.indexes[name] = build(self)
+        return found
+
+    def grouped(self, name, keys):
+        """{key: its rows in list order} for the keys a row has. One changed row moves that row only: nearly every
+        record is of an ended session, and all of them were indexed again on every report of a running one."""
+        found = self.indexes.get(name)
+        if found is None:
+            held, changes = self.earlier.get(name, (None, ()))
+            if held is None:
+                found = {}
+                for row in self:
+                    for key in keys(row):
+                        found.setdefault(key, []).append(row)
+            else:
+                found = dict(held)   # another reader may still hold the earlier one: its lists are never changed
+                for old, new in changes:
+                    for key in keys(old) if old else ():
+                        found[key] = [row for row in found[key] if row["root"] != old["root"]]
+                    for key in keys(new) if new else ():
+                        found[key] = sorted([*found.get(key, ()), new], key=lambda row: row["root"])
+            self.indexes[name] = found
+        return found
+
+    def followed(self, changes):
+        """What the next read's group indexes start from: this read's, or older ones with every change since."""
+        kept = {name: (held, [*since, *changes]) for name, (held, since) in self.earlier.items()
+                if len(since) < _FOLLOWED}
+        kept.update((name, (self.indexes[name], changes)) for name in _GROUPS if name in self.indexes)
+        return kept
+
+    @property
+    def sessions(self):
+        return self.grouped("sessions", _sessions)
+
+    @property
+    def by_session(self):
+        """The first row of each session, as a search finds it."""
+        return self.index("first", _FirstRows)
+
+    @property
+    def current(self):
+        return self.index("current", lambda rows: [row for row in rows if row.get("current")])
+
+
+_GROUPS = ("sessions", "roles", "agents", "task ids", "idle sessions")
+_FOLLOWED = 512   # an index nobody asked for through this many changed rows is built anew when asked
+
+
+class _FirstRows:
+    """session -> its first row, over the kept groups."""
+    def __init__(self, rows):
+        self.groups = rows.sessions
+
+    def get(self, session, default=None):
+        rows = self.groups.get(session)
+        return rows[0] if rows else default
+
+
+def _sessions(row):
+    return (row.get("session"),)
+
+
+def _roles(row):
+    return (row["role"],) if row.get("role") else ()
+
+
+def _agents(row):
+    return (row["agent"],)
+
+
+# What an agent is doing, not who it is: a change of these alone never changes who a message reaches.
+_WORK_FIELDS = frozenset(("task", "request_id", "paths", "updated_at", "version", "sockets", "process_lineage", "pid",
+                          "created_at", "native_process", "status", "model", "cwd", "work"))
+
+
+def _addressees(declarations):
+    """Who can be addressed now: every live row without its work fields. A message that could not move is read again
+    only when this changes for it."""
+    return frozenset(repr(sorted((key, value) for key, value in row.items() if key not in _WORK_FIELDS))
+                     for row in declarations.current)
+
+
+def _reports(declarations):
+    return {recipient_identity(row): row.get("updated_at") for row in declarations.current}
 
 
 def _pending_page(history, identity, runtime, records=None):
@@ -1300,6 +1387,9 @@ class WorkshopInjection:
         # Pending messages a pass could not move; read again only after a new row answering them (receipt, reply) or a
         # change of the roster or of who is running. _held: waiting on a paused agent, retried at the watcher's pace.
         self._still, self._held, self._live = set(), set(), frozenset()
+        self._reach = {}            # pending message id -> (message, recorded addressees, whom it reached when read)
+        self._reports = {}          # each live agent's newest report at the last full pass
+        self._claimed_to = 0        # every escalation note up to this sequence is already claimed
         self._seen = 0              # the room's newest sequence already accounted for
         self._tick_lock = threading.Lock()
         self.last_error = None
@@ -1351,13 +1441,18 @@ class WorkshopInjection:
         # the one claim per note; a claimed dispatch is never replayed. The unique idempotency index bounds the scan.
         with history._transaction():
             claims = history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_claims'").fetchone()
-            unclaimed = [row["id"] for row in history._db.execute(
-                "SELECT id FROM messages m WHERE conversation_id=? AND idempotency_key>=? AND idempotency_key<? "
-                "AND author=?" + (
+            # A claim is never withdrawn, so each pass goes on after the last one: the whole prefix (10,360 notes) was
+            # read and sorted every ten seconds.
+            newest = history._db.execute("SELECT last_sequence FROM conversations WHERE id=?", (ROOM,)).fetchone()[0]
+            unclaimed = [(row["id"], row["sequence"]) for row in history._db.execute(
+                "SELECT id,sequence FROM messages m WHERE conversation_id=? AND author=? AND category=? AND sequence>? "
+                "AND idempotency_key>=? AND idempotency_key<?" + (
                 " AND NOT EXISTS (SELECT 1 FROM workshop_claims c WHERE c.message_id=m.id AND c.step='escalation')"
                 if claims else "") + " ORDER BY sequence LIMIT ?",
-                (ROOM, _ESCALATION_KEY, _ESCALATION_KEY[:-1] + ";", DELIVERY_AUTHOR, params["escalation_batch"]))]
-        for note_id in unclaimed:
+                (ROOM, DELIVERY_AUTHOR, CATEGORY, self._claimed_to, _ESCALATION_KEY, _ESCALATION_KEY[:-1] + ";",
+                 params["escalation_batch"]))]
+            self._claimed_to = unclaimed[0][1] - 1 if unclaimed else newest
+        for note_id, _sequence in unclaimed:
             note = history.get(ROOM, note_id, principal=DELIVERY_AUTHOR)
             if note is not None and self._push_escalation(history, note, declarations, now):
                 return True   # one effect per pass
@@ -1373,8 +1468,8 @@ class WorkshopInjection:
             if value.get("event") == "attempt" and raw["reply_to"]:
                 attempts[(raw["reply_to"], value["recipient"])] = raw["created_at"]
         handled = set()
-        closed = {row["session"] for row in declarations if not row.get("current", True)}
-        closed -= {row["session"] for row in declarations if row.get("current")}
+        known = _Known(declarations)
+        live = {row["session"] for row in known.current}
         for (message_id, session), at in sorted(attempts.items(), key=lambda item: item[1]):
             elapsed = now - datetime.fromisoformat(at).timestamp()
             due = [step for step, seconds in zip(WATCH_STEPS, retry) if elapsed >= seconds]
@@ -1427,7 +1522,7 @@ class WorkshopInjection:
                 continue
             recipient = {"session":session, "agent":(addressed or attempt)["label"]}
             if step == "escalated":
-                if session in closed:
+                if session not in live and known.sessions.get(session):   # declared, and closed
                     continue   # nobody is there to chase; the message stays
                 others = sum(1 for other, holder in attempts if holder == session and other != message_id and
                              "answered" not in _events_of(history, other, session, declarations))
@@ -1615,6 +1710,10 @@ class WorkshopInjection:
         direct = message_id is not None
         cutoff = datetime.fromtimestamp(now - self.backfill_seconds, timezone.utc).isoformat()
         if self._cursor is None:
+            if _roster(history._db) is not None:   # a store from before the change log gets it once, at the first pass
+                with history._transaction(write=True):
+                    for statement in DECLARATIONS_MARKER_SCHEMA:
+                        history._db.execute(statement)
             self._cursor = self._start_cursor(history, cutoff)
         with history._transaction():
             last = (history._db.execute("SELECT last_sequence FROM conversations WHERE id=?", (ROOM,)).fetchone() or (0,))[0]
@@ -1625,7 +1724,7 @@ class WorkshopInjection:
                     (ROOM, message_id)).fetchall()
         # Mail waiting for an absent holder only moves when the declared roster changes: one SQL read, no probes.
         roster = _roster(history._db)
-        if self._progress or roster != self._waiting_roster:
+        if self._progress:
             self._still.clear()
         elif last > self._seen:   # every receipt and reply is a row naming the message it answers
             # The receipts this loop writes itself before a delivery say nothing new about the message.
@@ -1649,22 +1748,25 @@ class WorkshopInjection:
                 latest = history._db.execute("SELECT * FROM messages WHERE conversation_id=? AND public=1 "
                     "AND category=? AND idempotency_key NOT LIKE 'workshop-escalation:%' ORDER BY sequence DESC LIMIT 128", (ROOM, CATEGORY)).fetchall()
             if history._db.execute("SELECT 1 FROM sqlite_master WHERE name='workshop_waiting'").fetchone():
-                waiting_rows = history._db.execute("SELECT m.* FROM workshop_waiting w CROSS JOIN messages m ON m.id=w.message_id WHERE m.conversation_id=? ORDER BY m.sequence LIMIT 2000", (ROOM,)).fetchall()
-        latest += waiting_rows
-        waiting_ids = {row["id"] for row in waiting_rows}
-        for raw in [*rows, *latest]:
-            message = history._message(raw)
-            if (agent_addressed(message) and (message["id"] not in self._settled or message["id"] in waiting_ids)
-                    and (str(message.get("created_at") or "") >= cutoff or message["id"] in waiting_ids)):
-                self._pending[message["id"]] = message["sequence"]
+                waiting_rows = [row["id"] for row in history._db.execute("SELECT m.id FROM workshop_waiting w CROSS JOIN messages m ON m.id=w.message_id WHERE m.conversation_id=? ORDER BY m.sequence LIMIT 2000", (ROOM,))]
+        waiting_ids = set(waiting_rows)
+        # A waiting message already pending was read when it became so; only the others are fetched.
+        latest += [row for key in waiting_rows if key not in self._pending for row in history._db.execute(
+            "SELECT * FROM messages WHERE conversation_id=? AND id=?", (ROOM, key))]
         replies = [raw for raw in [*rows, *latest] if raw["reply_to"] is not None and raw["id"] not in self._replies_done]
         # Process liveness probes must not keep SQLite readers blocking a sender's COMMIT.
-        declarations = _Known(read_declarations(history._db, include_archived=True, shared=True))   # names indexed once per tick
-        declared = max(["", *(row.get("updated_at", "") for row in declarations)])
-        live_now = frozenset(_resolver(declarations).live)
-        if live_now != self._live:   # an agent started or stopped without a new declaration
-            self._still.clear()
+        declarations = _Known(read_declarations(history._db, include_archived=True, shared=True))
+        live_now = declarations.index("addressees", _addressees)
+        if live_now != self._live:   # an agent joined, left or took another name: the messages that now reach others
+            self._still = {key for key in self._still if key in self._pending and key in self._reach and
+                           self._reached(history, *self._reach[key][:2], declarations) == self._reach[key][2]}
+            self._reach = {key: value for key, value in self._reach.items() if key in self._pending}
             self._live = live_now
+        reports = declarations.index("reports", _reports)
+        if roster != self._waiting_roster:   # an agent reported: it may have read or taken what reaches it
+            moved = {who for who, at in reports.items() if self._reports.get(who) != at}
+            self._still = {key for key in self._still if key in self._reach and moved.isdisjoint(self._reach[key][2])}
+        self._reports = reports
         if len(self._replies_done) > 10000:
             self._replies_done.clear()  # shortcut: bounded memory; a cleared reply is only re-checked once
         # Replies are new room notes even when their parent has settled.
@@ -1686,6 +1788,11 @@ class WorkshopInjection:
             # Also a reply with no session in its author (his own, a composer answer): it can never settle here, and
             # left unmarked it kept every tick a full pass over the roster.
             self._replies_done.add(raw["id"])
+        for raw in [*rows, *latest]:
+            message = history._message(raw)
+            if (agent_addressed(message) and (message["id"] not in self._settled or message["id"] in waiting_ids)
+                    and (str(message.get("created_at") or "") >= cutoff or message["id"] in waiting_ids)):
+                self._pending[message["id"]] = message["sequence"]
         if rows:
             self._cursor = rows[-1]["sequence"]
             if not direct:
@@ -1732,6 +1839,8 @@ class WorkshopInjection:
                     recipients = list(routing.get("recipients") or [])
                 elif agent_addressed(message):
                     # Nobody declared after the note: the tick's own list, whose names are already indexed.
+                    declared = declarations.index("declared", lambda rows: max(
+                        ["", *(row.get("updated_at", "") for row in rows)]))
                     recipients = _resolve(history, message, declarations if declared <= message["created_at"] else
                         [row for row in declarations if row.get("updated_at", "") <= message["created_at"]])
                 else:
@@ -1818,8 +1927,22 @@ class WorkshopInjection:
             (self._held.add if held else self._held.discard)(message["id"])
             self._still.add(message["id"])
             if settled:
-                self._pending.pop(message["id"], None)
                 self._settled.add(message["id"])
+            if settled and message["id"] not in waiting_ids:
+                self._pending.pop(message["id"], None)
+                self._reach.pop(message["id"], None)
+            else:   # a waiting one stays, unread, until a holder it reaches comes
+                addressed = [{**row, "session": row["recipient"]} for row in snapshots]
+                self._reach[message["id"]] = (message, addressed,
+                                              self._reached(history, message, addressed, declarations))
+
+    @staticmethod
+    def _reached(history, message, addressed, declarations):
+        """The live agents a message reaches now: those it was recorded for and those its names resolve to."""
+        live = _resolver(declarations).live
+        named = _resolve(history, message, declarations)
+        return (live & {recipient_identity(row, declarations) for row in addressed}) | {
+            recipient_identity(row, declarations) for row in named} | {row["session"] for row in named}
 
 
 def _text(value, label, maximum):
@@ -1895,22 +2018,73 @@ _META = ("pid", "created_at", "native_session_id", "native_process", "runtime", 
 _LAST_ENTRIES = (None, None)   # the newest read's record texts and entries: an unchanged table is not re-indexed
 
 
+class _Texts(tuple):
+    """The table's record texts in root order, with those roots: two reads of the same roots compare place by place."""
+    roots = None
+
+
+def _same_places(texts, held):
+    return getattr(texts, "roots", None) is not None and texts.roots is getattr(held, "roots", None)
+
+
+class _Entries(list):
+    """Entries with the places whose process may still run (_living): an ended one is never asked about again."""
+    running = None
+
+
+def _entry(text):
+    row = json.loads(text)
+    return [marshal.dumps(row), {field: row[field] for field in _META if field in row}, False]
+
+
 def _entries(texts):
     global _BUILT, _LAST_ENTRIES
     last = _LAST_ENTRIES
     if last[0] is texts:
         return last[1]
+    if _same_places(texts, last[0]):   # the same agents: only the changed records are parsed
+        entries, built = _Entries(last[1]), dict(_BUILT)
+        changed = [at for at, (text, old) in enumerate(zip(texts, last[0])) if text is not old]
+        for at in changed:
+            built.pop(last[0][at], None)
+            entries[at] = built[texts[at]] = _entry(texts[at])
+        if last[1].running is not None:
+            entries.running = sorted({*last[1].running, *changed})
+        _BUILT, _LAST_ENTRIES = built, (texts, entries)
+        return entries
     cache, built = _BUILT, {}
     for text in texts:
-        entry = cache.get(text)
-        if entry is None:
-            row = json.loads(text)
-            entry = (marshal.dumps(row), {field: row[field] for field in _META if field in row})
-        built[text] = entry
+        built[text] = cache.get(text) or _entry(text)
     _BUILT = built   # only the rows of the newest read are kept: the cache never outgrows the table
-    entries = [built[text] for text in texts]
+    entries = _Entries(built[text] for text in texts)
     _LAST_ENTRIES = (texts, entries)
     return entries
+
+
+def _living(entries):
+    """Each entry's session liveness now. A process seen gone never returns under its (pid, start time), so its entry is
+    marked and not asked about again: 31,000 ended sessions were asked on every poll."""
+    alive, running = [False] * len(entries), []
+    places = getattr(entries, "running", None)
+    for at in range(len(entries)) if places is None else places:
+        entry = entries[at]
+        if entry[2]:
+            continue
+        alive[at] = _session_alive(entry[1])
+        if not alive[at]:
+            entry[2] = _known_gone(entry[1])
+        if not entry[2]:
+            running.append(at)
+    if isinstance(entries, _Entries):
+        entries.running = running
+    return alive
+
+
+def _known_gone(row):
+    from .agent_declarations import _VERDICTS
+    native = row.get("native_process")
+    held = [_VERDICTS.get((process["pid"], process["created_at"])) for process in (row, native) if process]
+    return all(verdict is not None and verdict[0] is False for verdict in held)
 
 
 # A one-row counter that triggers bump in the writer's own transaction, whichever process or build writes; a reader
@@ -1925,7 +2099,18 @@ DECLARATIONS_MARKER_SCHEMA = (
     *("CREATE TRIGGER IF NOT EXISTS workshop_declarations_version_%s AFTER %s ON workshop_declarations "
       "BEGIN UPDATE workshop_declarations_version SET counter=counter+1; END" % (event.lower(), event)
       for event in ("INSERT", "UPDATE", "DELETE")))
-_RECORDS = {}   # database file -> (counter, record texts); only the newest read per file is kept
+# Which rows changed: one row per declaration, numbered anew on each change, written by the same transaction. A reader
+# fetches the changed records only; one agent's update no longer re-reads 32 MB (31,337 rows, 2026-12-29).
+_LOGGED = ("workshop_declarations_changes", "workshop_declarations_changes_insert",
+           "workshop_declarations_changes_update", "workshop_declarations_changes_delete")
+DECLARATIONS_MARKER_SCHEMA += (
+    "CREATE TABLE IF NOT EXISTS workshop_declarations_changes("
+    "sequence INTEGER PRIMARY KEY AUTOINCREMENT,root TEXT NOT NULL UNIQUE) STRICT",
+    *("CREATE TRIGGER IF NOT EXISTS workshop_declarations_changes_%s AFTER %s ON workshop_declarations "
+      "BEGIN DELETE FROM workshop_declarations_changes WHERE root=%s.root; "
+      "INSERT INTO workshop_declarations_changes(root) VALUES(%s.root); END" % (event.lower(), event, side, side)
+      for event, side in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD"))))
+_RECORDS = {}   # database file -> (counter, change number or None, {root: text}, record texts); the newest read only
 
 
 def _roster(connection):
@@ -1945,29 +2130,55 @@ def _records(connection, records=None):
     if records is not None:
         return records if connection.execute(
             "SELECT 1 FROM sqlite_master WHERE name='workshop_declarations'").fetchone() else None
-    present = {name for name, in connection.execute("SELECT name FROM sqlite_master WHERE name IN (?,?,?,?,?)",
-                                                    ("workshop_declarations",) + _MARKED)}
+    present = {name for name, in connection.execute(
+        "SELECT name FROM sqlite_master WHERE name IN (?,?,?,?,?,?,?,?,?)",
+        ("workshop_declarations",) + _MARKED + _LOGGED)}
     if "workshop_declarations" not in present:
         return None
     path = next((file for _seq, name, file in connection.execute("PRAGMA database_list") if name == "main"), "")
     # Never inside an open transaction: its own uncommitted writes may still roll back the counter.
-    marked = len(present) == 5 and path and not connection.in_transaction
-    counter = marked and connection.execute("SELECT counter FROM workshop_declarations_version").fetchone()
-    if counter:
-        kept = _RECORDS.get(path)
-        if kept and kept[0] == counter[0]:
-            return kept[1]
-    texts = tuple(row[0] for row in connection.execute("SELECT record FROM workshop_declarations ORDER BY root"))
-    if counter:   # the counter was read before the records: a write in between only costs one more read
-        _RECORDS[path] = (counter[0], texts)
+    marked = present.issuperset(_MARKED) and path and not connection.in_transaction
+    logged = marked and present.issuperset(_LOGGED)
+    mark = marked and connection.execute("SELECT counter," + (
+        "(SELECT COALESCE(max(sequence),0) FROM workshop_declarations_changes)" if logged else "NULL")
+        + " FROM workshop_declarations_version").fetchone()
+    kept = _RECORDS.get(path) if mark else None
+    if kept and kept[0] == mark[0]:
+        return kept[3]
+    # Both numbers move by one per changed row: equal steps prove the log holds every change since the kept read.
+    if kept and logged and kept[1] is not None and mark[1] - kept[1] == mark[0] - kept[0] > 0:
+        by_root = dict(kept[2])
+        for root, record in connection.execute(
+                "SELECT c.root,d.record FROM workshop_declarations_changes c "
+                "LEFT JOIN workshop_declarations d ON d.root=c.root WHERE c.sequence>?", (kept[1],)):
+            if record is None:
+                by_root.pop(root, None)
+            else:
+                by_root[root] = record
+        if by_root.keys() != kept[2].keys():
+            by_root = {root: by_root[root] for root in sorted(by_root)}
+    else:
+        by_root = dict(connection.execute("SELECT root,record FROM workshop_declarations ORDER BY root").fetchall())
+    texts = _Texts(by_root.values())
+    texts.roots = kept[3].roots if kept and by_root.keys() == kept[2].keys() else tuple(by_root)
+    if mark:   # the numbers were read before the records: a write in between only costs one more read
+        _RECORDS[path] = (mark[0], mark[1], by_root, texts)
     return texts
+
+
+_IDENTITIES = (None, None)   # the newest read's record texts and their addressee fields, indexed once
 
 
 def _identities(connection, records=None):
     """Every declaration's addressee fields (session, native id, runtime, app) for recipient_identity, without
     rebuilding 6000 rows; read-only, never handed out."""
+    global _IDENTITIES
     records = _records(connection, records)
-    return [] if records is None else [meta for _blob, meta in _entries(records)]
+    if records is None:
+        return _Known(())
+    if _IDENTITIES[0] is not records:
+        _IDENTITIES = (records, _Known(entry[1] for entry in _entries(records)))
+    return _Known(_IDENTITIES[1])
 
 
 # The newest shared full read: (record texts, liveness, rows). Rows handed to shared readers, never rebuilt while the
@@ -1981,39 +2192,95 @@ def read_declarations(connection, *, include_archived=False, records=None, sessi
     their roles are rebuilt: a live-only read no longer rebuilds the ~5700 rows of dead processes.
     shared: a read-only caller (it never changes a row or anything nested in one) of the full archived list gets the
     rows of the last identical read; the list itself is always new."""
-    global _SHARED
     records = _records(connection, records)
     if records is None:
         return []
     entries = _entries(records)
+    if shared and include_archived and session is None:
+        return _shared_rows(records, entries)
+    if session is None and not include_archived and _SHARED[2] is not None:   # this process keeps the shared rows
+        return [marshal.loads(marshal.dumps(row)) for row in _shared_rows(records, entries).current]
     if session is not None:   # one session's rows and the rows of their roles: nobody else's process is asked about
-        held = {meta.get("role") for _blob, meta in entries if meta.get("session") == session} - {None, ""}
+        held = {entry[1].get("role") for entry in entries if entry[1].get("session") == session} - {None, ""}
         entries = [entry for entry in entries if entry[1].get("session") == session or entry[1].get("role") in held]
-    alive = [_session_alive(meta) for _blob, meta in entries]
-    shared = shared and include_archived and session is None
-    if shared:
-        held = _SHARED
-        if held[0] is records and held[1] == alive:
-            return list(held[2])
-    current = [meta["status"] != "done" and live for (_blob, meta), live in zip(entries, alive)]
-    wanted = ([meta.get("session") == session for _blob, meta in entries] if session is not None
+    alive = _living(entries)
+    current = _current(entries, alive)
+    wanted = ([entry[1].get("session") == session for entry in entries] if session is not None
               else [True] * len(entries) if include_archived else current)
     roles = {entries[at][1].get("role") for at, keep in enumerate(wanted) if keep} - {None, ""}
+    built = _built_rows(entries, alive, current, [at for at, entry in enumerate(entries)
+                                                  if wanted[at] or entry[1].get("role") in roles])
+    return [row for at, row in built.items() if wanted[at] and (include_archived or row["current"])]
+
+
+def _current(entries, alive):
+    return [live and entries[at][1]["status"] != "done" for at, live in enumerate(alive)]
+
+
+def _shared_rows(records, entries):
+    """The full archived list for read-only callers. A row is rebuilt only when its record or liveness changed, or when
+    that happened to a row of its role (the holder of a role carries the role's other names)."""
+    global _SHARED
+    held, alive = _SHARED, _living(entries)
+    if held[0] is records and held[1] == alive:
+        return _Known(held[2])
+    if _same_places(records, held[0]):
+        result = _changed_rows(records, entries, alive, held)
+        _SHARED = (records, alive, result)
+        return _Known(result)
+    before = dict(zip(held[0], zip(held[1], held[2]))) if held[0] else {}
+    rows, stale, matched = [], set(), 0
+    for text, live in zip(records, alive):
+        was = before.get(text)
+        matched += was is not None
+        rows.append(was[1] if was is not None and was[0] == live else None)
+    if matched < len(before):   # a row is gone or replaced: the rows of the role it had
+        now = set(records)
+        stale.update(row.get("role") for text, (_live, row) in before.items() if text not in now)
+    stale.update(entry[1].get("role") for entry, row in zip(entries, rows) if row is None)
+    stale -= {None, ""}
+    for at, row in _built_rows(entries, alive, _current(entries, alive), [
+            at for at, entry in enumerate(entries) if rows[at] is None or entry[1].get("role") in stale]).items():
+        rows[at] = row
+    result = _Known(rows)
+    if held[2] is not None:   # an agent joined or left: the group indexes move on by the rows that differ
+        old, new = ({row["root"]: row for row in some} for some in (held[2], rows))
+        result.earlier = held[2].followed([(old.get(root), new.get(root)) for root in old.keys() | new.keys()
+                                           if old.get(root) is not new.get(root)])
+    _SHARED = (records, alive, result)
+    return _Known(result)
+
+
+def _changed_rows(records, entries, alive, held):
+    """The next shared rows when the same agents are declared: the changed rows and the rows of their roles."""
+    changed = [at for at, (text, live, old, was) in enumerate(zip(records, alive, held[0], held[1]))
+               if text is not old or live != was]
+    rows, roles = list(held[2]), held[2].grouped("roles", _roles)
+    stale = {rows[at].get("role") for at in changed} | {entries[at][1].get("role") for at in changed}
+    places = sorted({*changed, *(bisect_left(records.roots, row["root"])
+                                 for role in stale - {None, ""} for row in roles.get(role, ()))})
+    built = _built_rows(entries, alive, _current(entries, alive), places)
+    changes = [(rows[at], row) for at, row in built.items()]
+    for at, row in built.items():
+        rows[at] = row
+    return _Known(rows, held[2].followed(changes))
+
+
+def _built_rows(entries, alive, current, positions):
+    """{position: a detached row}. positions holds every row of each role in it."""
     built = {}
-    for at, (blob, meta) in enumerate(entries):
-        if wanted[at] or (meta.get("role") and meta["role"] in roles):
-            row = built[at] = marshal.loads(blob)
-            # Added here, not kept: twenty socket names were most of each stored row (60 MB in every connector).
-            row["sockets"] = {field: row["root"] + ":" + field for field in row if field not in ("sockets", "root")}
-            row["process_alive"] = alive[at]
-            row["current"] = current[at]
-    rows = list(built.values())
+    for at in positions:
+        row = built[at] = marshal.loads(entries[at][0])
+        # Added here, not kept: twenty socket names were most of each stored row (60 MB in every connector).
+        row["sockets"] = {field: row["root"] + ":" + field for field in row if field not in ("sockets", "root")}
+        row["process_alive"] = alive[at]
+        row["current"] = current[at]
     holders = {}  # F419: each role's newest current holder in one pass (it was a pass over every row for each row)
-    for row in rows:
+    for row in built.values():
         if row.get("role") and row["current"] and (row["role"] not in holders
                 or row.get("updated_at", "") > holders[row["role"]].get("updated_at", "")):
             holders[row["role"]] = row
-    for row in rows:
+    for row in built.values():
         role = row.get("role")
         if not role:
             continue
@@ -2023,11 +2290,7 @@ def read_declarations(connection, *, include_archived=False, records=None, sessi
             # Role and human names follow their owner; exact session identities never do.
             holder.setdefault("aliases", []).extend(alias for alias in _aliases({}, row)
                 if not _exact_session_alias(alias, row))
-    result = [row for at, row in built.items() if wanted[at] and (include_archived or row["current"])]
-    if shared:
-        _SHARED = (records, alive, result)
-        return list(result)
-    return result
+    return built
 
 
 def _inherited_work(history, root, lineage):

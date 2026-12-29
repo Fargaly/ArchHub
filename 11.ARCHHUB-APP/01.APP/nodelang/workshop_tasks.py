@@ -9,6 +9,7 @@ Every task write names the revision it read. A stale revision conflicts.
 """
 import copy
 import json
+import marshal
 import math
 import os
 import re
@@ -1425,7 +1426,12 @@ _TRAILING = {"in", "on", "at", "to", "for", "of", "and", "the", "a", "with", "fr
 
 def short_title(text, limit=60):
     """A human task name: the first clause of the declared text without id/path tokens, at most `limit` chars."""
-    text = re.sub(r"^\s*[A-Z0-9][A-Z0-9-]*:\s+", "", str(text or "").strip())  # a leading lane tag ("WSFIX: ")
+    return _short_title(str(text or "").strip(), limit)
+
+
+@lru_cache(maxsize=4096)
+def _short_title(text, limit):
+    text = re.sub(r"^\s*[A-Z0-9][A-Z0-9-]*:\s+", "", text)  # a leading lane tag ("WSFIX: ")
     first = re.split(r"(?<=[.;!?])\s|\n|\s[–—-]\s|\s\(", text, maxsplit=1)[0]  # a colon keeps its clause ("Check doors: level 2")
     words = [w for w in first.split() if not _JARGON.search(w)]
     while len(words) > 1 and words[-1].casefold() in _TRAILING:
@@ -1589,28 +1595,79 @@ def _save_session_contexts():
             Path(temporary).unlink(missing_ok=True)
 
 
-def _session_context(path, *, roots=None, task_row=None, documents=None, fresh=False):
+_FULL_STAMPS = {}   # path -> (its folder entry's (mtime, size), the full stamp read while the entry said so)
+
+
+def file_stamps(paths):
+    """{path: (mtime_ns, size, file id) as on disk now, or None}. Many files of one folder are read from one listing
+    of it: asking for each of his 391 sessions took 170 ms, the listing takes 2. The file id is not in a listing, so
+    a file is asked for itself whenever its entry changed."""
+    import logging
+    folders, stamps = {}, {}
+    for path in paths:
+        folders.setdefault(os.path.dirname(path), []).append(path)
+
+    def full(path):
+        try:
+            stat = os.stat(path)
+            return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        except (OSError, ValueError) as absent:   # no such file is an answer: the caller reads it as "no date"
+            logging.getLogger(__name__).debug('No date for %s: %s', path, absent)
+            return None
+    for folder, members in folders.items():
+        entries = None
+        if len(members) > 8:
+            try:
+                with os.scandir(folder) as listing:
+                    entries = {os.path.normcase(entry.name): entry for entry in listing}
+            except (OSError, ValueError):
+                entries = None
+        for path in members:
+            entry = entries.get(os.path.normcase(os.path.basename(path))) if entries is not None else None
+            if entry is None:   # not listed under this name: asked for itself
+                stamps[path] = full(path)
+                continue
+            try:
+                seen = entry.stat()
+                seen = (seen.st_mtime_ns, seen.st_size)
+            except OSError:
+                seen = None
+            held = _FULL_STAMPS.get(path)
+            if seen is None or held is None or held[0] != seen:
+                held = (seen, full(path))
+                _FULL_STAMPS[path] = held
+            stamps[path] = held[1]
+    if len(_FULL_STAMPS) > 4 * len(stamps) + 4096:
+        _FULL_STAMPS.clear()
+    return stamps
+
+
+def _session_context(path, *, roots=None, task_row=None, documents=None, fresh=False, stamps=None):
     """Cache file-owned context; project names always come from the current roots. documents: the calling list's
-    own path -> (stamp, parsed canvas) memo, so overlapping lists never clear each other's reuse."""
+    own path -> (stamp, parsed canvas) memo, so overlapping lists never clear each other's reuse. stamps: the same
+    list's file_stamps, read once for all its files."""
     if not isinstance(path, str) or not path:
         return {}
-    _load_session_contexts()
+    if stamps is None:
+        _load_session_contexts()
     try:
         from .session_files import read_document, _project_of, _registered_roots
         roots = _registered_roots() if roots is None else roots
-        stat = os.stat(path)
         # The file id is part of the stamp: an atomic save replaces the file (new id) even when a coarse FAT/SMB
         # timestamp tick and the size stay the same.
-        stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        stamp = None if fresh or stamps is None else stamps.get(path)
+        if stamp is None:
+            stat = os.stat(path)
+            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
         # Only a context read once the file had been still for 2 s is kept: a file may change again within one tick.
-        settled = time.time() - stat.st_mtime >= 2
+        settled = time.time() - stamp[0] / 1e9 >= 2
         cache_key = (path, (task_row or {}).get('id'))
         with _CONTEXTS_LOCK:
             held = None if fresh else _SESSION_CONTEXTS.get(cache_key)
             if fresh:
                 _SESSION_CONTEXTS.pop(cache_key, None)
         if held and held[0] == stamp and settled:
-            context, choice = copy.deepcopy(held[1:])
+            context, choice = marshal.loads(marshal.dumps(held[1:]))   # plain file values, a tenth of deepcopy's cost
         else:
             # One read per canvas file within one list (column() opens and closes the pass): many tasks share one
             # .archhub (24 tasks re-read it 18 times). Nothing is reused across lists.
@@ -1755,41 +1812,65 @@ def _summary(title, status, result):
     return "\n".join((short_title(title) or "Untitled task", state, latest[:200], nxt))
 
 
-_INDEXED = ((), None)   # the declarations last indexed, and their index
+def _kept(declarations, name, build):
+    """An index of a shared read, kept with that read (workshop_mailbox._Known); of any other list, built now."""
+    index = getattr(declarations, "index", None) if hasattr(declarations, "indexes") else None
+    return index(name, build) if index else build(declarations)
+
+
+def _by_owner(declarations):
+    if hasattr(declarations, "sessions"):
+        return declarations.sessions
+    by_owner = {}
+    for item in declarations:
+        by_owner.setdefault(item.get('session'), []).append(item)
+    return by_owner
+
+
+def _live_work(declarations):
+    """({row id: its live declaration's status}, the ids of blocked work)."""
+    live = {}
+    declarations = [item for item in getattr(declarations, "current", declarations) if item.get("current")]
+    for item in declarations:
+        if item.get("session"):
+            live[_declared_id(item["session"])] = item["status"]
+        if item.get("root") and item.get("request_id"):
+            live[_declaration_task_id(item)] = item["status"]
+        if item.get("work"):
+            live[item["work"]] = "blocked" if "blocked" in (item["status"], live.get(item["work"])) else item["status"]
+    return live, {item["work"] for item in declarations
+                  if item.get("work") and item.get("status") == "blocked"}
 
 
 def _declaration_index(declarations):
-    """Candidates by the ids a declaration can match: every row searched every declaration. A shared read hands out the
-    same row objects while the roster is unchanged, and rebuilds every one when it changed: the first tells which."""
-    global _INDEXED
-    held, index = _INDEXED
-    if held and len(held) == len(declarations) and held[0] is declarations[0]:
-        return index
-    by_id, by_session = {}, {}
-    for position, item in enumerate(declarations):
-        keys = {item.get("work")}
-        if item.get("root") and item.get("request_id"):
-            keys.add(_declaration_task_id(item))
-        if item.get("session"):
-            keys.add(_declared_id(item["session"]))
-            if not item.get("work"):
-                by_session.setdefault(item["session"], []).append(position)
-        for key in keys - {None, ""}:
-            by_id.setdefault(key, []).append(position)
-    index = (declarations, by_id, by_session)
-    _INDEXED = (declarations, index)
-    return index
+    """Candidates by the ids a declaration can match: every row searched every declaration."""
+    from .workshop_mailbox import _Known
+    known = _Known(declarations)
+    return known.grouped("task ids", _task_ids), known.grouped("idle sessions", _idle_session)
+
+
+def _task_ids(item):
+    keys = {item.get("work")}
+    if item.get("root") and item.get("request_id"):
+        keys.add(_declaration_task_id(item))
+    if item.get("session"):
+        keys.add(_declared_id(item["session"]))
+    return keys - {None, ""}
+
+
+def _idle_session(item):
+    return (item["session"],) if item.get("session") and not item.get("work") else ()
 
 
 def _declaration_for(row, declarations, index=None):
     """The declaration this task row projects: the old root id, or this agent's current purpose.
     index (_declaration_index): only the declarations that can match this row are tested, in their original order."""
     if index is not None:
-        _, by_id, by_session = index
-        positions = set(by_id.get(row["id"], ()))
+        by_id, by_session = index
+        found = {item["root"]: item for item in by_id.get(row["id"], ())}
         if row["id"].startswith(SESSION_PREFIX):
-            positions.update(by_session.get(row.get("owner"), ()))
-        declarations = [declarations[position] for position in sorted(positions)]
+            found.update((item["root"], item) for item in by_session.get(row.get("owner"), ()))
+        declarations = [found[root] for root in sorted(found)]
     matched = []
     for item in declarations:
         if item.get("work") == row["id"]:
@@ -1895,21 +1976,8 @@ def _column(history, project=None, stale_hours=None, *, include_archived=False, 
     declarations = read_declarations(history._db, include_archived=True, shared=True)
     if settle:
         fold_declarations(history, declarations)
-    live = {}
-    for item in declarations:
-        if not item.get("current"):
-            continue
-        if item.get("session"):
-            live[_declared_id(item["session"])] = item["status"]
-        if item.get("root") and item.get("request_id"):
-            live[_declaration_task_id(item)] = item["status"]
-        if item.get("work"):
-            live[item["work"]] = "blocked" if "blocked" in (item["status"], live.get(item["work"])) else item["status"]
-    blocked_work = {item["work"] for item in declarations
-                    if item.get("work") and item.get("current") and item.get("status") == "blocked"}
-    by_owner = {}
-    for item in declarations:
-        by_owner.setdefault(item.get('session'), []).append(item)
+    live, blocked_work = _kept(declarations, "live work", _live_work)
+    by_owner = _by_owner(declarations)
 
     def state(row):
         if _is_stale(row, blocked_work, by_owner, hours):
@@ -1934,11 +2002,13 @@ def _column(history, project=None, stale_hours=None, *, include_archived=False, 
                and not row.get("archived") for m in _live(row.get("members") or [])}
     from .session_files import _registered_roots
     roots = _registered_roots()
+    _load_session_contexts()
+    stamps = file_stamps({row["session_path"] for row in listed if isinstance(row.get("session_path"), str) and row["session_path"]})
     for row in listed:
         if row["id"].startswith("declared-") and row.get("owner") in working:
             continue
         declaration = _declaration_for(row, declarations, index)
-        session = _session_context(row.get("session_path"), roots=roots, task_row=row, documents=documents)
+        session = _session_context(row.get("session_path"), roots=roots, task_row=row, documents=documents, stamps=stamps)
         try:
             item = _column_entry(row, session, declaration, project, state, last, threads, live, current,
                                  declarations, by_owner)

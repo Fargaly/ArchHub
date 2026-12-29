@@ -8,6 +8,7 @@ account (account-sync namespace whatsapp-link/), so another PC needs no new scan
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -255,6 +256,24 @@ def _video_tools() -> dict:
     return found
 
 
+_KEY_TEXTS = {}   # auth folder -> {file name: (change time, size, text)} of its last read
+
+
+def _key_texts(auth: Path) -> dict:
+    """{name: text} of a link's key files. A number holds ~10,000 of them and three readers ask after one start: each
+    file is opened again only when it changed."""
+    held, now = _KEY_TEXTS.get(str(auth), {}), {}
+    with os.scandir(auth) as entries:
+        for entry in entries:
+            if not entry.name.endswith(".json"):
+                continue
+            stat = entry.stat()
+            stamp, was = (stat.st_mtime_ns, stat.st_size), held.get(entry.name)
+            now[entry.name] = was if was and was[:2] == stamp else (*stamp, Path(entry.path).read_text(encoding="utf-8"))
+    _KEY_TEXTS[str(auth)] = now
+    return {name: now[name][2] for name in sorted(now)}
+
+
 def _session_items(root: Optional[Path] = None) -> dict:
     """Each linked number's credentials as one account item: a new PC signed in to the same account restores
     every link without a new scan. Messages stay on the PC; the phone re-sends recent history on reconnect."""
@@ -264,7 +283,7 @@ def _session_items(root: Optional[Path] = None) -> dict:
         home = link_directory(link_root)
         auth = home / "auth"
         if (auth / "creds.json").is_file():
-            files = {p.name: p.read_text(encoding="utf-8") for p in sorted(auth.glob("*.json"))}
+            files = _key_texts(auth)
             record = {"format": "archhub-whatsapp-link-1", "files": files}
             if path == _ACCOUNT_ITEM and _channel_settings(link_root):
                 record["channel"] = _channel_settings(link_root)  # his channel + standing grants follow him

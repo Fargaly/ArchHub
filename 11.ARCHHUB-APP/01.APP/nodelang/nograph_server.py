@@ -95,13 +95,22 @@ class JsonFile:
 
     def __init__(self, path, default):
         target = Path(path)
-        self.path, self.default, self.lock = target, default, _json_file_lock(target)
+        self.path, self.default, self.lock, self._kept = target, default, _json_file_lock(target), None
 
     def read(self):
         from .user_paths import strip_test_write
         with self.lock:
             try:
-                return strip_test_write(json.loads(self.path.read_text(encoding='utf-8')))
+                stat = os.stat(self.path)
+                stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                if self._kept is not None and self._kept[0] == stamp:
+                    return json.loads(self._kept[1])
+                text = self.path.read_text(encoding='utf-8')
+                value = strip_test_write(json.loads(text))
+                # One Settings read asks for this file some 80 times. A file written in the last 2 s may change again
+                # within one timestamp tick: it is read again.
+                self._kept = (stamp, json.dumps(value)) if time.time_ns() - stat.st_mtime_ns > 2_000_000_000 else None
+                return value
             except FileNotFoundError:
                 return json.loads(json.dumps(self.default))
 
@@ -223,7 +232,7 @@ class NoGraphServer:
         self._providers = Cached(30.0, self._probe_providers)
         self._models = Cached(45.0, self._probe_models)
         self._workshop_agents = Cached(5.0, self._probe_workshop_agents)
-        self._messages = Cached(1.0, _list_messages)
+        self._messages = Cached(1.0, _newest_messages)
         self._opencode = {}
         self._chat_turns = set()  # threads answering /api/router/chat right now; an update waits for them
         self._terminals = None
@@ -704,7 +713,7 @@ class NoGraphServer:
                 return
 
             def send_json(self, status, payload, headers=()):
-                raw = json.dumps(payload, separators=(',', ':'), default=str).encode('utf-8')
+                raw = payload.sent() if isinstance(payload, _KeptAnswer) else _encoded(payload)
                 if status == 200 and self.path.partition('?')[0] != _DESKTOP_STATUS:
                     # RFC 9110 conditional read: an unchanged answer to a Studio poll is a bodiless 304.
                     etag = '"%s"' % hashlib.sha256(raw).hexdigest()[:32]
@@ -1887,8 +1896,8 @@ def _declarations():
 # One Studio poll asks listTasks and then listNotifications, which needs the same column: built once and shared until
 # something it is built from changes: a commit by any connection, a write through this server, a session file or the
 # workspace list. COLUMN_SHARE_S bounds what only the clock or a stopped process changes (a lapsed lease). At 2 s, under
-# the page's 5 s poll, an untouched list of 392 tasks was built twice on every poll.
-COLUMN_SHARE_S = 15.0
+# the page's 5 s poll, an untouched list of 392 tasks was built twice on every poll; at 15 s, four times a minute.
+COLUMN_SHARE_S = 30.0
 _COLUMN = {}
 _COLUMN_LOCK = threading.Lock()
 _COLUMN_GENERATION = [0]  # moves on every drop: a column built across a write is not kept
@@ -1961,34 +1970,50 @@ _WORKSHOP_READ_FUNCTIONS = frozenset(('listTasks', 'listWorkshopMessages', 'list
 def _file_stamps(rows):
     """The files the column was read from, as they are on disk now."""
     from .user_paths import state_directory
-    stamps = {}
-    for path in {row['sessionPath'] for row in rows if row.get('sessionPath')} | {str(state_directory() / 'settings/workspaces.json')}:
-        try:
-            stat = os.stat(path)
-            stamps[path] = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
-        except (OSError, ValueError):
-            stamps[path] = None
-    return stamps
+    from .workshop_tasks import file_stamps
+    return file_stamps({row['sessionPath'] for row in rows if row.get('sessionPath')}
+                       | {str(state_directory() / 'settings/workspaces.json')})
+
+
+def _encoded(payload):
+    return json.dumps(payload, separators=(',', ':'), default=str).encode('utf-8')
+
+
+class _KeptAnswer(dict):
+    """The task list's answer: encoded once for every poll that gets the same kept rows. Read it, never change it."""
+
+    def __init__(self, rows):
+        super().__init__(ok=True, result=rows)
+        self._raw = None
+
+    def sent(self):
+        if self._raw is None:
+            self._raw = _encoded(self)
+        return self._raw
 
 
 def _list_tasks(include_archived=False):
-    """The Work column: the Workshop tasks table (claimed atomically by agents with task.claim)."""
-    import copy
+    """The Work column, the caller's own copy."""
+    import pickle   # copies of our own rows inside this process, five times cheaper than deepcopy; never a file
+    return pickle.loads(pickle.dumps(_task_answer(include_archived)['result']))
+
+
+def _task_answer(include_archived=False):
+    """The Work column: the Workshop tasks table (claimed atomically by agents with task.claim). Shared, never changed."""
     from .workshop_mailbox import application_history
     from .workshop_tasks import TASKS_NODE, column
     from .workshop_mailbox import profile_database
     if not profile_database().is_file():
-        return []
-    wanted, version = include_archived is True, _store_version()
-
-    def shown(rows):
-        return [row for row in rows if wanted or row['status'] != 'ARCHIVED']
+        return _KeptAnswer([])
+    wanted = include_archived is True
     with _COLUMN_LOCK:
         held = _COLUMN.get('column')
         generation = _COLUMN_GENERATION[0]
-    if held and version is not None and (wanted or held[4]) and held[2] == version and time.monotonic() - held[0] < COLUMN_SHARE_S \
-            and _file_stamps(held[1]) == held[3]:
-        return copy.deepcopy(shown(held[1]))   # the held rows are never changed: every reader gets its own copy
+    age = time.monotonic() - held[0] if held and held[5] == str(profile_database()) else COLUMN_SHARE_S
+    version = _store_version()
+    if version is not None and age < COLUMN_SHARE_S and (wanted or held[4]) and held[2] == version:
+        if _file_stamps(held[1][True]['result']) == held[3]:
+            return held[1][wanted]
     started = time.time()
     with application_history(read_only=True, existing_only=True) as history:
         rows = column(history, include_archived=True, settle=False)
@@ -1999,10 +2024,15 @@ def _list_tasks(include_archived=False):
     stamps = _file_stamps(rows)
     # A file written in the last 2 s may change again within one timestamp tick: that column is not kept.
     still = all(stamp is None or stamp[0] < (started - 2) * 1e9 for stamp in stamps.values())
+    if short is None:
+        short = [row for row in rows if row['status'] != 'ARCHIVED']
+    else:
+        whole = True   # read by itself just now, so the kept short list is right
+    answers = {True: _KeptAnswer(rows), False: _KeptAnswer(short)}
     with _COLUMN_LOCK:
         if generation == _COLUMN_GENERATION[0] and version is not None and still:
-            _COLUMN['column'] = (time.monotonic(), copy.deepcopy(rows), version, stamps, whole)
-    return shown(rows) if short is None else short
+            _COLUMN['column'] = (time.monotonic(), answers, version, stamps, whole, str(profile_database()))
+    return answers[wanted]
 
 
 def _drop_column():
@@ -2249,6 +2279,18 @@ def _list_agents():
     return rows
 
 
+_NEWEST_PAGE = (None, None)   # (store version, the room's newest page as it was built at that version)
+
+
+def _newest_messages():
+    """The newest page for the room's poll: built again only after a commit to the store."""
+    global _NEWEST_PAGE
+    version = _store_version()
+    if version is None or _NEWEST_PAGE[0] != version:
+        _NEWEST_PAGE = (version, _list_messages())
+    return _NEWEST_PAGE[1]
+
+
 def _list_messages(before=None):
     from .workshop_api import WorkshopAPI
     from .workshop_live import deliveries, FOUNDER
@@ -2258,8 +2300,8 @@ def _list_messages(before=None):
     page = api.listWorkshopMessages(before)
     with application_history() as history:
         live = deliveries(history, [m['id'] for m in page['messages']])
-        from .workshop_mailbox import read_declarations
-        names = {row['agent']: row.get('display_name') or row['agent'] for row in read_declarations(history._db, include_archived=True, shared=True)}
+        from .workshop_mailbox import _Known, _agents, read_declarations
+        named = _Known(read_declarations(history._db, include_archived=True, shared=True)).grouped('agents', _agents)
     from .baboom_nograph import own_session
     baboom = own_session()
     for message in page['messages']:
@@ -2267,7 +2309,7 @@ def _list_messages(before=None):
         # Display only: the stored "To <session label>:" header stays the routing address; the room shows who received it.
         header, newline, body = message['text'].partition('\n')
         if newline and header.startswith('To ') and header.endswith(':'):
-            labels = [names.get(label.strip(), 'Everyone' if label.strip() == '*' else label.strip()) for label in header[3:-1].split(',')]
+            labels = [next((rows[-1].get('display_name') or part for rows in (named.get(part),) if rows), 'Everyone' if part == '*' else part) for part in map(str.strip, header[3:-1].split(','))]
             message.update(raw=message['text'], to=', '.join(dict.fromkeys(d['agent'] for d in message['live'] if d.get('agent'))) or ', '.join(labels),
                            text=__import__('re').sub(r'^(?:@[\w.-]+\s+)+', '', body))
         # No pending state (founder 2026-10-28): delivery is the per-recipient live rows only.
@@ -2447,7 +2489,7 @@ def _list_notifications():
     for card in _list_approvals():
         if card.get('status') == 'pending':
             add('approval', card['id'], card.get('title') or 'Approval needed', card.get('taskId') or card.get('work') or '', card['id'])
-    for task in [] if quiet else _list_tasks():
+    for task in [] if quiet else _task_answer()['result']:   # only read here
         for activity in task.get('activity') or [] if wanted['Notify when something needs you'] else []:
             if activity.get('status') == 'Error':
                 add('failed', task['id'] + ':' + activity['id'], task['title'] + ': a step failed', task['id'])
@@ -2549,6 +2591,8 @@ def r_workshop(s, req):
             return {'ok': True, 'result': _delete_task(s, req, *args)}
         if function == 'restoreArchivedTask' and (not isinstance(body.get('args'), list) or len(body['args']) != 2):
             return {'ok':True, 'result':{'ok':False, 'error':'Archive Undo takes only a task and its archive revision.'}}
+        if function == 'listTasks':
+            return _task_answer(*(body.get('args') or [])[:1])
         handler = WORKSHOP_READS.get(function)
         if handler is None:
             return {'ok': True, 'result': not_available('Workshop "%s"' % function)}
@@ -2590,17 +2634,37 @@ def _has_transcript(runtime, native_id):
 
 def r_agents_canvas(s, req):
     """A read-only System view of the existing roster, task bindings and Workshop messages."""
+    answer = _task_answer(True)   # the same object while nothing the sessions and tasks below are read from changed
+    held = _AGENTS_CANVAS.get('view')
+    if held and held[0] is answer and answer['result']:
+        view = held[1]
+    else:
+        view = _agents_canvas_view()
+        _AGENTS_CANVAS['view'] = (answer, view)
+    return _with_roster(view, _list_agents())
+
+
+_AGENTS_CANVAS = {}
+
+
+def _with_roster(view, roster):
+    """The kept view with the agent programs seen running now."""
+    sessions = list(view['sessions'])
+    for runtime in roster:
+        # Roster placeholders (idle / not running) are Settings rows only; do not invent Workshop sessions.
+        if runtime.get('evidence') == 'process' and not any(row['vendor'] == runtime['runtime'] for row in sessions):
+            sessions.append({'id': 'runtime:' + runtime['id'], 'name': runtime['name'], 'vendor': runtime['runtime'],
+                             'status': runtime['presence'], 'task': None, 'taskTitle': '', 'message': None})
+    return {'ok': True, 'agents': roster, 'sessions': sessions, 'tasks': view['tasks'], 'wires': view['wires']}
+
+
+def _agents_canvas_view():
     from .workshop_mailbox import application_history, profile_database, read_declarations, ROOM
     from .workshop_tasks import rows, _declared_id
     from .session_files import read_document
-    roster = _list_agents()
     sessions, tasks, wires = [], {}, []
     if not profile_database().is_file():
-        for runtime in roster:
-            if runtime.get('evidence') == 'process':
-                sessions.append({'id': 'runtime:' + runtime['id'], 'name': runtime['name'], 'vendor': runtime['runtime'],
-                                 'status': runtime['presence'], 'task': None, 'taskTitle': '', 'message': None})
-        return {'ok': True, 'agents': roster, 'sessions': sessions, 'tasks': [], 'wires': []}
+        return {'sessions': sessions, 'tasks': [], 'wires': []}
     with application_history(read_only=True, existing_only=True) as history:
         declarations = [r for r in read_declarations(history._db) if r.get('current')]
         all_rows = rows(history, settle=False)
@@ -2661,18 +2725,11 @@ def r_agents_canvas(s, req):
             if task and tasks[task['id']]['path']:
                 wires.append({'id': row['root'] + ':task', 'from': row['root'], 'to': task['id'],
                               'fromPort': 'task', 'toPort': 'task', 'type': 'event'})
-        for runtime in roster:
-            # Roster placeholders (idle / not running) are Settings rows only; do not invent Workshop sessions.
-            if runtime.get('evidence') != 'process':
-                continue
-            if not any(row['vendor'] == runtime['runtime'] for row in sessions):
-                sessions.append({'id': 'runtime:' + runtime['id'], 'name': runtime['name'], 'vendor': runtime['runtime'],
-                                 'status': runtime['presence'], 'task': None, 'taskTitle': '', 'message': None})
         for task in held.values():
             if task['id'] not in tasks and not task.get('archived'):
                 tasks[task['id']] = {'id': task['id'], 'title': task['title'], 'status': task['status'],
                                      'path': task.get('session_path'), 'steps': 0, 'error': ''}
-    return {'ok': True, 'agents': roster, 'sessions': sessions, 'tasks': list(tasks.values()), 'wires': wires}
+    return {'sessions': sessions, 'tasks': list(tasks.values()), 'wires': wires}
 
 
 def r_agents_transcript(s, req):

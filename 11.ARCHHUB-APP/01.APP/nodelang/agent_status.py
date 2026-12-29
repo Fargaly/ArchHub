@@ -154,8 +154,45 @@ def _claude(native_id):
 
 
 _REACTION_FILES = {}
-_TRANSCRIPT_INDEX = {}   # (runtime, folder) -> (built at, [(file stem, path)])
+_TRANSCRIPT_INDEX = {}   # (runtime, folder) -> (built at, {session id: [path]})
+_LISTED = {}             # folder -> (its change time, its folders, its files)
 _MISSED = set()          # (runtime, id) already logged as having no transcript
+
+
+def _listing(folder):
+    """A folder's own folders and files, read again only after one was added or removed (its change time moves then)."""
+    import time
+    stamp, held = os.stat(folder).st_mtime_ns, _LISTED.get(folder)
+    if held and held[0] == stamp:
+        return held[1], held[2]
+    with os.scandir(folder) as entries:
+        rows = [(entry.path, entry.is_dir()) for entry in entries]
+    folders, files = [path for path, is_folder in rows if is_folder], [path for path, is_folder in rows if not is_folder]
+    if time.time_ns() - stamp > 2_000_000_000:   # changed just now: another file may still land on the same time
+        _LISTED[folder] = (stamp, folders, files)
+    return folders, files
+
+
+def _transcripts(root, runtime):
+    """{session id: its transcripts}: every */*.jsonl of Claude Code, every rollout-*.jsonl below Codex's folder."""
+    found, waiting = {}, [str(root)] if root.is_dir() else []
+    while waiting:
+        folder = waiting.pop()
+        try:
+            folders, files = _listing(folder)
+        except OSError:   # removed meanwhile
+            continue
+        inside = folder != str(root)
+        if runtime == 'codex' or not inside:
+            waiting.extend(folders)
+        for path in files if runtime == 'codex' or inside else ():
+            stem, kind = os.path.splitext(os.path.basename(path))
+            if kind != '.jsonl' or runtime == 'codex' and not stem.startswith('rollout-'):
+                continue
+            # A rollout is named by its time, then its session id: any part after a dash may be the id asked for.
+            for name in [stem] if runtime == 'claude' else [stem[at + 1:] for at, char in enumerate(stem) if char == '-']:
+                found.setdefault(name, []).append(Path(path))
+    return found
 
 
 def indexed_transcript(runtime, native_id, environment=None):
@@ -171,18 +208,17 @@ def indexed_transcript(runtime, native_id, environment=None):
     if not isinstance(native_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', native_id):
         return None
     if runtime == 'codex':
-        root, pattern, named = _home(environment) / '.codex' / 'sessions', 'rollout-*.jsonl', lambda stem: stem.endswith('-' + native_id)
+        root = _home(environment) / '.codex' / 'sessions'
     elif runtime == 'claude':
-        root, pattern, named = _home(environment) / '.claude' / 'projects', '*/*.jsonl', lambda stem: stem == native_id
+        root = _home(environment) / '.claude' / 'projects'
     else:
         return None
     key = (runtime, str(root))
     built = _TRANSCRIPT_INDEX.get(key)
     if built is None or time.monotonic() - built[0] >= REACTION_NODE['params']['active_seconds']:
-        files = (root.rglob(pattern) if runtime == 'codex' else root.glob(pattern)) if root.is_dir() else ()
-        built = _TRANSCRIPT_INDEX[key] = (time.monotonic(), [(path.stem, path) for path in files])
+        built = _TRANSCRIPT_INDEX[key] = (time.monotonic(), _transcripts(root, runtime))
     try:
-        found = max((path for stem, path in built[1] if named(stem) and path.is_file()
+        found = max((path for path in built[1].get(native_id, ()) if path.is_file()
                      and path.resolve().is_relative_to(root.resolve())), key=lambda path: path.stat().st_mtime, default=None)
     except OSError:
         found = None

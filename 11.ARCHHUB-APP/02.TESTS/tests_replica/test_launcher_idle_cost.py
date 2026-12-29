@@ -170,9 +170,9 @@ def test_waiting_query_identical_and_cheaper():
     db.execute("CREATE TABLE workshop_waiting(message_id TEXT PRIMARY KEY, target TEXT NOT NULL)")
     db.executemany("INSERT INTO messages VALUES(?,?,?,?)",
                    [("m%06d" % (i * 7919 % 30000), mb.ROOM if i % 50 else "other", i, "x") for i in range(30000)])
-    old = ("SELECT m.* FROM messages m JOIN workshop_waiting w ON m.id=w.message_id "
+    old = ("SELECT m.id FROM messages m JOIN workshop_waiting w ON m.id=w.message_id "
            "WHERE m.conversation_id=? ORDER BY m.sequence LIMIT 2000")
-    new = ("SELECT m.* FROM workshop_waiting w CROSS JOIN messages m ON m.id=w.message_id "
+    new = ("SELECT m.id FROM workshop_waiting w CROSS JOIN messages m ON m.id=w.message_id "
            "WHERE m.conversation_id=? ORDER BY m.sequence LIMIT 2000")
     assert new in open(mb.__file__, encoding="utf-8").read().replace('"\n                "', "")
     timings = {}

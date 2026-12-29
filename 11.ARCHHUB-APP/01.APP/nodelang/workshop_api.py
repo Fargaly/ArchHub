@@ -50,7 +50,23 @@ def _control(options, states):
 
 
 def _first_by_session(declared):
-    """Each session's first row, as the scan in _message_identity finds it; built once per listing."""
+    """Each session's first row, as the scan in _message_identity finds it; kept with a shared read."""
+    if hasattr(declared, "by_session"):
+        return _RootOrder(declared.by_session)
+    return _positions(declared)
+
+
+class _RootOrder:
+    """A shared read is in root order: a row's root stands for its place."""
+    def __init__(self, by_session):
+        self.by_session = by_session
+
+    def get(self, session):
+        row = self.by_session.get(session)
+        return row and (row["root"], row)
+
+
+def _positions(declared):
     first = {}
     for at, item in enumerate(declared):
         first.setdefault(item["session"], (at, item))
@@ -150,7 +166,7 @@ class WorkshopAPI:
                 rows, more = history._collect(history._db.execute("SELECT * FROM messages WHERE conversation_id=? "
                     "AND category=? AND public=1 AND (? IS NULL OR sequence<?) ORDER BY sequence DESC LIMIT 101",
                     ("app:workshop", CATEGORY, before, before)), 100, 180000)
-                viewer = next((r for r in declared if r["session"] == self.binding.subject_root), None)
+                viewer = declared.by_session.get(self.binding.subject_root) if declared else None
                 identity = {"sender_key": self.binding.subject_root, "sender_label": (viewer or {}).get("agent", "")}
                 def visible(note):
                     return viewer is None or _room_visible(note, identity, viewer, history)

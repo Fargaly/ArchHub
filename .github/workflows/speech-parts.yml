@@ -1,0 +1,117 @@
+name: Speech without Microsoft's files
+
+# REQ-24b6532f07, part B. Builds the whisper.cpp the app uses today (b5454) from its own source, without OpenMP and with
+# gcc, whose runtime goes inside the program. Checks what it asks Windows for, and that it hears the same words.
+# Started by hand; publishes nothing. GitHub's machines have Microsoft's files in Windows, so a pass here says what the
+# program ASKS for. That it starts on a PC without them is still to be shown on such a PC.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  whisper:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: selected
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: d1be6fde11ac6e0407606b4e42fe72d34add8037 # tag b5454
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gcc --version; cmake --version; ninja --version
+          # One program for every processor: the part that fits is chosen when it starts.
+          cmake -S source -B build -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release `
+            -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON `
+            -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF -DWHISPER_CURL=OFF `
+            -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_SHARED_LINKER_FLAGS=-static -DCMAKE_MODULE_LINKER_FLAGS=-static
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed.' }
+          cmake --build build
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+          New-Item -ItemType Directory own | Out-Null
+          Copy-Item build/bin/whisper-cli.exe, build/bin/*.dll own/
+          Copy-Item source/LICENSE own/LICENSE-whisper.cpp.txt
+          # gcc's runtime is inside the program (GPL with the GCC Runtime Library Exception), and so is winpthreads.
+          $gcc = Split-Path (Split-Path (Get-Command gcc).Source)
+          $texts = @(Get-ChildItem $gcc -Recurse -File -Include COPYING.RUNTIME, COPYING -ErrorAction SilentlyContinue |
+            Where-Object FullName -Match 'gcc|winpthreads')
+          "Licence texts found with gcc: $($texts.Count)"
+          foreach ($text in $texts) { Copy-Item $text.FullName ("own/LICENSE-{0}-{1}.txt" -f $text.Directory.Name, $text.Name) -Force }
+      - name: What our build asks Windows for
+        run: |
+          python -B selected/15.RELEASES/windows/speech_parts.py imports own --own
+          exit $LASTEXITCODE
+      - name: The same words as the build the app uses today
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Pinned($url, $sha256, $file) {
+            Invoke-WebRequest $url -OutFile $file
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $sha256) { throw "$file is not the pinned file." }
+          }
+          Get-Pinned https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-x64.zip 6ba69e3482d7826214f90a6a9c84ca07782aec1e1d0c6a7c30c994fd5d816ccb official.zip
+          Get-Pinned https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898 model.bin
+          Expand-Archive official.zip official
+          python -B selected/15.RELEASES/windows/speech_parts.py imports official
+          python -B selected/15.RELEASES/windows/speech_parts.py compare official own model.bin source/samples/jfk.wav
+          exit $LASTEXITCODE
+      - name: Pack
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Compress-Archive own/* whisper-b5454-archhub-x64.zip
+          $file = Get-Item whisper-b5454-archhub-x64.zip
+          "PIN $($file.Name) sha256=$((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()) bytes=$($file.Length)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: whisper-b5454-archhub-x64
+          path: whisper-b5454-archhub-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  images-and-meeting:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: selected
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: What each part asks for, and the version that ArchHub's window brings
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($part in 'onnxruntime==1.31.1', 'onnxruntime==1.31.0', 'ctranslate2==4.8.3', 'PyQt6-Qt6>=6.11,<6.12') {
+            $folder = 'parts/' + ($part -replace '[^A-Za-z0-9.]', '_')
+            python -m pip download --disable-pip-version-check -q --no-deps --only-binary=:all: --dest $folder $part
+            if ($LASTEXITCODE -ne 0) { throw "$part did not arrive." }
+            foreach ($wheel in Get-ChildItem $folder -Filter *.whl) {
+              Copy-Item $wheel.FullName "$folder/wheel.zip"
+              Expand-Archive "$folder/wheel.zip" "$folder/open"
+              "== $($wheel.Name)"
+              if ($part -like 'PyQt6*') {
+                Get-ChildItem "$folder/open" -Recurse -Include msvcp140*.dll, vcruntime140*.dll | ForEach-Object { "$($_.Name) version $($_.VersionInfo.FileVersion)" }
+              } else {
+                python -B selected/15.RELEASES/windows/speech_parts.py imports "$folder/open"
+                if ($LASTEXITCODE -ne 0) { throw "$part could not be read." }
+              }
+            }
+          }

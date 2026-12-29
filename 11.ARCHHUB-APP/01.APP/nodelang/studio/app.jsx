@@ -386,7 +386,11 @@
       setModal(null);
       priorFocus.current?.focus?.();
     };
+    // An action still open after program_wait_ms may be waiting for a program on its way: ProgramWait then says which one.
+    const [slowActs, setSlowActs] = React.useState(0);
     const act = async fn => {
+      let slow = false;
+      const timer = setTimeout(() => { slow = true; setSlowActs(count => count + 1); }, api.getSnapshot().runtimeParameters?.program_wait_ms);
       try {
         const result = await fn();
         if (result?.ok === false) {
@@ -401,6 +405,9 @@
       } catch (e) {
         setToast(e.message || 'Could not complete that action. Retry.');
         return null;
+      } finally {
+        clearTimeout(timer);
+        if (slow) setSlowActs(count => count - 1);
       }
     };
     const [homeInspector,setHomeInspector] = React.useState(null);
@@ -903,6 +910,7 @@
           setToast
         }, event)}>Dismiss</Btn></>}</div>, document.body);
   })()}
+  {(slowActs > 0 || s.graph?.nodes?.some(node => node.status === 'Running')) && window.UI.ProgramWait && <window.UI.ProgramWait />}
   {modal && <Dialog key={modal.kind + ':' + (modal.id || '')} modal={modal} close={close} />}
  </Ctx.Provider>;
   }

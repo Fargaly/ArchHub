@@ -62,6 +62,42 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+The command pdftoppm (nodelang/pdftoppm.py)
+
+ArchHub's own code with the options, file names and exit codes of the command of that name in Poppler; no Poppler code is
+copied or included. It draws with pypdfium2 (Apache-2.0 or BSD-3-Clause, https://github.com/pypdfium2-team/pypdfium2) and
+PDFium (https://pdfium.googlesource.com/pdfium/). Its pdftoppm.exe is the launcher of distlib (Python Software Foundation
+License, https://github.com/pypa/distlib), taken from the pip in ArchHub's own Python.
+
+Programs ArchHub fetches from their makers when a PC lacks them
+
+None of these is part of Setup. ArchHub downloads each one unchanged from its maker, checks it against a pinned SHA-256 and
+keeps it in the user's own ArchHub folder with the licence files that came with it. Exact versions and addresses:
+nodelang/daily_work_nodes.py and nodelang/managed_dependencies.py.
+
+Git for Windows (with bash) - GPL-2.0; bundled parts under their own licences. https://github.com/git-for-windows/git
+Node with npm - MIT; bundled parts under their own licences; npm Artistic-2.0. https://github.com/nodejs/node
+uv - MIT or Apache-2.0. https://github.com/astral-sh/uv
+GitHub CLI - MIT. https://github.com/cli/cli
+PowerShell 7 - MIT. https://github.com/PowerShell/PowerShell
+Claude Code - (c) Anthropic PBC, all rights reserved; use is subject to Anthropic's Commercial Terms of Service. Not open
+source. https://github.com/anthropics/claude-code
+Codex - Apache-2.0. https://github.com/openai/codex
+Gemini CLI - Apache-2.0. https://github.com/google-gemini/gemini-cli
+OpenCode - MIT. https://github.com/anomalyco/opencode
+Speech to text: whisper.cpp - MIT. https://github.com/ggml-org/whisper.cpp
+Whisper models (OpenAI) - MIT. https://github.com/openai/whisper
+Text from images: RapidOCR and its PaddleOCR models - Apache-2.0. https://github.com/RapidAI/RapidOCR
+Meeting assistant: faster-whisper and its models - MIT. https://github.com/SYSTRAN/faster-whisper
+CTranslate2 - MIT. https://github.com/OpenNMT/CTranslate2
+ONNX Runtime - MIT. https://github.com/microsoft/onnxruntime
+edge-tts - LGPL-3.0. https://github.com/rany2/edge-tts
+NVIDIA cuBLAS and cuDNN, only on a PC with an NVIDIA card - NVIDIA's own licence, not open source.
+https://docs.nvidia.com/cuda/eula/
+FFmpeg (gyan.dev essentials build) - GPL-3.0. https://github.com/FFmpeg/FFmpeg, build https://github.com/GyanD/codexffmpeg
+yt-dlp - Unlicense; the Windows program as a whole GPL-3.0 or later. https://github.com/yt-dlp/yt-dlp
+IfcOpenShell, ifctester and bcf-client - LGPL-3.0 or later. https://github.com/IfcOpenShell/IfcOpenShell
+
 xyflow / React Flow (@xyflow/react 12.11.2) - Copyright (c) 2019-2025 webkid GmbH - MIT License. Pinned in package.json (exactly 12.11.2) and bundled by 03.TOOLS/packaging/compile_studio.cjs into the generated studio/compiled/xyflow.js (UMD plus a jsx-runtime shim for the Studio's React) and xyflow.css (base.css); upstream bytes are sha256-pinned.
 
 ArchHub Brain store (BRAINSTORE, decision D-BRAINSTORE)

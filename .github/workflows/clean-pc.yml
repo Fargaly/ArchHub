@@ -1,0 +1,72 @@
+name: Clean PC check
+
+# REQ-d93822ef04: a build-only Setup (release.yml, mode build) on a Windows PC without Git, Node, uv, GitHub,
+# PowerShell 7 or Microsoft's Visual C++ files. Started by hand with the run that built the Setup; it publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: 'Run number (id) of the build that made ArchHub-Setup-0.exe'
+        required: true
+        type: string
+      setup_sha256:
+        description: 'SHA-256 of that ArchHub-Setup-0.exe'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  clean-pc:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        start: [online, offline-first]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: selected
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        id: python
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: archhub-build-*
+          merge-multiple: true
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+          path: setup
+      - name: Give the check its own Python, called by full path only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item -Recurse (python -c "import sys; print(sys.base_prefix)") "$env:RUNNER_TEMP\check-python"
+          & "$env:RUNNER_TEMP\check-python\python.exe" -I -c "import ssl, ctypes"
+          if ($LASTEXITCODE -ne 0) { throw 'The copy of Python does not start.' }
+      # From here on only Windows PowerShell 5.1: PowerShell 7 is one of the programs that are put away.
+      - name: Put the programs away that a clean PC does not have
+        shell: powershell
+        run: |
+          & "$env:RUNNER_TEMP\check-python\python.exe" -E -s -B selected\11.ARCHHUB-APP\03.TOOLS\tools\clean_pc_check.py hide --scratch "$env:RUNNER_TEMP\clean-pc"
+          exit $LASTEXITCODE
+      - name: Install ArchHub, press nothing, start an agent, uninstall
+        shell: powershell
+        env:
+          SETUP_SHA256: ${{ inputs.setup_sha256 }}
+          START: ${{ matrix.start }}
+        run: |
+          $more = @(); if ($env:START -eq 'offline-first') { $more = @('--offline-first') }
+          & "$env:RUNNER_TEMP\check-python\python.exe" -E -s -B selected\11.ARCHHUB-APP\03.TOOLS\tools\clean_pc_check.py check --scratch "$env:RUNNER_TEMP\clean-pc" --installer setup\ArchHub-Setup-0.exe --sha256 $env:SETUP_SHA256 @more
+          exit $LASTEXITCODE
+      - name: Put the programs back for GitHub's own last steps
+        if: always()
+        shell: powershell
+        run: |
+          & "$env:RUNNER_TEMP\check-python\python.exe" -E -s -B selected\11.ARCHHUB-APP\03.TOOLS\tools\clean_pc_check.py restore --scratch "$env:RUNNER_TEMP\clean-pc"
+          exit $LASTEXITCODE

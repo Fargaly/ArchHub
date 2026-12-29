@@ -46,6 +46,22 @@ test('a rejected button shows a retry and never changes authoritative dependency
  h.api.manageDependency=()=>Promise.resolve({ok:true,message:'OpenCode: Ready'});await status.props.retry();tree=h.render('Dependencies');assert.equal(elements(tree).find(e=>e.type===h.window.UI.RegisteredActionStatus).props.state.status,'loaded');
 });
 
+test('programs on their way show their progress, their own button, and the action that waits for them',async()=>{
+ const h=harness();const tools='Tools your agents use';
+ h.state.dependencies=[{id:'git',name:'Git',maker:'Git for Windows',group:tools,state:'Ready',version:'2.56.1',detail:'',button:null,waitingFor:[],logs:[],usedBy:[]},
+  {id:'uv',name:'uv',maker:'Astral',group:tools,state:'Downloading',version:'',detail:'Downloading, 4 of 16 MB',button:null,waitingFor:['Listing the files'],logs:[],usedBy:[]},
+  {id:'codex',name:'Codex',maker:'OpenAI',group:'Agents',state:'Failed',version:'',detail:'The drive is full. Make room, then try again.',button:{action:'Install',label:'Retry'},waitingFor:[],logs:[],usedBy:[]}];
+ let tree=h.render('Dependencies');const text=label(tree);
+ assert.match(text,/Astral · Downloading, 4 of 16 MB/);assert.match(text,/The drive is full/);assert.ok(!/npm/.test(text),'no npm words');
+ await button(h,tree,'Retry').props.onClick({});assert.deepEqual(h.calls.at(-1),['api','manageDependency','codex','Install']);
+ const base=elements(tree).find(e=>typeof e.type==='function'&&e.type.name==='BaseProgramsLine');
+ assert.equal(label(base.type(base.props)),'Getting the tools your agents use: 1 of 2 ready. You can start working.');
+ h.reset();tree=h.render('ProgramWait');
+ assert.match(label(tree),/Getting uv first \(downloading, 4 of 16 MB\)\. Listing the files starts by itself after that\./);
+ h.state.dependencies[1].waitingFor=[];h.reset();assert.equal(h.render('ProgramWait'),null,'nothing waits, nothing is shown');
+ h.reset();tree=h.render('AgentPrograms');assert.ok(label(tree).includes('Codex'));assert.ok(!label(tree).includes('uv'),'only agent programs are picked here');
+});
+
 test('first run retains all six steps and refuses a finished-result claim before DONE',async()=>{
  const h=harness();h.setSlot(0,4);h.setSlot(1,'task-real');h.state.tasks=[{id:'task-real',status:'WIP'}];let tree=h.render('FirstRun');await button(h,tree,'Next').props.onClick({});tree=h.render('FirstRun');const status=elements(tree).find(e=>e.type===h.window.UI.RegisteredActionStatus);assert.equal(status.props.state.status,'error');assert.match(status.props.state.message,/checked result/);
  h.state.tasks[0].status='DONE';await status.props.retry();tree=h.render('FirstRun');assert.ok(label(tree).includes('Your change is checked'));await button(h,tree,'Run it every morning').props.onClick({});assert.deepEqual(h.calls.at(-1),['schedule','task-real']);

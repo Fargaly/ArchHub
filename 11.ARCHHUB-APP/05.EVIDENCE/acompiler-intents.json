@@ -14376,7 +14376,8 @@
         "15.RELEASES/installer/build_release.ps1",
         "15.RELEASES/windows/check_update_offer.py",
         "15.RELEASES/windows/host-api-pins.json",
-        "15.RELEASES/windows/write_host_api_pins.py"
+        "15.RELEASES/windows/write_host_api_pins.py",
+        "01.APP/bridges/sources/acad_mcp/AcadMCP.csproj"
       ]
     }
   }

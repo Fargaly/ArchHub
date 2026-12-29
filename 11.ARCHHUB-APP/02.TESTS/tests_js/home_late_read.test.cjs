@@ -27,7 +27,7 @@ test('a late answer is applied and clears the message; a newer answer or a close
   const list = action(), seq = {asked: 0, answered: 0}, shown = [];
   const first = slow();
   await homeKeptRead(list, seq, first.read, 'The session list', r => shown.push(r.n));
-  assert.equal(list.state, 'error'); assert.equal(list.error, 'The session list did not answer. Retry.');
+  assert.equal(list.state, 'error'); assert.equal(list.error, 'The session list did not answer.');
   first.answer({n: 1}); await settle();
   assert.deepEqual(shown, [1]); assert.equal(list.state, 'loaded');
 

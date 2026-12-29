@@ -164,3 +164,7 @@ def test_office_rules_come_from_the_published_list_or_the_documents(monkeypatch,
         {'code': 'AB-STD-01', 'title': 'File naming'}, {'code': 'AB-STD-02', 'title': 'Sheets'}]}
     (tmp_path / 'search.json').write_text(json.dumps([['AB-STD-03 Layers', 'Standard', 'u'], ['Door', 'Family', 'u']]), encoding='utf-8')
     assert office_rules()['rules'] == [{'code': 'AB-STD-03', 'title': 'Layers'}]
+    # A published page gives the rule its own text, so opening the rule has something to show.
+    (tmp_path / 'u').mkdir()
+    (tmp_path / 'u' / 'index.html').write_text('<h1>Layers</h1><p class="sub">V1 &middot; Names <b>every</b>\n layer.</p>', encoding='utf-8')
+    assert office_rules()['rules'] == [{'code': 'AB-STD-03', 'title': 'Layers', 'about': 'V1 \u00b7 Names every layer.'}]

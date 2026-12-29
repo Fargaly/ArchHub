@@ -87,7 +87,7 @@
       })), ...(s.pages || []).map(page => ({
         label: page,
         commandId: 'palette.setting',
-        action: () => u.openSystem(page)
+        action: () => u.go('settings/' + page)
       })), ...Object.entries(window.ArchHubRouteNames).map(([r, label]) => ({
         label,
         commandId: 'page.' + r,

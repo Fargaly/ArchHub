@@ -783,6 +783,7 @@
       <section className="wssec" aria-label="Working now"><span className="eyebrow"><Icon name="users" size={12} />Working now</span>
         {working.map(({key, id, name, task}) => { const step = (task?.activity || []).find(row => row.status === 'Running'); return <button type="button" className="wsl" key={key} data-ws-working={key}
           onClick={event => executeAction('ui.select', () => task ? onShow({task}) : u.show('Agent', {id}), event)} title={name}><Av id={shortName(name)} size={22} /><span><b>{shortName(name)}</b>{task ? ' · ' + task.title : ''}{step && <em>On: {stepTitle(task, step.id)}</em>}</span><i className="wsd" /></button>; })}
+        {!working.length && <p className="hint">No agent is working on a session.</p>}
         </section>
       {(threads => <section className="wssec" aria-label="Threads"><span className="eyebrow"><Icon name="workshop" size={12} />Threads · {threads.length}</span>
         {threads.slice(0, 8).map(({task, messages}) => { const last = [...messages].reverse().find(row => row.who !== 'You') || messages.at(-1);

@@ -513,7 +513,7 @@
               r.tools ? `Use it in ArchHub: ${Array.isArray(r.tools) ? r.tools.join(', ') : r.tools}.` : 'Search it here, or open it on baboom.archhub.io.',
               'Ask BABOOM about this rule from the companion in the rail.'
             ];
-        if (fullTitle) out.push({ code: code || fullTitle, title: fullTitle, summary, steps });
+        if (fullTitle) out.push({ code: code || fullTitle, title: fullTitle, summary, about: String(r.about || ''), steps });
       }
     }
     return out;
@@ -548,7 +548,7 @@
       pushItem('OFFICE STANDARD (BABOOM)', {
         id: 'std-' + slugify(rule.code || rule.title),
         title: rule.title,
-        summary: rule.summary,
+        summary: rule.about || rule.summary,
         steps: rule.steps
       });
     }
@@ -872,7 +872,7 @@
 
     const renderGlossary = () => {
       const rows = q ? glossaryRows.filter(([t, d]) => `${t} ${d}`.toLowerCase().includes(q)) : glossaryRows;
-      if (!rows.length) return <p className="sub">No glossary entries match “{query}”.</p>;
+      if (!rows.length) return <p className="sub">{q ? `No glossary entries match “${query}”.` : 'This copy of ArchHub was built without its glossary.'}</p>;
       return <dl className="gloss">
         {rows.map(([term, def]) => <React.Fragment key={term}>
           <dt>{term}</dt>

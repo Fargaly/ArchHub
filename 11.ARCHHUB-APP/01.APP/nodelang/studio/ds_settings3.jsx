@@ -1604,7 +1604,9 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
     const onThisPage=row=>row.page===currentCategory||(currentCategory===area.target&&!sheetAreas.some(item=>item.pages.includes(row.page)));
     const isPcDesign=!changedOnly&&area.label==='This PC';
     const designArea=currentCategory===area.target && area.label!=='This PC' && !changedOnly;
-    const placedOnCard=row=>designArea && areaCardSpecs.some(card=>card.area===area.label && (area.label!=='Projects'||card.title===row.group) && card.rows.some(spec=>cardOwner(s.settings,area.label,spec)?.id===row.id||spec[1]===row.label));
+    // A row edited inside another row (Sync .archhub files holds its server folder) is not shown a second time.
+    const insideAnother=new Set((s.settings||[]).map(row=>row.companion?.id).filter(Boolean));
+    const placedOnCard=row=>!changedOnly && insideAnother.has(row.id) || designArea && areaCardSpecs.some(card=>card.area===area.label && (area.label!=='Projects'||card.title===row.group) && card.rows.some(spec=>cardOwner(s.settings,area.label,spec)?.id===row.id||spec[1]===row.label));
     const visibleRows=s.settings.filter(row=>!placedOnCard(row) && !(isPcDesign && pcCards.some(card=>card.rows.some(spec=>pcOwner(s.settings,spec)===row))) && (changedOnly?isChanged(row):onThisPage(row)&&!shownLabels.has(row.label))&&(!row.advanced||advancedOpen||changedOnly));
     const extraRows=former && requestedPage!=='Social' && area.label!=='This PC' && !changedOnly
       ? s.settings.filter(row=>row.page===ownerPage && !placedOnCard(row)

@@ -27,6 +27,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Mapping
 import copy
+import html
 import json
 import logging
 import math
@@ -3515,8 +3516,20 @@ def _read_published_ba_index(sources: list[Path]) -> list[dict]:
     return [dict(item) for item in items if isinstance(item, Mapping)] if isinstance(items, list) else []
 
 
+def _published_about(page: Path) -> str:
+    """The line under a published standard's title: its version, date and purpose; '' when the page has none."""
+    try:
+        with page.open(encoding="utf-8-sig", errors="replace") as stream:
+            head = stream.read(131072)  # the line sits near the top; the rest is the standard itself
+        match = re.search(r'<p class="sub">(.*?)</p>', head, re.S)
+    except OSError as exc:
+        _LOG.debug("Published standard page unavailable: %s", exc)
+        return ""
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", "", match[1])).split()) if match else ""
+
+
 def office_rules() -> dict:
-    """The office standard's own published list (search.json, kind Standard) as {code, title}, or why there is none."""
+    """The office standard's own published list (search.json, kind Standard) as {code, title} with the purpose it publishes (about), or why there is none."""
     sources, checked = _ba_library_sources()
     published = _find_first_file(sources, tuple(prefix + "search.json" for prefix in (
         "52.03-BA-STANDARD/12.BABOOM-PUBLISH/02.REPO/", "12.BABOOM-PUBLISH/02.REPO/", "")))
@@ -3540,7 +3553,11 @@ def office_rules() -> dict:
     for row in rows if isinstance(rows, list) else ():
         if isinstance(row, list) and len(row) > 1 and row[1] == "Standard":
             code, _, title = str(row[0]).partition(" ")
+            page = published.parent / str(row[2]) / "index.html" if len(row) > 2 else None
             rules.append({"code": code, "title": title or code})
+            about = _published_about(page).removeprefix(code).lstrip(" \u00b7") if page else ""
+            if about:
+                rules[-1]["about"] = about
     return {"rules": rules, "reason": "" if rules else "%s lists no standards." % published}
 
 

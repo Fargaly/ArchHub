@@ -219,7 +219,9 @@ test('all old palette sources and every navigation page preserve their actions',
     await prior[index].action();await items[index].action();
     // a55d4923: a starter or saved-workflow result opens it in Canvas (openTemplateGraph, then Canvas), not the Skill card.
     const template=state.templates.find(t=>t.title===items[index].label);
-    const expected=template?[['api.openTemplateGraph',template.id],['u.go','canvas']]:plain(old.calls);
+    // A Settings result opens that Settings page: it used to add the page's rows to the canvas, or fail when it had none.
+    const setting=items[index].commandId==='palette.setting'||items[index].id==='palette.setting';
+    const expected=template?[['api.openTemplateGraph',template.id],['u.go','canvas']]:setting?[['u.go','settings/'+items[index].label]]:plain(old.calls);
     assert.deepEqual(plain(now.calls),expected,items[index].label);
   }
   console.log('MAPPED existing palette entries: '+items.length+'; unmapped: 0');

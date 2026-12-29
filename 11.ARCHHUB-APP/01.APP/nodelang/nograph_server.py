@@ -1281,7 +1281,11 @@ def r_documentation(s, req):
     import re
     root = Path(__file__).resolve().parents[1]
     source = root.parent / '..' / '14.DOCS' / 'SPEC.md' if root.name == '01.APP' else root / 'docs' / 'SPEC.md'
-    text = source.read_text(encoding='utf-8').split('## 2. Terms', 1)[1].split('\n## ', 1)[0]
+    try:
+        text = source.read_text(encoding='utf-8').partition('## 2. Terms')[2].split('\n## ', 1)[0]
+    except FileNotFoundError:
+        # The terms are one page of Docs; the other pages come from the app itself.
+        return {'ok': True, **project_documentation(), 'glossary': []}
     glossary = [{'term': term, 'definition': ' '.join(definition.split())}
                 for term, definition in re.findall(r'^- \*\*([^*]+):\*\* (.*?)(?=\n- \*\*|\Z)', text, re.M | re.S)]
     return {'ok': True, **project_documentation(), 'glossary': glossary}

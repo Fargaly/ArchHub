@@ -118,7 +118,8 @@ def rows(answer=None):
     return {row["id"]: row for row in listed}
 
 def waiting(listed):
-    return any(listed[id]["state"] not in ready or listed[id].get("checking") for id in needed)
+    # "Not available" never changes by waiting; it fails below, at once
+    return any(listed[id]["state"] not in ready + ("Not available",) or listed[id].get("checking") for id in needed)
 
 def read(title, listed):
     say(title)

@@ -14216,6 +14216,7 @@
         "01.APP/nodelang/studio/project-tools.jsx",
         "02.TESTS/tests_js/agent_connect_in_place.test.cjs",
         "02.TESTS/tests_js/canvas_whole_design.test.cjs",
+        "02.TESTS/tests_js/command_registry.test.cjs",
         "02.TESTS/tests_js/context_menus_whole_design.test.cjs",
         "02.TESTS/tests_js/studio_canvasold.test.cjs",
         "02.TESTS/tests_js/studio_fixcanvas.test.cjs",

@@ -307,6 +307,11 @@ def _without_links(member, folder):
     return None if member.issym() else tarfile.data_filter(member, folder)
 
 
+def _first_use(name, action):
+    from .managed_dependencies import first_use
+    first_use(name, action)
+
+
 def ensure_runtime(name: str, *, budget_s: float = 900, told=None) -> Path:
     """The pinned runtime folder, fetched and verified on first use. told(held, size) hears each download."""
     spec = RUNTIMES[name]
@@ -851,6 +856,7 @@ def ifc_check_bcf(params, feeds, document=None):
     if source:
         source = _local_file(source, 'bcf', ('.bcf', '.bcfzip'))
         target = str(_bcf_output(params['bcf_path'], source)) if params.get('bcf_path') else ''
+        _first_use('bcf', 'Reading BCF')
         site = ensure_runtime('bcf', budget_s=_budget(params, spec)) / 'site'
         answer = run_worker('bcf_exchange', {'source': str(source), 'target': target, 'version': version,
                                              'archive_bytes': int(params.get('archive_bytes', spec['params']['archive_bytes'])),
@@ -863,6 +869,7 @@ def ifc_check_bcf(params, feeds, document=None):
     if not target.is_absolute() or str(target).startswith(('\\\\', '//')):
         raise ValueError('bcf_path must be a local absolute path')
     budget = _budget(params, spec)
+    _first_use('ifc', 'Reading IFC')
     site = ensure_runtime('ifc', budget_s=budget) / 'site'
     answer = run_worker('ifc_check', {'ifc': str(model), 'ids': ids, 'bcf': str(target), 'version': version,
                                       'create_only': params['create_only'], 'a': str(params.get('clash_a') or 'IfcWall'),
@@ -935,6 +942,7 @@ def area_schedule(params, feeds):
     if not rows:
         model = _local_file(feeds.get('ifc') or params.get('ifc'), 'ifc', ('.ifc',))
         budget = _budget(params, spec)
+        _first_use('ifc', 'Reading IFC')
         site = ensure_runtime('ifc', budget_s=budget) / 'site'
         rows = run_worker('areas', {'ifc': str(model)}, site=site, budget_s=budget)['spaces']
     schedule, totals = _group_rows(rows, group_by, area_field)

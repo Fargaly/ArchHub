@@ -30,3 +30,42 @@ def test_a_missing_chat_agent_says_where_to_get_it_beside_its_reason(monkeypatch
     monkeypatch.setattr(managed_dependencies, 'can_bring', lambda: True)
     brought = [r for r in acp_client.chat_agents() if r['startable']]
     assert brought and all('where' not in r and not r['reason'] for r in brought)
+
+
+def test_a_program_that_comes_on_first_use_has_its_row_and_is_asked_for_when_needed(tmp_path, monkeypatch):
+    from nodelang import managed_dependencies as programs
+    monkeypatch.setattr(programs, '_here', lambda id: False)
+    rows = {r['id']: r for r in _owner(tmp_path).tools()}
+    for id in ('ffmpeg', 'ytdlp', 'ifc', 'bcf'):
+        assert rows[id]['state'] == 'Not installed' and rows[id]['button'] == {'action': 'Install', 'label': 'Get'}
+        assert rows[id]['detail'].startswith('Not here yet; comes the first time it is used.')
+    asked = []
+    monkeypatch.setattr(programs, 'need', lambda id, action, **_: asked.append((id, action)))
+    monkeypatch.setattr(programs, 'can_bring', lambda: True)
+    programs.first_use('ffmpeg', 'Reading the media')
+    monkeypatch.setattr(programs, '_here', lambda id: True)
+    programs.first_use('ytdlp', 'Reading the media')
+    assert asked == [('ffmpeg', 'Reading the media')]
+
+
+def test_the_speech_row_names_what_windows_has(monkeypatch):
+    import winreg
+    from nodelang import baboom_native_voice as voice
+    monkeypatch.setattr(voice.sys, 'platform', 'win32')
+
+    class _Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+    monkeypatch.setattr(winreg, 'OpenKey', lambda *a: _Key())
+    monkeypatch.setattr(winreg, 'QueryInfoKey', lambda key: (1, 0, 0))
+    monkeypatch.setattr(winreg, 'EnumKey', lambda key, i: 'TOKEN')
+    monkeypatch.setattr(winreg, 'QueryValue', lambda key, name: 'A recognizer')
+    assert voice.installed_recognizers() == ['A recognizer']
+
+    def missing(*a):
+        raise OSError()
+    monkeypatch.setattr(winreg, 'OpenKey', missing)
+    assert voice.installed_recognizers() == []

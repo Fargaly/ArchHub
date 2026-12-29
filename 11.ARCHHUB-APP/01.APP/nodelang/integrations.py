@@ -545,7 +545,9 @@ def _model_health(provider):
         if state == 'not running':
             return {'state': 'Off', 'reason': 'Not running', 'fix': 'Open it'}
         if state == 'not installed':
-            return {'state': 'Not installed', 'reason': 'Not found on this PC', 'fix': 'Install it'}
+            return {'state': 'Not installed', 'reason': 'Not found on this PC',
+                    'fix': 'Press Get in Settings › This PC › Dependencies'
+                    if provider in ('claude-code', 'codex', 'gemini-cli', 'opencode') else 'Install it'}
         return {'state': 'Off', 'reason': 'Checking', 'fix': 'Check again'}
     return probe
 

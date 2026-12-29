@@ -1057,6 +1057,12 @@ def main(argv=None) -> int:
         return 2
     for row in disconnect_hooks_on_uninstall():
         print("%s: %s" % (row["vendor"], row["method"]))
+    try:
+        from .managed_dependencies import remove_at_uninstall
+        print("programs ArchHub brought: %s" % ("removed, with their PATH entries" if remove_at_uninstall() else
+                                                "a program is still open, so some files stay in the runtimes folder"))
+    except (ImportError, OSError) as failed:  # the uninstall goes on
+        print("programs ArchHub brought: not removed (%s)" % type(failed).__name__)
     return 0
 
 

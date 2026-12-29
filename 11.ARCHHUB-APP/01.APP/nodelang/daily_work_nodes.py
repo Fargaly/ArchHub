@@ -34,6 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.request
@@ -100,6 +101,51 @@ RUNTIMES = {
          'sha256': '622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c', 'bytes': 23627865,
          'copy': 'bin'}]},
 }
+# What the agents need and a clean PC doesn't have (REQ-d93822ef04): fetched from the makers' own releases, never shipped
+# in Setup. Names, order and state are managed_dependencies.PROGRAMS. Read from the makers' pages on 2026-12-24.
+# Git: the plain archive, not the smaller self-unpacking PortableGit, which always opens a progress window. Its Unix links
+# (/dev/fd and four more) can't be unpacked by Windows, so its own bash makes them; that also proves the shell starts.
+RUNTIMES.update({
+    'git': {'lock': '', 'files': [
+        {'url': 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.tar.bz2',
+         'sha256': '72af905d9b890c0d3f9d5107dad790cc9a6218d9fd66514556cb790e5ea91875', 'bytes': 207515373, 'untar': 'bin'}],
+        'shell': 'link() { test -e "$2" || test -L "$2" || ln -s "$1" "$2"; }; mkdir -p /dev; link /proc/self/fd /dev/fd; '
+                 'link /proc/self/fd/0 /dev/stdin; link /proc/self/fd/1 /dev/stdout; link /proc/self/fd/2 /dev/stderr; '
+                 'link /proc/mounts /etc/mtab; test -n "$(git config --system --get credential.helper)" || '
+                 '! git credential-manager --version || git config --system credential.helper manager; git --version'},
+    # npm's own setting, as Node's installer writes it: what he installs for himself (npm install -g) goes to his npm folder,
+    # never into this one, which an update or the uninstall replaces.
+    'node': {'lock': '', 'files': [
+        {'url': 'https://nodejs.org/dist/v24.23.0/node-v24.23.0-win-x64.zip',
+         'sha256': '7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772', 'bytes': 37837704, 'unzip': 'bin'}],
+        'write': {'bin/node-v24.23.0-win-x64/node_modules/npm/npmrc': 'prefix=${APPDATA}\\npm\r\n'}},
+    'uv': {'lock': '', 'files': [
+        {'url': 'https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip',
+         'sha256': '4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f', 'bytes': 15809813, 'unzip': 'bin'}]},
+    'gh': {'lock': '', 'files': [
+        {'url': 'https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_windows_amd64.zip',
+         'sha256': 'fbf16c540c4c167fd0b55da15e52cd62ee47a36bdb54e3092583699eff301ef7', 'bytes': 15420133, 'unzip': 'bin'}]},
+    'pwsh': {'lock': '', 'files': [
+        {'url': 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip',
+         'sha256': '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48', 'bytes': 115465936, 'unzip': 'bin'}]},
+    'claude': {'lock': '', 'files': [
+        {'url': 'https://downloads.claude.ai/claude-code-releases/2.1.358/win32-x64/claude.exe',
+         'sha256': '3aa9da6362ba934b2fd096415918aab8281aa8c9d0fd03341477de9fbfaf5454', 'bytes': 328540832, 'copy': 'bin'}]},
+    'codex': {'lock': '', 'files': [
+        {'url': 'https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-package-x86_64-pc-windows-msvc.tar.gz',
+         'sha256': 'd2a45511115ca306fe7827d55e202af3ac25a200962a6ac4cdbb35a621dcfa8b', 'bytes': 209374184, 'untar': 'bin'}]},
+    # Gemini CLI is a script; its launcher has the one form acp_client._launcher starts without a shell.
+    'gemini': {'lock': '', 'files': [
+        {'url': 'https://github.com/google-gemini/gemini-cli/releases/download/v0.74.1/gemini-cli-bundle.zip',
+         'sha256': '7d3c358a993cb526c96e18d50cbea5428f192f927dd349d5af9fde592ff3771b', 'bytes': 25487274, 'unzip': 'bin'}],
+        'write': {'bin/gemini.cmd': '@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\n"%dp0%\\node.exe" "%dp0%\\gemini.js" %*\r\n'}},
+    'opencode': {'lock': '', 'files': [
+        {'url': 'https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-windows-x64.zip',
+         'sha256': 'fa31c9ec0bac7611ab12699ef8e2fc4c173fb95ac977b09b189b255b8f559bcc', 'bytes': 81943749, 'unzip': 'bin'}]},
+    'opencode-baseline': {'lock': '', 'files': [  # processors without AVX2
+        {'url': 'https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-windows-x64-baseline.zip',
+         'sha256': 'd4fc63f09bd14ee2308c05d34c231a8d09c3e945fd2e86ef4ea1a41b31dd1830', 'bytes': 81943750, 'unzip': 'bin'}]},
+})
 # Darwish in a meeting (meeting_voice.py): faster-whisper on the GPU, Silero VAD, Edge neural voice. Versions proven
 # together in the ArchHub venv, isolated (2026-12-16); av 19.0.1 is yanked (memory corruption), so 19.0.2.
 RUNTIMES['meeting'] = {'files': [], 'lock': """\
@@ -148,6 +194,48 @@ WHISPER_MODELS = {
     'small-q5_1': {'url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
                    'sha256': 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb', 'bytes': 190085487},
 }
+# Microsoft's files that this build of whisper.cpp loads and does not bring. Empty once ArchHub's own build is pinned.
+WHISPER_NEEDS = ('vcruntime140.dll', 'msvcp140.dll', 'vcomp140.dll')
+
+
+# What the readers of images and of meetings load; without Windows' copy they take the one of this app's window.
+TOOL_NEEDS = ('msvcp140.dll',)
+
+
+def _missing(names, folders) -> list:
+    """The names Windows would not load from these folders: it takes the first one it finds, and a 32-bit one doesn't load."""
+    def loads(name):
+        file = next((folder / name for folder in folders if (folder / name).is_file()), None)
+        try:
+            with file.open('rb') if file else io.BytesIO() as held:
+                head = held.read(4096)
+        except OSError:
+            return False
+        place = int.from_bytes(head[60:64], 'little')
+        return head[:2] == b'MZ' and head[place:place + 4] == b'PE\0\0' and head[place + 4:place + 6] != b'\x4c\x01'  # x86
+    return [name for name in names if not loads(name)]
+
+
+def _system() -> Path:
+    return Path(os.environ.get('SystemRoot') or r'C:\Windows', 'System32')
+
+
+def tool_lacks(name) -> str:
+    """The same for Text from images and the meeting tools (daily_work_worker.vc_runtime loads what is found here)."""
+    missing = _missing(TOOL_NEEDS, [_system(), *map(Path, daily_work_worker.window_folders())])
+    return '%s does not work on this PC yet: Windows lacks %s.' % (name, ', '.join(missing)) if missing else ''
+
+
+def speech_lacks() -> str:
+    """Why speech to text can't work on this PC: the Windows files it needs that are not here; '' when all are."""
+    missing = _missing(WHISPER_NEEDS, [_system(), *(Path(part) for part in os.environ.get('PATH', '').split(os.pathsep) if part)])
+    return ('Speech to text, also for WhatsApp voice notes, does not work on this PC yet: Windows lacks %s.'
+            % ', '.join(missing)) if missing else ''
+
+
+def in_a_test() -> bool:
+    """A test profile or a test run; many suites drop the first name, none drops the second (02.TESTS/conftest.py)."""
+    return 'ARCHHUB_TEST_STATE_DIR' in os.environ or 'ARCHHUB_TEST_RUN_ID' in os.environ
 
 
 def runtimes_root() -> Path:
@@ -158,16 +246,68 @@ def _pin_digest(spec) -> str:
     return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:12]
 
 
-def fetch(url: str, sha256: str, size: int, target: Path, *, timeout=60) -> Path:
-    """Download one pinned file; a byte count or SHA-256 that differs leaves nothing behind."""
+def fetch(url: str, sha256: str, size: int, target: Path, *, timeout=60, told=None) -> Path:
+    """Download one pinned file. An interrupted download stays as .part and goes on from there next time; a byte count or
+    SHA-256 that differs leaves nothing behind. told(held, size) hears the progress and stops it by raising."""
     if target.is_file() and _sha256(target) == sha256:
         return target
+    from .canvas_documents import locked
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + '.part')
-    digest, held = hashlib.sha256(), 0
+    with locked(target, timeout=4 * 3600):  # two callers would write into the same .part
+        if target.is_file() and _sha256(target) == sha256:  # the other caller finished it
+            return target
+        try:
+            # What was kept from a file that has since changed can't pass the checksum: once more, from the start.
+            if partial.is_file() and _download(url, sha256, size, partial, timeout, told) != sha256:
+                partial.unlink(missing_ok=True)
+            if not partial.is_file():
+                got = _download(url, sha256, size, partial, timeout, told)
+                if got != sha256:
+                    raise ValueError('%s failed its checksum: got %s, pinned %s' % (url, got, sha256))
+            os.replace(partial, target)
+        except ValueError:
+            partial.unlink(missing_ok=True)
+            raise
+    return target
+
+
+def _download(url, sha256, size, partial, timeout, told) -> str:
+    """The rest of one file into its .part; the SHA-256 of the whole. A connection that breaks raises OSError."""
+    from urllib.error import HTTPError
+    from urllib.parse import urlsplit
+    if in_a_test() and urlsplit(url).hostname not in (None, '127.0.0.1', 'localhost', '::1'):
+        raise ConnectionRefusedError('a test downloads nothing from %s' % urlsplit(url).hostname)
+    held = partial.stat().st_size if partial.is_file() else 0
+    if held == size:
+        return _sha256(partial)
+    if held > size:
+        held = 0
+    digest = hashlib.sha256()
+    if held:
+        with partial.open('rb') as kept:
+            for chunk in iter(lambda: kept.read(1 << 20), b''):
+                digest.update(chunk)
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as answer, partial.open('wb') as out:
+        answer = urllib.request.urlopen(urllib.request.Request(url, headers={'Range': 'bytes=%d-' % held}) if held else url,
+                                        timeout=timeout)
+    except HTTPError as refused:
+        if held and refused.code == 416:  # the file there is shorter than what we hold: not the same file
+            return ''
+        raise
+    with answer:
+        headers = getattr(answer, 'headers', None) or {}
+        if held and not (getattr(answer, 'status', None) == 206
+                         and str(headers.get('Content-Range') or '').startswith('bytes %d-' % held)):
+            held, digest = 0, hashlib.sha256()  # this server starts anew
+        coming = str(headers.get('Content-Length') or '')
+        if coming.isdigit() and held + int(coming) != size:
+            raise ValueError('%s is %s than its pin (%d bytes)'
+                             % (url, 'larger' if held + int(coming) > size else 'smaller', size))
+        with partial.open('ab' if held else 'wb') as out:
             while True:
+                if told:
+                    told(held, size)
                 chunk = answer.read(1 << 20)
                 if not chunk:
                     break
@@ -176,12 +316,9 @@ def fetch(url: str, sha256: str, size: int, target: Path, *, timeout=60) -> Path
                     raise ValueError('%s is larger than its pin (%d bytes)' % (url, size))
                 digest.update(chunk)
                 out.write(chunk)
-        if digest.hexdigest() != sha256:
-            raise ValueError('%s failed its checksum: got %s, pinned %s' % (url, digest.hexdigest(), sha256))
-        os.replace(partial, target)
-    finally:
-        partial.unlink(missing_ok=True)
-    return target
+    if held < size:
+        raise ConnectionError('%s stopped after %d of %d bytes' % (url, held, size))
+    return digest.hexdigest()
 
 
 def _sha256(path: Path) -> str:
@@ -192,10 +329,26 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def ensure_runtime(name: str, *, budget_s: float = 900) -> Path:
-    """The pinned runtime folder, fetched and verified on first use."""
+def runtime_home(name: str) -> Path:
+    """Where this pin of a runtime lives; whole only once ready.json is in it."""
+    return runtimes_root() / ('%s-%s' % (name, _pin_digest(RUNTIMES[name])))
+
+
+def old_homes(name: str) -> list:
+    """Whole folders of this runtime's earlier pins."""
+    return [folder for folder in runtimes_root().glob(name + '-*') if folder != runtime_home(name)
+            and re.fullmatch(re.escape(name) + '-[0-9a-f]{12}', folder.name) and (folder / 'ready.json').is_file()]
+
+
+def _without_links(member, folder):
+    """Archive members inside the folder only; Unix symbolic links are left out (Windows refuses them without rights)."""
+    return None if member.issym() else tarfile.data_filter(member, folder)
+
+
+def ensure_runtime(name: str, *, budget_s: float = 900, told=None) -> Path:
+    """The pinned runtime folder, fetched and verified on first use. told(held, size) hears each download."""
     spec = RUNTIMES[name]
-    home = runtimes_root() / ('%s-%s' % (name, _pin_digest(spec)))
+    home = runtime_home(name)
     from .canvas_documents import locked
     with locked(home, timeout=budget_s):
         if (home / 'ready.json').is_file():
@@ -204,15 +357,28 @@ def ensure_runtime(name: str, *, budget_s: float = 900) -> Path:
         shutil.rmtree(building, ignore_errors=True)
         (building / 'site').mkdir(parents=True)
         for row in spec['files']:
-            archive = fetch(row['url'], row['sha256'], row['bytes'], runtimes_root() / 'downloads' / Path(row['url']).name)
+            archive = fetch(row['url'], row['sha256'], row['bytes'], runtimes_root() / 'downloads' / Path(row['url']).name,
+                            told=told)
             if row.get('copy'):  # a single executable, kept as fetched
                 (building / row['copy']).mkdir(parents=True, exist_ok=True)
                 os.replace(archive, building / row['copy'] / archive.name)
                 continue
-            with zipfile.ZipFile(archive) as bundle:
-                wanted = [n for n in bundle.namelist() if not row.get('only') or n.endswith(tuple(row['only']))]
-                bundle.extractall(building / row['unzip'], wanted)
+            if row.get('untar'):
+                with tarfile.open(archive) as bundle:
+                    bundle.extractall(building / row['untar'], filter=_without_links)
+            else:
+                with zipfile.ZipFile(archive) as bundle:
+                    wanted = [n for n in bundle.namelist() if not row.get('only') or n.endswith(tuple(row['only']))]
+                    bundle.extractall(building / row['unzip'], wanted)
             archive.unlink()
+        for file, text in spec.get('write', {}).items():
+            (building / file).write_bytes(text.encode('utf-8'))
+        if spec.get('shell'):  # finished by its own bash, before anyone can use the folder
+            done = subprocess.run([str(building / 'bin' / 'bin' / 'bash.exe'), '-c', spec['shell']], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=budget_s,
+                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if done.returncode:
+                raise RuntimeError('the %s runtime did not start: %s' % (name, (done.stderr or done.stdout)[-400:]))
         if spec['lock']:
             lock = building / 'lock.txt'
             lock.write_text(spec['lock'], encoding='utf-8')
@@ -233,20 +399,27 @@ def ensure_runtime(name: str, *, budget_s: float = 900) -> Path:
         return home
 
 
-def ensure_whisper_model(name: str) -> Path:
+def ensure_whisper_model(name: str, *, told=None) -> Path:
     if name not in WHISPER_MODELS:
         raise ValueError('model must be one of %s' % ', '.join(WHISPER_MODELS))
     row = WHISPER_MODELS[name]
-    return fetch(row['url'], row['sha256'], row['bytes'], runtimes_root() / 'whisper-models' / Path(row['url']).name)
+    return fetch(row['url'], row['sha256'], row['bytes'], runtimes_root() / 'whisper-models' / Path(row['url']).name, told=told)
 
 
-def ensure_meeting_model(name: str) -> Path:
+def ensure_meeting_model(name: str, *, told=None) -> Path:
     """The pinned faster-whisper model folder, fetched and verified on first use."""
     repo, revision, files = MEETING_MODELS[name]
     home = runtimes_root() / 'meeting-models' / name
     for file, size, sha256 in files:
-        fetch('https://huggingface.co/%s/resolve/%s/%s' % (repo, revision, file), sha256, size, home / file)
+        fetch('https://huggingface.co/%s/resolve/%s/%s' % (repo, revision, file), sha256, size, home / file, told=told)
     return home
+
+
+def _arrived(id, action, budget):
+    """A large tool still on its way: the action shows as waiting with its progress, then goes on by itself."""
+    from . import managed_dependencies as programs
+    if programs.can_bring():
+        programs.need(id, action, seconds=max(budget, 900))
 
 
 def run_worker(job: str, args: dict, *, site: Path | None, budget_s: float) -> dict:
@@ -760,6 +933,7 @@ def arabic_ocr(params, feeds):
     spec = DAILY_ENGINES['daily.arabic_ocr']
     source = _local_file(feeds.get('image') or params.get('image'), 'image', _IMAGES + ('.pdf',))
     budget = _budget(params, spec)
+    _arrived('ocr', 'Reading text from the image', budget)
     site = ensure_runtime('ocr', budget_s=budget) / 'site'
     with tempfile.TemporaryDirectory(prefix='archhub-ocr-') as scratch:
         pictures = [source]
@@ -1007,6 +1181,7 @@ def read_transcript(path: Path) -> list:
 def _hear(recording: Path, params, budget) -> list:
     """Speech in a recording, transcribed on this PC by whisper.cpp; a video or other sound is first made a wav."""
     from . import agent_parity_tools as tools
+    _arrived('whisper', 'Writing down the recording', budget)
     home = ensure_runtime('whisper', budget_s=budget)
     model = ensure_whisper_model(str(params.get('model') or 'base-q5_1'))
     binary = next(iter(sorted(home.glob('bin/**/whisper-cli.exe'))), None)
@@ -1199,6 +1374,7 @@ def meeting_join(params, feeds):
     platform = platform_of(link)[0]
     budget, started = float(params.get('budget_s') or 3600), time.time()
     gpu = _has_nvidia(budget)
+    _arrived('meeting', 'Joining the meeting', budget)
     site = ensure_runtime('meeting', budget_s=budget) / 'site'
     paths = [str(site)]
     if gpu:

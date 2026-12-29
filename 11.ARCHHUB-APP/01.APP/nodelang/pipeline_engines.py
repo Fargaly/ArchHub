@@ -98,6 +98,7 @@ def tool_settings(params: Mapping[str, object], feeds: Mapping[str, object]):
             'refusal_poll_ms': params.get('refusal_poll_ms'),
             'quit_watchdog_ms': params.get('quit_watchdog_ms'),
             'account_http_ms': params.get('account_http_ms'),
+            'program_wait_ms': params.get('program_wait_ms'),
             'session_minimum_validity_seconds': params.get('session_minimum_validity_seconds'),
             'session_poll_ms': params.get('session_poll_ms'),
             'worker_join_ms': params.get('worker_join_ms'),

@@ -82,7 +82,10 @@ def _shell_argv(command, shell):
     if shell == 'cmd':
         return ['cmd.exe', '/d', '/s', '/c', command]
     if shell == 'bash':
-        return [shutil.which('bash') or 'bash', '-c', command]
+        if sys.platform != 'win32':
+            return [shutil.which('bash') or 'bash', '-c', command]
+        from .managed_dependencies import git_bash
+        return [git_bash('The command'), '-c', command]  # Git's bash, never the Linux one in System32
     if sys.platform != 'win32':
         return ['/bin/sh', '-c', command]
     windows = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'WindowsPowerShell', 'v1.0',
@@ -1033,7 +1036,8 @@ def watch_video(source, question='', frames=0, model='', language='auto', sessio
             if audio.is_file() and audio.stat().st_size > 32000:
                 break
         if audio.is_file() and audio.stat().st_size > 32000:  # under ~1 s of sound: nothing to hear
-            from .daily_work_nodes import ensure_whisper_model, run_worker
+            from .daily_work_nodes import _arrived, ensure_whisper_model, run_worker
+            _arrived('whisper', 'Hearing the video', LIMITS['media_timeout_s'])
             heard = run_worker('whisper', {'binary': _tool('whisper', 'whisper-cli.exe'),
                                            'model': str(ensure_whisper_model(LIMITS['whisper_model'])),
                                            'audio': str(audio), 'language': str(language or 'auto'),

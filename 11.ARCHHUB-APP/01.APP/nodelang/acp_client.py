@@ -649,6 +649,13 @@ def _not_installed(agent):
             % (label(agent), ' or '.join(AGENTS[agent]['commands'])))
 
 
+def _brings(agent):
+    """The program ArchHub fetches for this agent when he picks it (managed_dependencies), or None."""
+    from . import managed_dependencies as programs
+    id = {'claude': 'claude-code', 'codex': 'codex', 'gemini': 'gemini-cli', 'opencode': 'opencode'}.get(agent)
+    return id if id and programs.can_bring() else None
+
+
 def chat_agents():
     """The one answer to "which chat agents can be started on this PC", for every composer's picker. Each admitted
     row is looked up on PATH when this is asked; nothing is started. Rows chat does not start (_NOT_YET) are not listed."""
@@ -656,6 +663,11 @@ def chat_agents():
     for agent, row in AGENTS.items():
         found = any(map(shutil.which, row['commands']))
         rows.append({'id': agent, 'name': label(agent), 'startable': found, 'reason': '' if found else _not_installed(agent)})
+        if not found:
+            rows[-1]['where'] = 'Get it in Settings › This PC › Dependencies.'
+        if not found and _brings(agent):  # picking it is enough: AgentSession.start brings it, then sends
+            rows[-1].update(startable=True, reason='', detail='Start a new chat · ArchHub gets %s first' % label(agent))
+            del rows[-1]['where']
     return rows
 
 
@@ -822,6 +834,15 @@ class AgentSession:
 
     def start(self, stopped=lambda: False):
         stopped = self._stopped(stopped)
+        offered = self.agent in AGENTS
+        found = next(filter(None, map(shutil.which, AGENTS[self.agent]['commands'])), None) if offered else None
+        if found or offered and _brings(self.agent):
+            from . import managed_dependencies as programs
+            action = 'Your message to ' + self.label
+            if programs.can_bring():
+                programs.shell_first(action, found, stopped=stopped)  # Git first: an agent without a shell can't work
+            if not found:
+                programs.need(_brings(self.agent), action, stopped=stopped)
         argv, fallback, self.speaks = start_command(self.agent)
         switched = _codex_servers_off(self.cwd) if self.speaks == 'codex' else None   # the folder the process runs in
         argv[-1:-1] = switched or []

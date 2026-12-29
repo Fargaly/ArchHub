@@ -663,7 +663,7 @@ class SettingsOwner:
         return self.retryPayment()
 
     def checkDependencies(self):
-        return {'dependencies': self.dependencies.check()}
+        return {'dependencies': self.dependencies.listing()}
 
     ACCOUNT = ('read', 'updateProfile', 'invitePerson', 'selectFirm', 'setTeamAccess', 'setBilling', 'refreshBilling',
                'prepareCheckout', 'completeCheckout', 'retryPayment', 'downgradeBilling', 'acceptOfficeInvitation',
@@ -705,7 +705,7 @@ class SettingsOwner:
         return self.dependencies.manage(id, action)
 
     def ensureDependency(self, id):
-        rows = self.dependencies.check()
+        rows = self.dependencies.listing()
         row = next((row for row in rows if row['id'] == id), None)
         if row is None:
             raise ValueError('Choose a listed dependency.')
@@ -1962,6 +1962,7 @@ _APPLICATION_SETTING_SPECS = {
     "refusal_poll_ms": ("number", {"min": 1, "max": 3600000, "step": 1}),
     "quit_watchdog_ms": ("number", {"min": 1, "max": 3600000, "step": 1}),
     "account_http_ms": ("number", {"min": 1, "max": 3600000, "step": 1}),
+    "program_wait_ms": ("number", {"min": 500, "max": 60000, "step": 500}),
     "session_minimum_validity_seconds": ("number", {"min": 1, "max": 3600, "step": 1}),
     "session_poll_ms": ("number", {"min": 1, "max": 3600000, "step": 1}),
     "worker_join_ms": ("number", {"min": 1, "max": 3600000, "step": 1}),

@@ -13,8 +13,12 @@ import time
 from .user_paths import state_directory
 
 ORDER_SECONDS = 24 * 3600
-# list_seconds: listing open models only; a Revit busy longer is skipped, never sent the sync.
-SYNC_NODE = {"id": "revit.sync_central", "params": {"list_seconds": 15.0}}
+# The bridge answers within 30 s whatever the script does (RevitEventHandler.WatchAsync), so:
+# list_seconds: one listing read; list_total_seconds: how long a silent Revit is asked again for a model not found;
+# call_seconds: one whole call (an install waits for calls; calling again reads the real end); pause_seconds: between reads.
+SYNC_NODE = {"id": "revit.sync_central", "params": {
+    "list_seconds": 35.0, "list_total_seconds": 120.0, "call_seconds": 600.0, "pause_seconds": 3.0}}
+_OPEN_END = ("sent", "RUNNING", "UNCONFIRMED")  # outcomes a later call still has to read from Revit
 
 _SYNC = r"(?:\bsync\w*|\bsynchroni[sz]\w*|سينك|مزامنة)"
 # A negator close before the sync word. In his dialect "ما تعمل سينك" (no final ش) is an order, so only ش forms forbid.
@@ -50,7 +54,8 @@ result = rows;
 
 # The bridge puts the script inside a method; the last lines close it so a class can sit beside it (the only way
 # to tell Revit not to wait for a locked central), then reopen a method for the bridge's own closing lines.
-_SYNC_ONE = """var title = %(title)s;
+_SYNC_ONE = """System.AppDomain.CurrentDomain.SetData(%(key)s, null);
+var title = %(title)s;
 Document doc = null;
 foreach (Document d in UIApp.Application.Documents) if (!d.IsLinked && d.Title == title) doc = d;
 if (doc == null || !doc.IsWorkshared || doc.IsDetached || doc.IsReadOnly || doc.IsModifiable)
@@ -77,6 +82,7 @@ else {
     catch (System.Exception e) { result = new[] { "FAILED", stage + ": " + e.Message }; }
     finally { UIApp.DialogBoxShowing -= quiet; }
 }
+System.AppDomain.CurrentDomain.SetData(%(key)s, result);
 ctx.result = result;
 return result;
 }
@@ -84,6 +90,18 @@ sealed class NoWait : ICentralLockedCallback { public bool ShouldWaitForLockAvai
 static object Rest(global::RevitMCPCore.ScriptContext ctx) {
 object result = null;
 """
+
+
+_READ = """result = System.AppDomain.CurrentDomain.GetData(%s) as string[];
+"""
+
+
+class Unanswered(RuntimeError):
+    """The bridge gave no result; state is its execution_state: "running", "not_started" or unknown (None)."""
+
+    def __init__(self, message, state=None):
+        super().__init__(message)
+        self.state = state
 
 
 class Refused(ValueError):
@@ -193,8 +211,10 @@ def _marker(session, message, title):
     return state_directory() / "revit-sync" / (key + ".json")
 
 
-def sync_to_central(models, order, comment, *, session, transcript, run, ports, now=None) -> dict:
-    """run(port, code, wait=None) -> the script's result. Each order syncs each model at most once."""
+def sync_to_central(models, order, comment, *, session, transcript, run, ports, now=None,
+                    clock=time.monotonic, sleep=time.sleep) -> dict:
+    """run(port, code, wait=None) -> the script's result. Each order syncs each model at most once; calling again
+    with the same order only reads what happened."""
     if not models or type(models) is not list or not all(type(m) is str and m.strip() for m in models):
         raise Refused("Name the exact models to sync.")
     if transcript is None:
@@ -202,14 +222,13 @@ def sync_to_central(models, order, comment, *, session, transcript, run, ports, 
     messages = typed_messages(transcript)
     message, words = the_order(messages, order, time.time() if now is None else now)
     typed = "\n".join(text for _at, _id, text in messages)
-    open_rows, silent = [], []
-    for port in ports:
-        try:
-            open_rows += [(port, row) for row in _open(run, port)]
-        except Exception as error:  # noqa: BLE001 - busy or no answer: nothing but this read goes to that Revit
-            silent.append("port %s (%s)" % (port, error))
+    until = clock() + SYNC_NODE["params"]["call_seconds"]
+    wanted = list(dict.fromkeys(models))
+    sent = {model: found for model in wanted if (found := _sent(session, message, model))}
+    pending = [model for model in wanted if model not in sent]
+    open_rows, silent = _find(pending, ports, run, clock, sleep) if pending else ([], [])
     chosen = []
-    for model in dict.fromkeys(models):
+    for model in pending:
         matches = [(port, row) for port, row in open_rows if model in _names(row)]
         if len(matches) != 1:
             if matches:
@@ -222,31 +241,119 @@ def sync_to_central(models, order, comment, *, session, transcript, run, ports, 
         if not named(row, [one for _port, one in open_rows], typed, words):
             raise Refused("He did not name %s in a message he typed here." % model)
         chosen.append((model, port, row))
-    results = []
+    results = [_again(marker, record, run, until, clock, sleep) for marker, record in sent.values()]
     for model, port, row in chosen:
         marker = _marker(session, message, row[0])
-        record = {"model": model, "central": row[1], "order": order, "session": session}
+        record = {"model": model, "names": sorted(_names(row)), "title": row[0], "central": row[1], "port": port,
+                  "order": order, "session": session, "message": message}
+        if clock() >= until:
+            results.append({**record, "ok": False, "outcome": "NOT_STARTED",
+                            "detail": "Not sent: this call ran out of time. Call again with the same order."})
+            continue
         marker.parent.mkdir(parents=True, exist_ok=True)
         try:
             with open(marker, "x", encoding="utf-8") as stream:
                 json.dump({**record, "outcome": "sent"}, stream, ensure_ascii=False)
         except FileExistsError:
-            results.append({**record, "ok": False, "outcome": "not repeated",
-                            "detail": "This order was already used for this model.", "state": _state(run, port, row[0])})
+            results.append(_again(marker, json.loads(marker.read_text(encoding="utf-8")), run, until, clock, sleep))
             continue
-        code = _SYNC_ONE % {"title": json.dumps(row[0]), "comment": json.dumps(str(comment or "Sync ordered by the user"))}
+        code = _SYNC_ONE % {"title": json.dumps(row[0]), "key": json.dumps(_key(marker)),
+                            "comment": json.dumps(str(comment or "Sync ordered by the user"))}
         try:
             outcome, detail = run(port, code)
+        except Unanswered as error:
+            if error.state == "not_started":
+                outcome, detail = "NOT_STARTED", "Revit never ran it (%s). Call again with the same order." % error
+            elif error.state == "running":
+                outcome, detail = _await(run, port, _key(marker), until, clock, sleep)
+            else:
+                outcome, detail = "UNCONFIRMED", str(error)
         except Exception as error:  # noqa: BLE001 - no answer: it may have run; read the state, never send again
             outcome, detail = "UNCONFIRMED", str(error)
-        record = {**record, "ok": outcome == "SYNCED", "outcome": outcome, "detail": detail,
-                  "state": _state(run, port, row[0])}
-        if outcome in ("REFUSED", "LOCKED"):
-            marker.unlink()  # nothing reached central: the same order may run once it can
-        else:
-            marker.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        results.append(record)
+        results.append(_close(marker, record, outcome, detail, run))
     return {"ok": all(one["ok"] for one in results), "results": results}
+
+
+def _key(marker) -> str:
+    """Where one order's sync of one model leaves its outcome inside that Revit."""
+    return "archhub-sync-" + marker.stem
+
+
+def _sent(session, message, model):
+    """(marker, record) of the sync this order already sent for this model; else None."""
+    folder = state_directory() / "revit-sync"
+    for marker in folder.glob("*.json"):
+        try:
+            record = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if record.get("session") == session and record.get("message") == message and model in record.get("names", ()):
+            return marker, record
+    return None
+
+
+def _find(models, ports, run, clock, sleep):
+    """([(port, row)] of the open models, the Revits that gave no answer). Listing only reads, so a silent Revit is
+    asked again while a named model is still not found."""
+    until = clock() + SYNC_NODE["params"]["list_total_seconds"]
+    rows, waiting, silent = [], list(ports), {}
+    while True:
+        for port in list(waiting):
+            try:
+                rows += [(port, row) for row in _open(run, port)]
+            except Exception as error:  # noqa: BLE001 - busy or no answer: nothing but this read goes to that Revit
+                silent[port] = "port %s (%s)" % (port, error)
+                continue
+            waiting.remove(port)
+            silent.pop(port, None)
+        if (not waiting or clock() >= until
+                or all(any(model in _names(row) for _port, row in rows) for model in models)):
+            break
+        sleep(SYNC_NODE["params"]["pause_seconds"])
+    return rows, list(silent.values())
+
+
+def _await(run, port, key, until, clock, sleep):
+    """The outcome the sync script left, read until there is one or this call's time is up. Revit runs one script at
+    a time, so a read that answers without an outcome means no sync is running."""
+    left = None
+    while True:
+        try:
+            left = run(port, _READ % json.dumps(key))
+            break
+        except Exception as error:  # noqa: BLE001 - a read, safe to repeat
+            if "No active document" in str(error):
+                break
+            if clock() >= until:
+                left = ("RUNNING", "Not done and not failed: Revit has not finished it. Call again with the same "
+                                   "order to read the result; nothing is sent again.")
+                break
+            sleep(SYNC_NODE["params"]["pause_seconds"])
+    return tuple(left) if left else ("UNCONFIRMED", "That Revit holds no outcome for this sync.")
+
+
+def _again(marker, record, run, until, clock, sleep) -> dict:
+    """What became of a sync already sent. Nothing is sent to the model."""
+    outcome, detail = record.get("outcome"), record.get("detail")
+    if outcome in _OPEN_END:
+        outcome, detail = _await(run, record["port"], _key(marker), until, clock, sleep)
+    record = {name: value for name, value in record.items() if name not in ("state", "warning")}
+    return {**_close(marker, record, outcome, detail, run), "sent_now": False}
+
+
+def _close(marker, record, outcome, detail, run) -> dict:
+    """Keep or free the order's marker by its outcome, and add what Revit says about the model now."""
+    record = {**record, "ok": outcome == "SYNCED", "outcome": outcome, "detail": detail}
+    record["state"] = ({"unread": "still syncing"} if outcome == "RUNNING"
+                       else _state(run, record["port"], record["title"]))
+    if outcome == "SYNCED" and (record["state"].get("unsaved_changes")
+                                or record["state"].get("has_all_central_changes") is False):
+        record["warning"] = "The sync reported done, but the model now shows changes (see state)."
+    if outcome in ("REFUSED", "LOCKED", "NOT_STARTED"):
+        marker.unlink(missing_ok=True)  # nothing reached central: the same order may run once it can
+    else:
+        marker.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    return record
 
 
 def _open(run, port) -> list:
@@ -271,12 +378,16 @@ def _state(run, port, title):
 
 
 def register(server) -> None:
+    from functools import partial
+
+    import anyio
     from mcp.server.fastmcp import Context
 
     @server.tool(name="revit_sync_central")
-    def revit_sync_central(models: list[str], order: str, ctx: Context, comment: str = "") -> dict:
+    async def revit_sync_central(models: list[str], order: str, ctx: Context, comment: str = "") -> dict:
         """Save and sync the named open Revit models to central, only when the user ordered it in this session.
-        models = exact model names; order = the user's own words that ordered it, copied word for word."""
+        models = exact model names; order = the user's own words that ordered it, copied word for word.
+        Outcome RUNNING is not done: call again with the same order to read the result; nothing is sent twice."""
         from .agent_status import transcript_path
         from .clean_revit_adapter import _call
         from .command_registry import _run_mode_scope
@@ -303,9 +414,12 @@ def register(server) -> None:
             answer = _call(port, "/exec", {"code": code, "transaction_name": "ArchHub sync", "transaction": False},
                            timeout=wait or EXEC_WAIT_LIMIT, ordered_sync=True)
             if answer.get("status") != "ok":
-                raise RuntimeError(str(answer.get("error") or answer.get("message") or "Revit did not run it"))
+                raise Unanswered(str(answer.get("error") or answer.get("message") or "Revit did not run it"),
+                                 answer.get("execution_state"))
             return answer["result"]
 
         ports = [row["port"] for row in broker_sessions("revit", include_document=False)]
-        return sync_to_central(models, order, comment, session=session,
-                               transcript=transcript_path("claude", session), run=run, ports=ports)
+        # in a thread: a sync takes minutes, and the connector must keep answering its other calls meanwhile
+        return await anyio.to_thread.run_sync(partial(
+            sync_to_central, models, order, comment, session=session,
+            transcript=transcript_path("claude", session), run=run, ports=ports))

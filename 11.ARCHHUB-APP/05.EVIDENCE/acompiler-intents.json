@@ -14310,6 +14310,50 @@
         "02.TESTS/tests_replica/test_launcher_tick_cost.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]
+    },
+    "BRINGPROGRAMS": {
+      "source": "Founder 2026-12-29 (translated): people who have ArchHub installed need its dependencies to come with it, and Settings and this whole area are still broken. ArchHub brings every program it needs, nothing is installed or hunted for by hand, and Settings shows it truthfully.",
+      "scope": [
+        "../.github/workflows/claude-code-places.yml",
+        "../.github/workflows/clean-pc.yml",
+        "../.github/workflows/speech-parts.yml",
+        "01.APP/nodelang/acp_client.py",
+        "01.APP/nodelang/agent_parity_tools.py",
+        "01.APP/nodelang/assistant_registration.py",
+        "01.APP/nodelang/custom_mcp.py",
+        "01.APP/nodelang/daily_work_nodes.py",
+        "01.APP/nodelang/daily_work_worker.py",
+        "01.APP/nodelang/integrations.py",
+        "01.APP/nodelang/library_engines.py",
+        "01.APP/nodelang/managed_dependencies.py",
+        "01.APP/nodelang/meeting_voice.py",
+        "01.APP/nodelang/model_router.py",
+        "01.APP/nodelang/nograph_launcher.py",
+        "01.APP/nodelang/outlook_graph.py",
+        "01.APP/nodelang/pdftoppm.py",
+        "01.APP/nodelang/pipeline_engines.py",
+        "01.APP/nodelang/settings_owner.py",
+        "01.APP/nodelang/studio/app.jsx",
+        "01.APP/nodelang/studio/dependencies.jsx",
+        "01.APP/nodelang/studio/ds_firstrun.jsx",
+        "01.APP/nodelang/studio/ds_workshop3.jsx",
+        "01.APP/nodelang/whatsapp_link.py",
+        "01.APP/nodelang/workshop_mailbox.py",
+        "02.TESTS/tests/test_managed_dependencies_inventory.py",
+        "02.TESTS/tests_js/wire_settings.test.cjs",
+        "02.TESTS/tests_replica/test_brought_programs.py",
+        "02.TESTS/tests_replica/test_chat_acp.py",
+        "02.TESTS/tests_replica/test_pdftoppm.py",
+        "02.TESTS/tests_replica/test_vc_runtime.py",
+        "03.TOOLS/tools/clean_pc_check.py",
+        "../15.RELEASES/windows/speech_parts.py",
+        "../NOTICE",
+        "05.EVIDENCE/acompiler-intents.json",
+        "01.APP/nodelang/studio/ds_settings3.jsx",
+        "01.APP/nodelang/studio/api.js",
+        "02.TESTS/tests_replica/test_programs_shown.py",
+        "../14.DOCS/DECISIONS.md"
+      ]
     }
   }
 }

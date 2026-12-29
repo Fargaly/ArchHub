@@ -937,7 +937,9 @@
       observed = wire.enabled===false?'Disabled':wire.rejected || runLabel === 'Types do not match' ? 'Rejected' : runLabel === 'Not run' ? 'Not observed' : /^(Updating|Out of date)/.test(runLabel) ? 'Affected' : runLabel === 'Done' ? 'Compatible' : runLabel;
     const shown = (name, choices) => choices.includes(wire[name]) ? wire[name] : choices[0];
     const wireLabel = name => name === 'onBlock' ? 'On block' : name.slice(0, 1).toUpperCase() + name.slice(1);
-    const saveThrottle = value => { if (value !== wire.throttle) u.act(() => api.setWireParam(wire.id, 'throttle', value)); };
+    // A wire that has no throttle runs at 0 ms; without the default the slider sat in the middle and saved 1000.
+    const throttle = wire.throttle || 0;
+    const saveThrottle = value => { if (value !== throttle) u.act(() => api.setWireParam(wire.id, 'throttle', value)); };
     const read = (name, text, note) => <div data-wire-param={name} style={{display: 'grid', gap: 2}}><span style={labelStyle}>{name}</span><div style={field}><span style={{color: A.ink}}>{text}</span>{note && <span style={{color: A.inkMuted}}>{' · ' + note}</span>}</div></div>;
     return <Tag className={embedded ? "inspector-content" : "pane inspector"} style={{borderLeft: embedded ? 0 : '1px solid ' + A.line, padding: embedded ? 0 : 16, overflow: 'auto', minHeight: 0}} aria-label="Wire">
       <div className="spread" style={{position:'sticky',top:0,zIndex:1,background:A.bgRaised}}><div><span className="eyebrow">Connection</span><h2 style={{margin: 0, fontSize: 'calc(16px * var(--text-scale,1))', fontWeight: 500}}>{(a?.title || wire.from) + ' → ' + (b?.title || wire.to)}</h2></div><Btn variant="controls" sm ghost aria-label="Close wire" onClick={event=>executeAction('projects.controls.activate',{handler:onClose},event)}>×</Btn></div>
@@ -954,8 +956,8 @@
         </label>)}
         {/* Design app.js:2239: the smallest gap between two deliveries; saved when the slider is let go. */}
         <label data-wire-param="Throttle" style={{display: 'grid', gap: 2}}><span style={labelStyle}>Throttle</span>
-          <span style={{display: 'flex', alignItems: 'center', gap: 8}} title="Run waits at least this long between two deliveries over this wire."><input key={wire.id + ':' + wire.throttle} type="range" min={0} max={2000} step={50} defaultValue={wire.throttle} aria-label="Throttle" style={{flex: 1, minWidth: 0}}
-            onInput={e=>{e.currentTarget.nextSibling.textContent=e.currentTarget.value+' ms';}} onPointerUp={e=>saveThrottle(Number(e.currentTarget.value))} onKeyUp={e=>saveThrottle(Number(e.currentTarget.value))} onBlur={e=>saveThrottle(Number(e.currentTarget.value))} /><code>{wire.throttle + ' ms'}</code></span></label>
+          <span style={{display: 'flex', alignItems: 'center', gap: 8}} title="Run waits at least this long between two deliveries over this wire."><input key={wire.id + ':' + throttle} type="range" min={0} max={2000} step={50} defaultValue={throttle} aria-label="Throttle" style={{flex: 1, minWidth: 0}}
+            onInput={e=>{e.currentTarget.nextSibling.textContent=e.currentTarget.value+' ms';}} onPointerUp={e=>saveThrottle(Number(e.currentTarget.value))} onKeyUp={e=>saveThrottle(Number(e.currentTarget.value))} onBlur={e=>saveThrottle(Number(e.currentTarget.value))} /><code>{throttle + ' ms'}</code></span></label>
         {read('State', observed === 'Not observed' ? 'Not run' : observed === 'Compatible' ? 'Done' : observed === 'Affected' ? 'Out of date' : observed, '')}
         {read('Value', carried === undefined ? 'Not run yet' : summary(carried) || 'empty', '')}
         <p className="hint" style={{margin: 0, color: A.inkMuted, fontSize: 'calc(12px * var(--text-scale,1))'}}>Run applies the Rule as the wire condition. A disabled wire carries nothing and draws dashed.</p>

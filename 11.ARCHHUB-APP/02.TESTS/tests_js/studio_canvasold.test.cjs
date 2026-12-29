@@ -180,7 +180,8 @@ test('clicking a wire inspects its type, both sockets and its value',async t=>{
   assert.equal(await row.locator('select,input').evaluate(el=>el.disabled),false,name+' can be changed');
   if(choice)assert.ok((await row.locator('option').allInnerTexts()).includes(choice),name+' offers '+choice);
  }
- assert.match(await page.locator('[data-wire-param="Throttle"]').innerText(),/0 ms/);
+ assert.match(await page.locator('[data-wire-param="Throttle"]').innerText(),/\n0 ms/);
+ assert.equal(await page.locator('[data-wire-param="Throttle"] input').inputValue(),'0','a wire without a throttle starts at 0, so leaving the slider saves nothing');
 });test('logical type mismatch never writes a wire; compatible socket activation writes the real IDs',async t=>{
  const page=await mount(t);
  const key=key=>page.locator('[data-port-key="'+key+'"]');

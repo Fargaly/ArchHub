@@ -14209,6 +14209,17 @@
     "WHOLEAPP": {
       "source": "Founder 2026-12-29 (translated): a new session goes over the whole application and finishes problems like these; if I want to choose an agent that is not available, pressing Manage agents opens Settings, and Connect sends me to another part of Settings. Principle: whatever he starts, he finishes where he started it; every control does the real thing and shows real data and the real error in place.",
       "scope": [
+        "02.TESTS/tests/test_press_all_live.py",
+        "02.TESTS/tests/test_dock_live.py",
+        "02.TESTS/tests_js/press_all_live.cjs",
+        "02.TESTS/tests_js/crawl_press_verdict.test.mjs",
+        "02.TESTS/tests_replica/test_baboom_whole_design.py",
+        "03.TOOLS/tools/real_app_check/README.md",
+        "03.TOOLS/tools/real_app_check/press_report.py",
+        "03.TOOLS/tools/real_app_check/press_run.py",
+        "03.TOOLS/tools/real_app_check/scenarios/press_all.mjs",
+        "03.TOOLS/tools/real_app_check/scenarios/press_page.mjs",
+        "03.TOOLS/tools/real_app_check/scenarios/press_verdict.mjs",
         "02.TESTS/tests_js/home_late_read.test.cjs",
         "01.APP/nodelang/agent_runtime_registry.py",
         "01.APP/nodelang/agent_status.py",

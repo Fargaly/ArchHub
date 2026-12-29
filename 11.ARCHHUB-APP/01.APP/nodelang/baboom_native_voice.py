@@ -128,7 +128,24 @@ class _WindowsSapiDictationBackend:
             pythoncom.CoUninitialize()
 
 
+def installed_recognizers() -> list:
+    """The Windows speech recognisers on this PC, by the name Windows gives each; [] when it has none."""
+    if sys.platform != "win32":
+        return []
+    import winreg
+    names = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Speech\Recognizers\Tokens") as tokens:
+            for index in range(winreg.QueryInfoKey(tokens)[0]):
+                token = winreg.EnumKey(tokens, index)
+                names.append(winreg.QueryValue(tokens, token) or token)
+    except OSError:
+        return names
+    return names
+
+
 __all__ = [
+    "installed_recognizers",
     "BaboomVoiceCancelled",
     "BaboomVoiceError",
     "BaboomVoiceInput",

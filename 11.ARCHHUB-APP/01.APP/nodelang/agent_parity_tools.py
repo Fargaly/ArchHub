@@ -871,6 +871,8 @@ def read_image(source, question='', model='', session=''):
 
 def _tool(name, file):
     from .daily_work_nodes import ensure_runtime
+    from .managed_dependencies import first_use
+    first_use(name, 'Reading the media')
     found = next(iter(sorted(ensure_runtime(name, budget_s=LIMITS['media_timeout_s']).glob('bin/**/' + file))), None)
     if found is None:
         raise RuntimeError('%s is missing from the %s runtime' % (file, name))

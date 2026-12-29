@@ -218,7 +218,7 @@
       ["bbModel", "His model", "The model BABOOM answers with", "select", []],
       ["bbSpeech"],
       ["bbVoice"],
-      ["sttEngine", "Speech recognition", "Windows speech on this PC; the local Egyptian model is not installed", "status", ""],
+      ["sttEngine", "Speech recognition", "Windows speech on this PC", "status", ""],
       ["sttLang", "He listens for", "The language Windows speech is set to on this PC", "status", ""],
       ["voiceHold", "Hold to talk after", "How long you hold before he listens", "range", ""],
       ["moments"],
@@ -1754,7 +1754,8 @@ StorageAction2: (b, event) => (() => u.confirm('Prepare this verified backup for
         // BABOOM's instructions always say he is an AI assistant (baboom_persona.persona_instructions).
         scanSkills:<span>Always on</span>,bbDisclose:<span>Always on</span>,drift:<HookDrift/>,hostEffects:<HostEffects/>,
         // BaboomVoiceInput captures with Windows speech (SAPI dictation) in the language Windows is set to.
-        sttEngine:<span>Windows speech</span>,sttLang:<span>Windows speech language</span>,
+        sttEngine:<span>{!s.windowsSpeech?'Reading this PC…':s.windowsSpeech.length?'Windows speech':'Not on this PC: Windows has no speech recognizer'}</span>,
+        sttLang:<span>{(s.windowsSpeech||[]).join(', ')||(s.windowsSpeech?'None':'Reading this PC…')}</span>,
         // Planned (the Capture/Record work): plain status, no control, nothing saved.
         agentComputer:<span>Planned: agents get a sandboxed Windows of their own</span>,panes:<span>Planned: BABOOM docks as a pane inside Revit and AutoCAD</span>,
         gradMinRuns:<span>Planned: a step with the same result every time runs as a script</span>,

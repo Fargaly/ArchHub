@@ -51,7 +51,7 @@ test('programs on their way show their progress, their own button, and the actio
  h.state.dependencies=[{id:'git',name:'Git',maker:'Git for Windows',group:tools,state:'Ready',version:'2.56.1',detail:'',button:null,waitingFor:[],logs:[],usedBy:[]},
   {id:'uv',name:'uv',maker:'Astral',group:tools,state:'Downloading',version:'',detail:'Downloading, 4 of 16 MB',button:null,waitingFor:['Listing the files'],logs:[],usedBy:[]},
   {id:'codex',name:'Codex',maker:'OpenAI',group:'Agents',state:'Failed',version:'',detail:'The drive is full. Make room, then try again.',button:{action:'Install',label:'Retry'},waitingFor:[],logs:[],usedBy:[]}];
- let tree=h.render('Dependencies');const text=label(tree);
+ let tree=h.render('DependenciesList');const text=label(tree);
  assert.match(text,/Astral · Downloading, 4 of 16 MB/);assert.match(text,/The drive is full/);assert.ok(!/npm/.test(text),'no npm words');
  await button(h,tree,'Retry').props.onClick({});assert.deepEqual(h.calls.at(-1),['api','manageDependency','codex','Install']);
  const base=elements(tree).find(e=>typeof e.type==='function'&&e.type.name==='BaseProgramsLine');
@@ -181,4 +181,10 @@ test('capability folder selection uses the full native path and the real propert
  assert.equal(h.api.getCapabilityState(id).params.project_folder,'C:/FULL/NATIVE/FOLDER');
  file.nodes.push({...node,id:'second-node'});await h.api.openSession('C:/fixture/second.archhub');
  assert.throws(()=>h.api.setCapabilityParameter(id,'project_folder','C:/OTHER'),/exact instance/);
+});
+
+test('Check all asks the owner again, and a program with an update counts as ready',async()=>{
+ const h=harness();assert.match(label(h.render('DependenciesSection')),/1 of 2 ready/);
+ h.reset();const tree=h.render('DependenciesList');
+ await button(h,tree,'Check all').props.onClick({});assert.deepEqual(h.calls.at(-1),['api','manageDependency','git','Check']);
 });

@@ -1505,7 +1505,7 @@ const refreshBeforeSocialConnections=api.refreshSocialState;
 api.refreshSocialState=async()=>{const result=await refreshBeforeSocialConnections();await refreshSocialConnections();return result;};
 // WIRE-social end
 // WIRE-settings
-const CONTROL_KEYS=['keybindings','keyboardCommands','keyboardError','firms','activeFirm','people','billing','dependencies','officeInvitations','settingsScope','settingsScopes','settingsDestination','settingsScopeNotice','activeWorkspace','devices','activeDevice','deviceNotice','backups','companion','secrets','routerAgents','providerModels','libraryCollapsed','libraryCategories','libraryTree','sessionListFilters','homeLayout','dockLayout'];
+const CONTROL_KEYS=['keybindings','keyboardCommands','keyboardError','firms','activeFirm','people','billing','dependencies','officeInvitations','settingsScope','settingsScopes','settingsDestination','settingsScopeNotice','activeWorkspace','devices','activeDevice','deviceNotice','backups','companion','secrets','routerAgents','windowsSpeech','providerModels','libraryCollapsed','libraryCategories','libraryTree','sessionListFilters','homeLayout','dockLayout'];
 async function settingsAction(functionName, args=[], destination=state.settingsDestination) {
  const identity=state.profile.id;
  const graph=state.graph.id;

@@ -118,7 +118,7 @@
         {load.status === 'waiting' && <span role="status">Reading the programs on this PC…</span>}
         {load.status === 'error' && <span role="alert">{load.message} <Btn sm onClick={event => runAction('settings.dependencies.DependenciesRetry', event)}>Retry</Btn></span>}
         {load.status === 'empty' && <span>Nothing to manage.</span>}
-        {load.status === 'loaded' && <span>{all.filter(t => t.state === 'Ready').length} of {all.length} ready</span>}
+        {load.status === 'loaded' && <span>{all.filter(t => ['Ready', 'Update ready'].includes(t.state)).length} of {all.length} ready</span>}
         <Btn sm onClick={event => runAction('settings.dependencies.DependenciesOpen', event)}>Open</Btn>
       </div></div>
       <BaseProgramsLine rows={all} />
@@ -135,7 +135,7 @@
     const rows = all.filter(t => !q || (t.name + ' ' + t.group).toLowerCase().includes(q.toLowerCase()));
     const selected = all.find(t => t.id === id);
     const {runAction, actionState, retryAction} = window.UI.useRegisteredActions(WIRE_DEPENDENCIES_JSX_ACTIONS, {
-      DependenciesAction1: () => retry(),
+      DependenciesAction1: () => u.act(async () => { await api.manageDependency('git', 'Check'); retry(); }),
       DependenciesDone: () => u.close(),
       DependenciesAction3: (t, event) => (() => setId(id === t.id ? '' : t.id))(event),
       DependenciesAction4: (t, event) => (() => u.act(() => api.manageDependency(t.id, 'Install')))(event),

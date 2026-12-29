@@ -346,8 +346,10 @@ class SettingsOwner:
 
     def readControls(self, refresh_models=False):
         from .model_router import ProviderCredentialError, list_social_credentials
+        from .baboom_native_voice import installed_recognizers
         result = {'companion': self.companionState(),
                   'routerAgents': read_router_settings()['agents'],
+                  'windowsSpeech': installed_recognizers(),
                   'controlErrors': {}}
         try:
             listing = list_social_credentials()

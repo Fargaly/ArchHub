@@ -63,12 +63,19 @@ PROGRAMS = {
     'whisper': {'name': 'Speech to text', 'maker': 'whisper.cpp', 'about': 'Works on this PC.', 'large': True},
     'ocr': {'name': 'Text from images', 'maker': 'RapidOCR', 'about': 'Works on this PC.', 'large': True},
     'meeting': {'name': 'Meeting assistant', 'maker': 'faster-whisper', 'about': 'Works on this PC.', 'large': True},
+    # 'first_use': listed like the others, but fetched when something first needs it (or on his press).
+    'ffmpeg': {'name': 'FFmpeg', 'maker': 'FFmpeg', 'about': 'Reads sound and video.', 'large': True, 'first_use': True},
+    'ytdlp': {'name': 'yt-dlp', 'maker': 'yt-dlp', 'about': 'Fetches shared video links.', 'large': True, 'first_use': True},
+    'ifc': {'name': 'IfcOpenShell', 'maker': 'IfcOpenShell', 'about': 'Reads and writes IFC models.', 'large': True,
+            'first_use': True},
+    'bcf': {'name': 'bcf-client', 'maker': 'IfcOpenShell', 'about': 'Reads and writes BCF issues.', 'large': True,
+            'first_use': True},
 }
 BASE = ('git', 'node', 'uv', 'gh', 'pwsh')
 AGENTS = tuple(PACKAGES)
 LARGE = tuple(id for id, row in PROGRAMS.items() if row.get('large'))
 # Package downloads pip makes itself (daily_work_nodes locks), measured 2026-12: the sizes shown and the room asked for.
-_PIP_BYTES = {'meeting': 68_894_659, 'meeting-gpu': 1_251_481_950}
+_PIP_BYTES = {'meeting': 68_894_659, 'meeting-gpu': 1_251_481_950, 'ifc': 26_757_898, 'bcf': 284_524}
 _ROOM = 4            # an archive, what it unpacks to and some air
 _NPM_KEEP_S = 600    # npm's answer about his own installs is asked again after this
 _WAIT_S = 900        # how long an action waits for a program on its way; the same as the downloader's own budget
@@ -234,7 +241,8 @@ def _files(part):
 
 def _lacks(id) -> str:
     """Why a program can't work here whatever ArchHub brings; '' when nothing stands in the way."""
-    return pinned.speech_lacks() if id == 'whisper' else pinned.tool_lacks(PROGRAMS[id]['name']) if id in LARGE else ''
+    return (pinned.speech_lacks() if id == 'whisper'
+            else pinned.tool_lacks(PROGRAMS[id]['name']) if id in ('ocr', 'meeting') else '')
 
 
 def _here(id) -> bool:
@@ -246,6 +254,9 @@ def _here(id) -> bool:
 def _wanted(id) -> bool:
     """True when a start of ArchHub brings this one: a tool that is missing or has a newer pin; an agent program only once
     he picked it, which an earlier copy or a download cut off by closing the app shows."""
+    if PROGRAMS[id].get('first_use'):  # only finishes a download a closed app cut off
+        return not _here(id) and any(file.with_name(file.name + '.part').is_file()
+                                     for part in _parts(id) for file, _size in _files(part)[0])
     if id in LARGE:
         return not _lacks(id) and not _here(id)
     if _newest(id):
@@ -538,6 +549,12 @@ def need(id, action, *, seconds=_WAIT_S, stopped=lambda: False, patient=True, op
                 _JOBS[id]['may'].discard(mine)
                 _JOBS[id]['without'].discard(mine)
     raise NotReady('%s did not start: %s is not on this PC yet. %s' % (action, name, last or 'It is still downloading.'))
+
+
+def first_use(id, action):
+    """Before something uses a program that comes on first use: bring it through the one queue, so its row shows it."""
+    if can_bring() and not _here(id):
+        need(id, action)
 
 
 def git_bash(action):
@@ -971,6 +988,8 @@ class ManagedDependencies:
         else:
             state = 'Not installed'
             text = '%s MB from %s' % (_mb(_bytes(id)), spec['maker']) if _bytes(id) else 'From ' + spec['maker']
+            if spec.get('first_use'):
+                text = 'Not here yet; comes the first time it is used. ' + text
         button = {'Not installed': ('Install', 'Get'), 'Update ready': ('Update', 'Update'), 'Needs repair': ('Repair', 'Repair'),
                   'Failed': ('Install', 'Retry'), 'Paused': ('Install', 'Continue'),
                   'Waiting': ('Install', 'Get now' if 'data limit' in text else 'Try now'),
@@ -983,6 +1002,8 @@ class ManagedDependencies:
             disk = _disk_mb(root / package)
         elif ours and not his:
             disk = _disk_mb(folder)
+        elif large and here:
+            disk = round(sum(_disk_mb(pinned.runtime_home(name)) for kind, name in _parts(id) if kind == 'runtime'), 1)
         named = [part.casefold() for part in (package, str(folder).replace('\\', '/') if ours else '') if part]
         ram = None if processes is None or not named else sum(
             m.rss for cmd, m in processes if m and any(part in arg.replace('\\', '/').casefold() for arg in cmd for part in named)) / 1048576

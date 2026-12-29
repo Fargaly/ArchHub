@@ -14294,6 +14294,7 @@
         "03.TOOLS/tools/live_fix.py",
         "02.TESTS/tests_js/studio_nodeplace.test.cjs",
         "02.TESTS/tests_js/home_rows.test.cjs",
+        "02.TESTS/tests_js/newapp_account.test.cjs",
         "02.TESTS/tests_replica/test_task_hierarchy.py",
         "05.EVIDENCE/acompiler-intents.json"
       ]

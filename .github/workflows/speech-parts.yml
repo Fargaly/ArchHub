@@ -34,28 +34,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Build
-        env:
-          SOURCE_DATE_EPOCH: '0'   # the same source and compiler give the same bytes, so each file can be pinned
-        run: |
-          $ErrorActionPreference = 'Stop'
-          gcc --version; cmake --version; ninja --version
-          # One program for every processor: the part that fits is chosen when it starts.
-          cmake -S source -B build -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release `
-            -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON `
-            -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF -DWHISPER_CURL=OFF `
-            "-DCMAKE_EXE_LINKER_FLAGS=-static -Wl,--no-insert-timestamp" "-DCMAKE_SHARED_LINKER_FLAGS=-static -Wl,--exclude-libs,ALL,--no-insert-timestamp" "-DCMAKE_MODULE_LINKER_FLAGS=-static -Wl,--exclude-libs,ALL,--no-insert-timestamp"
-          if ($LASTEXITCODE -ne 0) { throw 'Configure failed.' }
-          cmake --build build
-          if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-          New-Item -ItemType Directory own | Out-Null
-          Copy-Item build/bin/whisper-cli.exe, build/bin/*.dll own/
-          Copy-Item source/LICENSE own/LICENSE-whisper.cpp.txt
-          # gcc's runtime is inside the program (GPL with the GCC Runtime Library Exception), and so is winpthreads.
-          $gcc = Split-Path (Split-Path (Get-Command gcc).Source)
-          $texts = @(Get-ChildItem $gcc -Recurse -File -Include COPYING.RUNTIME, COPYING -ErrorAction SilentlyContinue |
-            Where-Object FullName -Match 'gcc|winpthreads')
-          "Licence texts found with gcc: $($texts.Count)"
-          foreach ($text in $texts) { Copy-Item $text.FullName ("own/LICENSE-{0}-{1}.txt" -f $text.Directory.Name, $text.Name) -Force }
+        run: ./selected/15.RELEASES/windows/build_speech.ps1 -Source source -Out own
       - name: What our build asks Windows for
         run: |
           python -B selected/15.RELEASES/windows/speech_parts.py imports own --own
@@ -80,7 +59,6 @@ jobs:
           "SOURCE whisper.cpp $(git -C source rev-parse HEAD) sha256=$((Get-FileHash source.tar -Algorithm SHA256).Hash.ToLowerInvariant())"
           Compress-Archive own/* whisper-b5454-archhub-x64.zip
           $file = Get-Item whisper-b5454-archhub-x64.zip
-          Get-ChildItem own -File | Sort-Object Name | ForEach-Object { "FILE $($_.Name) $((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())" }
           "PIN $($file.Name) sha256=$((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()) bytes=$($file.Length)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

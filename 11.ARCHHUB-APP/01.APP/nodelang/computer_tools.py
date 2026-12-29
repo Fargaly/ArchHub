@@ -410,7 +410,7 @@ def universal_agent(params: Mapping[str, object], feeds: Mapping[str, object] | 
     result = run_universal_agent(task or 'Follow the instructions.', route=str(params.get('route') or AGENT_PARAMS['route']),
                                  instructions=instructions, max_steps=max(0, int(params.get('max_steps') or 0)),
                                  is_halted=is_halted)
-    if result.get('stopped'):
+    if result.get('stopped') and is_halted is not None and is_halted():   # Stop; a used-up step limit has its answer
         raise StoppedByUser('Stopped by you.')
     return {'result': result['answer'], 'steps': result['steps'], 'out': result}, str(result['answer'])[:120]
 

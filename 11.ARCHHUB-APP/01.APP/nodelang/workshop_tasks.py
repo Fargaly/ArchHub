@@ -295,13 +295,12 @@ def acceptance_update(history, task, actor, change):
             criteria = _text_list(change["criteria"], "acceptance criteria")
             reviewer = _text(change["reviewer"], "reviewer", 256)
             criteria = list(dict.fromkeys([held["principle"], *criteria] if held.get("request") else criteria))
+            # Results stay through every edit: a new reviewer, or a check removed and added back, never clears a fail.
             if held.get("reviewer") != reviewer or held.get("criteria") != criteria:
                 prior = held.get("history", [])
                 if held.get("criteria"):
                     prior = [*prior, {key: held[key] for key in ("criteria", "reviewer", "results")}]
-                retained = {build: {k: v for k, v in results.items() if k in criteria}
-                            for build, results in held.get("results", {}).items()}   # a new reviewer never clears a fail
-                held = {"criteria": criteria, "reviewer": reviewer, "results": retained, "history": prior,
+                held = {"criteria": criteria, "reviewer": reviewer, "results": held.get("results", {}), "history": prior,
                         **{key: held[key] for key in ("request", "principle") if key in held}}
         elif set(change) == {"criterion", "passed", "evidence", "build"}:
             item = _text(change["criterion"], "criterion", 500)

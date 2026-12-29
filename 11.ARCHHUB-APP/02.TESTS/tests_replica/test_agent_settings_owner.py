@@ -206,6 +206,51 @@ def test_a_number_he_saved_before_the_lists_keeps_its_meaning(tmp_path, monkeypa
     assert next(row for row in rows if row['storageKey'] == 'agents.' + key)['value'] == shown
 
 
+def _agent_step(max_steps):
+    return {'id': 'agent', 'type': 'agent.universal', 'item': 'agent_universal', 'title': 'Agent', 'position': {'x': 0, 'y': 0},
+            'params': {'route': 'x', 'instructions': '', 'task': 'Check', 'max_steps': max_steps}}
+
+
+@pytest.mark.parametrize('max_steps, run_calls, made_calls', [(2, 20, 3), (0, 4, 4)])   # Max steps; the run's model calls
+def test_a_used_up_limit_keeps_the_answer_and_the_next_step_gets_it(owner, monkeypatch, max_steps, run_calls, made_calls):
+    from nodelang import model_router, session_files
+    owner('Model calls per run', run_calls)
+
+    def route(route, messages, *, tools=None, **options):
+        model_router.RUN_CALLS.get()[0] += 1
+        return {'tool_calls': [{'name': 'not_a_tool', 'arguments': {}}]} if tools else {'answer': 'Two doors are too narrow.'}
+    calls = []
+    monkeypatch.setattr(model_router, 'route_chat', lambda *a, **k: calls.append(1) or route(*a, **k))
+    document = session_files.new_document('Agent, then a step')
+    document['nodes'] = [_agent_step(max_steps), {'id': 'next', 'item': 'data.convert', 'type': 'data.convert', 'title': 'Convert',
+                                                  'params': {'target_type': 'text'}, 'position': {'x': 300, 'y': 0}}]
+    document['wires'] = [{'id': 'w', 'from': {'node': 'agent', 'socket': 'result'}, 'to': {'node': 'next', 'socket': 'in'}}]
+    results = session_files.run_document(document, invoke=lambda engine, effect, params, feeds: effect(params, feeds),
+                                         stopped=lambda: False)['results']
+    assert len(calls) == made_calls
+    assert results['agent']['status'] == 'Done' and results['agent']['output']['result'] == 'Two doors are too narrow.'
+    assert results['next']['status'] == 'Done' and 'Two doors are too narrow.' in results['next']['output'].values()
+
+
+def test_an_agent_step_released_from_its_card_stops_on_the_apps_stop(owner, monkeypatch):
+    from types import SimpleNamespace
+    from nodelang import enforce, model_router, nograph_server
+    from nodelang.agent_work import release
+    from nodelang.host_exec import StoppedByUser
+    halted, turns = [False], []
+
+    def route(route, messages, *, tools=None, **options):
+        turns.append(1)
+        halted[0] = True
+        return {'tool_calls': [{'name': 'not_a_tool', 'arguments': {}}]}
+    monkeypatch.setattr(model_router, 'route_chat', route)
+    monkeypatch.setattr(nograph_server, '_SERVER', SimpleNamespace(is_halted=lambda: halted[0]))
+    monkeypatch.setattr(enforce, 'guard_effect', lambda engine, effect, params, feeds: effect(params, feeds))
+    with pytest.raises(StoppedByUser, match='Stopped by you'):
+        release({'node': _agent_step(0), 'feeds': {}})
+    assert len(turns) == 1
+
+
 def test_stop_reaches_an_agent_step_between_its_turns(owner, monkeypatch):
     from nodelang import model_router, session_files
     halted, turns = [False], []
@@ -216,8 +261,7 @@ def test_stop_reaches_an_agent_step_between_its_turns(owner, monkeypatch):
         return {'tool_calls': [{'name': 'not_a_tool', 'arguments': {}}]}
     monkeypatch.setattr(model_router, 'route_chat', route)
     document = session_files.new_document('Long agent step')
-    document['nodes'] = [{'id': 'agent', 'type': 'agent.universal', 'item': 'agent_universal', 'title': 'Agent',
-                          'params': {'route': 'x', 'instructions': '', 'task': 'Check', 'max_steps': 0}, 'position': {'x': 0, 'y': 0}}]
+    document['nodes'] = [_agent_step(0)]
     result = session_files.run_document(document, invoke=lambda engine, effect, params, feeds: effect(params, feeds),
                                         stopped=lambda: halted[0])['results']['agent']
     assert result['status'] == 'Stopped' and result['error'] == 'Stopped by you.' and len(turns) == 2

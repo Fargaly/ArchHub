@@ -757,6 +757,8 @@ def test_nobodys_pass_replaces_another_persons_fail(tmp_path, monkeypatch):
         assert {who: (row["passed"], row["evidence"], row["role"]) for who, row in shown["people"].items()} == {
             "reviewer": (False, "It stayed closed.", "reviewer"), "builder": (True, "It opened here.", "owner")}
         assert name("someone else")["failed"] == 1   # a new reviewer does not clear the fail
+        workshop_tasks.acceptance_update(history, task, "builder", {"criteria": ["Other"], "reviewer": "reviewer"})
+        assert name("reviewer")["failed"] == 1       # nor does removing the check and adding it back
         held = result("reviewer", True, "It opens now.")   # who gave it may still change it
         assert (held["verified"], held["failed"]) == (1, 0) and len(held["results"]["Opens"]["people"]) == 2
         # a result saved before each person's was kept still counts against a later pass

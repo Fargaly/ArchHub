@@ -16,6 +16,7 @@ MOST_PIXELS = 200_000_000  # one picture; a typing error in -r must not fill the
 OPENING, WRITING, OTHER = 1, 2, 99  # Poppler's exit codes
 USAGE = """pdftoppm, ArchHub's version: pages of a PDF as pictures.
 Usage: pdftoppm [options] PDF-file PPM-root
+  PDF-file           - reads the PDF from standard input
   -f N, -l N         first and last page
   -o, -e             only odd, only even pages
   -singlefile        only the first page, without a number in the name
@@ -30,7 +31,7 @@ Usage: pdftoppm [options] PDF-file PPM-root
   -sep TEXT          between name and page number, - when not given
   -forcenum          a number in the name also with -singlefile
   -q                 no messages
-Other options of Poppler's pdftoppm are refused; so are reading from standard input and writing to standard output."""
+Other options of Poppler's pdftoppm are refused; so is writing to standard output."""
 
 
 class Refused(Exception):
@@ -58,9 +59,7 @@ def _asked(words):
                 if not 0 <= value < 1_000_000 or word == '-r' and not value:
                     raise Refused('%s can\'t be %s.' % (word, value))
             options[word] = value
-        elif word == '-':
-            raise Refused("ArchHub's version of this command reads a file, not standard input.")
-        elif word.startswith('-'):
+        elif word.startswith('-') and word != '-':
             # Never the word for what locks a file: Claude Code reads it in any message as "this PDF is protected".
             raise Refused("ArchHub's version of this command doesn't have the option %s, so nothing was written. "
                           'pdftoppm -h lists what it has.' % word)
@@ -68,6 +67,8 @@ def _asked(words):
             files.append(word)
     if len(files) != 2:
         raise Refused('Give the PDF file and the name of the pictures: pdftoppm [options] PDF-file PPM-root')
+    if files[1] == '-':
+        raise Refused("ArchHub's version of this command writes files, not to standard output.")
     if options.get('-png') and options.get('-jpeg'):
         raise Refused('Choose -png or -jpeg, not both.')
     return options, files
@@ -119,7 +120,8 @@ def convert(options, source, root):
     except (ImportError, OSError):  # a file of ArchHub is missing, or Windows does not load it
         raise Refused('the part of ArchHub that draws PDF pages does not load. Run the ArchHub setup again; it repairs it.') from None
     try:
-        document = pdfium.PdfDocument(source, password=options['-upw'] or options['-opw'])
+        document = pdfium.PdfDocument(sys.stdin.buffer.read() if source == '-' else source,
+                                      password=options['-upw'] or options['-opw'])
     except OSError as error:
         raise Refused("Couldn't open file '%s': %s." % (source, error.strerror or 'it is not there'), OPENING) from None
     except pdfium.PdfiumError as error:
@@ -154,7 +156,7 @@ def main(words=None) -> int:
         return 0 if words else OTHER
     try:
         options, (source, root) = _asked(words)
-        convert(options, os.path.abspath(source), root)
+        convert(options, source if source == '-' else os.path.abspath(source), root)
     except Refused as refused:
         if refused.code == OTHER or '-q' not in words:
             print('pdftoppm: %s' % refused, file=sys.stderr)

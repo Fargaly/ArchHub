@@ -64,6 +64,11 @@ def test_the_calls_claude_code_makes_work_through_the_real_command(folder):
         assert picture.getpixel((100, 250))[1] < 40 and picture.getpixel((900, 250)) == (255, 255, 255)
     refused = run('-tiff', source, str(pictures / 'other'))
     assert refused.returncode == 99 and b'-tiff' in refused.stderr and len(_written(pictures)) == 2
+    # Claude Code 2.1.358 hands the PDF over standard input
+    piped = subprocess.run([str(command), '-jpeg', '-r', '100', '-cropbox', '-f', '2', '-l', '2', '-', str(pictures / 'in')],
+                           input=open(source, 'rb').read(), capture_output=True, timeout=120, cwd=folder,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    assert piped.returncode == 0 and 'in-02.jpg' in _written(pictures), piped.stderr
 
 
 @pytest.mark.parametrize('options,names,size,mode', [
@@ -100,7 +105,7 @@ def test_the_whole_sheet_is_drawn_unless_the_crop_box_is_asked_for(folder):
 
 @pytest.mark.parametrize('words,said', [
     (['-tiff', 'IN', 'OUT'], '-tiff'), (['-mono', 'IN', 'OUT'], '-mono'), (['-rx', '100', 'IN', 'OUT'], '-rx'),
-    (['-jpegopt', 'quality=90', 'IN', 'OUT'], '-jpegopt'), (['-', 'OUT'], 'standard input'), (['IN'], 'name of the pictures'),
+    (['-jpegopt', 'quality=90', 'IN', 'OUT'], '-jpegopt'), (['IN', '-'], 'standard output'), (['IN'], 'name of the pictures'),
     (['-r', 'fine', 'IN', 'OUT'], '-r needs a number'), (['-png', '-jpeg', 'IN', 'OUT'], 'not both'),
     (['-f', '3', 'IN', 'OUT'], 'Wrong page range'), (['-r', '99999', 'IN', 'OUT'], 'lower -r'),
     (['-x', '5000', 'IN', 'OUT'], 'nothing at -x')])

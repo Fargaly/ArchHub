@@ -795,7 +795,7 @@ def test_throttle_spaces_deliveries_on_run_and_never_slows_editing(monkeypatch):
             _wired_run([1], {'throttle': bad})
 
 
-def test_a_large_workshop_store_never_makes_a_good_start_read_as_broken(tmp_path, monkeypatch):
+def test_a_large_workshop_store_never_makes_a_good_start_read_as_broken(tmp_path, monkeypatch, capsys):
     # His store passed 360 MB: the whole check no longer fitted in the start's own time, and every start failed it.
     import sqlite3
     import threading
@@ -814,7 +814,7 @@ def test_a_large_workshop_store_never_makes_a_good_start_read_as_broken(tmp_path
         connection.execute('CREATE INDEX by_value ON saved(value)')
     connection.close()
     try:
-        assert server.health_check()
+        assert server.health_check() and 'start check' not in capsys.readouterr().out   # read to its end
         monkeypatch.setitem(limits, 'worker_join_ms', 1000)
         real, asked = sqlite3.connect, []
 
@@ -826,6 +826,7 @@ def test_a_large_workshop_store_never_makes_a_good_start_read_as_broken(tmp_path
         monkeypatch.setattr(sqlite3, 'connect', lambda *a, **k: real(*a, factory=Slow, **k))
         assert server.health_check()   # it was stopped, and the store still answered
         assert 'SELECT count(*) FROM sqlite_master' in asked
+        assert 'not to its end' in capsys.readouterr().out   # and the log says it was no full check
         monkeypatch.setattr(sqlite3, 'connect', real)
         with open(database, 'r+b') as file:   # real damage still refuses
             file.seek(4096)

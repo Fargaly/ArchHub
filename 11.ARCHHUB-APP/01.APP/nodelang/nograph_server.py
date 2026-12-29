@@ -493,7 +493,7 @@ class NoGraphServer:
             with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=limits['preflight_database_ms'] / 1000) as connection:
                 # It reads the whole store: 360 MB took longer than all the time there is, so every start read as a
                 # broken install. It looks for half of what is left; damage found by then still refuses the start.
-                late = threading.Event()
+                late, began = threading.Event(), time.monotonic()
                 stop = threading.Timer((deadline - time.monotonic()) / 2, lambda: (late.set(), connection.interrupt()))
                 stop.daemon = True
                 stop.start()
@@ -503,6 +503,8 @@ class NoGraphServer:
                     if not late.is_set():
                         raise
                     connection.execute('SELECT count(*) FROM sqlite_master').fetchone()   # it still opens and answers
+                    print('start check: the Workshop store (%.0f MB) was checked for %.1f s, not to its end; no damage '
+                          'found in the part read' % (database.stat().st_size / 2**20, time.monotonic() - began), flush=True)
                     verdict = ('ok',)
                 finally:
                     stop.cancel()

@@ -259,6 +259,8 @@ model.write_text("\\n".join([
     "#3=IFCQUANTITYAREA('NetFloorArea',$,$,12.5,$);",
     "#4=IFCRELDEFINESBYPROPERTIES('0000000000000000000003',$,$,$,(#1),#2);",
     "ENDSEC;", "END-ISO-10303-21;", ""]), encoding="ascii")
+sys.path.insert(0, str(site))  # everything the two IFC jobs import, so a missing part shows here
+import ifcopenshell.util.selector, ifcopenshell.util.shape, ifctester.ids
 spaces = nodes.run_worker("areas", {"ifc": str(model)}, site=site, budget_s=600)["spaces"]
 if [row["area"] for row in spaces] != [12.5]:
     no("the made-up model was not read")
@@ -672,12 +674,12 @@ def check(installer: Path, sha256: str, scratch: Path, offline: bool):
                     '/LOG=' + str(scratch / 'installer.log')], env=env, cwd=scratch, check=True, timeout=params['install_timeout_seconds'])
     passed(2, 'Setup finished')
     # TEST BRANCH ONLY: the two changed files laid over the installed Setup, to prove the fix before the rebuild.
-    for name in ('__init__.py', 'daily_work_worker.py'):
+    for name in ('__init__.py', 'daily_work_worker.py', 'daily_work_nodes.py', 'pdftoppm.py'):
         target = app / 'nodelang' / name
         if not target.is_file():
             raise Failed('the installed app has no nodelang/' + name)
         shutil.copyfile(Path(__file__).resolve().parents[2] / '01.APP' / 'nodelang' / name, target)
-    print('OVERLAY: nodelang/__init__.py and daily_work_worker.py from this branch', flush=True)
+    print('OVERLAY: the changed nodelang files from this branch', flush=True)
 
     def ready():
         return {name for name in BASE if any(runtimes.glob(name + '-*/ready.json'))}

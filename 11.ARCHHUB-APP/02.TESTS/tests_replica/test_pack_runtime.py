@@ -18,6 +18,77 @@ sys.path.insert(0, str(ROOT / '03.TOOLS/packaging'))
 import pack_runtime  # noqa: E402
 
 
+def test_pack_site_imports_implicit_namespace_subpackages(tmp_path):
+    package = tmp_path / 'site' / 'namespace_fixture'
+    nested = package / 'namespace' / 'nested'
+    regular = package / 'regular'
+    nested.mkdir(parents=True)
+    regular.mkdir()
+    (package / '__init__.py').write_text('', encoding='utf-8')
+    (regular / '__init__.py').write_text('', encoding='utf-8')
+    (regular / 'module.py').write_text('VALUE = 7', encoding='utf-8')
+    (nested / 'module.py').write_text('VALUE = 42', encoding='utf-8')
+    (nested / 'data.json').write_text('{"value": 42}', encoding='utf-8')
+    archive_path = tmp_path / 'site.zip'
+    assert pack_runtime.pack_site(package.parent, archive_path) == ['namespace_fixture']
+    probe = '''
+import sys
+sys.path[:] = [sys.argv[1]]
+from namespace_fixture.namespace.nested.module import VALUE
+from namespace_fixture.regular.module import VALUE as regular
+assert (VALUE, regular) == (42, 7)
+print('namespace import PASS')
+'''
+    run = subprocess.run([sys.executable, '-I', '-B', '-c', probe, str(archive_path)],
+                         capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stdout + run.stderr
+    with zipfile.ZipFile(archive_path) as archive:
+        names = archive.namelist()
+        assert len(names) == len(set(names))
+        assert 'namespace_fixture/regular/module.pyc' in names
+        assert 'namespace_fixture/regular/module.py' not in names
+        assert archive.read('namespace_fixture/namespace/nested/data.json') == b'{"value": 42}'
+
+
+def test_filesystem_data_package_stays_plain(tmp_path):
+    package = tmp_path / 'site/pypdfium2'
+    package.mkdir(parents=True)
+    (package / '__init__.py').write_text(
+        'from pathlib import Path\nVERSION = Path(__file__).with_name("version.json").read_text()\n',
+        encoding='utf-8')
+    (package / 'version.json').write_text('{"version": "fixture"}', encoding='utf-8')
+    archive = tmp_path / 'site.zip'
+    packed = pack_runtime.pack_site(package.parent, archive)
+    with zipfile.ZipFile(archive) as contents:
+        assert not any(name.startswith('pypdfium2/') for name in contents.namelist())
+    assert 'pypdfium2' not in packed
+    probe = 'import sys; sys.path[:0] = sys.argv[1:]; import pypdfium2; assert "fixture" in pypdfium2.VERSION'
+    subprocess.run([sys.executable, '-I', '-B', '-c', probe, str(archive), str(package.parent)], check=True)
+
+
+def test_top_level_namespace_packages_import_from_zip(tmp_path):
+    site_dir = tmp_path / 'site'
+    for name in ('jaraco/functools', 'opentelemetry/trace'):
+        package = site_dir / name
+        package.mkdir(parents=True)
+        (package / '__init__.py').write_text('VALUE = "packed"\n', encoding='utf-8')
+    (site_dir / 'opentelemetry/version.py').write_text('VALUE = "packed"\n', encoding='utf-8')
+    archive = tmp_path / 'site.zip'
+    packed = pack_runtime.pack_site(site_dir, archive)
+    assert packed == ['jaraco', 'opentelemetry']
+    with zipfile.ZipFile(archive) as contents:
+        assert {'jaraco/', 'opentelemetry/', 'jaraco/functools/', 'opentelemetry/trace/'} <= set(contents.namelist())
+    probe = '''
+import sys
+sys.path[:] = [sys.argv[1]]
+import jaraco.functools, opentelemetry.trace, opentelemetry.version
+assert jaraco.functools.VALUE == opentelemetry.trace.VALUE == opentelemetry.version.VALUE == 'packed'
+assert all(str(module.__file__).startswith(sys.argv[1]) for module in
+           (jaraco.functools, opentelemetry.trace, opentelemetry.version))
+'''
+    subprocess.run([sys.executable, '-I', '-B', '-c', probe, str(archive)], check=True)
+
+
 def test_release_packs_with_the_python_version_setup_supplies():
     yaml = pytest.importorskip('yaml')
     installer = (ROOT / '../15.RELEASES/installer/ArchHub.iss').read_text(encoding='utf-8')
@@ -140,3 +211,46 @@ def test_setup_pins_the_environment_to_the_packed_versions(tmp_path, monkeypatch
     assert colleague_setup.install_requirements(tmp_path, requirements).returncode == 0
     assert '--no-index' in calls[-1][0]
     assert calls[-1][1] == 'mcp==1.30.0\npydantic_core==2.46.5\n'
+
+
+BROWSE_PROBE = r'''
+import functools, http.server, sys, threading
+sys.path[0:0] = [sys.argv[1], sys.argv[2]]
+from nodelang import agent_parity_tools
+from nodelang.computer_tools import browse_page
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[3])
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+agent_parity_tools._public_address = lambda host: '127.0.0.1' if host == 'fixture.test' else ''
+out, _ = browse_page({'url': 'http://fixture.test:%d/page.html' % server.server_address[1]})
+assert out['out']['ok'] is True, out['out']
+assert 'Door schedule' in out['text'], out
+print('browsed')
+'''
+
+
+def test_a_connector_browses_a_local_page_with_the_packed_runtime(tmp_path):
+    """Installed b0fad45: browse_read failed 'This installation of Playwright does not include Node.js', because
+    site.zip carried playwright/driver/node.exe and cli.js, which no process can run from inside a zip."""
+    playwright = pytest.importorskip('playwright')
+    real = Path(playwright.__file__).parent
+    if not (real / 'driver' / 'node.exe').is_file():
+        pytest.skip('this interpreter has no Playwright driver')
+    site_dir = tmp_path / 'site'
+    shutil.copytree(real, site_dir / 'playwright', ignore=shutil.ignore_patterns('__pycache__', 'node.exe'))
+    (site_dir / 'playwright' / 'driver' / 'node.exe').write_bytes(b'MZ')  # stands in for the 100 MB driver
+    packed = tmp_path / 'site.zip'
+    pack_runtime.pack_site(site_dir, packed)
+    pages = tmp_path / 'pages'
+    pages.mkdir()
+    (pages / 'page.html').write_text('<!doctype html><title>Fixture</title><h1>Door schedule</h1>', encoding='utf-8')
+    import tempfile
+    # A short temp profile: Chromium's mkdtemp fails ENAMETOOLONG under the deep test-isolation folder.
+    with tempfile.TemporaryDirectory(prefix='ahb-browse-', dir=os.path.join(os.environ['SystemRoot'], 'Temp'),
+                                     ignore_cleanup_errors=True) as profile:
+        env = {**os.environ, 'LOCALAPPDATA': profile, 'USERPROFILE': profile, 'TEMP': profile, 'TMP': profile}
+        env.pop('PLAYWRIGHT_NODEJS_PATH', None)
+        run = subprocess.run([sys.executable, '-I', '-B', '-c', BROWSE_PROBE, str(packed), str(ROOT / '01.APP'),
+                              str(pages)], env=env, capture_output=True, text=True, timeout=180,
+                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    assert run.returncode == 0 and 'browsed' in run.stdout, run.stdout[-1500:] + run.stderr[-1500:]

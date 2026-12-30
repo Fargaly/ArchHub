@@ -26,9 +26,14 @@ from pathlib import Path
 PACK_NODE = {'id': 'runtime.pack', 'params': {'stdlib_skip': ['site-packages', 'test', 'idlelib', 'tkinter',
                                                               'turtledemo', 'ensurepip', '__pycache__']}}
 
+# These pure-Python packages open data relative to __file__, so zipimport cannot serve them.
+# Setup installs them as plain files from the same wheelhouse, just like native packages.
+FILESYSTEM_PACKAGES = frozenset({'pypdfium2'})
+
 
 def _native(folder):
-    return any(folder.rglob('*.pyd')) or any(folder.rglob('*.so'))
+    # A package carrying a program (Playwright's driver/node.exe + cli.js) must stay files: no process runs from a zip.
+    return any(any(folder.rglob(pattern)) for pattern in ('*.pyd', '*.so', '*.exe', '*.dll'))
 
 
 def pack_site(site_packages, out):
@@ -37,9 +42,20 @@ def pack_site(site_packages, out):
         for entry in sorted(Path(site_packages).iterdir()):
             if entry.name.endswith(('.dist-info', '.egg-info')) or entry.name.startswith(('__pycache__', '_distutils')):
                 continue
-            if entry.is_dir() and (entry / '__init__.py').exists() and not _native(entry):
-                archive.writepy(str(entry))
+            if (entry.is_dir() and entry.name not in FILESYSTEM_PACKAGES and not _native(entry)
+                    and any(entry.rglob('*.py'))):
+                if (entry / '__init__.py').exists():
+                    archive.writepy(str(entry))
                 for data in entry.rglob('*'):
+                    # writepy skips implicit namespace directories; zipimport needs their directory entries too.
+                    relative = data.relative_to(site_packages)
+                    if data.is_file() and data.suffix == '.py' and '__pycache__' not in data.parts:
+                        if relative.as_posix() not in archive.NameToInfo and relative.with_suffix('.pyc').as_posix() not in archive.NameToInfo:
+                            for parent in reversed(relative.parents):
+                                directory = parent.as_posix() + '/'
+                                if parent != Path('.') and directory not in archive.NameToInfo:
+                                    archive.write(Path(site_packages) / parent, directory)
+                            archive.write(data, relative.as_posix())
                     if data.is_file() and data.suffix not in ('.py', '.pyc') and '__pycache__' not in data.parts:
                         archive.write(data, data.relative_to(site_packages).as_posix())
                 written.append(entry.name)

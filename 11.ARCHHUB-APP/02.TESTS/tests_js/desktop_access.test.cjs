@@ -258,3 +258,18 @@ test('one dropped account answer while ArchHub opens never leaves it on the open
   const seen=await opening(drop);assert.deepEqual({state:seen.state,ready:seen.ready,file:seen.file},{state:'opened',ready:true,file:'fixture-A'});
  });
 });
+
+test('the page tells ArchHub once that it has opened, also when it opened at once or its first word was lost',async t=>{
+ for(const lost of [false,true])await t.test(lost?'first word lost':'quick opening',async()=>{
+  const f=fixture(new Map(),null,{document:{hidden:false,addEventListener(){},querySelector:()=>null}}),answer=f.context.fetch,said=[],ticks=[];
+  f.context.setInterval=fn=>{ticks.push(fn);return ticks.length;};
+  f.context.fetch=async(url,init)=>{
+   const body=JSON.parse(init?.body||'{}');
+   if(url==='/api/universal/studio-surface'&&'opening' in body){said.push(body.opening);if(lost&&said.length===1)throw Error('no answer');}
+   return answer(url,init);
+  };
+  f.api.subscribe(()=>{});f.set('A');await f.api.refreshDesktopAccess(true);await f.api.ready;await settle();
+  for(let turn=0;turn<3;turn++)for(const tick of [...ticks]){await tick();await settle();}
+  assert.deepEqual(said,lost?['','']:['']);await f.close();
+ });
+});

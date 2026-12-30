@@ -526,7 +526,7 @@ function clearCanvas(){
  workingAgents=[];agentsChecked=false;
  publish({graphOpening:false,graph:{id:'',scopeKey:'',name:'',nodes:[],wires:[],workspaceIds:[],documentation:'',customProperties:[],courtStatus:''},graphs:[],settings:[],catalogue:[],libraryPorts:[],capabilities:[],docs:[],agents:[],agentSummary:'Checking running agents…',agentHealth:'Checking running agents…',tasks:[],declaredTasks:[],workshopMessages:[],workshopMessagesMore:false,workshopMessagesBefore:null,workshopMessagesScope:null,approvals:[],notifications:[],activeWorkspace:'',activeFile:'',files:[],workspaces:[],desktopReady:false,desktop:{program:'',stage:'',taskId:null,offers:[]},watcherReady:false,watcher:copy(emptyWatcher),hostSkillsReady:false,hostSkills:[],connectorBundle:null});
 }
-function watchRefresh(){stopRefresh();if(listeners.size&&!document.hidden)refreshTimer=window.setInterval(async()=>{if(!ready)reportOpening();await refreshDesktopAccess();if(desktopAdmitted())await refreshLive();},ownerRefreshMs);}
+function watchRefresh(){stopRefresh();if(listeners.size&&!document.hidden)refreshTimer=window.setInterval(async()=>{reportOpening();await refreshDesktopAccess();if(desktopAdmitted())await refreshLive();},ownerRefreshMs);}
 document.addEventListener('visibilitychange',()=>{watchRefresh();reportedSurface=null;reportSurface();if(!document.hidden)void refreshDesktopAccess(true).then(()=>{if(desktopAdmitted())return refreshLive();return null;});});
 window.addEventListener('pagehide',stopRefresh);
 window.addEventListener('pageshow',watchRefresh);
@@ -2992,10 +2992,10 @@ window.addEventListener('pagehide',()=>{if(desktopAdmitted()&&sessionDocument&&l
 
 const initialState=copy(state);
 // What opening waits for, in words: ArchHub's log names it when opening takes long (this window writes no log itself).
-let openingStep='the account',openingSaid='';
+let openingStep='the account',openingSaid=null;  // '' is said once it has opened
 function reportOpening(){
  if(openingSaid===openingStep||!desktopAdmitted())return;openingSaid=openingStep;
- request('/api/universal/studio-surface',{opening:openingStep}).catch(error=>{openingSaid='';console.warn('Opening report failed:',error.message);});
+ request('/api/universal/studio-surface',{opening:openingStep}).catch(error=>{openingSaid=null;console.warn('Opening report failed:',error.message);});
 }
 async function loadDesktop(){
  const initialNavigation=fileNavigation;

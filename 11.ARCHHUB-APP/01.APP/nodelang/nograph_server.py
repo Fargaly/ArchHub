@@ -1322,8 +1322,8 @@ def r_session_files(s, req):
 
 
 def r_commands(s, req):
-    from .command_registry import payload
-    return payload()
+    from .command_registry import studio_payload
+    return studio_payload()  # the window's first screen waits for this answer: never for the agents' tools
 
 
 def r_documentation(s, req):

@@ -134,12 +134,19 @@ def commands_for_context(context, selection=None):
     return sorted(rows, key=lambda row: row['order'])
 
 
-def payload():
+def studio_payload():
+    """What the window's menus and Ctrl K show: they list only commands a screen acts on, and no screen acts on an
+    agent tool. The agents' rows import the MCP package (25 s on his PC after an update), so opening never waits for them."""
     from .library_engines import LIBRARY_PRESENTATION
     return {'ok': True, 'contexts': list(CONTEXTS),
             'palette_order': ['Agents', 'Workflows', 'Hosts', 'Settings', 'Chats', 'Pages', 'Add node'],
             'groups': list(dict.fromkeys(category for category, _rows in LIBRARY_PRESENTATION)),
-            'commands': [*STUDIO_COMMANDS, *agent_commands()]}
+            'commands': list(STUDIO_COMMANDS)}
+
+
+def payload():
+    held = studio_payload()
+    return {**held, 'commands': [*held['commands'], *agent_commands()]}
 
 
 def apply_agent_registry(server, *, read_only=False):

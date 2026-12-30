@@ -124,9 +124,13 @@ def test_read_only_refuses_hidden_calls_and_write_dispatch_keeps_permission(monk
         asyncio.run(scoped.call_tool('revit_open_document', {'path': 'synthetic.rvt'}))
 
 
-def test_served_registry_is_the_same_owner(tmp_path):
+def test_served_registry_is_the_same_owner_and_never_waits_for_the_agent_tools(tmp_path, monkeypatch):
+    from nodelang import command_registry
     from nodelang.nograph_server import NoGraphServer
     from nodelang.command_registry import payload
+    expected = {**payload(), 'commands': [row for row in payload()['commands'] if not row['id'].startswith('agent.')]}
+    asked = []
+    monkeypatch.setattr(command_registry, 'agent_commands', lambda: asked.append(1) or [])
     import urllib.request
     server = NoGraphServer(tmp_path / 'server')
     try:
@@ -136,7 +140,8 @@ def test_served_registry_is_the_same_owner(tmp_path):
         request = urllib.request.Request(server.public_url + '/api/commands', headers={
             'X-ArchHub-Session': server.browser_session_token, 'X-ArchHub-CSRF': server.browser_csrf_token})
         with urllib.request.urlopen(request, timeout=10) as response:
-            assert json.load(response) == payload()
+            assert json.load(response) == json.loads(json.dumps(expected))
+        assert expected['commands'] and not asked
     finally:
         server.close()
 

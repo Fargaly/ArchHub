@@ -1867,7 +1867,7 @@ def _last_wait(state_dir) -> str:
     return next((line[len("update: "):] for line in reversed(lines) if line.startswith("update: waited ")), "")
 
 
-def _release_line(installed, published, cause, updater, train):
+def _release_line(installed, published, cause, updater):
     latest = (published or {}).get('build_id') or ''
     if not installed:
         line = "No installed build was found on this PC."
@@ -1883,8 +1883,6 @@ def _release_line(installed, published, cause, updater, train):
         line = "Installed build %s. Latest release is %s." % (installed, latest)
     else:
         line = "Installed build %s. The latest release could not be read (%s)." % (installed, cause or "unknown")
-    if train:
-        line += " Next release: %s%s." % (train['title'].rstrip('.'), " (by ~%s)" % train['eta'] if train['eta'] else "")
     return line
 
 
@@ -1909,7 +1907,7 @@ def release_status(state_dir=None, app_dir=None, opener=urllib.request.urlopen, 
             'published_cause': '' if published else cause,
             'up_to_date': (installed == latest) if (installed and latest) else None,
             'updater': updater, 'train': train,
-            'line': _release_line(installed, published, cause, updater, train)}
+            'line': _release_line(installed, published, cause, updater)}
 
 
 def _run_release_node(params, feeds, **_context):

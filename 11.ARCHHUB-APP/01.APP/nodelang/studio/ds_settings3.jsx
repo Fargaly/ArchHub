@@ -749,6 +749,7 @@
     { id:"files", title:"Workspaces and files", icon:"folder", family:"model", rows:[
       ["ws", "Workspace folder", "Workflow files travel with you; local paths stay editable", "folder", ""],
       ["sessions", "Tasks folder", "Where .archhub files are saved", "folder", ""],
+      ["myFiles", "My files", "Files you added to ArchHub. Remove takes one off the list; the file stays on disk", "action", "Open"],
       ["wsPrivacy", "Workspace privacy", "Confidential and Secret never leave this PC; Secret also keeps learning private", "seg", ["Internal", "Confidential", "Secret"]],
       ["wsReadOnly", "Read-only for agents", "Agents read this workspace but never write to it", "bool", ""],
       ["wsRules", "Workspace rules", "Every agent in this workspace reads them; new Workshop nodes start from them", "text", ""],
@@ -961,6 +962,7 @@
       if(owner)return <SettingControl row={owner} raw={advanced} presentation={presentation==='seg'&&id!=='theme'?'seg':undefined}/>;
       switch(id) {
         case 'shortcuts': return actButton('Show all',()=>u.show('Keyboard shortcuts'));
+        case 'myFiles': return actButton('Open',()=>u.act(async()=>{await api.refreshFiles();u.show('My files');}));
         case 'sessions': return actButton(shortPath(s.sessionsFolder||'Choose a folder'),()=>u.act(api.chooseSessionsFolder),s.sessionsFolder);
         case 'ws': return actButton(shortPath(workspace?.path||workspace?.folder||'Choose a folder'),()=>u.act(api.addWorkspace),workspace?.path||workspace?.folder);
         case 'wsPrivacy': case 'wsRules': case 'wsShareLearn': {

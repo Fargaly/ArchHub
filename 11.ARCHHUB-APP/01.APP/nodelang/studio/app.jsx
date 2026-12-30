@@ -1609,67 +1609,7 @@
             t,
             u
           }, event)}>Run every day</Btn></div></>;
-    } else if (k === 'Node menu' || k === 'Node') {
-      const n = s.graph.nodes.find(n => n.id === m.id);
-      body = n ? <div className="grid"><h2>{n.title}</h2><div className="flex"><Chip>{n.frozen ? 'Frozen' : n.status}</Chip>{n.pinned && <Chip>Pinned output</Chip>}</div><Btn sm onClick={event => executeAction("appShell.Output.55", {
-          n,
-          u
-        }, event)}>Output</Btn><Btn sm onClick={event => executeAction("appShell.Control.56", {
-          api,
-          n,
-          u
-        }, event)}>{n.frozen ? 'Unfreeze' : 'Freeze'}</Btn><Btn sm onClick={event => executeAction("appShell.Control.57", {
-          api,
-          n,
-          u
-        }, event)}>{n.pinned ? 'Unpin output' : 'Pin output'}</Btn><Btn sm onClick={event => executeAction("appShell.RunToHere.58", {
-          api,
-          close,
-          n,
-          u
-        }, event)}>Run to here</Btn><Btn sm onClick={event => executeAction("appShell.Open.59", {
-          close,
-          m,
-          u
-        }, event)}>Open</Btn><Btn sm onClick={event => executeAction("appShell.Rerun.60", {
-          api,
-          n,
-          saved
-        }, event)}>Rerun</Btn><Btn sm onClick={event => executeAction("appShell.Fork.61", {
-          api,
-          n,
-          saved
-        }, event)}>Fork</Btn><Btn sm onClick={event => executeAction("appShell.RepeatThis.62", {
-          n,
-          u
-        }, event)}>Repeat this</Btn><Btn sm onClick={event => executeAction("appShell.TraceBack.63", {
-          n,
-          u
-        }, event)}>Trace back</Btn><Btn sm onClick={event => executeAction("appShell.TraceForward.64", {
-          n,
-          u
-        }, event)}>Trace forward</Btn>{n.children && <Btn sm onClick={event => executeAction("appShell.Ungroup.65", {
-          api,
-          n,
-          saved
-        }, event)}>Ungroup</Btn>}<Btn danger sm onClick={event => executeAction("appShell.Delete.66", {
-          api,
-          n,
-          u
-        }, event)}>Delete…</Btn></div> : <Empty>Choose a node.</Empty>;
-    } else if (k === 'Canvas menu') body = <div className="grid"><Btn sm onClick={event => executeAction("appShell.AddNode.67", {
-        u
-      }, event)}>Add node</Btn><Btn sm onClick={event => executeAction("appShell.Arrange.68", {
-        api,
-        saved
-      }, event)}>Arrange</Btn><Btn sm onClick={event => executeAction("appShell.GroupCtrlG.69", {
-        close,
-        m
-      }, event)} disabled={m.selected.length < 2}>Group · Ctrl G</Btn><Btn sm onClick={event => executeAction("appShell.SaveAsSkill.70", {
-        u
-      }, event)}>Save session</Btn><Btn danger sm onClick={event => executeAction("appShell.Delete.71", {
-        m
-      }, event)}>Delete…</Btn></div>;else if (k === 'Parameter socket') body = <><p>{m.page} is an application node. Its parameters are the same values shown in Settings.</p><div className="grid">{s.settings.filter(r => r.page === m.page).map(r => <div key={r.id} className="spread row"><span>{r.label} · {r.type}</span><Btn sm onClick={event => executeAction("appShell.ExposeOnCanvas.72", {
+    } else if (k === 'Parameter socket') body = <><p>{m.page} is an application node. Its parameters are the same values shown in Settings.</p><div className="grid">{s.settings.filter(r => r.page === m.page).map(r => <div key={r.id} className="spread row"><span>{r.label} · {r.type}</span><Btn sm onClick={event => executeAction("appShell.ExposeOnCanvas.72", {
             api,
             m,
             r,
@@ -1781,7 +1721,7 @@
       }, event)}>Open team</Btn></>;else if (k === 'What’s new') body = <><p>One companion, one Workshop, editable nodes and settings, and a clear review before a change.</p><Btn onClick={event => executeAction("appShell.UpdatesAbout.96", {
         u
       }, event)}>Updates &amp; About</Btn></>;else if (k === 'Ask why') body = <p>The read-only steps find untagged doors and check the prefix before the write step. Approve once runs that proposed change.</p>;else body = <p>{m.text || 'Choose an action from the app.'}</p>;
-    if (['Node menu', 'Group menu', 'Wire menu', 'Selection menu', 'Canvas menu', 'App menu', 'Tray', 'Port menu', 'Task tab menu', 'Open tasks', 'Task message menu', 'Canvas attachments', 'Surface menu'].includes(k)) return <window.UI.ContextMenu kind={k} nodeId={m.id} wireId={m.wireId} canvas={m.canvas} message={m.message} taskId={m.taskId} port={m.port} paramKey={m.paramKey} open={m.open} selected={m.selected} group={m.group} remove={m.remove} anchor={m.anchor} surface={m.surface} close={close} />;
+    if (['Node menu', 'Embed menu', 'Group menu', 'Wire menu', 'Selection menu', 'Canvas menu', 'App menu', 'Tray', 'Port menu', 'Task tab menu', 'Open tasks', 'Task message menu', 'Canvas attachments', 'Surface menu'].includes(k)) return <window.UI.ContextMenu kind={k} nodeId={m.id} wireId={m.wireId} canvas={m.canvas} message={m.message} taskId={m.taskId} port={m.port} paramKey={m.paramKey} open={m.open} selected={m.selected} group={m.group} remove={m.remove} anchor={m.anchor} surface={m.surface} close={close} />;
     return <div className="overlay" onMouseDown={e => {
       if (e.target === e.currentTarget) close();
     }}><section ref={ref} className={'dialog'+(k==='Search'?' v22g-palette':'')} role="dialog" aria-modal="true" aria-label={title} style={{
@@ -2133,7 +2073,7 @@
   }, event) {
     const handler = () => u.act(async () => {
       const removed = await api.removeFile(f.id);
-      u.setToast({text: f.name + ' removed from this list.', label: 'Undo', open: () => u.act(api.undo)});
+      u.setToast({text: f.name + ' removed from this list.', label: 'Undo', open: () => u.act(() => api.restoreFile(removed))});
       return removed;
     });
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
@@ -2254,151 +2194,6 @@
     u
   }, event) {
     const handler = () => u.schedule(t.id);
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellOutput55({
-    n,
-    u
-  }, event) {
-    const handler = () => u.show('Node output', {
-      id: n.id
-    });
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellControl56({
-    api,
-    n,
-    u
-  }, event) {
-    const handler = () => u.act(() => api.setNodeFlags(n.id, {
-      frozen: !n.frozen
-    }));
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellControl57({
-    api,
-    n,
-    u
-  }, event) {
-    const handler = () => u.act(() => api.setNodeFlags(n.id, {
-      pinned: !n.pinned
-    }));
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellRunToHere58({
-    api,
-    close,
-    n,
-    u
-  }, event) {
-    const handler = async () => {
-      const result = await u.act(() => api.runToHere(n.id));
-      if (result?.approvalId) u.show('Approve', {
-        id: result.approvalId
-      });else close();
-    };
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellOpen59({
-    close,
-    m,
-    u
-  }, event) {
-    const handler = () => {
-      close();
-      if (m.open) m.open();else u.go('canvas');
-    };
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellRerun60({
-    api,
-    n,
-    saved
-  }, event) {
-    // Rerun is Run again (F10): again=true invalidates cached step results for this root.
-    const handler = () => saved(() => api.runNode(n.id, true));
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellFork61({
-    api,
-    n,
-    saved
-  }, event) {
-    const handler = () => saved(() => api.forkNode(n.id));
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellRepeatThis62({
-    n,
-    u
-  }, event) {
-    const handler = () => u.schedule(n.id);
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellTraceBack63({
-    n,
-    u
-  }, event) {
-    const handler = () => u.trace(n.id, 'back');
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellTraceForward64({
-    n,
-    u
-  }, event) {
-    const handler = () => u.trace(n.id, 'forward');
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellUngroup65({
-    api,
-    n,
-    saved
-  }, event) {
-    const handler = () => saved(() => api.ungroupNode(n.id));
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellDelete66({
-    api,
-    n,
-    u
-  }, event) {
-    const handler = () => u.act(() => api.deleteNode(n.id));
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellAddNode67({
-    u
-  }, event) {
-    const handler = () => u.show('Search');
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellArrange68({
-    api,
-    saved
-  }, event) {
-    const handler = () => saved(api.arrangeGraph);
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellGroupCtrlG69({
-    close,
-    m
-  }, event) {
-    const handler = () => {
-      m.group?.();
-      close();
-    };
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellSaveAsSkill70({
-    u
-  }, event) {
-    const handler = () => u.act(() => window.ArchHubAPI.saveSession());
-    return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
-  }
-  function appShellDelete71({
-    m
-  }, event) {
-    const handler = () => {
-      m.remove?.();
-    };
     return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
   }
   function appShellExposeOnCanvas72({
@@ -2705,23 +2500,6 @@
     "appShell.Start.52": "appShellStart52",
     "appShell.AddAsNode.53": "appShellAddAsNode53",
     "appShell.RunEveryDay.54": "appShellRunEveryDay54",
-    "appShell.Output.55": "appShellOutput55",
-    "appShell.Control.56": "appShellControl56",
-    "appShell.Control.57": "appShellControl57",
-    "appShell.RunToHere.58": "appShellRunToHere58",
-    "appShell.Open.59": "appShellOpen59",
-    "appShell.Rerun.60": "appShellRerun60",
-    "appShell.Fork.61": "appShellFork61",
-    "appShell.RepeatThis.62": "appShellRepeatThis62",
-    "appShell.TraceBack.63": "appShellTraceBack63",
-    "appShell.TraceForward.64": "appShellTraceForward64",
-    "appShell.Ungroup.65": "appShellUngroup65",
-    "appShell.Delete.66": "appShellDelete66",
-    "appShell.AddNode.67": "appShellAddNode67",
-    "appShell.Arrange.68": "appShellArrange68",
-    "appShell.GroupCtrlG.69": "appShellGroupCtrlG69",
-    "appShell.SaveAsSkill.70": "appShellSaveAsSkill70",
-    "appShell.Delete.71": "appShellDelete71",
     "appShell.ExposeOnCanvas.72": "appShellExposeOnCanvas72",
     "appShell.OpenSystemGraph.73": "appShellOpenSystemGraph73",
     "appShell.Control.75": "appShellControl75",
@@ -2806,24 +2584,7 @@
     appShellStart52,
     appShellAddAsNode53,
     appShellRunEveryDay54,
-    appShellOutput55,
-    appShellControl56,
-    appShellControl57,
-    appShellRunToHere58,
-    appShellOpen59,
-    appShellRerun60,
-    appShellFork61,
-    appShellRepeatThis62,
-    appShellTraceBack63,
-    appShellTraceForward64,
-    appShellUngroup65,
-    appShellDelete66,
-    appShellAddNode67,
-    appShellArrange68,
-    appShellGroupCtrlG69,
-    appShellSaveAsSkill70,
-    appShellDelete71,
-    appShellExposeOnCanvas72,
+                                                                        appShellExposeOnCanvas72,
     appShellOpenSystemGraph73,
     appShellControl75,
     appShellSave76,

@@ -203,9 +203,11 @@
       }
     }
     // A held run that belongs to no listed session is a row too: it needs him, so it is shown and counted.
+    // It counts under the project it asks in, also when the asking session has no file that names one.
+    const projectOf=card=>workspaces.find(item=>[item.label,item.name].filter(Boolean).includes(card.rememberNames?.Project||card.where))?.id||'';
     for(const card of held.filter((card,index)=>held.findIndex(other=>(other.input_digest||other.id)===(card.input_digest||card.id))===index))
       if(!sessionRows.some(row=>!registration(row)&&owners.get(card).has(row.id)))
-        sessionRows.unshift({id:'approval:'+card.id,title:card.payload?.what||card.title||'A run waits for your approval',kind:'agent-session',approval:card.id,who:card.who||'',project:card.project||'',
+        sessionRows.unshift({id:'approval:'+card.id,title:card.payload?.what||card.title||'A run waits for your approval',kind:'agent-session',approval:card.id,who:card.who||'',project:card.project||projectOf(card),
           ...(card.taskTitle?{description:card.taskTitle}:{})});
     // A piece of work (F337) that lost its agent stays an open row; old per-agent-run rows go under Older.
     const isLiveMember=m=>m&&(typeof m==='object'?(m.live===true||(m.live!==false&&!m.left&&!m.stale)):Boolean(m));
@@ -1117,6 +1119,8 @@
       if (!sel || !byId.get(sel)?.sessionPath) return undefined; let ok = true;
       api.readTaskPreview(sel).then(g => { if (ok) setPreview(g); }).catch(() => {}); return () => { ok = false; }; }, [sel]);
     const ctx = (e, items) => { e.preventDefault(); e.stopPropagation(); setMenu({x: e.clientX, y: e.clientY, items}); };
+    const taskOf = r => (s.tasks || []).find(t => t.id === r.id);
+    const moreOf = (r, at) => window.UI.openSurfaceMenu({target: document.querySelector('[data-hbrow="' + window.CSS.escape(r.id) + '"]'), clientX: at.clientX, clientY: at.clientY, preventDefault() {}}, s, u);
     // --- the Sessions block ---
     const Row = ({r, b, kid}) => { const st = stateOf(r), held = rows.heldOf(r), fl = failedOf(r), who = agentOf(r) || 'No agent', show = pv(b, 'show'), on = sel === r.id, steps = stepsOf(r), nk = kidsOf(r).length;
       const sub = held ? <><b>{held.who || who}</b>{held.session && held.session !== titleOf(r) ? <> ({held.session})</> : null} asks to <b>{String(held.payload?.what || held.title || 'run a step').toLowerCase()}</b>{held.where ? <> in <b>{held.where}</b></> : null}</> : fl ? <><b>{(failedStep(r) || {}).title || 'A step'}</b> failed</> :
@@ -1132,7 +1136,9 @@
         onDoubleClick={ev => { if (!ev.target.closest('button,.hbpeek')) executeAction('ui.select', () => open(r), ev); }}
         onKeyDown={ev => { if (ev.target !== ev.currentTarget) return; if (ev.key === 'Enter') open(r); else if (ev.key === ' ') { ev.preventDefault(); pick(r.id); } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); const all2 = [...ev.currentTarget.closest('[data-hbb]').querySelectorAll('[data-hbrow]')], j = all2.indexOf(ev.currentTarget); all2[j + (ev.key === 'ArrowDown' ? 1 : -1)]?.focus(); } }}
         onContextMenu={ev => ctx(ev, [[on ? 'Close it here' : 'Open it here', () => pick(r.id)], ['Open canvas', () => open(r)], ...(held ? [['-'], ['Approve: ' + (held.payload?.what || held.title || 'this step'), () => approve(held.id)], ['Reject', () => reject(held.id)]] : []), ...(fl ? [['-'], ['Retry', () => retry(r)]] : []), ['-'],
-          ...(sessBlock ? [['Show only ' + projOf(r), () => setP(sessBlock, 'project', projOf(r))], ...(agentOf(r) ? [['Show only ' + agentOf(r), () => setP(sessBlock, 'agent', agentOf(r))]] : [])] : []), ['Message its agents', () => { setSel(r.id); window.requestAnimationFrame(() => document.querySelector('.hb-composer textarea')?.focus()); }]])}>
+          ...(sessBlock ? [['Show only ' + projOf(r), () => setP(sessBlock, 'project', projOf(r))], ...(agentOf(r) ? [['Show only ' + agentOf(r), () => setP(sessBlock, 'agent', agentOf(r))]] : [])] : []), ['Message its agents', () => { setSel(r.id); window.requestAnimationFrame(() => document.querySelector('.hb-composer textarea')?.focus()); }],
+          // The row's own menu had replaced the whole session menu (Archive, Rename, Duplicate, Delete and more): both are here.
+          ...(String(r.id).startsWith('approval:') ? [] : [['-'], ...(taskOf(r) ? [['Archive', () => window.UI.askArchive(taskOf(r), s, u)]] : []), ['More…', () => moreOf(r, ev)]])])}>
         {show.includes('Agent') ? <window.UI.Av id={who} size={kid ? 22 : 26} /> : null}
         <div className="hbrx"><div className="hbr1"><b className="hbname" dir="auto">{titleOf(r)}</b>{low ? null : <>{tag}{more}</>}{show.includes('Time') ? <span className="hbtime">{ago(r)}</span> : null}</div>
           <div className="hbr2">{sub}</div>{why ? <div className="hbr3">{describe(why)}</div> : null}{low ? <div className="hbr4">{acts}{bar}<span className="fill" />{tag}{more}</div> : null}{on ? Peek({r}) : null}</div></div>; };
@@ -1164,7 +1170,9 @@
     // --- the side blocks ---
     const Projects = ({b}) => { if (!projects.length) return <div className="hbempty sm"><Icon name="folder" size={20} /><b>No projects yet</b><p>A project appears when its first session starts.</p><Btn sm plain onClick={ev => executeAction('ui.select', () => u.pickWorkspace(), ev)}>Add a project folder</Btn></div>;
       const show = pv(b, 'show'), need = p => all.filter(r => projOf(r) === p && stateOf(r) === 'need').length;
-      return projects.slice().sort((a, c) => pv(b, 'sort') === 'Name' ? a.localeCompare(c) : need(c) - need(a)).map(p => { const ts = all.filter(r => projOf(r) === p), cnt = k => ts.filter(r => stateOf(r) === k).length, team = [...new Set(ts.map(agentOf).filter(Boolean))], on = !!sessBlock && pv(sessBlock, 'project') === p;
+      const loose = projects.filter(p => !registeredProjects.includes(p));
+      const scopeTo = p => sessBlock ? setP(sessBlock, 'project', pv(sessBlock, 'project') === p ? undefined : p) : u.setToast('Add a Sessions block to filter by project.');
+      return <>{registeredProjects.slice().sort((a, c) => pv(b, 'sort') === 'Name' ? a.localeCompare(c) : need(c) - need(a)).map(p => { const ts = all.filter(r => projOf(r) === p), cnt = k => ts.filter(r => stateOf(r) === k).length, team = [...new Set(ts.map(agentOf).filter(Boolean))], on = !!sessBlock && pv(sessBlock, 'project') === p;
         const scope = () => sessBlock ? setP(sessBlock, 'project', on ? undefined : p) : u.setToast('Add a Sessions block to filter by project.');
         const ws = (s.workspaces || []).find(w => [w.id, w.root_id, w.label, w.name].includes(p)), wid = ws && (ws.root_id || ws.id);
         const upFront = (s.approvedProjects || []).find(x => x.id === wid)?.approved;
@@ -1173,7 +1181,9 @@
           <div className="hbpjh"><span className="hbpji"><Icon name="folder" size={14} /></span><span className="hbpjt"><button type="button" className="hbpjn" aria-pressed={on} onClick={ev => executeAction('ui.select', scope, ev)}>{p}</button>{show.includes('Canvases') ? <span className="hbpjf"><span className="hbfile">{ts.length} canvas{ts.length === 1 ? '' : 'es'}</span></span> : null}</span>
             {show.includes('Team') ? <span className="hbavs"><window.UI.Av id={s.profile?.name || 'You'} size={22} />{team.slice(0, 3).map(x => <window.UI.Av key={x} id={x} size={22} />)}{team.length > 3 ? <em title={team.slice(3).join(', ')}>+{team.length - 3}</em> : null}</span> : null}</div>
           {show.includes('Counts') ? <div className="hbpjb">{[['plan', 'Planned', 'ink-soft'], ['run', 'Running', 'accent'], ['need', 'Needs you', 'warn'], ['done', 'Done', 'ok']].map(([k, l, c]) => <button type="button" key={k} className={'hbpc' + (cnt(k) ? '' : ' z')} style={{'--k': 'var(--color-' + c + ')'}} title={'Show ' + l.toLowerCase() + ' in ' + p}
-            onClick={ev => executeAction('ui.select', () => sessBlock && edit(n => { const x = n.blocks.find(y => y.id === sessBlock.id); x.p.project = p; x.p.state = l; }), ev)}><b>{cnt(k)}</b><span>{l}</span></button>)}</div> : null}</article>; }); };
+            onClick={ev => executeAction('ui.select', () => sessBlock && edit(n => { const x = n.blocks.find(y => y.id === sessBlock.id); x.p.project = p; x.p.state = l; }), ev)}><b>{cnt(k)}</b><span>{l}</span></button>)}</div> : null}</article>; })}
+        {/* Not projects, so not in the count above: one plain line each, which filters Sessions like a project does. */}
+        {loose.map(p => { const k = all.filter(r => projOf(r) === p).length; return <Btn sm plain key={p} data-hbloose={p} aria-pressed={!!sessBlock && pv(sessBlock, 'project') === p} onClick={ev => executeAction('ui.select', () => scopeTo(p), ev)}>{p}: {k} canvas{k === 1 ? '' : 'es'}{need(p) ? ', ' + need(p) + ' need you' : ''}</Btn>; })}</>; };
     const Brain = ({b}) => { const n = +pv(b, 'rows'), mem = window.UI.officeRules ? window.UI.officeRules(s) : [];
       return <>{proposals.slice(0, 1).map(x => <div className="hbask" key={x.id}><div className="hbask1"><window.UI.Av id={x.who || 'BABOOM'} size={22} /><span><b>{x.who || 'BABOOM'}</b> proposes a rule</span><span className="fill" /><span className="hbacts">
         <Btn p sm plain onClick={ev => executeAction('ui.select', () => u.act(async () => { await api.remember(x.text || x.title); return api.dismissSuggestion(x.id); }), ev)}><Icon name="check" size={13} /> Add</Btn><Btn sm plain onClick={ev => executeAction('ui.select', () => u.act(() => api.dismissSuggestion(x.id)), ev)}>Reject</Btn></span></div><p className="hbdiff" dir="auto">{x.text || x.title}</p></div>)}

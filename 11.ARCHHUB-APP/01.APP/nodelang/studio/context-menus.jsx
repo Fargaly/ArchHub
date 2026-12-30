@@ -17,6 +17,12 @@
       open: () => u.act(() => api.restoreArchivedTask(task.id, result.revision))});
     return result;
   });
+  window.UI.askArchive = (task, s, u) => {
+    const working = window.UI.workingOnTask(task, s);
+    if (!working.length) return window.UI.archiveTask(task, u);
+    return u.confirm('Archive ' + task.title + '? Its file stays on disk.', () => window.UI.archiveTask(task, u),
+      {detail: 'An agent is still working on this task: ' + working.join(', ') + '. Archive it only if that work can stop.'});
+  };
   // COMMANDREGISTRY: both menu and palette use this bounded, data-only reader.
   const contextNames = {'Node menu':'node','Embed menu':'embed','Group menu':'group','Wire menu':'wire',
     'Port menu':'socket','Selection menu':'selection','Canvas menu':'canvas','Task tab menu':'session',
@@ -608,12 +614,7 @@
             }), null, emptyWorkflow && 'It has no steps to copy yet.'),
             task && choice('menu.home.keep', () => u.act(() => api.setTaskSession(id,{homePinned:!task.homePinned})),
               task.homePinned ? 'Stop keeping at the top' : 'Keep at the top')],
-          [task && choice('menu.home.archive', () => {
-              const working = window.UI.workingOnTask(task, s);
-              if (!working.length) return window.UI.archiveTask(task, u);
-              return u.confirm('Archive ' + task.title + '? Its file stays on disk.', () => window.UI.archiveTask(task, u),
-                {detail: 'An agent is still working on this task: ' + working.join(', ') + '. Archive it only if that work can stop.'});
-            }),
+          [task && choice('menu.home.archive', () => window.UI.askArchive(task, s, u)),
             task && choice('menu.home.delete', () => u.show('Delete task', {id, title:task.title, revision:task.revision}))]
         ];
       } else if (project && surface.contains(project)) {

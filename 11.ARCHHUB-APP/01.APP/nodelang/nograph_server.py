@@ -1726,6 +1726,25 @@ def r_canvas_op(s, req):
         held['files'] = [r for r in held['files'] if r['path'] != path] + [row]
         files.write(held)
         return {'ok': True, 'result': row}
+    if op == 'remove_file':
+        # The list's row goes; the file on disk and every canvas stay as they are.
+        held = files.read()
+        at = next((i for i, r in enumerate(held['files']) if r['id'] == args[0]), None)
+        if at is None:
+            raise Refused('This file is no longer in the list.')
+        row = held['files'].pop(at)
+        files.write(held)
+        return {'ok': True, 'result': {'row': row, 'at': at}}
+    if op == 'restore_file':
+        row, at = args
+        if (set(row) != {'id', 'name', 'path', 'kind'} or not all(type(value) is str for value in row.values())
+                or not row['id'].startswith('file:') or not Path(row['path']).is_absolute()):
+            raise Refused('Choose the file again.')
+        held = files.read()
+        held['files'] = [r for r in held['files'] if r['path'] != row['path']]
+        held['files'].insert(int(at), row)
+        files.write(held)
+        return {'ok': True, 'result': row}
     return not_available('Canvas operation "%s"' % op)
 
 

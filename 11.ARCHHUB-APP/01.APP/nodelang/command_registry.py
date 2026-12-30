@@ -211,8 +211,13 @@ def _ends_inside(token):
 
 # A Revit script that takes elements away names one of these; a list's or a text's Remove is none of them.
 # Disassemble drops an assembly; resolving a failure may delete elements as its default fix.
+# The last lines: calls that drop stored data, a parameter, elements or a revision under another word.
 _REVIT_ERASES = re.compile(r'\b(?:Delete|Purge|Ungroup)\w*|\w+Purge\w*|\bDisassemble\b|\bResolveFailures?\b'
-                           r'|\bDemolish\w*|\bPHASE_DEMOLISHED\b')
+                           r'|\bDemolish\w*|\bPHASE_DEMOLISHED\b'
+                           r'|\bEraseSchemaAndAllEntities\b|\bRemoveParameter\b|\bCombineWith(?:Next|Previous)\b'
+                           r'|\bRemove(?:Area|Path)ReinforcementSystem\b')
+# Common names: they count only in a script that names the rebar container.
+_REVIT_REBAR_ERASES = re.compile(r'\b(?:RemoveItem|ClearItems)\b')
 _REVIT_DEMOLISH_BY_NAME = re.compile(r'LookupParameter\s*\(\s*@?\$?"[^"]*demolish', re.I)
 # A parameter read from a text is not seen here; a category or another enum read from a text is no concern.
 _REVIT_PARSED_PARAMETER = re.compile(r'\bEnum\s*\.\s*(?:Try)?Parse\s*(?:<\s*BuiltInParameter\b'
@@ -230,17 +235,83 @@ def _script_read(code) -> str:
     return re.sub(r'@(?=\w)', '', code)
 
 
+# A real \uXXXX or \UXXXXXXXX escape, which can spell a name. A doubled backslash is only a backslash.
+_REVIT_ESCAPE = re.compile(r'(?<!\\)(?:\\\\)*\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})')
+
+
+def _escapes_a_letter(code) -> bool:
+    """An escape anywhere but inside a verbatim @"" text, where it is only the characters as typed."""
+    from .clean_revit_adapter import _CS_TOKEN
+    return bool(_REVIT_ESCAPE.search(_CS_TOKEN.sub(lambda token: ' ' if token[0].startswith('@"') else token[0], code)))
+
+
 def may_erase_in_revit(code) -> bool:
     """This Revit script can delete from the model, or how it reads is not clear."""
     raw, read = str(code or ''), _script_read(code)
-    if ('\\u' in raw.casefold() or _REVIT_ERASES.search(read) or _REVIT_PARSED_PARAMETER.search(read)
-            or _REVIT_DEMOLISH_BY_NAME.search(raw)):
+    if (_escapes_a_letter(raw) or _REVIT_ERASES.search(read) or _REVIT_PARSED_PARAMETER.search(read)
+            or _REVIT_DEMOLISH_BY_NAME.search(raw)
+            or re.search(r'\bRebarContainer\b', read) and _REVIT_REBAR_ERASES.search(read)):
         return True
     declared = re.findall(r'\bBuiltInParameter\s+(\w+)\s*[;=]', read)
     if declared and re.search(r'\bEnum\s*\.\s*TryParse\b[^;]*\bout\s+(?:%s)\b' % '|'.join(declared), read):
         return True
     maps = ['ParameterBindings', *(name for found in _REVIT_BINDING_MAP.findall(read) for name in found if name)]
     return any(re.search(r'\b%s\s*\.\s*(?:Remove|Erase|Clear)\b' % name, read) for name in maps)
+
+
+# Loading or linking a file from a server sends his Windows sign-in there.
+_REVIT_LOADS = re.compile(r'(?:\bLoadFamily\w*|\bLoadFrom|\.\s*(?:Import|Link)|\bRevitLinkType\s*\.\s*Create\w*'
+                          r'|\bImageType\s*\.\s*Create|\bOpenDocumentFile|\bReloadFrom|\bBasicFileInfo\s*\.\s*Extract'
+                          r'|\bPointCloudType\s*\.\s*Create)\s*\(')
+_SERVER_IN_PLAIN = re.compile(r'\$?"(?:\\\\\\\\(?!\.|\?\\\\[A-Za-z]:)[^"\\]|//[\w{]|(?i:file:)//[^/"])')
+_SERVER_IN_VERBATIM = re.compile(r'(?:@\$?|\$@|\$*"")"(?:\\\\(?!\.|\?\\[A-Za-z]:)[^"\\]|//[\w{]|(?i:file:)//[^/"])')
+
+
+def loads_from_a_server(code) -> bool:
+    """This Revit script loads or links a file from a server address it types. A path put together from pieces that
+    do not show the address is not seen, and a server address that is only a value or a note does not count."""
+    from .clean_revit_adapter import _CS_TOKEN
+    served = set()
+
+    def skeleton(token):
+        if token['note']:
+            return ' '
+        if not (_SERVER_IN_PLAIN.match(token[0]) or _SERVER_IN_VERBATIM.match(token[0])):
+            return '""'
+        served.add('SERVER%d_' % len(served))
+        return 'SERVER%d_' % (len(served) - 1)
+
+    read = _CS_TOKEN.sub(skeleton, str(code or ''))
+    if not served:
+        return False
+    given, used = [], {}  # for each statement that names something: the names it gives, and which statements use a name
+    for statement in read.split(';'):
+        names = set(re.findall(r'(\w+)\s*=(?![=>])', statement))
+        names.update(re.findall(r'\bforeach\s*\(\s*[\w<>\[\]]+\s+(\w+)\s+in\b', statement))
+        names.update(re.findall(r'(\w+)\s*\.\s*Add\w*\s*\(', statement))
+        if names:
+            for word in set(re.findall(r'\w+', statement)):
+                used.setdefault(word, []).append(len(given))
+            given.append(names)
+    carries, follow, read_once = set(served), list(served), set()  # the addresses, and every name that was given one
+    while follow:
+        for statement in used.pop(follow.pop(), ()):
+            if statement not in read_once:
+                read_once.add(statement)
+                follow.extend(given[statement] - carries)
+                carries |= given[statement]
+
+    def holds(text):
+        return not carries.isdisjoint(re.findall(r'\w+', text))
+
+    for load in _REVIT_LOADS.finditer(read):
+        depth, end = 1, load.end()
+        while end < len(read) and depth:
+            depth += {'(': 1, ')': -1}.get(read[end], 0)
+            end += 1
+        if holds(read[load.end():end]):
+            return True
+    return False
 
 
 def stays_in_revit_model(code) -> bool:
@@ -485,7 +556,8 @@ def _guard_agent_effects(server, commands):
             # asking", and in "Run, ask for risky" unless it can delete. "Ask me" and Approved up front wait.
             if answer is None and may_run and name == 'revit_execute_csharp' and stays_in_revit_model(params.get('code')):
                 mode = resolved[1]['mode'] if resolved else permissions['runMode']
-                if mode == 'Run without asking' or mode == 'Run, ask for risky' and not may_erase_in_revit(params.get('code')):
+                if mode == 'Run without asking' or mode == 'Run, ask for risky' and not may_erase_in_revit(params.get('code')) \
+                        and not loads_from_a_server(params.get('code')):
                     return run_now()
             if answer is not None:
                 return tool.fn_metadata.convert_result(answer) if convert_result else answer

@@ -405,6 +405,37 @@ def test_the_run_mode_decides_which_model_work_asks_nothing(monkeypatch, mode, c
     ('result = $"{Doc.Delete(id).Count} gone";', True),
     ('names.Remove("a"); var t = title.Remove(3); // then Delete it', False),
     ('wall.LookupParameter("Mark").Set("Delete me"); /* Purge */', False),
+    ('Doc.EraseSchemaAndAllEntities(schema);', True),
+    ('Doc.FamilyManager.RemoveParameter(p);', True),
+    ('Revision.CombineWithNext(Doc, id);', True),
+    ('Revision.CombineWithPrevious(Doc, id);', True),
+    ('AreaReinforcement.RemoveAreaReinforcementSystem(Doc, area);', True),
+    ('PathReinforcement.RemovePathReinforcementSystem(Doc, path);', True),
+    ('var c = (RebarContainer)e; c.RemoveItem(item);', True),
+    ('RebarContainer c = Get(); c.ClearItems();', True),
+    ('Doc.ParameterBindings.Remove(definition);', True),
+    ('p.ClearValue(); p.Set("x");', False),
+    ('entity.Clear(field);', False),
+    ('line.RemoveSegment(curve);', False),
+    ('editor.ResetSlabShape();', False),
+    ('wall.RemoveProfileSketch();', False),
+    ('schedule.Definition.RemoveField(field);', False),
+    ('filter.ClearRules();', False),
+    ('JoinGeometryUtils.UnjoinGeometry(Doc, a, b);', False),
+    ('InstanceVoidCutUtils.RemoveInstanceVoidCut(Doc, a, b);', False),
+    ('SolidSolidCutUtils.RemoveCutBetweenSolids(Doc, a, b);', False),
+    ('instance.RemoveCoping(other);', False),
+    ('system.Remove(set);', False),
+    ('connector.DisconnectFrom(other);', False),
+    ('link.Unload(null);', False),
+    ('menu.RemoveItem(one); list.ClearItems();', False),
+    ('Doc.LoadFamily("C:/made-up/a.rfa", out family);', False),
+    ('Doc.Import("C:/made-up/a.dwg", options, view, out id);', False),
+    ('Doc.Link("C:/made-up/a.dwg", options, view, out id);', False),
+    ('ImageType.Create(Doc, new ImageTypeOptions(p, false, s));', False),
+    ('Doc.LoadFamily(@"C:\\Users\\x\\Desk.rfa", out f);', False),
+    ('Doc.LoadFamily("C:\\\\Users\\\\x\\\\updates\\\\Desk.rfa", out f);', False),
+    (r'Doc.D\u0065lete(id);', True), (r'var s = @"a\u0065"; Doc.D\U00000065lete(id);', True),
 ])
 def test_a_delete_is_seen_the_way_the_script_is_read(code, erases):
     from nodelang.command_registry import may_erase_in_revit
@@ -653,3 +684,61 @@ def test_run_without_asking_runs_all_of_them(monkeypatch):
         value = _call(server, 'revit_execute_csharp', {'code': code})
         assert not value.get('approvalId'), (code, value)
     assert len(calls) == len(scripts)
+
+
+# (script, does it keep its one Approve in the default mode). Made-up server names.
+SERVER_LOADS = [
+    (r'Doc.LoadFamily(@"\\made-up\share\a.rfa", out f);', True),
+    ('Doc.LoadFamily("\\\\\\\\made-up\\\\share\\\\a.rfa", out f);', True),
+    (r'Doc.LoadFamilySymbol(@"\\made-up\share\a.rfa", "A", out s);', True),
+    ('Doc.Import("//made-up/share/a.dwg", options, view, out id);', True),
+    ('Doc.Link("file://made-up/share/a.dwg", options, view, out id);', True),
+    (r'RevitLinkType.Create(Doc, ModelPathUtils.ConvertUserVisiblePathToModelPath(@"\\made-up\a.rvt"), o);', True),
+    (r'type.LoadFrom(ModelPathUtils.ConvertUserVisiblePathToModelPath(@"\\made-up\a.rvt"), null);', True),
+    (r'ImageType.Create(Doc, new ImageTypeOptions(@"\\made-up\a.png", false, source));', True),
+    (r'var o = new ImageTypeOptions(@"\\made-up\a.png", false, s); ImageType.Create(Doc, o);', True),
+    (r'UIApp.Application.OpenDocumentFile(@"\\made-up\a.rvt");', True),
+    (r'var path = @"\\made-up\share\a.rfa"; Doc.LoadFamily(path, out f);', True),
+    (r'string root = @"\\made-up\share"; var path = System.IO.Path.Combine(root, "a.rfa"); Doc.LoadFamily(path);', True),
+    (r'foreach (var one in new[] { @"\\made-up\a.rfa" }) Doc.LoadFamily(one);', True),
+    (r'var all = new List<string>(); all.Add(@"\\made-up\a.rfa"); foreach (var one in all) Doc.LoadFamily(one);', True),
+    (r'var name = "a"; Doc.LoadFamily($@"\\made-up\share\{name}.rfa");', True),
+    (r'type.ReloadFrom(new ImageTypeOptions(@"\\made-up\a.png", false, s));', True),
+    (r'var info = BasicFileInfo.Extract(@"\\made-up\share\a.rvt");', True),
+    (r'PointCloudType.Create(Doc, "rcp", @"\\made-up\share\a.rcp");', True),
+    ('Doc.LoadFamily("C:/made-up/a.rfa", out f);', False),
+    (r'Doc.LoadFamily(@"M:\share\a.rfa", out f);', False),
+    (r'Doc.LoadFamily(@"C:\made-up\a.rfa"); wall.LookupParameter("Mark").Set(@"\\made-up\share");', False),
+    (r'var note = @"\\made-up\share"; p.Set(note); Doc.LoadFamily(@"C:\a.rfa");', False),
+    (r'p.Set(@"\\made-up\share");', False),
+    (r'// Doc.LoadFamily(@"\\made-up\a.rfa")' + '\nDoc.LoadFamily(@"C:\\a.rfa");', False),
+    ('Doc.LoadFamily("\\\\a single backslash is no server");', False),
+]
+
+
+@pytest.mark.parametrize('code,served', SERVER_LOADS)
+def test_a_load_from_a_typed_server_address_is_seen(code, served):
+    from nodelang.command_registry import loads_from_a_server
+    assert loads_from_a_server(code) is served
+
+
+@pytest.mark.parametrize('mode,runs', [(None, False), ('Run without asking', True)])
+def test_a_load_from_a_server_keeps_its_approve_in_the_default_mode(monkeypatch, mode, runs):
+    from nodelang.hook_decision import SETTINGS_WRITER, write_permissions
+    server, calls = _revit(monkeypatch)
+    if mode:
+        write_permissions({'runMode': mode}, writer=SETTINGS_WRITER)
+    value = _call(server, 'revit_execute_csharp', {'code': SERVER_LOADS[0][0]})
+    assert (bool(calls), bool(value.get('approvalId'))) == (runs, not runs), value
+
+
+def test_a_long_chain_of_names_is_followed_quickly():
+    import time
+    from nodelang.command_registry import loads_from_a_server
+    chain = ''.join('var a%d = a%d;\n' % (line, line - 1) for line in range(1, 1500))
+    code = 'var a0 = @"\\\\made-up\\share\\a.rfa";\n' + chain + 'Doc.LoadFamily(a1499);'
+    start = time.perf_counter()
+    assert loads_from_a_server(code) is True
+    took = time.perf_counter() - start
+    print('long chain: %.3f s' % took)
+    assert took < 0.3

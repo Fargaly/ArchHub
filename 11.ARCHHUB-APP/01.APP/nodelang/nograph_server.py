@@ -45,6 +45,8 @@ MAX_BODY = 1024 * 1024
 SESSION_BODY = 9 * 1024 * 1024
 COOKIE = 'archhub_studio'
 # Cloud relay node: its typed parameters.
+# Opening the desktop window: when ArchHub's log names what a slow opening waits for, and how often.
+OPENING_NODE = {'id': 'desktop.opening', 'params': {'log_every_seconds': 15.0, 'log_lines': 8}}
 RELAY_NODE = {'id': 'cloud.relay', 'params': {'close_timeout_seconds': 6.0}}
 WORKSHOP_PATH = '/api/universal/workshop'
 ROUTER_FILE = 'router.json'
@@ -201,6 +203,8 @@ class NoGraphServer:
         self._desktop_connected = False
         self._desktop_loss = "session_invalid"
         self._desktop_warmed = False
+        self._opened = threading.Event()  # the page says it is ready
+        self._answering = {}  # request thread -> (what, since): what a slow opening is waiting for
         self.desktop_ready = None
         self.browser_bootstrap_token = secrets.token_urlsafe(32)
         self.browser_session_token = secrets.token_urlsafe(32)
@@ -280,6 +284,7 @@ class NoGraphServer:
             if admission:
                 result["_epoch"] = self._desktop_epoch
         if ready:
+            threading.Thread(target=self._watch_opening, name='archhub-opening', daemon=True).start()
             self._start_admitted_services()
             if self.desktop_ready is not None:
                 self.desktop_ready()
@@ -388,6 +393,17 @@ class NoGraphServer:
         if self.desktop_access is None:
             self._start_admitted_services()
         return self
+
+    def _watch_opening(self):
+        """While the window is still opening, the log names what it waits for: the requests not answered yet."""
+        params, began = OPENING_NODE['params'], time.monotonic()
+        for _line in range(params['log_lines']):
+            if self._opened.wait(params['log_every_seconds']) or self._closing.is_set():
+                return
+            now = time.monotonic()
+            waiting = ', '.join('%s (%.0f s)' % (what, now - since) for what, since in list(self._answering.values()))
+            logging.getLogger(__name__).warning('ArchHub is still opening after %.0f s. Not answered yet: %s. Account: %s',
+                now - began, waiting or 'nothing', 'connected' if self._desktop_connected else self._desktop_loss)
 
     def _start_admitted_services(self):
         # Hosts and local probes are Cached: start their background refresh without blocking listen.
@@ -825,6 +841,7 @@ class NoGraphServer:
                     if not self.admitted():
                         raise Refused('Browser session required. Reopen ArchHub.', 403)
                     admitted = None
+                    owner._answering[threading.get_ident()] = (path, time.monotonic())
                     if path not in _DESKTOP_PUBLIC:
                         admitted = owner.require_desktop_access(
                             expected_subject=self.headers.get('X-ArchHub-Desktop-Subject', ''))
@@ -843,6 +860,9 @@ class NoGraphServer:
                         raise Refused('This action needs a POST from the Studio.', 405)
                     query = parse_qs(parsed.query, keep_blank_values=True)
                     body = self.body(SESSION_BODY if path == '/api/session-files' else MAX_BODY) if method == 'POST' else None
+                    if isinstance(body, dict) and isinstance(body.get('function') or body.get('action'), str):
+                        owner._answering[threading.get_ident()] = (
+                            path + ' ' + (body.get('function') or body['action'])[:80], time.monotonic())
                     owner.ensure_current_desktop_access(admitted)
                     writes = isinstance(body, dict) and (
                         path in ('/api/session-files', '/api/session-model') and body.get('action') not in _SESSION_READ_ACTIONS
@@ -889,6 +909,7 @@ class NoGraphServer:
                 except Exception as error:  # noqa: BLE001 - every owner failure is an answer, never a dropped socket
                     self.send_json(500, {'ok': False, 'error': '%s: %s' % (type(error).__name__, error)})
                 finally:
+                    owner._answering.pop(threading.get_ident(), None)
                     if not getattr(self, 'close_connection', False):
                         try:
                             self.connection.settimeout(None)
@@ -3620,12 +3641,19 @@ def r_terminal(s, req):
 
 def r_studio_surface(s, req):
     """The Studio's open screen, held in memory for the desktop companion (Settings hides the pet)."""
+    import re
     from . import baboom_nograph
     surface = (req.body or {}).get('surface') if req.method == 'POST' else None
     if surface is not None:
         if not isinstance(surface, str) or len(surface) > 200:
             raise ValueError('surface must be a short screen name')
         baboom_nograph.set_studio_surface(surface)
+    opening = (req.body or {}).get('opening') if req.method == 'POST' else None
+    if opening == '':
+        s._opened.set()
+    elif isinstance(opening, str) and not s._opened.is_set():
+        logging.getLogger(__name__).warning('ArchHub is still opening. It waits for %s',
+            re.sub(r'\S+@\S+', '(account)', ' '.join(opening[:300].split())))
     return {'ok': True, 'surface': baboom_nograph.studio_surface()}
 
 

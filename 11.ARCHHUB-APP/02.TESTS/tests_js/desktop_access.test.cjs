@@ -236,3 +236,25 @@ test('a closed window real edit is kept as a copy automatically and releases its
  assert.equal(storage.has(key),false);assert.equal(b.api.getSnapshot().orphanDrafts.length,0);assert(!b.api.getSnapshot().orphanDraftError);
  await b.close();
 });
+
+test('one dropped account answer while ArchHub opens never leaves it on the opening screen',async t=>{
+ // Each request the page makes while it opens is refused once; the account answers again right after.
+ const opening=async drop=>{
+  const f=fixture(),answer=f.context.fetch,asked=[];
+  f.context.fetch=async(url,init)=>{
+   if(url==='/api/universal/desktop-access')return answer(url,init);
+   asked.push(url+' '+(JSON.parse(init?.body||'{}').action||JSON.parse(init?.body||'{}').function||''));
+   if(asked.length-1!==drop)return url==='/api/commands'?{ok:true,status:200,headers:new Headers(),json:async()=>({commands:[{id:'open.home',label:'Home',action:{route:'home'}}]})}:answer(url,init);
+   return {ok:false,status:503,headers:new Headers(),json:async()=>({ok:false,code:'desktop_access_required',state:'unavailable',error:'Connection unavailable'})};
+  };
+  f.set('A');await f.api.refreshDesktopAccess(true);
+  let state='opening';f.api.ready.then(()=>{state='opened';},error=>{state='stopped: '+error.message;});
+  for(let turn=0;turn<40&&state==='opening';turn++){await new Promise(resolve=>setTimeout(resolve,2));await f.api.refreshDesktopAccess(true);}
+  const seen={state,ready:f.api.getSnapshot().desktopAccess.ready,file:f.api.getSessionDocument()?.id,asked};
+  await f.close();return seen;
+ };
+ const whole=await opening(-1);assert.equal(whole.state,'opened');assert(whole.asked.length>3);
+ for(let drop=0;drop<whole.asked.length;drop++)await t.test('dropped: '+whole.asked[drop],async()=>{
+  const seen=await opening(drop);assert.deepEqual({state:seen.state,ready:seen.ready,file:seen.file},{state:'opened',ready:true,file:'fixture-A'});
+ });
+});

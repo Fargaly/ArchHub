@@ -623,3 +623,46 @@ def test_canvas_list_open_and_read_never_fail_under_held_editor_lock_on_large_ar
             holder.kill()
             holder.wait(timeout=5.0)
         move_journal.path.unlink(missing_ok=True)
+
+
+@pytest.fixture
+def opening_server(isolated_env, monkeypatch):
+    """The server as the desktop window starts it, before the page has said it is ready."""
+    from nodelang import nograph_server
+
+    class Admitted:
+        def check(self, **_options):
+            return {"ok": True, "admitted": True, "state": "admitted", "subject": "u-home", "email": "his@example.test"}
+    monkeypatch.setitem(nograph_server.OPENING_NODE["params"], "log_every_seconds", 0.2)
+    monkeypatch.setattr(nograph_server.NoGraphServer, "_start_admitted_services", lambda _self: None)
+    server = nograph_server.NoGraphServer(isolated_env[1], desktop_access=Admitted()).start()
+    pool = _KeepAlivePool("127.0.0.1", urlparse(server.public_url).port, size=1, timeout=10.0)
+    headers = {"Origin": server.public_url, "X-ArchHub-Session": server.browser_session_token,
+               "X-ArchHub-CSRF": server.browser_csrf_token, "X-ArchHub-Desktop-Subject": "u-home"}
+
+    def says(opening):
+        status, answer, _ = pool.request_json("POST", "/api/universal/studio-surface", headers, {"opening": opening})
+        assert status == 200 and answer["ok"]
+    yield says
+    pool.close()
+    server.close()
+
+
+def _until(true, seconds=10.0):
+    ends = time.monotonic() + seconds
+    while not true() and time.monotonic() < ends:
+        time.sleep(0.05)
+    return true()
+
+
+def test_the_log_names_what_a_slow_opening_waits_for(opening_server, caplog):
+    says = opening_server
+    says("a retry after: the account his@example.test\nchanged")
+    assert _until(lambda: "ArchHub is still opening after" in caplog.text)
+    assert "It waits for a retry after: the account (account) changed" in caplog.text
+    assert "his@example.test" not in caplog.text
+    says("")
+    time.sleep(0.5)
+    caplog.clear()
+    time.sleep(0.6)
+    assert "still opening" not in caplog.text

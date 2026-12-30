@@ -73,10 +73,10 @@
     };
     const {runAction,actionState,retryAction}=window.UI.useRegisteredActions(DESKTOP_SIGNIN_ACTIONS,{
       SignIn:start,
-      Retry:()=>access.notice?start():api.refreshDesktopAccess(true),
+      Retry:()=>access.notice&&!access.admitted?start():api.refreshDesktopAccess(true),
     });
     const busy=actionState.status==='waiting';
-    return <>{!access.admitted&&<p>Sign in to archhub.io to use ArchHub. An internet connection is required.</p>}<p role="status">{access.admitted?'Opening your workspace…':access.notice||(access.signingIn?'Complete sign-in in your browser.':access.state==='pending'?'Checking your account…':access.state==='unavailable'?'Connection lost. Reconnect to continue.':access.state==='session_invalid'?'Your session could not be verified. Sign in again.':'Sign in with your account to continue.')}</p>{actionState.status!=='loaded'&&<window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/>}<div className="flex">{!access.admitted&&<Btn p disabled={busy} onClick={event=>runAction('appShell.DesktopSignIn',event)}>Sign in with your browser</Btn>}<Btn disabled={busy} onClick={event=>runAction('appShell.DesktopRetry',event)}>Retry</Btn><QuitDesktop/></div></>;
+    return <>{!access.admitted&&<p>Sign in to archhub.io to use ArchHub. An internet connection is required.</p>}<p role="status">{access.admitted?access.notice||'Opening your workspace…':access.notice||(access.signingIn?'Complete sign-in in your browser.':access.state==='pending'?'Checking your account…':access.state==='unavailable'?'Connection lost. Reconnect to continue.':access.state==='session_invalid'?'Your session could not be verified. Sign in again.':'Sign in with your account to continue.')}</p>{actionState.status!=='loaded'&&<window.UI.RegisteredActionStatus state={actionState} retry={retryAction}/>}<div className="flex">{!access.admitted&&<Btn p disabled={busy} onClick={event=>runAction('appShell.DesktopSignIn',event)}>Sign in with your browser</Btn>}<Btn disabled={busy} onClick={event=>runAction('appShell.DesktopRetry',event)}>Retry</Btn><QuitDesktop/></div></>;
   }
   function DesktopSignIn() {
 

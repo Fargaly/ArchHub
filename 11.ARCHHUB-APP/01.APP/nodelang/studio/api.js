@@ -526,7 +526,7 @@ function clearCanvas(){
  workingAgents=[];agentsChecked=false;
  publish({graphOpening:false,graph:{id:'',scopeKey:'',name:'',nodes:[],wires:[],workspaceIds:[],documentation:'',customProperties:[],courtStatus:''},graphs:[],settings:[],catalogue:[],libraryPorts:[],capabilities:[],docs:[],agents:[],agentSummary:'Checking running agents…',agentHealth:'Checking running agents…',tasks:[],declaredTasks:[],workshopMessages:[],workshopMessagesMore:false,workshopMessagesBefore:null,workshopMessagesScope:null,approvals:[],notifications:[],activeWorkspace:'',activeFile:'',files:[],workspaces:[],desktopReady:false,desktop:{program:'',stage:'',taskId:null,offers:[]},watcherReady:false,watcher:copy(emptyWatcher),hostSkillsReady:false,hostSkills:[],connectorBundle:null});
 }
-function watchRefresh(){stopRefresh();if(listeners.size&&!document.hidden)refreshTimer=window.setInterval(async()=>{await refreshDesktopAccess();if(desktopAdmitted())await refreshLive();},ownerRefreshMs);}
+function watchRefresh(){stopRefresh();if(listeners.size&&!document.hidden)refreshTimer=window.setInterval(async()=>{if(!ready)reportOpening();await refreshDesktopAccess();if(desktopAdmitted())await refreshLive();},ownerRefreshMs);}
 document.addEventListener('visibilitychange',()=>{watchRefresh();reportedSurface=null;reportSurface();if(!document.hidden)void refreshDesktopAccess(true).then(()=>{if(desktopAdmitted())return refreshLive();return null;});});
 window.addEventListener('pagehide',stopRefresh);
 window.addEventListener('pageshow',watchRefresh);
@@ -2991,8 +2991,15 @@ api.chooseSessionsFolder=async()=>{await flushAutosave();const result=await sett
 window.addEventListener('pagehide',()=>{if(desktopAdmitted()&&sessionDocument&&localDirty&&!saveConflict){const body=JSON.stringify({action:'autosave',document:portableDocument(),path:sessionPath,base_revision:sessionRevision});fetch('/api/session-files',{method:'POST',headers:{'Content-Type':'application/json','X-ArchHub-Session':session?.token||'','X-ArchHub-CSRF':session?.csrf||'','X-ArchHub-Desktop-Subject':desktopSubject||'',...(window.ARCHHUB_AUTHORITY?.canvas_key?{'X-ArchHub-Canvas-Key':window.ARCHHUB_AUTHORITY.canvas_key}:{})},body,keepalive:true}).catch(()=>{});}});
 
 const initialState=copy(state);
+// What opening waits for, in words: ArchHub's log names it when opening takes long (this window writes no log itself).
+let openingStep='the account',openingSaid='';
+function reportOpening(){
+ if(openingSaid===openingStep||!desktopAdmitted())return;openingSaid=openingStep;
+ request('/api/universal/studio-surface',{opening:openingStep}).catch(error=>{openingSaid='';console.warn('Opening report failed:',error.message);});
+}
 async function loadDesktop(){
  const initialNavigation=fileNavigation;
+ openingStep='the command list';
  // The native Qt owner supplies one reviewed payload and the existing bound decision bridge.
  if(window.ARCHHUB_NATIVE_APPROVAL){
   const supplied=window.ARCHHUB_NATIVE_APPROVAL;
@@ -3011,8 +3018,8 @@ async function loadDesktop(){
  }
  // COMMANDREGISTRY: served by the owner; this is a disposable projection, never a settings store.
  window.ArchHubCommandRegistry = await request('/api/commands');
- Object.assign(NAVIGATION_ROUTES,Object.fromEntries(window.ArchHubCommandRegistry.commands.filter(c=>c.action.route).map(c=>[c.action.route,c.label])));
- Object.freeze(NAVIGATION_ROUTES);
+ // Opening runs again after a dropped account answer: the names are held once, never written a second time.
+ if(!Object.isFrozen(NAVIGATION_ROUTES))Object.freeze(Object.assign(NAVIGATION_ROUTES,Object.fromEntries(window.ArchHubCommandRegistry.commands.filter(c=>c.action.route).map(c=>[c.action.route,c.label]))));
  // First-file startup stays independent; editable shortcuts wait for the local override read.
  void settingsAction('readKeybindings').catch(error=>publish({...(state.keybindings===undefined?{keybindings:{},keyboardCommands:[]}:{}),keyboardError:error.message||'Keyboard shortcuts could not be read. Defaults are active.'})).finally(()=>{if(preferenceRequest===0)publish({keyboardPending:false});});
  commands=window.ArchHubStudioAuthority.create({get:path=>request(path),post:(path,body)=>request(path,body)});
@@ -3023,6 +3030,7 @@ async function loadDesktop(){
  // The Library catalogue reads every saved session file (a cold first start on a full profile takes seconds): it loads after
  // the splash, and the Library shows that it is loading. The first file's nodes take their ports when it arrives.
  publish({libraryStatus:'waiting',libraryError:''});
+ openingStep='the first file';
  try{
   const initialFile=await sessionRequest('initial');
   // A late startup response must not replace the workflow the user has already chosen.
@@ -3040,7 +3048,7 @@ async function loadDesktop(){
   }
  }
  publish({learning:{...state.learning,layer:'Host'},connectionNotice:state.connectionNotice||''});
- ready=true;showDesktopAccess({ready:true});watchRefresh();
+ openingStep='';ready=true;showDesktopAccess({ready:true});watchRefresh();reportOpening();
  void api.loadLibrary();
  void api.refreshRouter?.().catch(error=>notice(error.message));
  // Account/network discovery must not hold the usable graph behind its timeout.
@@ -3064,7 +3072,9 @@ api.ready=(async()=>{
  if(pcOffline)session={...session,token:'offline',csrf:'offline'};  // no PC to sign in to; the cloud checks the account
  if((!session?.token||!session?.csrf)&&!window.ARCHHUB_AUTHORITY?.canvas_key)await signIn();else window.__archhubSession=session;
  await refreshDesktopAccess();
- let opened=null;while(opened===null){await waitForDesktop();try{opened=await loadDesktop();}catch(error){if(desktopAdmitted())throw error;}}return opened;
+ // Whatever stops the opening, the next account check (every few seconds, or Retry) opens again: never a dead end.
+ let opened=null;while(opened===null){await waitForDesktop();try{opened=await loadDesktop();}catch(error){if(desktopAdmitted()){
+  openingStep='a retry after: '+(error.message||String(error));showDesktopAccess({notice:'Your workspace did not open yet. Trying again.'});reportOpening();await new Promise(resolve=>desktopWaiters.add(resolve));}}}return opened;
 })();
 // WIRE-projects: tick existing schedule nodes while the desktop is open, including hidden pages.
 api.ready.then(()=>{

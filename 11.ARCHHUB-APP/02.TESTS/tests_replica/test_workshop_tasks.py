@@ -3,6 +3,7 @@
 Real Workshop SQLite file, two real connections racing on two threads, no mocks.
 Then release, complete, lease expiry, and the Work column the Studio reads.
 """
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -720,7 +721,9 @@ def test_verified_progress_is_scoped_to_installed_build(tmp_path, monkeypatch):
         update("builder", {"criteria": ["One", "Two", "Three", "Four"], "reviewer": "reviewer"})
         verdict = {"criterion": "One", "build": "first-build", "passed": True, "evidence": "Saved and reopened."}
         with pytest.raises(ValueError):
-            update("builder", verdict)
+            update("a stranger", verdict)
+        update("builder", verdict)   # the owner may record it; the result says who did
+        assert workshop_tasks.get(history, task)["acceptance"]["results"]["first-build"]["One"]["reviewer"] == "builder"
         update("reviewer", verdict)
         summary = update("reviewer", {**verdict, "criterion": "Two"})
         assert (summary["verified"], summary["total"]) == (2, 4)
@@ -732,6 +735,39 @@ def test_verified_progress_is_scoped_to_installed_build(tmp_path, monkeypatch):
             update("reviewer", verdict)
         failed = update("reviewer", {**verdict, "passed": False, "build": "next-build"})
         assert failed["verified"] == 0 and failed["total"] == 4
+
+def test_nobodys_pass_replaces_another_persons_fail(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARCHHUB_TEST_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(workshop_tasks, "_running_build", lambda: "this-build")
+    with application_history() as history:
+        task = workshop_tasks.create(history, "Two opinions", "founder")["id"]
+        assert workshop_tasks.claim(history, task, "builder", "Builder")
+
+        def result(actor, passed, evidence):
+            return workshop_tasks.acceptance_update(history, task, actor, {
+                "criterion": "Opens", "build": "this-build", "passed": passed, "evidence": evidence})
+        name = lambda reviewer: workshop_tasks.acceptance_update(
+            history, task, "builder", {"criteria": ["Opens"], "reviewer": reviewer})
+        name("reviewer")
+        result("reviewer", False, "It stayed closed.")
+        held = result("builder", True, "It opened here.")
+        shown = held["results"]["Opens"]
+        assert (held["verified"], held["failed"]) == (0, 1)
+        assert shown["passed"] is False and shown["evidence"] == "It stayed closed."
+        assert {who: (row["passed"], row["evidence"], row["role"]) for who, row in shown["people"].items()} == {
+            "reviewer": (False, "It stayed closed.", "reviewer"), "builder": (True, "It opened here.", "owner")}
+        assert name("someone else")["failed"] == 1   # a new reviewer does not clear the fail
+        workshop_tasks.acceptance_update(history, task, "builder", {"criteria": ["Other"], "reviewer": "reviewer"})
+        assert name("reviewer")["failed"] == 1       # nor does removing the check and adding it back
+        held = result("reviewer", True, "It opens now.")   # who gave it may still change it
+        assert (held["verified"], held["failed"]) == (1, 0) and len(held["results"]["Opens"]["people"]) == 2
+        # a result saved before each person's was kept still counts against a later pass
+        old = {"criteria": ["Opens"], "reviewer": "reviewer", "results": {"this-build": {"Opens": {
+            "passed": False, "evidence": "Old fail.", "reviewer": "reviewer", "at": "2026-01-01T00:00:00Z"}}}}
+        history._db.execute("UPDATE workshop_tasks SET acceptance=? WHERE id=?", (json.dumps(old), task))
+        held = result("builder", True, "It opened here.")
+        assert held["failed"] == 1 and held["results"]["Opens"]["people"]["reviewer"]["evidence"] == "Old fail."
+
 
 @pytest.mark.parametrize("interruption", ["paused", "lease_expired"])
 def test_handover_offers_one_named_successor_and_blocks_replay(tmp_path, monkeypatch, interruption):

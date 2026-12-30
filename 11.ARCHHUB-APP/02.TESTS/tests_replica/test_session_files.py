@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import time
 import pytest
 from nodelang.session_files import SessionFiles, catalogue, new_document, read_document, run_document, write_document
 
@@ -792,3 +793,47 @@ def test_throttle_spaces_deliveries_on_run_and_never_slows_editing(monkeypatch):
     for bad in (-1, 2001, '50', True):
         with pytest.raises(ValueError, match='throttle'):
             _wired_run([1], {'throttle': bad})
+
+
+def test_a_large_workshop_store_never_makes_a_good_start_read_as_broken(tmp_path, monkeypatch, capsys):
+    # His store passed 360 MB: the whole check no longer fitted in the start's own time, and every start failed it.
+    import sqlite3
+    import threading
+    from nodelang.library_engines import LIBRARY_ITEM_ENGINES
+    from nodelang.nograph_server import NoGraphServer
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
+    limits = LIBRARY_ITEM_ENGINES['tool_workshop']['params']
+    server = NoGraphServer(tmp_path / 'ArchHub')
+    server.thread = threading.Thread(target=server.httpd.serve_forever, daemon=True)
+    server.thread.start()
+    database = tmp_path / 'ArchHub/workshop/messages.sqlite3'
+    database.parent.mkdir()
+    with sqlite3.connect(database) as connection:
+        connection.execute('CREATE TABLE saved(value TEXT)')
+        connection.executemany('INSERT INTO saved VALUES (?)', [('x' * 3000,)] * 4000)
+        connection.execute('CREATE INDEX by_value ON saved(value)')
+    connection.close()
+    try:
+        assert server.health_check() and 'start check' not in capsys.readouterr().out   # read to its end
+        monkeypatch.setitem(limits, 'worker_join_ms', 1000)
+        real, asked = sqlite3.connect, []
+
+        class Slow(sqlite3.Connection):   # a store too large for the time there is
+            def __init__(self, *args, **options):
+                super().__init__(*args, **options)
+                self.set_progress_handler(lambda: time.sleep(0.005), 100)
+                self.set_trace_callback(asked.append)
+        monkeypatch.setattr(sqlite3, 'connect', lambda *a, **k: real(*a, factory=Slow, **k))
+        assert server.health_check()   # it was stopped, and the store still answered
+        assert 'SELECT count(*) FROM sqlite_master' in asked
+        assert 'not to its end' in capsys.readouterr().out   # and the log says it was no full check
+        monkeypatch.setattr(sqlite3, 'connect', real)
+        with open(database, 'r+b') as file:   # real damage still refuses
+            file.seek(4096)
+            file.write(b'\xff' * 4096)
+        with pytest.raises((sqlite3.DatabaseError, RuntimeError)):
+            server.health_check()
+    finally:
+        server.httpd.shutdown()
+        server.httpd.server_close()
+        server.thread.join(timeout=5)

@@ -156,20 +156,20 @@ def test_task_archive_and_pin_land_in_the_one_file_field(profile):
     assert model(view['path'])['state'] == 'archived'
 
 
-def test_done_check_fails_three_times_then_blocks_and_a_pass_finishes(profile):
+def test_a_failing_done_check_runs_again_each_time_and_a_pass_finishes(profile):
     workshop_tasks, application_history = tasks()
     from nodelang.session_files import read_document, set_session_fields
     with application_history() as history:
         view = workshop_tasks.create_session(history, 'Checked work', select=False, workspace='tower')
         task, path = view['taskId'], view['path']
         set_session_fields(path, {'doneCheck': {'command': 'exit 1'}})
-        for attempt in (1, 2, 3):
+        for attempt in (1, 2, 3, 4):
             workshop_tasks.claim(history, task, 'agent-a', 'Agent A')
             with pytest.raises(workshop_tasks.TaskCheckFailed):
                 workshop_tasks.complete(history, task, 'agent-a', 'finished')
             check = model(path)['doneCheck']
             assert check['tries'] == attempt
-        assert check['blocked'] is True
+        assert 'blocked' not in check
         step = next(n for n in read_document(path)['nodes'] if n['id'] == 'done-check')
         assert step['result']['status'] == 'Error'
         assert workshop_tasks.get(history, task)['status'] != 'done'
@@ -179,6 +179,9 @@ def test_done_check_fails_three_times_then_blocks_and_a_pass_finishes(profile):
                                   'params': {'value': 'ok'}, 'position': {'x': 900, 'y': 0}})
         write_document(path, document)
         set_session_fields(path, {'doneCheck': {'node': 'ok'}})
+        document = read_document(path)   # a file an older build marked blocked is checked again, not refused
+        document['properties']['doneCheck'].update(tries=3, blocked=True, lastError='old')
+        write_document(path, document)
         workshop_tasks.claim(history, task, 'agent-a', 'Agent A')
         assert workshop_tasks.complete(history, task, 'agent-a', 'finished')
         assert workshop_tasks.get(history, task)['status'] == 'done'

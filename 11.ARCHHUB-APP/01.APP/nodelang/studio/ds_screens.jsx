@@ -1569,12 +1569,12 @@
       const g = await u.act(() => api.groupNodes(selected.filter(id=>!s.graph.nodes.find(n=>n.id===id)?.fixed)));
       if (g) setSelected([g.id]);
     };
-    const remove = () => u.confirm(`Delete ${selected.length + selectedWires.length} selected item(s)?`, async () => {
+    const remove = () => u.act(async () => {
       await api.deleteSelection(selected, selectedWires);
       setSelected([]);
       setSelectedWires([]);
       setWireId(null);
-    }, {detail: 'Undo brings it back.'});
+    });
     const ownerSocket = (id, port) => {const owner=s.graph.nodes.find(n=>n.fixed&&n.type!=='thing.session'&&port?.startsWith(n.id+':'));return owner ? {id:owner.id,port:port.slice(owner.id.length+1)} : {id,port};};
     const connect = async (out, input) => {
       out=ownerSocket(out.id,out.port);input=ownerSocket(input.id,input.port);
@@ -1943,14 +1943,10 @@
     }, [paneWidth < 480, paneWidth < 1436, u.libraryOpen, Boolean(inspected || wire),sessionSettings]);
     const menuTask = embedded && !preview ? (s.tasks || []).find(row => row.id === u.canvasTabs?.active) : null;
     const [archiveAsk, setArchiveAsk] = React.useState(false);
-    const archiveTask = () => u.act(async () => {
-      const result = await api.archiveTask(menuTask.id);
-      if (result?.ok === false) throw Error(result.error);
+    const archiveTask = () => {
       setArchiveAsk(false);
-      await u.closeTaskTab(menuTask.id);
-      u.setToast(menuTask.title + ' is archived. Its file stays on disk: Open… in this menu opens it again.');
-      return result;
-    });
+      return window.UI.archiveTask(menuTask, u);
+    };
     const deleteTaskNow = async () => {
       if (!menuTask) return;
       setDeletingTask(true);
@@ -1970,8 +1966,7 @@
       }
     };
     // Agents still on this task (a live lease, or a live agent declared on it): the confirm names them before archiving or deleting.
-    const working = menuTask ? [...new Set([...(menuTask.members || []).filter(m => m.live).map(m => m.name),
-      ...(s.liveAgents || []).filter(agent => agent.task === menuTask.id).map(agent => agent.name || agent.agent)].filter(Boolean))] : [];
+    const working = window.UI.workingOnTask(menuTask, s);
     const archiveConfirm = archiveAsk && menuTask && <div role="alertdialog" aria-label="Archive task" data-design="task.archive" className="v48-archive-ask">
       <p><b>Archive {menuTask.title}?</b> It is archived: it leaves the active list and Home. Its file stays on disk and Open… opens it again. Nothing is deleted.</p>
       {working.length > 0 && <p role="alert" data-archive-working="">An agent is still working on this task: {working.join(', ')}. Archive it only if that work can stop.</p>}
@@ -2109,7 +2104,7 @@
               })],
               ['Publish to Community', () => u.show('Publish to Community')],
               ['Keyboard shortcuts', () => u.show('Keyboard shortcuts')],
-              ['Archive task…', () => setArchiveAsk(true)],
+              ['Archive task…', () => working.length ? setArchiveAsk(true) : archiveTask()],
               ['Delete task…', () => { setDeleteError(''); setDeleteAsk(true); }],
             ] : []),
           ].map(([label, run, disabled]) => <button key={label} data-design={label === 'Delete task…' ? 'menu.delete' : undefined} role="menuitem" type="button" className="button-reset listbutton" disabled={disabled} style={{textAlign:'left',padding:'6px 8px'}}
@@ -2395,7 +2390,7 @@ function projectsdsscreensjsxAddANodeCtrlK24({u}, event) {
   return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
 }
 function projectsdsscreensjsxDeleteWire28({api,u,wire}, event) {
-  const handler = () => u.confirm('Delete this wire?', () => api.deleteWire(wire.id), {detail: 'Undo brings it back.'});
+  const handler = () => u.act(() => api.deleteWire(wire.id));
   return handler ? Reflect.apply(handler, undefined, [event]) : undefined;
 }
 function projectsdsscreensjsxSettings30({u}, event) {

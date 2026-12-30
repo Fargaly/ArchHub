@@ -69,14 +69,12 @@ class TaskLimitReached(Exception):
 
 
 class TaskCheckFailed(ValueError):
-    """The session's done check did not pass; the session stays open (blocked after three tries)."""
+    """The session's done check did not pass; the session stays open and the check runs again at the next Done."""
     code = "CHECK_FAILED"
 
-    def __init__(self, task, reason, blocked=False):
+    def __init__(self, task, reason):
         self.task = task
-        self.blocked = blocked
-        lead = "Done refused, blocked after 3 failed checks: " if blocked else "Done refused, the done check failed: "
-        super().__init__(lead + reason)
+        super().__init__("Done refused, the done check failed: " + reason)
 
 
 def _now():
@@ -264,13 +262,26 @@ def _running_build():
 def verification_summary(acceptance, build):
     criteria = acceptance.get("criteria", [])
     results = acceptance.get("results", {}).get(build, {}) if build else {}
-    verified = sum(results.get(item, {}).get("passed") is True for item in criteria)
-    return {"verified": verified, "total": len(criteria), "build": build,
-            "results": {item: results[item] for item in criteria if item in results}}
+    rows = {item: {**results[item], "people": _people_results(results[item])} for item in criteria if item in results}
+    return {"verified": sum(row["passed"] is True for row in rows.values()),
+            "failed": sum(row["passed"] is False for row in rows.values()),
+            "total": len(criteria), "build": build, "results": rows}
+
+
+def _people_results(row):
+    """Every person's own result on one criterion, by who gave it. A row saved before that holds its one result."""
+    return row.get("people") or ({row["reviewer"]: row} if row.get("reviewer") else {})
+
+
+def _criterion_result(people):
+    """What a criterion shows: the newest failure while anyone's result fails, else the newest pass, with all of them."""
+    shown = [row for row in people.values() if not row["passed"]] or list(people.values())
+    return {**max(shown, key=lambda row: row["at"]), "people": people}
 
 
 def acceptance_update(history, task, actor, change):
-    """The owner names the checks and independent reviewer. Only that reviewer can attest on this build."""
+    """The owner names the checks and a reviewer, who may be the owner. Each person's result is kept under their name,
+    so nobody's pass replaces another person's fail."""
     if type(change) is not dict:
         raise ValueError("Expected acceptance criteria or a verifier result.")
     with history._transaction(write=True):
@@ -283,28 +294,28 @@ def acceptance_update(history, task, actor, change):
                 raise TaskLeaseLost(task)
             criteria = _text_list(change["criteria"], "acceptance criteria")
             reviewer = _text(change["reviewer"], "reviewer", 256)
-            if len(criteria) != len(set(criteria)) or reviewer == actor or any(m["owner"] == reviewer for m in row["members"]):
-                raise ValueError("Use distinct criteria and an independent reviewer.")
-            if held.get("request") and held.get("principle") not in criteria:
-                raise ValueError("Keep the founder's principle as a criterion: " + held["principle"])
+            criteria = list(dict.fromkeys([held["principle"], *criteria] if held.get("request") else criteria))
+            # Results stay through every edit: a new reviewer, or a check removed and added back, never clears a fail.
             if held.get("reviewer") != reviewer or held.get("criteria") != criteria:
                 prior = held.get("history", [])
                 if held.get("criteria"):
                     prior = [*prior, {key: held[key] for key in ("criteria", "reviewer", "results")}]
-                retained = {build: {k: v for k, v in results.items() if k in criteria}
-                            for build, results in held.get("results", {}).items()} if held.get("reviewer") == reviewer else {}
-                held = {"criteria": criteria, "reviewer": reviewer, "results": retained, "history": prior,
+                held = {"criteria": criteria, "reviewer": reviewer, "results": held.get("results", {}), "history": prior,
                         **{key: held[key] for key in ("request", "principle") if key in held}}
         elif set(change) == {"criterion", "passed", "evidence", "build"}:
-            if actor != held.get("reviewer") or actor == row["owner"] or any(m["owner"] == actor for m in row["members"]):
-                raise ValueError("Only the designated independent reviewer may record evidence.")
             item = _text(change["criterion"], "criterion", 500)
             build = _running_build()
+            people = _people_results(held.get("results", {}).get(build, {}).get(item, {}))
+            # someone who already gave a result here may still change it, also after the task got another reviewer
+            if actor not in (held.get("reviewer"), row["owner"], *(m["owner"] for m in row["members"]), *people):
+                raise ValueError("Only this task's reviewer, owner or members may record evidence.")
             if not build or change["build"] != build or item not in held["criteria"] or type(change["passed"]) is not bool:
                 raise ValueError("Check the installed build, criterion and verdict.")
             evidence = _clean_note(history, row, _text(change["evidence"], "observed evidence", 1000))
-            held["results"].setdefault(build, {})[item] = {"passed": change["passed"], "evidence": evidence,
-                                                          "reviewer": actor, "at": _now()}
+            role = ("owner" if actor == row["owner"] else "reviewer" if actor == held.get("reviewer")
+                    else people.get(actor, {}).get("role", "member"))
+            own = {"passed": change["passed"], "evidence": evidence, "reviewer": actor, "role": role, "at": _now()}
+            held["results"].setdefault(build, {})[item] = _criterion_result({**people, actor: own})
         else:
             raise ValueError("Supply criteria and reviewer, or criterion, passed, evidence and build.")
         history._db.execute("UPDATE workshop_tasks SET acceptance=?,revision=revision+1,updated_at=? WHERE id=?",
@@ -743,7 +754,7 @@ def complete(history, task, owner, result="", revision=None):
     """A member finishes. The session is done when no other member still holds a live lease; else it stays open.
 
     F344: when this would close the session and its file has a done check, the check runs first; a failure
-    is a failed step on the canvas and refuses Done (three failures block it). No check is today's behaviour."""
+    is a failed step on the canvas and refuses Done until it passes. No check is today's behaviour."""
     _settle_lapsed(history)
     held = get(history, task)
     if held and held.get("parent_id") and held.get("outcome") == "unknown":
@@ -1598,6 +1609,11 @@ def _save_session_contexts():
 _FULL_STAMPS = {}   # path -> (its folder entry's (mtime, size), the full stamp read while the entry said so)
 
 
+@lru_cache(maxsize=65536)
+def _folder_and_name(path):
+    return os.path.dirname(path), os.path.normcase(os.path.basename(path))
+
+
 def file_stamps(paths):
     """{path: (mtime_ns, size, file id) as on disk now, or None}. Many files of one folder are read from one listing
     of it: asking for each of his 391 sessions took 170 ms, the listing takes 2. The file id is not in a listing, so
@@ -1605,7 +1621,7 @@ def file_stamps(paths):
     import logging
     folders, stamps = {}, {}
     for path in paths:
-        folders.setdefault(os.path.dirname(path), []).append(path)
+        folders.setdefault(_folder_and_name(path)[0], []).append(path)
 
     def full(path):
         try:
@@ -1623,7 +1639,7 @@ def file_stamps(paths):
             except (OSError, ValueError):
                 entries = None
         for path in members:
-            entry = entries.get(os.path.normcase(os.path.basename(path))) if entries is not None else None
+            entry = entries.get(_folder_and_name(path)[1]) if entries is not None else None
             if entry is None:   # not listed under this name: asked for itself
                 stamps[path] = full(path)
                 continue
@@ -1738,25 +1754,27 @@ def _task_threads(history):
     if not history._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
         return bound, last
     # Founder 2026-11-25 'very slow': every Work column read re-scanned json_each over the whole room (~34k notes).
-    # The room only grows (retention deletes old notes): an unchanged room costs one indexed count, new notes are
-    # read from the last sequence, and a deletion below it rebuilds once.
+    # The room only grows (retention deletes old notes): new notes are read from the last sequence, and a deletion
+    # below it rebuilds once. The room's own category counts say how many notes it holds; counting them took 28 ms.
     store = history._db.execute("PRAGMA database_list").fetchone()[2]
     if not store:   # an in-memory room has no identity to key a cache on
         return _thread_rows(history, ROOM, 0, math.inf, bound, last, DELIVERY_AUTHOR, DELIVERY_CATEGORY)
     place = (store, os.stat(store).st_ino)
-    count, newest = history._db.execute(
-        "SELECT count(*), coalesce(max(sequence), 0) FROM messages WHERE conversation_id=?", (ROOM,)).fetchone()
+    count, oldest, newest = history._db.execute(
+        "SELECT (SELECT coalesce(sum(amount),0) FROM category_counts WHERE conversation_id=:room AND audience_kind='all'), "
+        "(SELECT coalesce(min(sequence),0) FROM messages WHERE conversation_id=:room), "
+        "(SELECT coalesce(max(sequence),0) FROM messages WHERE conversation_id=:room)", {"room": ROOM}).fetchone()
     with _THREADS_LOCK:
         held = _THREADS.get(place)
-        if held is not None and (held[0], held[1]) == (count, newest):
+        if held is not None and (held[0], held[1], held[4]) == (count, newest, oldest):
             return held[2], held[3]
         after = 0
-        if held is not None and newest >= held[1] and history._db.execute(
-                "SELECT count(*) FROM messages WHERE conversation_id=? AND sequence<=?", (ROOM, held[1])).fetchone()[0] == held[0]:
+        if held is not None and newest >= held[1] and oldest == held[4] and count - history._db.execute(
+                "SELECT count(*) FROM messages WHERE conversation_id=? AND sequence>?", (ROOM, held[1])).fetchone()[0] == held[0]:
             after, bound, last = held[1], held[2], held[3]
         _THREADS.clear()   # one store in use per process; a failed pass leaves nothing half-built behind
         _thread_rows(history, ROOM, after, newest, bound, last, DELIVERY_AUTHOR, DELIVERY_CATEGORY)
-        _THREADS[place] = (count, newest, bound, last)
+        _THREADS[place] = (count, newest, bound, last, oldest)
     return bound, last
 
 
@@ -1961,16 +1979,26 @@ def maintain_tasks(history, paused=None):
         fold_declarations(history, declarations)
 
 
-def column(history, project=None, stale_hours=None, *, include_archived=False, settle=True):
+class KeptRows(dict):
+    """One reader's Work rows by task id: [what the row was built from, the row, its encoded bytes or None]. A row
+    whose inputs are the same is handed back as the same object, so that reader never changes a row it was given.
+    stamps: the session files' dates this list was read at."""
+    roots, stamps = None, {}
+
+
+def column(history, project=None, stale_hours=None, *, include_archived=False, settle=True, kept=None):
     """Studio Work rows. Declaration fields fill the view. A project shows only its own tasks.
-    Stale declared work leaves in-progress. Within one list each shared canvas file is read once."""
+    Stale declared work leaves in-progress. Within one list each shared canvas file is read once.
+    kept: the caller's KeptRows, for one that asks again and again; only changed rows are then built."""
     try:
-        return _column(history, project, stale_hours, include_archived=include_archived, settle=settle, documents={})
+        return _column(history, project, stale_hours, include_archived=include_archived, settle=settle, documents={},
+                       kept=kept)
     finally:
         _save_session_contexts()
 
 
-def _column(history, project=None, stale_hours=None, *, include_archived=False, settle=True, documents=None):
+def _column(history, project=None, stale_hours=None, *, include_archived=False, settle=True, documents=None,
+            kept=None):
     from .workshop_mailbox import read_declarations
     hours = TASKS_NODE["params"]["stale_hours"] if stale_hours is None else stale_hours
     declarations = read_declarations(history._db, include_archived=True, shared=True)
@@ -2004,10 +2032,26 @@ def _column(history, project=None, stale_hours=None, *, include_archived=False, 
     roots = _registered_roots()
     _load_session_contexts()
     stamps = file_stamps({row["session_path"] for row in listed if isinstance(row.get("session_path"), str) and row["session_path"]})
+    before = {}
+    if kept is not None:
+        before = dict(kept) if kept.roots == roots else {}   # a renamed workspace is on every row
+        kept.clear()
+        kept.roots, kept.stamps = copy.deepcopy(roots), stamps
     for row in listed:
         if row["id"].startswith("declared-") and row.get("owner") in working:
             continue
         declaration = _declaration_for(row, declarations, index)
+        if kept is not None:
+            path, bound = row.get("session_path"), threads.get(row["id"]) or [{"id": None}]
+            inputs = (row, declaration, stamps.get(path), project, "ARCHIVED" if row.get("archived") else state(row),
+                      row["id"] in live, last.get(row["id"]), len(bound), bound[0]["id"], bound[-1]["id"], path == current,
+                      member_presence(row.get("members") or [], declarations, by_owner))
+            held = before.get(row["id"])
+            if held and held[0] == inputs and (not path or stamps.get(path)):   # an unreadable file is asked again
+                kept[row["id"]] = held
+                if held[1] is not None:
+                    built.append(held[1])
+                continue
         session = _session_context(row.get("session_path"), roots=roots, task_row=row, documents=documents, stamps=stamps)
         try:
             item = _column_entry(row, session, declaration, project, state, last, threads, live, current,
@@ -2018,6 +2062,10 @@ def _column(history, project=None, stale_hours=None, *, include_archived=False, 
                                        fresh=True)
             item = _column_entry(row, session, declaration, project, state, last, threads, live, current,
                                  declarations, by_owner)
+        if kept is not None:
+            # A file written in the last 2 s may change again within one timestamp tick: its row is built again.
+            stamp = stamps.get(path)
+            kept[row["id"]] = [inputs if not stamp or time.time() - stamp[0] / 1e9 >= 2 else None, item, None]
         if item is not None:
             built.append(item)
     return built
@@ -3409,7 +3457,7 @@ def _check_passes(document, check, row):
 def _done_check(task, row):
     """F344: refuse Done until the session's check passes. The result is a step on the canvas."""
     from . import canvas_documents
-    from .session_files import DONE_CHECK_TRIES, read_document
+    from .session_files import read_document
     path = row['session_path']
     try:
         document = read_document(path)
@@ -3420,20 +3468,16 @@ def _done_check(task, row):
     check = (document['properties'] if document['properties']['taskContext']['task'] == task else context).get('doneCheck')
     if not check:
         return
-    if check.get('blocked'):
-        raise TaskCheckFailed(task, check.get('lastError') or 'the check failed', blocked=True)
     passed, reason = _check_passes(document, check, row)
-    outcome = {}
 
     def change(document):
         held = (document['properties'] if document['properties']['taskContext']['task'] == task else task_context(document, task))['doneCheck']
         held['tries'] = 0 if passed else held.get('tries', 0) + 1
-        held['blocked'] = not passed and held['tries'] >= DONE_CHECK_TRIES
+        held.pop('blocked', None)   # written by builds that stopped after three tries
         if passed:
             held.pop('lastError', None)
         else:
             held['lastError'] = reason
-        outcome.update(held)
         node = next((n for n in document['nodes'] if n['id'] == check.get('node', 'done-check')), None)
         if node is None:
             right = max([n['position']['x'] for n in document['nodes']] or [0])
@@ -3443,11 +3487,11 @@ def _done_check(task, row):
         if node['id'] == 'done-check' and 'command' in check:
             node['params']['command'] = check['command']
         node['result'] = {'status': 'Done' if passed else 'Error', 'error': '' if passed else reason,
-                          'output': {'tries': held['tries'], 'blocked': held['blocked']}}
+                          'output': {'tries': held['tries']}}
         return []
     canvas_documents.edit(path, 'Done check', 'done check passed' if passed else 'done check failed', change, solve_changed=False)
     if not passed:
-        raise TaskCheckFailed(task, reason, blocked=outcome['blocked'])
+        raise TaskCheckFailed(task, reason)
 
 
 # D-051 (F426): tasks follow the ArchHub account, so every task moves to another PC with nothing lost.

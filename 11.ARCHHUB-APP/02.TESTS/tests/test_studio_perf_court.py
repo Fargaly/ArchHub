@@ -158,7 +158,7 @@ def test_an_untouched_work_column_is_built_once_and_again_when_a_file_or_a_commi
     built, state = [], {'rows': [{'id': 'a', 'status': 'PLANNED', 'sessionPath': str(canvas)},
                                  {'id': 'b', 'status': 'ARCHIVED', 'sessionPath': None}]}
 
-    def column(history, *, include_archived=False, settle=True):
+    def column(history, *, include_archived=False, settle=True, kept=None):
         built.append(include_archived)
         return [dict(row) for row in state['rows'] if include_archived or row['status'] != 'ARCHIVED']
     with application_history() as history:

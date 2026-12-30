@@ -2741,17 +2741,15 @@ def _task(history, method, body, identity, project=""):
         wanted = [founder_requests.capture(history, relayed, by=label)["id"]] if relayed else []
         if founder_requests.REQUEST_ID.fullmatch(body.get("intent") or ""):
             wanted.append(body["intent"])
-        problem = founder_requests.brief_problem(history, body["title"], relayed=bool(relayed), request_ids=wanted)
-        if problem:
-            raise ValueError(problem)
-        request = (wanted or founder_requests.REQUEST_ID.findall(body["title"]) or [""])[0]
+        request = founder_requests.request_of(history, body["title"], wanted)
         if request and not body.get("intent"):
             body["intent"] = request   # the task's purpose is the request it serves
         created = workshop_tasks.agent_task_session(history, body["title"], label, me, project=project,
             **{key: body.get(key) or "" for key in ("parent", "canvas_task", "piece", "continue_task", "intent")})
         if request and created.get("task") and not (created["task"].get("acceptance") or {}).get("criteria"):
             workshop_tasks.request_acceptance(history, created["task"]["id"],
-                                              founder_requests.acceptance_from(body["title"], request))
+                                              founder_requests.acceptance_from(
+                                                  body["title"], founder_requests.get(history, request)))
             created["task"] = workshop_tasks.get(history, created["task"]["id"])
         if request:
             created["request_id"] = request
@@ -3159,26 +3157,20 @@ def _asks_founder(text):
 
 
 def _founder_brief(history, body, identity):
-    """A send that relays his words records them; a new thread that briefs founder work (relayed, or citing a REQ id)
-    must quote him verbatim with a Principle line first. Replies, reports to him and routine notes pass untouched."""
+    """A send that relays his words records them as a request and names it. Nothing is refused for how it is written."""
     from . import founder_requests
     body = dict(body)
     relayed = body.pop("founder", None)
-    parts = {part.strip().lstrip("@").casefold() for part in body["to"].split(",") if part.strip()}
-    if not relayed and (body.get("reply_to") or parts <= {"ahmed", "founder", "you"}):
-        return body
-    wanted = [founder_requests.capture(history, relayed, by=identity["sender_label"])["id"]] if relayed else []
-    problem = founder_requests.brief_problem(history, body["text"], relayed=bool(relayed), request_ids=wanted)
-    if problem:
-        raise ValueError(problem)
-    if wanted and wanted[0] not in body["text"]:
-        body["text"] = "Request " + wanted[0] + "\n" + body["text"]
+    if relayed:
+        request = founder_requests.capture(history, relayed, by=identity["sender_label"])["id"]
+        if request not in body["text"]:
+            body["text"] = "Request " + request + "\n" + body["text"]
     return body
 
 
 def _agent_send_rules(history, body, identity):
     """Settings › Agents › Workshop for an agent's send: Who may message whom, and Questions an agent may ask you a
-    day. Over the cap a question waits in one daily digest to the founder and the agent decides by his rules."""
+    day. Over a cap he set, a question waits in one daily digest to the founder and the agent decides by his rules."""
     from .settings_owner import agent_setting
     parts = {part.strip().lstrip("@").casefold() for part in body["to"].split(",") if part.strip()}
     founder = bool(parts) and parts <= {"ahmed", "founder", "you"}
@@ -3191,17 +3183,19 @@ def _agent_send_rules(history, body, identity):
     if not founder or not _asks_founder(body["text"]):
         return body
     cap = agent_setting("questionsDay")
+    if not cap.isdigit():   # No limit
+        return body
     since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
     asked = sum(1 for (content,) in history._db.execute(
         "SELECT content FROM messages WHERE conversation_id=? AND author=? AND created_at>=?",
         (ROOM, identity["sender"], since))
         if content.partition("\n")[0].removeprefix("To ").rstrip(":").strip().casefold() in ("ahmed", "founder", "you")
         and _asks_founder(content.partition("\n")[2]))
-    if asked < cap:
+    if asked < int(cap):
         return body
     with history._transaction(write=True):
         digest = history.append(ROOM, author="Workshop", category=CATEGORY,
-            content="To founder:\n" + identity["sender_label"] + " reached today's " + str(cap) + " questions "
+            content="To founder:\n" + identity["sender_label"] + " reached today's " + cap + " questions "
                     "(Settings › Agents). Its further questions wait under this message; it decides by your rules "
                     "and reports. No reply needed.",
             idempotency_key="questions-digest:" + identity["sender_key"] + ":" + since[:10])

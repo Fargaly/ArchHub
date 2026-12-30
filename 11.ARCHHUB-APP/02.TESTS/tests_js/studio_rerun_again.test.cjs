@@ -1,5 +1,5 @@
-// F10: Rerun is Run again — node menu, Properties (same nodeCommand owner), and Inspector
-// appShell.Rerun.60 pass again=true; Run to here stays a fresh root run.
+// F10: Rerun is Run again, in the node menu and Properties (same nodeCommand owner): again=true.
+// Run to here stays a fresh root run. The old Inspector menu that had its own Rerun could never open and is gone.
 // Court loads compiled Studio when present, else babel-transforms the full source file
 // (no absolute user paths; no source-text regex / snippet eval).
 'use strict';
@@ -107,56 +107,6 @@ function loadContextMenus(api) {
   return {sandbox, state, u, actionState, calls};
 }
 
-function loadAppShell(api) {
-  const handlers = {};
-  let actionMap = null;
-  class Component {}
-  const rootHost = {render() {}};
-  const sandbox = {
-    window: {
-      UI: {},
-      ReactDOM: {createRoot: () => rootHost},
-      registerActions(map, fns) {
-        actionMap = map;
-        Object.assign(handlers, fns);
-        sandbox.window.executeAction = (id, ctx, event) => {
-          const name = actionMap[id];
-          assert.ok(name && handlers[name], 'missing appShell action ' + id);
-          return handlers[name](ctx, event);
-        };
-      },
-      executeAction(...args) {
-        return sandbox.window.executeAction(...args);
-      },
-      addEventListener() {},
-      removeEventListener() {},
-    },
-    document: {getElementById: () => ({})},
-    api,
-    console,
-    Reflect,
-    React: {
-      Component,
-      PureComponent: Component,
-      useRef: () => ({current: null}),
-      useState: (v) => [v, () => {}],
-      useEffect: () => {},
-      useLayoutEffect: () => {},
-      useMemo: (fn) => fn(),
-      useCallback: (fn) => fn,
-      createElement: (type, props, ...children) => ({type, props: props || {}, children}),
-      Fragment: 'Fragment',
-    },
-    ReactDOM: {createRoot: () => rootHost},
-  };
-  sandbox.window.document = sandbox.document;
-  vm.createContext(sandbox);
-  // Tip source, react-only preset: registerActions runs; no env class rewrite needed.
-  vm.runInContext(compileClassic('app.jsx', {presets: ['react'], preferCompiled: false}), sandbox);
-  assert.ok(actionMap && actionMap['appShell.Rerun.60'], 'appShell.Rerun.60 registered');
-  return sandbox;
-}
-
 function findAction(groups, commandId) {
   for (const rows of groups) {
     for (const row of rows) {
@@ -186,17 +136,6 @@ test('node menu Rerun path executes nodeCommand(menu.rerun) with again=true', as
   const action = findAction(groups, 'menu.rerun');
   assert.ok(typeof action === 'function', 'Node menu Rerun action present');
   await action();
-  assert.deepEqual(calls, [['runNode', 'node-1', true]]);
-});
-
-test('Inspector Rerun (appShell.Rerun.60) calls runNode with again=true', () => {
-  const {api, calls} = recordingApi();
-  const sandbox = loadAppShell(api);
-  sandbox.window.executeAction('appShell.Rerun.60', {
-    api,
-    n: {id: 'node-1'},
-    saved: (fn) => fn(),
-  });
   assert.deepEqual(calls, [['runNode', 'node-1', true]]);
 });
 

@@ -1096,13 +1096,16 @@ def project_subfolder(value):
 from .hook_decision import DEFAULT_RUN_MODE, RUN_MODES, RUN_MODE_LOCK_KEY, RUN_MODE_ROW
 
 
+# Time per run: his choice, in the seconds the run engine stops at.
+RUN_TIME_SECONDS = {'No limit': None, '5 minutes': 300, '10 minutes': 600, '30 minutes': 1800, '1 hour': 3600}
+
 AGENT_SETTINGS = (
     ('runMode', 'Run mode', 'What agents may do', DEFAULT_RUN_MODE, RUN_MODES),
     ('effort', 'Effort', 'Models', 'Medium', ('Low', 'Medium', 'High')),
     ('switchOnLimit', 'Switch when a model hits its limit', 'Models', True, ()),
     ('localModels', 'Run local models', 'Models', False, ()),
     ('finishReport', 'Agents finish and report', 'What agents may do', True, ()),
-    ('runSecs', 'Time per run', 'What agents may do', 600, (10, 600)),
+    ('runSecs', 'Time per run', 'What agents may do', 'No limit', tuple(RUN_TIME_SECONDS)),
     ('elemLimit', 'Elements one write may change', 'What agents may do', 150, (10, 1000)),
     ('runCalls', 'Model calls per run', 'What agents may do', 20, (1, 20)),
     ('maxRuns', 'Running agents at once', 'What agents may do', 6, (1, 6)),
@@ -1110,7 +1113,7 @@ AGENT_SETTINGS = (
     ('dailyTokens', 'Daily tokens per agent', 'What agents may do', 'No cap', ('No cap', '50k tokens', '200k tokens', '1M tokens')),
     ('budgetWindow', 'Token budget counts over', 'What agents may do', '24 hours', ('24 hours', '7 days', '30 days')),
     ('driftCheck', 'Watch agent checks for outside changes', 'What agents may do', True, ()),
-    ('questionsDay', 'Questions an agent may ask you a day', 'What agents may do', 50, (0, 50)),
+    ('questionsDay', 'Questions an agent may ask you a day', 'What agents may do', 'No limit', ('No limit', '0', '5', '10', '20', '50')),
     ('wsWho', 'Who may message whom', 'Workshop', 'Anyone', ('Anyone', 'Coordinator', 'Only you')),
     ('autoTo', 'Automation messages go to', 'Workshop', 'You', ('You', 'Coordinator', 'BABOOM')),
     ('trigConcurrency', 'If it is still running', 'Automations', 'Skip', ('Skip', 'Queue')),
@@ -1150,7 +1153,17 @@ def agent_setting(key, settings=None, environment=None):
         from .hook_decision import everywhere_run_mode
         return everywhere_run_mode(state_directory(environment) / 'settings')[0]
     value = held.get('agents.' + key, spec[3]) if type(held) is dict else spec[3]
+    value = _number_as_choice(key, spec[4], value)
     return value if type(value) is type(spec[3]) else spec[3]
+
+
+def _number_as_choice(key, choices, value):
+    """A number saved before Time per run and Questions a day became lists: its own choice, else the nearest one."""
+    if type(value) is not int or key not in ('runSecs', 'questionsDay'):
+        return value
+    amounts = RUN_TIME_SECONDS if key == 'runSecs' else {name: int(name) for name in choices if name.isdigit()}
+    return min((name for name in choices if amounts.get(name) is not None),
+               key=lambda name: (abs(amounts[name] - value), -amounts[name]))
 
 
 def _agent_rows(function, args, settings):
@@ -1229,7 +1242,7 @@ ROW_TEXT = {
     "Agents.Run local models": {"help":"Ollama on this PC or the office server. On adds local models to every model choice"},
     "Agents.Run mode": {"help":"Ask me: every write waits for Approve. Run, ask for risky: sends, publishes and deletes still wait. Run without asking: nothing waits. Approved up front: you agreed ahead; only money, deploys, public sends and writes into Revit, AutoCAD or 3ds Max wait. Plan only: agents plan, nothing changes","presentation":"seg"},
     "Agents.Agents finish and report": {"help":"They close the task and post the result instead of stopping halfway"},
-    "Agents.Time per run": {"help":"A workflow run stops and asks after this"},
+    "Agents.Time per run": {"help":"A workflow run stops after this, with the reason on each step it did not reach"},
     "Agents.Model calls per run": {"help":"Above it the run asks before calling again"},
     "Agents.Elements one write may change": {"help":"A bigger change waits for your Approve"},
     "Agents.Daily tokens per agent": {"help":"Counted over 24 hours; above it the agent asks you first"},

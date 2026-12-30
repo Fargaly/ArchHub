@@ -185,8 +185,8 @@ def composer_chat(body, *, on_delta=None):
             type(body[k]) not in (int, float) or not 0 <= body[k] <= 1e6 for k in ('temperature', 'top_p', 'max_tokens') if k in body):
         raise ModelRouteRefused('Composer fields are invalid.')
     prompt, agent = body.get('prompt'), body.get('agent', 'BABOOM')
-    if type(prompt) is not str or not prompt.strip() or len(prompt.encode('utf-8')) > 32768:
-        raise ModelRouteRefused('Write a message of at most 32768 bytes.')
+    if type(prompt) is not str or not prompt.strip():   # its size: the model's own limit answers
+        raise ModelRouteRefused('Write a message.')
     if type(agent) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', agent):
         raise ModelRouteRefused('Choose a named agent.')
     settings = read_router_settings()

@@ -198,8 +198,10 @@ def test_declared_codex_agents_without_a_transcript_do_not_walk_the_sessions_fol
             db.execute('INSERT INTO workshop_declarations VALUES(?)',
                        (json.dumps({'runtime': 'codex', 'native_session_id': 'no-transcript-%d' % index}),))
     walks = []
-    real = Path.rglob
-    monkeypatch.setattr(Path, 'rglob', lambda self, pattern: walks.append(pattern) or real(self, pattern))
+    real = agent_status._transcripts   # the one function that walks the folder
+    monkeypatch.setattr(agent_status, '_transcripts', lambda root, runtime: walks.append(runtime) or real(root, runtime))
+    globbed = Path.rglob   # and a slip back to the walk per agent counts too
+    monkeypatch.setattr(Path, 'rglob', lambda self, pattern: walks.append(pattern) or globbed(self, pattern))
     agent_status._REACTION_FILES.clear()
     agent_status._TRANSCRIPT_INDEX.clear()
     baboom_reactions.latest()

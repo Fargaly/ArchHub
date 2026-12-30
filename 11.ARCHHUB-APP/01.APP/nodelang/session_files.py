@@ -468,12 +468,14 @@ def _dispatch_node(document, node, engine, params, feeds, *, invoke, stopped, de
     effect = PIPELINE_ENGINES[engine]
     if invoke is None:
         raise ValueError('This engine needs the application effect boundary')
+    from functools import partial
     if engine == 'host.exec':
-        from functools import partial
         output, display = invoke(engine, partial(effect, node=node, continuation=continuation), params, feeds)
         if display == 'Failed' and output.get('result') is None:
             raise ValueError(output['log'])
         return output, display
+    if engine == 'agent.universal':   # it works for many turns: the run's Stop reaches it between them
+        effect = partial(effect, is_halted=stopped)
     return invoke(engine, effect, params, feeds)
 
 
@@ -2173,7 +2175,7 @@ def run_document(document, **options):
 def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, plan_only=False, cached=(), only=None, path=None, again=False, budget_s=None, _resume=None, _each=None, _source=None, _parent=None, trigger_admission=None, pure_only=False):
     """Validate the whole plan before invoking existing engines in wire order."""
     from collections import deque
-    from .host_exec import UnconfirmedHostRun
+    from .host_exec import StoppedByUser, UnconfirmedHostRun
     from .library_engines import STEM_RUN_ENGINES
     from .pipeline_engines import PIPELINE_ENGINES
     from .stem_graph_evaluation import longest_each_plans, collect_each_runs, each_fault
@@ -2223,18 +2225,16 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
         raise ValueError('Cycle detected: disconnect a feedback wire before Run')
     if plan_only:
         return {'ok': True, 'order': order}
-    # SPEC 3.2: every run has an explicit budget: the session's Run budget (Session card › Parameters) when it sets one,
-    # otherwise the sum of its nodes' own seconds.
-    if budget_s is None and depth == 0:
-        budget_s = canvas_documents.session_run_budget(document)
-    if budget_s is None:
+    # SPEC 3.2: a solve is bounded by its nodes' own seconds. A run stops at the time he chose: the session's Run budget
+    # (Session card › Parameters), else Settings › Agents › Time per run. None = no total limit; every step keeps its own.
+    if budget_s is None and pure_only:
         budget_s = sum((nodes[key].get('budget') or {}).get('seconds', canvas_documents.BUDGET_DEFAULT['seconds']) for key in order)
-        if depth == 0:  # Settings › Agents › Time per run: the ceiling when the session sets no Run budget
-            from .settings_owner import agent_setting
-            budget_s = min(budget_s, agent_setting('runSecs'))
-    if type(budget_s) not in (int, float) or budget_s < 0:
+    elif budget_s is None and depth == 0:
+        from .settings_owner import RUN_TIME_SECONDS, agent_setting
+        budget_s = canvas_documents.session_run_budget(document) or RUN_TIME_SECONDS[agent_setting('runSecs')]
+    if budget_s is not None and (type(budget_s) not in (int, float) or budget_s < 0):
         raise ValueError('Run budget must be non-negative seconds')
-    deadline = time.monotonic() + budget_s
+    deadline = math.inf if budget_s is None else time.monotonic() + budget_s
     from .canvas_documents import THING_ENGINES
     from .node_params import PARAM_ENGINE, ports as node_ports
     for key in order:
@@ -2461,6 +2461,8 @@ def _run_document(document, *, invoke=None, roots=None, stopped=None, depth=0, p
             results[key] = {'status': 'Skipped', 'output': {}, 'display': str(reason)}
         except UnconfirmedHostRun as error:
             results[key] = {'status': 'Unconfirmed', 'output': {}, 'error': str(error)}
+        except StoppedByUser as error:
+            results[key] = {'status': 'Stopped', 'output': {}, 'error': str(error)}
         except Exception as error:
             results[key] = {'status':'Error', 'output':{}, 'error':str(error), 'elapsed_ms': round((time.perf_counter() - started) * 1000, 2)}
         if run is not None:
@@ -3123,7 +3125,6 @@ _MODEL_KEYS = frozenset({
     'preferNoAgent', 'prefer_no_agent', 'checkpointsOnHome',
 })
 _PORTABLE_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
-DONE_CHECK_TRIES = 3
 
 
 def _off(value):
@@ -3543,7 +3544,7 @@ def set_session_fields(path, values, by='You', *, expected_revision=None):
                     raise ValueError('A done check is one command or one check node.')
                 if 'node' in check and not any(n['id'] == check['node'] for n in document['nodes']):
                     raise ValueError('Choose a check node on this canvas.')
-                props['doneCheck'] = {**check, 'tries': 0, 'blocked': False}
+                props['doneCheck'] = {**check, 'tries': 0}
         if 'settings' in values:
             if not isinstance(values['settings'], dict):
                 raise ValueError('Session settings map a Settings row to one value.')

@@ -19,11 +19,14 @@ try {
   };
   page.on('pageerror', error => console.log('Studio error:', error.message));
   await page.route('**/*', route => new URL(route.request().url()).origin === new URL(config.url).origin ? route.continue() : route.abort());
+  await page.route('**/api/universal/desktop-access', route => route.fulfill({
+      json: {ok: true, admitted: true, state: 'admitted', subject: 'multi-delete-test', email: 'multi-delete@example.test'}}));
   await page.goto(config.url);
   await page.waitForFunction(() => window.ArchHubAPI);
   await page.evaluate(() => window.ArchHubAPI.ready);
-  await page.locator('[data-design="home.card"]').filter({hasText:'Multi-delete test'}).click();
-  await page.getByRole('region',{name:'Resumed session'}).getByRole('button',{name:'Open its Canvas',exact:true}).click();
+  await page.waitForFunction(() => !document.getElementById('studio-boot') && document.querySelector('[data-home-ready]'));
+  await page.locator('[data-rail="rail-canvas"]').click();
+  await page.evaluate(file => window.ArchHubAPI.openSession(file), config.path);
   await page.locator('[data-graph-node="list"]').waitFor();
   const before = await page.evaluate(() => {
     const d = window.ArchHubAPI.getSessionDocument();
@@ -46,7 +49,6 @@ try {
   await canvas.focus();
   await key('a',65,2);
   await key('Delete',46);
-  await page.getByRole('button',{name:'Confirm',exact:true}).click();
   await page.waitForFunction(() => window.ArchHubAPI.getSessionDocument().nodes.length === 0);
   await deletedSave;
   await key('z',90,2);
@@ -66,7 +68,6 @@ try {
   await key('z',90,2);
   await page.locator('[data-graph-node="list"]').waitFor();
   await canvas.focus();
-  await key('Escape',27);
   await page.evaluate(()=>new Promise(requestAnimationFrame));
   const selectWire=async(index)=>{
     await page.locator('.react-flow__edge').nth(index).focus();
@@ -78,7 +79,6 @@ try {
   await input.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Shift',code:'ShiftLeft',windowsVirtualKeyCode:16,modifiers:0});
   await canvas.focus();
   await key('Delete',46);
-  await page.getByRole('button',{name:'Confirm',exact:true}).click();
   await page.waitForFunction(()=>window.ArchHubAPI.getSessionDocument().wires.length===0);
   assert.equal(await page.evaluate(()=>window.ArchHubAPI.getSessionDocument().nodes.length),3);
   await key('z',90,2);

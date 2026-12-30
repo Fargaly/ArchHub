@@ -76,8 +76,8 @@ def test_one_answer_installed_published_updater_and_train(tmp_path):
     assert answer["updater"]["phase"] == "none"
     assert answer["train"] == {"title": "Release 20261206-1500-abc1234: staged, ETA ~16:30", "eta": "16:30",
                                "status": "open"}
-    assert answer["line"] == ("Installed build 20261205-1421-28687bb. Latest release is 20261206-0900-1111111."
-                              " Next release: Release 20261206-1500-abc1234: staged, ETA ~16:30 (by ~16:30).")
+    # The open release task has an internal title: agents read it in "train", his own line never shows it.
+    assert answer["line"] == "Installed build 20261205-1421-28687bb. Latest release is 20261206-0900-1111111."
 
 
 def test_a_new_build_id_shows_on_the_next_read_with_no_restart(tmp_path):
@@ -97,7 +97,7 @@ def test_staged_update_is_named_and_the_installer_is_not_hashed(tmp_path, monkey
         {"build_id": "new-build", "sha256": SHA, "phase": "staged"}), encoding="utf-8")
     monkeypatch.setattr(qu, "_digest", lambda *a: pytest.fail("a status read must never hash the installer"))
     answer = qu.release_status(state, app, _github("new-build"), train_rows=[])
-    assert answer["updater"] == {"phase": "staged", "build_id": "new-build", "held": "", "waited": ""}
+    assert answer["updater"] == {"phase": "staged", "build_id": "new-build", "held": "", "waited": "", "automatic": True}
     assert answer["line"] == ("Installed build old-build. Latest release new-build is downloaded"
                               " and installs on the next restart, with agents connected.")
     # The updater's bounded wait for busy agents is part of its phase; a hold by an ended process no longer holds.

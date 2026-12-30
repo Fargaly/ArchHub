@@ -193,9 +193,6 @@ export async function rightClicks(ctx, verifyHome = false) {
     const prior=await statusOfB(), beforeArchive=JSON.parse(readFileSync(fixture.path));
     assert.ok(prior?.path && path.resolve(prior.path)===path.resolve(fixture.path));
     await chooseB('archive');
-    const dialog='[role="dialog"]';
-    assert.ok(await until(()=>js(`document.querySelector(${JSON.stringify(dialog)})?.innerText.includes(${JSON.stringify('Archive '+title+'?')})`),Boolean));
-    assert.ok(await clickText('Confirm',dialog+' button'));
     const archivedToast=()=>js(`[...document.querySelectorAll('[role="alert"]')].some(e=>e.getClientRects().length && e.querySelector('span')?.textContent===${JSON.stringify(title+' archived.')} && [...e.querySelectorAll('button')].some(b=>b.textContent.trim()==='Undo'))`);
     assert.ok(await until(archivedToast,Boolean),'Missing Undo toast for B');
     assert.equal(JSON.parse(readFileSync(fixture.path)).properties.state,'archived');

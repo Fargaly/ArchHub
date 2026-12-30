@@ -65,7 +65,8 @@ def _statements(db):
 
 
 def _table_reads(statements):
-    return [text for text in statements if 'SELECT record FROM workshop_declarations' in text]
+    """Every read of declaration records: the whole table, or only the changed rows through the change log."""
+    return [text for text in statements if 'record FROM workshop_declarations' in text]
 
 
 @contextmanager
@@ -288,7 +289,7 @@ def test_kept_rows_hold_no_socket_names_and_reads_still_carry_them():
     _declare(role='builder:one')
     with mb.application_history() as history:
         row, = mb.read_declarations(history._db, include_archived=True)
-        (blob, _meta), = mb._BUILT.values()
+        (blob, *_kept), = mb._BUILT.values()
         assert 'sockets' not in marshal.loads(blob)
         fields = [field for field in row if field not in ('root', 'sockets', 'process_alive', 'current', 'role_current')]
         assert row['sockets'] == {field: row['root'] + ':' + field for field in fields}

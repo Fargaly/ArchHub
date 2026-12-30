@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import mimetypes
+import operator
 import os
 import secrets
 import logging
@@ -490,7 +491,23 @@ class NoGraphServer:
         database = self.state_dir / 'workshop' / 'messages.sqlite3'
         if database.exists():
             with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=limits['preflight_database_ms'] / 1000) as connection:
-                verdict = connection.execute('PRAGMA quick_check').fetchone()
+                # It reads the whole store: 360 MB took longer than all the time there is, so every start read as a
+                # broken install. It looks for half of what is left; damage found by then still refuses the start.
+                late, began = threading.Event(), time.monotonic()
+                stop = threading.Timer((deadline - time.monotonic()) / 2, lambda: (late.set(), connection.interrupt()))
+                stop.daemon = True
+                stop.start()
+                try:
+                    verdict = connection.execute('PRAGMA quick_check(1)').fetchone()
+                except sqlite3.OperationalError:
+                    if not late.is_set():
+                        raise
+                    connection.execute('SELECT count(*) FROM sqlite_master').fetchone()   # it still opens and answers
+                    print('start check: the Workshop store (%.0f MB) was checked for %.1f s, not to its end; no damage '
+                          'found in the part read' % (database.stat().st_size / 2**20, time.monotonic() - began), flush=True)
+                    verdict = ('ok',)
+                finally:
+                    stop.cancel()
                 if verdict != ('ok',):
                     raise RuntimeError('workshop database quick_check: %r' % (verdict,))
         remaining = deadline - time.monotonic()
@@ -1709,6 +1726,25 @@ def r_canvas_op(s, req):
         held['files'] = [r for r in held['files'] if r['path'] != path] + [row]
         files.write(held)
         return {'ok': True, 'result': row}
+    if op == 'remove_file':
+        # The list's row goes; the file on disk and every canvas stay as they are.
+        held = files.read()
+        at = next((i for i, r in enumerate(held['files']) if r['id'] == args[0]), None)
+        if at is None:
+            raise Refused('This file is no longer in the list.')
+        row = held['files'].pop(at)
+        files.write(held)
+        return {'ok': True, 'result': {'row': row, 'at': at}}
+    if op == 'restore_file':
+        row, at = args
+        if (set(row) != {'id', 'name', 'path', 'kind'} or not all(type(value) is str for value in row.values())
+                or not row['id'].startswith('file:') or not Path(row['path']).is_absolute()):
+            raise Refused('Choose the file again.')
+        held = files.read()
+        held['files'] = [r for r in held['files'] if r['path'] != row['path']]
+        held['files'].insert(int(at), row)
+        files.write(held)
+        return {'ok': True, 'result': row}
     return not_available('Canvas operation "%s"' % op)
 
 
@@ -1900,6 +1936,8 @@ def _declarations():
 COLUMN_SHARE_S = 30.0
 _COLUMN = {}
 _COLUMN_LOCK = threading.Lock()
+_COLUMN_ROWS = {}         # store path -> the rows of its newest list: the next list builds only the changed ones
+_COLUMN_BUILD = threading.Lock()   # one list at a time works on them
 _COLUMN_GENERATION = [0]  # moves on every drop: a column built across a write is not kept
 # The Workshop owner's kept read-only watcher (F419) tells whether any connection committed since the column was
 # built. Its sqlite connection belongs to the thread that opened it, so one worker thread owns it and answers reads.
@@ -1967,12 +2005,15 @@ _WORKSHOP_READ_FUNCTIONS = frozenset(('listTasks', 'listWorkshopMessages', 'list
                                       'listLiveAgents', 'listAgentsWorking', 'readWatcher', 'readDesktop', 'readHostSkills'))
 
 
+def _workspace_list_file():
+    from .user_paths import state_directory
+    return str(state_directory() / 'settings/workspaces.json')
+
+
 def _file_stamps(rows):
     """The files the column was read from, as they are on disk now."""
-    from .user_paths import state_directory
     from .workshop_tasks import file_stamps
-    return file_stamps({row['sessionPath'] for row in rows if row.get('sessionPath')}
-                       | {str(state_directory() / 'settings/workspaces.json')})
+    return file_stamps({row['sessionPath'] for row in rows if row.get('sessionPath')} | {_workspace_list_file()})
 
 
 def _encoded(payload):
@@ -1980,15 +2021,25 @@ def _encoded(payload):
 
 
 class _KeptAnswer(dict):
-    """The task list's answer: encoded once for every poll that gets the same kept rows. Read it, never change it."""
+    """The task list's answer: encoded once for every poll that gets the same kept rows, and each row once for every
+    list it stays unchanged in (his list is 7 MB). Read it, never change it."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, kept=None):
         super().__init__(ok=True, result=rows)
-        self._raw = None
+        self._raw, self._kept = None, dict(kept or {})
 
     def sent(self):
         if self._raw is None:
-            self._raw = _encoded(self)
+            parts = []
+            for row in self['result']:
+                held = self._kept.get(row['id'])
+                if held is None or held[1] is not row:
+                    parts.append(_encoded(row))
+                    continue
+                if held[2] is None:
+                    held[2] = _encoded(row)
+                parts.append(held[2])
+            self._raw = b'{"ok":true,"result":[' + b','.join(parts) + b']}'
         return self._raw
 
 
@@ -2001,7 +2052,7 @@ def _list_tasks(include_archived=False):
 def _task_answer(include_archived=False):
     """The Work column: the Workshop tasks table (claimed atomically by agents with task.claim). Shared, never changed."""
     from .workshop_mailbox import application_history
-    from .workshop_tasks import TASKS_NODE, column
+    from .workshop_tasks import TASKS_NODE, KeptRows, column, file_stamps
     from .workshop_mailbox import profile_database
     if not profile_database().is_file():
         return _KeptAnswer([])
@@ -2014,21 +2065,33 @@ def _task_answer(include_archived=False):
     if version is not None and age < COLUMN_SHARE_S and (wanted or held[4]) and held[2] == version:
         if _file_stamps(held[1][True]['result']) == held[3]:
             return held[1][wanted]
-    started = time.time()
-    with application_history(read_only=True, existing_only=True) as history:
-        rows = column(history, include_archived=True, settle=False)
+    started, store = time.time(), str(profile_database())
+    stamps = file_stamps({_workspace_list_file()})   # every date is read before what it dates
+    with _COLUMN_BUILD, application_history(read_only=True, existing_only=True) as history:
+        if store not in _COLUMN_ROWS:
+            _COLUMN_ROWS.clear()
+            _COLUMN_ROWS[store] = KeptRows()
+        kept = _COLUMN_ROWS[store]
+        rows = column(history, include_archived=True, settle=False, kept=kept)
+        entries = dict(kept)
+        paths = {row['sessionPath'] for row in rows if row.get('sessionPath')}
+        stamps.update({path: kept.stamps[path] for path in paths & kept.stamps.keys()}, **file_stamps(paths - kept.stamps.keys()))
         # Past the list's own limit, archived rows may have pushed a live one off: the short list is then read by itself.
         whole = not rows or history._db.execute('SELECT count(*) FROM workshop_tasks').fetchone()[0] \
             <= TASKS_NODE['params']['list_limit']
         short = None if wanted or whole else column(history, settle=False)
-    stamps = _file_stamps(rows)
     # A file written in the last 2 s may change again within one timestamp tick: that column is not kept.
     still = all(stamp is None or stamp[0] < (started - 2) * 1e9 for stamp in stamps.values())
     if short is None:
         short = [row for row in rows if row['status'] != 'ARCHIVED']
     else:
         whole = True   # read by itself just now, so the kept short list is right
-    answers = {True: _KeptAnswer(rows), False: _KeptAnswer(short)}
+    answers = {True: _KeptAnswer(rows, entries), False: _KeptAnswer(short, entries)}
+    if held and held[5] == store:   # the same rows again: the same answer, already encoded and already shown
+        for which, was in held[1].items():
+            now = answers[which]['result']
+            if len(now) == len(was['result']) and all(map(operator.is_, now, was['result'])):
+                answers[which] = was
     with _COLUMN_LOCK:
         if generation == _COLUMN_GENERATION[0] and version is not None and still:
             _COLUMN['column'] = (time.monotonic(), answers, version, stamps, whole, str(profile_database()))

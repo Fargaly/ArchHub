@@ -1848,13 +1848,26 @@ def _published_release(opener, budget, cache_seconds, now):
     return (seen[1], seen[2]) if seen else (None, "GitHub did not answer within %g s" % budget)
 
 
+_TRAIN_HELD, _TRAIN_LOCK = {}, threading.Lock()   # the train found at one Workshop version: every poll asks
+
+
 def _open_train(rows=None):
     """The newest open Workshop task titled "Release ...", read only (no settle, no write)."""
     if rows is None:
         # The Workshop's existing read-only task reader: it never creates or writes the store, and an unreadable
         # store is its own empty answer.
-        from .baboom_work_presence import read_workshop_task_rows
-        rows = read_workshop_task_rows()
+        from .baboom_work_presence import read_workshop_task_rows, workshop_version
+        version = workshop_version()
+        with _TRAIN_LOCK:
+            if version in _TRAIN_HELD:
+                return _TRAIN_HELD[version]
+        train = _open_train(read_workshop_task_rows())
+        with _TRAIN_LOCK:
+            for old in [key for key in _TRAIN_HELD if version is None or key[:2] == version[:2]]:
+                del _TRAIN_HELD[old]
+            if version is not None:
+                _TRAIN_HELD[version] = train
+        return train
     trains = [row for row in rows if str(row.get('status') or '').lower() not in ('done', 'archived') and not row.get('archived')
               and _TRAIN_TITLE.match(str(row.get('title') or ''))]
     if not trains:
@@ -1891,7 +1904,7 @@ def _last_wait(state_dir) -> str:
     return next((line[len("update: "):] for line in reversed(lines) if line.startswith("update: waited ")), "")
 
 
-def _release_line(installed, published, cause, updater, train):
+def _release_line(installed, published, cause, updater):
     latest = (published or {}).get('build_id') or ''
     if not installed:
         line = "No installed build was found on this PC."
@@ -1907,8 +1920,6 @@ def _release_line(installed, published, cause, updater, train):
         line = "Installed build %s. Latest release is %s." % (installed, latest)
     else:
         line = "Installed build %s. The latest release could not be read (%s)." % (installed, cause or "unknown")
-    if train:
-        line += " Next release: %s%s." % (train['title'].rstrip('.'), " (by ~%s)" % train['eta'] if train['eta'] else "")
     return line
 
 
@@ -1933,7 +1944,7 @@ def release_status(state_dir=None, app_dir=None, opener=urllib.request.urlopen, 
             'published_cause': '' if published else cause,
             'up_to_date': (installed == latest) if (installed and latest) else None,
             'updater': updater, 'train': train,
-            'line': _release_line(installed, published, cause, updater, train)}
+            'line': _release_line(installed, published, cause, updater)}
 
 
 def _run_release_node(params, feeds, **_context):

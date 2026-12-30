@@ -5,6 +5,24 @@
   const NODE_COMMANDS = {'menu.rerun': n => api.runNode(n.id, true), 'menu.fork': n => api.forkNode(n.id)};
   (window.UI = window.UI || {}).nodeCommand = (id, n) => NODE_COMMANDS[id](n);
   window.UI.productLabel = window.UI.productLabel || (label => label);
+  // Agents still on a task (a live lease, or a live agent declared on it): Undo brings the task back but not their claim,
+  // so archiving asks first only when somebody is working on it.
+  window.UI.workingOnTask = (task, s) => task ? [...new Set([...(task.members || []).filter(m => m.live).map(m => m.name),
+    ...(s.liveAgents || []).filter(agent => agent.task === task.id).map(agent => agent.name || agent.agent)].filter(Boolean))] : [];
+  window.UI.archiveTask = (task, u) => u.act(async () => {
+    const result = await api.archiveTask(task.id);
+    if (result?.ok === false) throw Error(result.error);
+    if ((u.canvasTabs?.tabs || []).some(tab => tab.id === task.id)) await u.closeTaskTab(task.id);
+    if (result?.revision) u.setToast({text: task.title + ' archived.', label: 'Undo',
+      open: () => u.act(() => api.restoreArchivedTask(task.id, result.revision))});
+    return result;
+  });
+  window.UI.askArchive = (task, s, u) => {
+    const working = window.UI.workingOnTask(task, s);
+    if (!working.length) return window.UI.archiveTask(task, u);
+    return u.confirm('Archive ' + task.title + '? Its file stays on disk.', () => window.UI.archiveTask(task, u),
+      {detail: 'An agent is still working on this task: ' + working.join(', ') + '. Archive it only if that work can stop.'});
+  };
   // COMMANDREGISTRY: both menu and palette use this bounded, data-only reader.
   const contextNames = {'Node menu':'node','Embed menu':'embed','Group menu':'group','Wire menu':'wire',
     'Port menu':'socket','Selection menu':'selection','Canvas menu':'canvas','Task tab menu':'session',
@@ -358,7 +376,7 @@
             return made?.id ? api.setNodeParam(made.id, 'skill_file', embedPath) : made;
           }), null, !embedPath && 'Save this skill to a file first.'),
           bind('menu.embed.detach', () => run(() => api.detachSession(n.id)), null, false),
-          bind('menu.delete.50', () => u.confirm('Delete ' + n.title + '?', () => api.deleteNode(n.id), {detail: 'Undo brings it back.'}), null, n.fixed ? 'Pinned nodes stay on this task.' : false)]
+          bind('menu.delete.50', () => run(() => api.deleteNode(n.id)), null, n.fixed ? 'Pinned nodes stay on this task.' : false)]
       ];
     } else if ((kind === 'Node menu' || kind === 'Group menu') && n) {
       const isGroupNode = n.children?.length > 0 && !n.fixed, frame = !!n.frameMembers;
@@ -381,7 +399,7 @@
           [bind('menu.save.as.skill', ()=>u.show('Save node type',{id:n.id,skill:true}), null, false),
             bind('menu.save.as.node.type', ()=>u.show('Save node type',{id:n.id}), null, false)],
           [bind('menu.ungroup', ()=>run(()=>api.ungroupNode(n.id)), null, false),
-            bind('menu.delete.group.and.nodes', ()=>u.confirm('Delete '+n.title+' and its nodes?',()=>api.deleteGroup(n.id), {detail: 'Undo brings it back.'}), null, false)]
+            bind('menu.delete.group.and.nodes', ()=>run(()=>api.deleteGroup(n.id)), null, false)]
         ];
       } else {
         const approvals = s.approvals || [];
@@ -441,7 +459,7 @@
             ...(isNote ? [bind('menu.edit.note', ()=>u.show('Note',{id:n.id,text:n.params?.text ?? n.text ?? ''}), null, false)] : []),
             bind('menu.group', ()=>run(()=>canvas?.group?.()), null, selected.length<1)],
           [bind('menu.more', ()=>setMore(true), null, false)],
-          [bind('menu.delete.50', ()=>u.confirm('Delete '+n.title+'?',()=>api.deleteNode(n.id), {detail: 'Undo brings it back.'}), null, n.fixed?'Pinned nodes stay on this task.':false)]
+          [bind('menu.delete.50', ()=>run(()=>api.deleteNode(n.id)), null, n.fixed?'Pinned nodes stay on this task.':false)]
         ];
       }
     } else if (kind === 'Selection menu') {
@@ -451,7 +469,7 @@
         [bind('menu.align.left', ()=>run(()=>api.alignNodes(editable,'x')), null, false),bind('menu.align.top', ()=>run(()=>api.alignNodes(editable,'y')), null, false),
           bind('menu.distribute.evenly', ()=>run(()=>distributeSelectedNodes(s.graph, editable, api)), null, editable.length < 2 ? 'Select at least 2 editable nodes.' : false)],
         [bind('menu.duplicate.56', ()=>run(()=>api.duplicateNodes(editable)), null, false),bind('menu.copy.57', ()=>run(()=>api.copyNodes(editable)), null, false),bind('menu.cut.58', ()=>run(()=>api.cutNodes(editable)), null, false)],
-        [bind('menu.item.59', ()=>u.confirm('Delete '+editable.length+' nodes?',()=>api.deleteSelection(editable), {detail: 'Undo brings it back.'}), 'Delete '+editable.length+' nodes', false)]];
+        [bind('menu.item.59', ()=>run(()=>api.deleteSelection(editable)), 'Delete '+editable.length+' nodes', false)]];
     } else if (kind === 'Canvas menu') {
       const undoName = String(s.graph?.undoLabel || s.undoLabel || s.graph?.lastAction || s.lastAction || '').trim();
       const redoName = String(s.graph?.redoLabel || s.redoLabel || s.graph?.nextAction || s.nextAction || '').trim();
@@ -596,14 +614,7 @@
             }), null, emptyWorkflow && 'It has no steps to copy yet.'),
             task && choice('menu.home.keep', () => u.act(() => api.setTaskSession(id,{homePinned:!task.homePinned})),
               task.homePinned ? 'Stop keeping at the top' : 'Keep at the top')],
-          [task && choice('menu.home.archive', () => u.confirm('Archive ' + task.title + '? Its file stays on disk.', () => u.act(async () => {
-              const result = await api.archiveTask(id);
-              if (result?.ok === false) throw Error(result.error);
-              if ((u.canvasTabs?.tabs || []).some(tab => tab.id === id)) await u.closeTaskTab(id);
-              if (result?.revision) u.setToast({text:task.title + ' archived.', label:'Undo',
-                open:() => u.act(() => api.restoreArchivedTask(id, result.revision))});
-              return result;
-            }))),
+          [task && choice('menu.home.archive', () => window.UI.askArchive(task, s, u)),
             task && choice('menu.home.delete', () => u.show('Delete task', {id, title:task.title, revision:task.revision}))]
         ];
       } else if (project && surface.contains(project)) {

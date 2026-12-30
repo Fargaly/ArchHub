@@ -6,8 +6,8 @@ WhatsApp founder channel and its transcribed voice notes. Each new record is fed
 Workshop message to "research"; with no research agent live it waits in the Workshop queue for one. Nothing here
 writes the workbook.
 
-The guard: work that comes from a founder request (cites a REQ id, or relays his words) must carry his words verbatim,
-a "Principle:" line, and examples only under "Test cases:". Routine agent work never meets the guard (F4).
+Nothing here refuses work for how it is written: his words are recorded, and a task that serves a request starts with
+acceptance taken from its "Principle:" and "Test cases:" lines when it has them, otherwise from his recorded words.
 """
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ SOURCES = ("workshop", "chat", "whatsapp", "voice")
 REQUEST_ID = re.compile(r"\bREQ-[0-9a-f]{10}\b")
 _PRINCIPLE = re.compile(r"^[ \t>*-]*Principle:[ \t]*\S", re.I | re.M)
 _TEST_CASES = re.compile(r"^[ \t>*-]*Test cases:", re.I | re.M)
-_EXAMPLE = re.compile(r"\b(?:e\.g\.|for example|for instance|examples?:)", re.I)
 WRITER = "research"   # the one workbook writer's Workshop role (R&D)
 
 
@@ -125,54 +124,29 @@ def capture_whatsapp(found, channel_chat, founder_ids, *, history=None):
         return keep(selected)
 
 
-def brief_problem(history, text, *, relayed=False, request_ids=()):
-    """None when the brief passes. A brief is founder work only when it cites a request id or relays his words;
-    everything else is routine and passes untouched (F4: governance never blocks routine work)."""
-    cited = list(dict.fromkeys([*REQUEST_ID.findall(text or ""), *[r for r in request_ids if r]]))
-    if not cited and not relayed:
-        return None
-    if not cited:
-        return ("Refused: founder work needs his request id. Fix: pass founder={words, source} so his words are "
-                "recorded, or cite the REQ-... id of his recorded request.")
-    rest = _flat(text)
-    for rid in cited:
-        row = get(history, rid)
-        if not row:
-            return ("Refused: " + rid + " is not a recorded founder request. Fix: record his words first "
-                    "(founder={words, source}) and cite the id that returns.")
-        if _flat(row["words"]) not in rest:
-            return ("Refused: the brief for " + rid + " does not quote his words verbatim. Fix: paste his exact words "
-                    "(as recorded) into the brief; never a summary.")
-        rest = rest.replace(_flat(row["words"]), " ")   # his own words may say "for example"; only ours are checked
-    principle = _PRINCIPLE.search(text)
-    if not principle:
-        return ("Refused: no \"Principle:\" line. Fix: state his principle on a line starting \"Principle:\" before "
-                "any example, then list examples under \"Test cases:\".")
-    cases = _TEST_CASES.search(text)
-    if cases and cases.start() < principle.start():
-        return "Refused: \"Test cases:\" comes before \"Principle:\". Fix: principle first, examples after it."
-    head = text[:cases.start()] if cases else text
-    for row in (get(history, rid) for rid in cited):
-        head = head.replace(row["words"], " ")
-    if _EXAMPLE.search(head):
-        return ("Refused: an example sits outside \"Test cases:\". Fix: move every example under a \"Test cases:\" "
-                "line; his examples are test cases, never the scope.")
-    return None
+def request_of(history, text, wanted=()):
+    """The recorded founder request this text serves: the one just recorded or named, else the first it cites."""
+    return next((rid for rid in [*wanted, *REQUEST_ID.findall(text or "")] if get(history, rid)), "")
 
 
-def acceptance_from(text, request_id):
-    """Acceptance written against the principle; each example is one test case."""
-    principle = text[_PRINCIPLE.search(text).start():].split("\n", 1)[0].split(":", 1)[1].strip()  # brief passed
+def acceptance_from(text, request):
+    """Acceptance for a task that serves his request (its recorded row); each listed example is one test case."""
+    stated = _PRINCIPLE.search(text)
     cases_at = _TEST_CASES.search(text)
     cases = []
     if cases_at:
         for line in text[cases_at.end():].split("\n"):
             item = re.sub(r"^[ \t]*(?:[-*]|\d+[.)])[ \t]*", "", line).strip()
-            if item:
+            if item and not _PRINCIPLE.match(line):
                 cases.append("Test case: " + item[:480])
-    criterion = ("Principle holds everywhere it applies, not only in the test cases: " + principle)[:500]
+    if stated:
+        criterion = ("Principle holds everywhere it applies, not only in the test cases: "
+                     + text[stated.start():].split("\n", 1)[0].split(":", 1)[1].strip())
+    else:
+        criterion = "What he asked for works: " + _flat(request["words"])
+    criterion = criterion[:500]
     return {"criteria": list(dict.fromkeys([criterion, *cases])), "reviewer": "", "results": {}, "history": [],
-            "request": request_id, "principle": criterion}
+            "request": request["id"], "principle": criterion}
 
 
 def record_verdict(history, request_id, release, covers, reviewer, evidence):
